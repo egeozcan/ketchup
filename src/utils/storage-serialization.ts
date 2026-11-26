@@ -51,12 +51,34 @@ function checkSnapshotList(list: unknown): asserts list is SerializedLayerSnapsh
   list.forEach(checkSnapshotRecord);
 }
 
+function checkPatchRegion(p: unknown) {
+  // History replays with putImageData, which clips signed offsets at the layer edge.
+  if (!isObject(p) || !Number.isInteger(p.x) || !Number.isInteger(p.y)) malformed('invalid patch position');
+  checkImageDataRecord(p.before);
+  checkImageDataRecord(p.after);
+  if (p.before.width !== p.after.width || p.before.height !== p.after.height) malformed('patch sizes differ');
+}
+
+function unchangedLayerIds(order: unknown, snapshots: SerializedLayerSnapshot[], active: unknown): string[] {
+  if (!Array.isArray(order) || !order.every(id => typeof id === 'string') ||
+      new Set(order).size !== order.length || typeof active !== 'string' || !order.includes(active)) malformed('invalid merge order');
+  const changed = new Set(snapshots.map(l => l.id));
+  if (changed.size !== snapshots.length || snapshots.some(l => !order.includes(l.id))) malformed('invalid merge snapshots');
+  return order.filter(id => !changed.has(id));
+}
+
 /** Throws MalformedRecordError unless every pixel reference the entry needs is present and sized. */
 function checkHistoryRecord(entry: unknown): asserts entry is SerializedHistoryEntry {
   if (!isObject(entry)) malformed('not an object');
   switch (entry.type) {
-    case 'draw':
     case 'patch':
+      checkPatchRegion(entry);
+      if (entry.parts !== undefined) {
+        if (!Array.isArray(entry.parts)) malformed('invalid patch parts');
+        entry.parts.forEach(checkPatchRegion);
+      }
+      return;
+    case 'draw':
     case 'transform':
       checkImageDataRecord(entry.before);
       checkImageDataRecord(entry.after);
@@ -69,6 +91,11 @@ function checkHistoryRecord(entry: unknown): asserts entry is SerializedHistoryE
     case 'merge':
       checkSnapshotList(entry.beforeLayers);
       checkSnapshotList(entry.afterLayers);
+      if (entry.type === 'merge' && (entry.beforeOrder !== undefined || entry.afterOrder !== undefined)) {
+        const before = unchangedLayerIds(entry.beforeOrder, entry.beforeLayers, entry.previousActiveLayerId);
+        const after = unchangedLayerIds(entry.afterOrder, entry.afterLayers, entry.afterActiveLayerId);
+        if (before.length !== after.length || before.some((id, i) => id !== after[i])) malformed('unmatched merge layers');
+      }
       return;
     case 'reorder':
     case 'visibility':
@@ -144,6 +171,13 @@ export async function deserializeLayer(
 ): Promise<Layer> {
   const blob = await blobs.get(sl.imageBlobRef);
   const canvas = await blobToCanvas(blob, width, height);
+  if (sl.patches !== undefined && !Array.isArray(sl.patches)) malformed('invalid layer patches');
+  for (const patch of sl.patches ?? []) {
+    checkImageDataRecord(patch);
+    if (!Number.isInteger(patch.x) || !Number.isInteger(patch.y) || patch.x < 0 || patch.y < 0 ||
+        patch.x + patch.width > width || patch.y + patch.height > height) malformed('layer patch outside document');
+    canvas.getContext('2d')!.putImageData(await deserializeImageData(patch, blobs), patch.x, patch.y);
+  }
   return { id: sl.id, name: sl.name, visible: sl.visible, opacity: sl.opacity, blendMode: (sl.blendMode as BlendMode) ?? 'normal', canvas };
 }
 
@@ -168,7 +202,10 @@ export async function serializeHistoryEntry(
         serializeImageData(entry.before, blobs),
         serializeImageData(entry.after, blobs),
       ]);
-      return { type: 'patch', layerId: entry.layerId, x: entry.x, y: entry.y, before, after };
+      const parts = entry.parts && await Promise.all(entry.parts.map(async p => ({
+        x: p.x, y: p.y, before: await serializeImageData(p.before, blobs), after: await serializeImageData(p.after, blobs),
+      })));
+      return { type: 'patch', layerId: entry.layerId, x: entry.x, y: entry.y, before, after, ...(parts ? { parts } : {}) };
     }
     case 'add-layer':
       return { type: 'add-layer', layer: await serializeSnapshot(entry.layer, blobs), index: entry.index };
@@ -191,7 +228,7 @@ export async function serializeHistoryEntry(
         Promise.all(entry.afterLayers.map((l) => serializeSnapshot(l, blobs))),
       ]);
       return {
-        type: 'merge', beforeLayers, afterLayers,
+        ...entry, type: 'merge', beforeLayers, afterLayers,
         previousActiveLayerId: entry.previousActiveLayerId,
         afterActiveLayerId: entry.afterActiveLayerId,
       };
@@ -230,7 +267,10 @@ export async function deserializeHistoryEntry(
         deserializeImageData(entry.before, blobs),
         deserializeImageData(entry.after, blobs),
       ]);
-      return { type: 'patch', layerId: entry.layerId, x: entry.x, y: entry.y, before, after };
+      const parts = entry.parts && await Promise.all(entry.parts.map(async p => ({
+        x: p.x, y: p.y, before: await deserializeImageData(p.before, blobs), after: await deserializeImageData(p.after, blobs),
+      })));
+      return { type: 'patch', layerId: entry.layerId, x: entry.x, y: entry.y, before, after, ...(parts ? { parts } : {}) };
     }
     case 'add-layer':
       return { type: 'add-layer', layer: await deserializeSnapshot(entry.layer, blobs), index: entry.index };
@@ -253,7 +293,7 @@ export async function deserializeHistoryEntry(
         Promise.all(entry.afterLayers.map((l) => deserializeSnapshot(l, blobs))),
       ]);
       return {
-        type: 'merge', beforeLayers, afterLayers,
+        ...entry, type: 'merge', beforeLayers, afterLayers,
         previousActiveLayerId: entry.previousActiveLayerId,
         afterActiveLayerId: entry.afterActiveLayerId,
       };

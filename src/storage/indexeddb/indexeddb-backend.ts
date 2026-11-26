@@ -36,7 +36,8 @@ const DEFAULT_DB_NAME = 'ketchup-projects';
 // (VersionError), so those builds fail to open the database instead.
 // Bumping on every upgrade (not only once a raw blob is written) keeps the gate
 // independent of what any one session stores. New builds read v1-v4 data as is.
-const DEFAULT_VERSION = 5;
+// v6 adds layer overlays and sparse history. Older builds cannot replay these.
+const DEFAULT_VERSION = 6;
 
 export class IndexedDBBackend implements StorageBackend {
   private _projects?: ProjectStore;

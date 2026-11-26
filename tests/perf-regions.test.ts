@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
+import { applyPickup, initInkState } from '../src/engine/ink-model.ts';
+import { cropImageData } from '../src/utils/image-diff.ts';
 import { floodFill } from '../src/tools/fill.ts';
 import { shapeBounds } from '../src/tools/shapes.ts';
 import { StrokeBufferPool } from '../src/engine/stroke-buffer-pool.ts';
@@ -29,6 +31,7 @@ describe('flood fill writes back and records only what it filled', () => {
     const ctx = canvas.getContext('2d')!;
     // An opaque wall at column 4 stops a fill started on its left.
     const img = new ImageData(10, 5);
+    img.data.fill(10);
     for (let y = 0; y < 5; y++) img.data[(y * 10 + 4) * 4 + 3] = 255;
     vi.spyOn(ctx, 'getImageData').mockReturnValue(img);
     const put = vi.spyOn(ctx, 'putImageData');
@@ -36,7 +39,7 @@ describe('flood fill writes back and records only what it filled', () => {
     const bounds = floodFill(ctx, 1, 1, '#ff0000', 1);
 
     expect(bounds).toEqual({ x: 0, y: 0, w: 4, h: 5 });
-    expect(put).toHaveBeenCalledWith(img, 0, 0, 0, 0, 4, 5);
+    expect(put).toHaveBeenCalledWith(expect.objectContaining({ width: 4, height: 5 }), 0, 0);
   });
 
   it('diffs only the filled region for history', () => {
@@ -45,15 +48,17 @@ describe('flood fill writes back and records only what it filled', () => {
     const layerCtx = layer.canvas.getContext('2d')!;
     vi.spyOn(layerCtx, 'getImageData').mockImplementation(((_x: number, _y: number, w: number, h: number) => {
       const img = new ImageData(w, h);
+      img.data.fill(10);
       // A wall at column 20 confines the fill to x < 20.
       if (w === 100) for (let y = 0; y < h; y++) img.data[(y * w + 20) * 4 + 3] = 255;
       return img;
     }) as typeof layerCtx.getImageData);
-    const push = vi.spyOn(canvas as any, '_pushDrawHistory');
-
     (canvas as any)._onPointerDown({ button: 0, clientX: 5, clientY: 5, pointerId: 1 } as PointerEvent);
 
-    expect(push).toHaveBeenCalledWith(false, { x: 0, y: 0, w: 20, h: 100 });
+    canvas.finishPendingFill();
+    expect(canvas.getHistory().at(-1)).toMatchObject({ type: 'patch', x: 0, y: 0,
+      before: { width: 20, height: 100 }, after: { width: 20, height: 100 } });
+    expect(layerCtx.getImageData).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -233,6 +238,29 @@ describe('memory backend stamps', () => {
 });
 
 describe('wet brush tinting', () => {
+  it('samples the same colors as a full layer across tile and canvas edges', () => {
+    const engine = new StampStrokeEngine();
+    const layer = makeCanvas(512, 256).getContext('2d')!;
+    const full = new ImageData(512, 256);
+    for (let i = 0; i < full.data.length; i += 4) {
+      full.data[i] = i / 4 % 191;
+      full.data[i + 1] = Math.floor(i / 2048);
+      full.data[i + 3] = i % 20 === 0 ? 128 : 255;
+    }
+    const read = vi.spyOn(layer, 'getImageData').mockImplementation((x, y, w, h) =>
+      cropImageData(full, { x, y, w, h }));
+    const brush = makeBrush({ size: 68, pressureSize: false, ink: { wetness: 0.73 } });
+    for (const [x, y] of [[126, 129], [257, 120], [510, 1], [-3, 248]]) {
+      const expected = initInkState('#254d70', full);
+      applyPickup(brush.ink, expected, x, y, brush.size / 2);
+      engine.begin(brush, '#254d70', false, 512, 256);
+      engine.stroke(x, y, 1, layer);
+      expect((engine as any)._inkState.currentColor).toBe(expected.currentColor);
+      engine.cancel();
+    }
+    expect(read.mock.calls.every(([, , w, h]) => w * h < 512 * 256)).toBe(true);
+  });
+
   it('crops a smaller tip out of the grown tint canvas instead of scaling it', () => {
     const engine = new StampStrokeEngine();
     const layer = document.createElement('canvas').getContext('2d')!;
@@ -289,6 +317,46 @@ describe('saves that reuse stored layers', () => {
     };
     return { app, backend, project, layer, save };
   }
+
+  it('checkpoints once the saved overlay count reaches its limit', async () => {
+    let revision = 0;
+    const region = { x: 0, y: 0, w: 1, h: 1 };
+    const { app, backend, project, save } = await setupSave({
+      getLayerRevision: () => String(revision), getEditsSince: () => [region],
+    });
+    await save('work');
+    const original = (await backend.state.get(project.id))!.layers[0];
+    for (let i = 0; i < 65; i++) {
+      region.x = i % 20;
+      region.y = Math.floor(i / 20);
+      revision++;
+      await save('work');
+      const layer = (await backend.state.get(project.id))!.layers[0];
+      if (i < 64) {
+        expect(layer.imageBlobRef).toBe(original.imageBlobRef);
+        expect(layer.patches).toHaveLength(i + 1);
+      } else {
+        expect(layer.patches).toBeUndefined();
+        expect(layer.pixelHash).toBeDefined();
+        expect((app as any)._savedLayerBlobs.get('l1').rev).toBe(String(revision));
+      }
+    }
+  });
+
+  it.each([19, 20])('checkpoints a replayed two-pixel patch at x=%i on a 20-pixel layer', async x => {
+    let revision = 0;
+    const { backend, project, layer, save } = await setupSave({
+      getLayerRevision: () => String(revision),
+      getEditsSince: () => [{ x, y: 3, w: 2, h: 1 }],
+    });
+    await save('work');
+    revision++;
+    const read = vi.spyOn(layer.canvas.getContext('2d')!, 'getImageData');
+    read.mockClear();
+    await save('work');
+    expect(read.mock.calls).toEqual([[0, 0, 20, 20]]);
+    expect((await backend.state.get(project.id))!.layers[0].patches).toBeUndefined();
+  });
 
   it('does not trust layers snapshotted during a pointer gesture', async () => {
     let gesture = true;

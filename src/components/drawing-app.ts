@@ -1,14 +1,16 @@
 import { LitElement, html, css, type PropertyValues } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { ContextProvider } from '@lit/context';
-import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
+import { ref } from 'lit/directives/ref.js';
+import { drawingContext, viewportContext, type DrawingContextValue } from '../contexts/drawing-context.js';
 import { blendModeToCompositeOp, type BlendMode, type BrushDescriptor, type TipDescriptor, type InkDescriptor } from '../engine/types.js';
 import { getDefaultDescriptor, getPresetById } from '../engine/brush-presets.js';
 import type { DrawingState, HistoryEntry, Layer, LayerSnapshot, ToolType } from '../types.js';
 import type { DrawingCanvas } from './drawing-canvas.js';
 import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageNotFoundError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
 import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, SerializedLayer, StampEntry } from '../storage/types.js';
-import { canvasToBlob, PixelDecodeError } from '../utils/canvas-helpers.js';
+import { layerBlobRefs } from '../storage/types.js';
+import { canvasToBlob, imageDataToBlob, PixelDecodeError } from '../utils/canvas-helpers.js';
 import { hashImageData } from '../utils/image-diff.js';
 import { historyByteBudget, serializedHistoryEntryBytes } from '../utils/history-size.js';
 import {
@@ -38,6 +40,7 @@ interface DocumentMark {
 /** What stores a layer's saved blob: its pixel hash, and the canvas and revision it was stored from (see `getLayerRevision`). */
 interface SavedLayerBlob {
   hash: string;
+  patches?: SerializedLayer['patches'];
   blobRef: BlobRef;
   rev?: string | null;
   canvas?: HTMLCanvasElement;
@@ -306,11 +309,11 @@ export class DrawingApp extends LitElement {
   @state() private _canUndo = false;
   @state() private _canRedo = false;
   @state() private _saving = false;
-  @state() private _viewportZoom = 1;
-  @state() private _viewportPanX = 0;
-  @state() private _viewportPanY = 0;
-  @state() private _viewportWidth = 800;
-  @state() private _viewportHeight = 600;
+  private _viewportZoom = 1;
+  private _viewportPanX = 0;
+  private _viewportPanY = 0;
+  private _viewportWidth = 800;
+  private _viewportHeight = 600;
   @state() private _currentProject: StorageProjectMeta | null = null;
   @state() private _projectList: StorageProjectMeta[] = [];
   @state() private _isMobile = false;
@@ -480,7 +483,25 @@ export class DrawingApp extends LitElement {
     this._confirmDialog?.dismiss();
   }
 
+  private _viewProvider = new ContextProvider(this, { context: viewportContext, initialValue: this._viewport() });
+
+  private _viewport() {
+    return { zoom: this._viewportZoom, panX: this._viewportPanX, panY: this._viewportPanY,
+      viewportWidth: this._viewportWidth, viewportHeight: this._viewportHeight };
+  }
+
   private _provider!: ContextProvider<typeof drawingContext>;
+  private _controlsProvider?: ContextProvider<typeof drawingContext>;
+
+  // Hosts subscribing to the public context receive every viewport change. Inside
+  // the editor, only the navigator subscribes to the separate viewport context.
+  private _controlsRoot?: HTMLElement;
+  private _provideControls = (root?: Element) => {
+    if (!(root instanceof HTMLElement) || root === this._controlsRoot) return;
+    this._controlsRoot = root;
+    this._controlsProvider = new ContextProvider(root, { context: drawingContext, initialValue: this._provider.value });
+    this._controlsProvider.hostConnected();
+  };
 
   constructor() {
     super();
@@ -518,6 +539,7 @@ export class DrawingApp extends LitElement {
   }
 
   private _snapshotLayer(layer: Layer): LayerSnapshot {
+    this.canvas?.finishPendingFill?.();
     const ctx = layer.canvas.getContext('2d')!;
     return {
       id: layer.id,
@@ -672,6 +694,10 @@ export class DrawingApp extends LitElement {
     this._scheduleSave();
   }
 
+  private _pixelEditInProgress() {
+    return this.canvas?.isGestureActive?.() || this.canvas?.fillPending;
+  }
+
   /**
    * Debounce an autosave. A save reads back and encodes layers on the main
    * thread, so while a pointer gesture is in progress it waits for the gesture
@@ -682,7 +708,7 @@ export class DrawingApp extends LitElement {
     if (this._saveTimer) clearTimeout(this._saveTimer);
     this._saveTimer = setTimeout(() => {
       this._saveTimer = null;
-      if (deferrals < DrawingApp.MAX_SAVE_DEFERRALS && this.canvas?.isGestureActive?.()) {
+      if (deferrals < DrawingApp.MAX_SAVE_DEFERRALS && this._pixelEditInProgress()) {
         this._scheduleSave(deferrals + 1);
         return;
       }
@@ -1109,7 +1135,7 @@ export class DrawingApp extends LitElement {
   /** Edits on the canvas that storage doesn't have yet. */
   private _hasUnsavedWork() {
     return (this._dirty && this._contentVersion !== this._storedContentVersion)
-      || !!this.canvas?.hasPendingText?.();
+      || !!this.canvas?.fillPending || !!this.canvas?.hasPendingText?.();
   }
 
   /** Whether this tab may write project `id`: it holds its lock, or nothing is locked. */
@@ -1750,6 +1776,7 @@ export class DrawingApp extends LitElement {
   }
 
   private async _save(flushing = false) {
+    if (flushing) this.canvas?.finishPendingFill?.();
     if (this._savePromise) {
       if (flushing) {
         this._forceFlushNextSave = true;
@@ -1796,7 +1823,7 @@ export class DrawingApp extends LitElement {
           // A gesture can leave layers mid-change (a move drag shifts the layer
           // and may restore it without a history entry), so a snapshot taken
           // during one is stored but not trusted as the saved content.
-          let snapshotTrusted = !this.canvas?.isGestureActive?.();
+          let snapshotTrusted = !this._pixelEditInProgress();
           const saveStartTime = Date.now();
           const forceFlush = this._forceFlushNextSave;
           this._forceFlushNextSave = false;
@@ -1880,9 +1907,25 @@ export class DrawingApp extends LitElement {
             if (!preview || preview.layerId !== layerId) throw new Error(`Could not read the float on layer ${layerId}`);
             return preview.imageData;
           };
+          const deltas = this._state.layers.map((layer, i) => {
+            const saved = this._savedLayerBlobs.get(layer.id);
+            if (!snapshotTrusted || reuseSaved || layerUnchanged[i] || floatKey?.layerId === layer.id ||
+                this._trackedProjectId !== projectId || saved?.canvas !== layer.canvas || !saved.rev) return null;
+            const regions = this.canvas?.getEditsSince?.(layer.id, saved.rev);
+            if (!regions?.length || (saved.patches?.length ?? 0) + regions.length > 64) return null;
+            // Undo clips older patches at the canvas edge. Checkpoint the actual
+            // pixels when the journal contains geometry outside this layer.
+            const { width, height } = layer.canvas;
+            if (regions.some(r => r.x < 0 || r.y < 0 || r.x + r.w > width || r.y + r.h > height)) return null;
+            const area = regions.reduce((sum, r) => sum + r.w * r.h, 0);
+            const existing = (saved.patches ?? []).reduce((sum, p) => sum + p.width * p.height, 0);
+            if ((area + existing) * 4 > layer.canvas.width * layer.canvas.height) return null;
+            const ctx = layer.canvas.getContext('2d')!;
+            return regions.map(r => ({ x: r.x, y: r.y, data: ctx.getImageData(r.x, r.y, r.w, r.h) }));
+          });
           const layerSnapshots = this._state.layers.map((l, i) => {
             const meta = { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, blendMode: l.blendMode };
-            if (reuseSaved || layerUnchanged[i]) return { ...meta, imageData: null as ImageData | null };
+            if (reuseSaved || layerUnchanged[i] || deltas[i]) return { ...meta, imageData: null as ImageData | null };
             if (floatKey && l.id === floatKey.layerId) {
               return { ...meta, imageData: readLayerWithFloat(l.id) as ImageData | null };
             }
@@ -1890,8 +1933,8 @@ export class DrawingApp extends LitElement {
             const imageData = ctx.getImageData(0, 0, l.canvas.width, l.canvas.height);
             return { ...meta, imageData: imageData as ImageData | null };
           });
-          const layerHashes = layerSnapshots.map(snap =>
-            snap.imageData ? hashImageData(snap.imageData) : this._savedLayerBlobs.get(snap.id)!.hash);
+          const layerHashes = layerSnapshots.map((snap, i) =>
+            deltas[i] ? '' : snap.imageData ? hashImageData(snap.imageData) : this._savedLayerBlobs.get(snap.id)!.hash);
           const viewport = this.canvas?.getViewport() ?? { zoom: 1, panX: 0, panY: 0 };
           const viewportSize = this.canvas?.getViewportSize() ?? null;
           // With a float, as its commit would leave the stack (redo entries
@@ -1941,12 +1984,13 @@ export class DrawingApp extends LitElement {
             break;
           }
 
-          const oldLayerRefs = oldState?.layers.map(l => l.imageBlobRef) ?? [];
+          const oldLayerRefs = oldState?.layers.flatMap(layerBlobRefs) ?? [];
           const oldThumbRef = oldProject.thumbnailRef ?? null;
 
           // Track blob refs as they're created during serialization so partial
           // failures (e.g. quota hit on the Nth blob) can still be rolled back.
           const pendingBlobRefs: BlobRef[] = [];
+          let serializationFailed = false;
           const trackingBlobs: BlobStore = {
             get: (ref) => blobs.get(ref),
             delete: (ref) => blobs.delete(ref),
@@ -1954,7 +1998,8 @@ export class DrawingApp extends LitElement {
             gc: blobs.gc ? (activeRefs) => blobs.gc!(activeRefs) : undefined,
             async put(data: Blob | ArrayBuffer): Promise<BlobRef> {
               const ref = await blobs.put(data);
-              pendingBlobRefs.push(ref);
+              if (serializationFailed) await blobs.delete(ref).catch(() => {});
+              else pendingBlobRefs.push(ref);
               return ref;
             },
           };
@@ -1966,14 +2011,35 @@ export class DrawingApp extends LitElement {
           let restart = false;
           try {
             serializedLayers = await Promise.all(
-              layerSnapshots.map((snap, i) => {
+              layerSnapshots.map(async (snap, i) => {
                 // Unchanged since the last save and still referenced by the
                 // stored state: keep the stored PNG rather than re-encoding it.
                 const saved = this._savedLayerBlobs.get(snap.id);
-                if (saved && saved.hash === layerHashes[i] && oldLayerRefs.includes(saved.blobRef)) {
+                const old = oldState?.layers.find(l => l.id === snap.id);
+                const sameBase = saved && old?.imageBlobRef === saved.blobRef &&
+                  (old.patches?.length ?? 0) === (saved.patches?.length ?? 0) &&
+                  (old.patches ?? []).every((p, j) => p.blobRef === saved.patches?.[j].blobRef &&
+                    p.x === saved.patches[j].x && p.y === saved.patches[j].y &&
+                    p.width === saved.patches[j].width && p.height === saved.patches[j].height);
+                const delta = deltas[i];
+                if (sameBase && delta) {
+                  const patches = [...(old.patches ?? [])];
+                  for (const p of delta) {
+                    const record = { x: p.x, y: p.y, width: p.data.width, height: p.data.height,
+                      blobRef: await trackingBlobs.put(await imageDataToBlob(p.data)) };
+                    // An exact replacement supersedes the previous pixels at that location.
+                    const duplicate = patches.findIndex(q => q.x === p.x && q.y === p.y &&
+                      q.width === record.width && q.height === record.height);
+                    if (duplicate >= 0) patches.splice(duplicate, 1);
+                    patches.push(record);
+                  }
+                  return { id: snap.id, name: snap.name, visible: snap.visible, opacity: snap.opacity,
+                    blendMode: snap.blendMode, imageBlobRef: saved.blobRef, patches };
+                }
+                if (!delta && sameBase && saved.hash === layerHashes[i]) {
                   return {
                     id: snap.id, name: snap.name, visible: snap.visible, opacity: snap.opacity,
-                    blendMode: snap.blendMode, imageBlobRef: saved.blobRef,
+                    blendMode: snap.blendMode, imageBlobRef: saved.blobRef, patches: saved.patches, pixelHash: old.pixelHash,
                   };
                 }
                 let imageData = snap.imageData;
@@ -2001,7 +2067,7 @@ export class DrawingApp extends LitElement {
                   layerHashes[i] = hashImageData(imageData);
                   snapshotTrusted = false;
                 }
-                return serializeLayerFromImageData(snap, imageData, trackingBlobs);
+                return { ...await serializeLayerFromImageData(snap, imageData, trackingBlobs), pixelHash: layerHashes[i] };
               }),
             );
 
@@ -2013,7 +2079,8 @@ export class DrawingApp extends LitElement {
               })),
             );
           } catch (serializeErr) {
-            // Partial serialization — clean up any blobs already written.
+            // Sibling encodes can still finish after Promise.all rejects.
+            serializationFailed = true;
             if (pendingBlobRefs.length > 0) {
               blobs.deleteMany(pendingBlobRefs).catch(() => {});
             }
@@ -2089,7 +2156,7 @@ export class DrawingApp extends LitElement {
             // Best-effort: state and history are already stored, so nothing
             // here (a malformed stored record, say) may fail the save.
             try {
-              const newLayerRefs = new Set(layers.map(l => l.imageBlobRef));
+              const newLayerRefs = new Set(layers.flatMap(layerBlobRefs));
               const staleRefs: BlobRef[] = oldLayerRefs.filter(r => !newLayerRefs.has(r));
               if (oldThumbRef && oldThumbRef !== newThumbRef) {
                 staleRefs.push(oldThumbRef);
@@ -2180,7 +2247,7 @@ export class DrawingApp extends LitElement {
             this._savedLayerBlobs = new Map(layerSnapshots.map((snap, i) => (
               [snap.id, {
                 hash: layerHashes[i],
-                blobRef: layers[i].imageBlobRef,
+                blobRef: layers[i].imageBlobRef, patches: layers[i].patches,
                 rev: snapshotTrusted ? layerRevs[i] : null,
                 canvas: layerCanvases[i],
               }]
@@ -2227,7 +2294,7 @@ export class DrawingApp extends LitElement {
           }
           // Edits landed during this save. Unless flushing, let the debounce
           // pick them up so the next save also waits out a stroke in progress.
-          if (!flushingThisRun && !this._forceFlushNextSave && this.canvas?.isGestureActive?.()) {
+          if (!flushingThisRun && !this._forceFlushNextSave && this._pixelEditInProgress()) {
             this._scheduleSave();
             break;
           }
@@ -2629,13 +2696,10 @@ export class DrawingApp extends LitElement {
       if (superseded()) return;
       keepFrom = firstKept;
       const historyRecords = allHistoryRecords.slice(keepFrom, keepTo);
-      // The stored PNGs are what these layers were just decoded from, so a
-      // layer still holding the same pixels at the next save can keep its blob.
-      const layerBlobs = new Map(layers.map((layer, i) => {
-        const imageData = layer.canvas.getContext('2d')!
-          .getImageData(0, 0, layer.canvas.width, layer.canvas.height);
-        return [layer.id, { hash: hashImageData(imageData), blobRef: record.layers[i].imageBlobRef }];
-      }));
+      // Revisions identify an unedited decoded canvas even for legacy blobs without hashes.
+      const layerBlobs = new Map(record.layers.map(layer => [layer.id, {
+        hash: layer.pixelHash ?? '', blobRef: layer.imageBlobRef, patches: layer.patches,
+      }]));
 
       // Restore layer counter to max existing layer number
       const maxNum = layers.reduce((max, l) => {
@@ -2771,6 +2835,7 @@ export class DrawingApp extends LitElement {
   }
 
   private _buildContextValue(): DrawingContextValue {
+    const app = this;
     return {
       state: this._state,
       setTool: (tool: ToolType) => {
@@ -2950,7 +3015,7 @@ export class DrawingApp extends LitElement {
         if (idx <= 0) return; // bottom layer or not found
 
         this.canvas?.clearSelection();
-        const beforeLayers = this._snapshotAllLayers();
+        const beforeLayers = layers.slice(idx - 1, idx + 1).map(l => this._snapshotLayer(l));
         const previousActiveLayerId = this._state.activeLayerId;
 
         // Composite: bottom layer first, then active layer on top
@@ -2966,9 +3031,10 @@ export class DrawingApp extends LitElement {
             : l);
 
         this._state = { ...this._state, layers: newLayers, activeLayerId: bottomLayer.id };
-        const afterLayers = this._snapshotAllLayers();
+        const afterLayers = [this._snapshotLayer(newLayers.find(l => l.id === bottomLayer.id)!)];
         this.canvas?.pushLayerOperation({
           type: 'merge',
+          beforeOrder: layers.map(l => l.id), afterOrder: newLayers.map(l => l.id),
           beforeLayers,
           afterLayers,
           previousActiveLayerId,
@@ -2982,7 +3048,7 @@ export class DrawingApp extends LitElement {
         if (visibleLayers.length < 2) return;
 
         this.canvas?.clearSelection();
-        const beforeLayers = this._snapshotAllLayers();
+        const beforeLayers = visibleLayers.map(l => this._snapshotLayer(l));
         const previousActiveLayerId = this._state.activeLayerId;
 
         // Target is the bottom-most visible layer
@@ -3003,9 +3069,10 @@ export class DrawingApp extends LitElement {
         const afterActiveLayerId = activeLayerSurvived ? previousActiveLayerId : target.id;
 
         this._state = { ...this._state, layers: newLayers, activeLayerId: afterActiveLayerId };
-        const afterLayers = this._snapshotAllLayers();
+        const afterLayers = [this._snapshotLayer(newLayers.find(l => l.id === target.id)!)];
         this.canvas?.pushLayerOperation({
           type: 'merge',
+          beforeOrder: layers.map(l => l.id), afterOrder: newLayers.map(l => l.id),
           beforeLayers,
           afterLayers,
           previousActiveLayerId,
@@ -3098,11 +3165,11 @@ export class DrawingApp extends LitElement {
       currentProject: this._currentProject,
       projectList: this._projectList,
       saving: this._saving,
-      zoom: this._viewportZoom,
-      panX: this._viewportPanX,
-      panY: this._viewportPanY,
-      viewportWidth: this._viewportWidth,
-      viewportHeight: this._viewportHeight,
+      get zoom() { return app._viewportZoom; },
+      get panX() { return app._viewportPanX; },
+      get panY() { return app._viewportPanY; },
+      get viewportWidth() { return app._viewportWidth; },
+      get viewportHeight() { return app._viewportHeight; },
       isMobile: this._isMobile,
       switchProject: (id: string) => {
         if (id === this._currentProject?.id) return;
@@ -3246,7 +3313,9 @@ export class DrawingApp extends LitElement {
     // Nothing edits again here after storage was upgraded elsewhere (a load
     // or hand-over under way may have made the tab editable since).
     if (this._updateRequired && !this._readOnly) this._readOnly = true;
-    this._provider.setValue(this._buildContextValue());
+    const value = this._buildContextValue();
+    this._provider.setValue(value);
+    this._controlsProvider?.setValue(value);
     this.toggleAttribute('mobile', this._isMobile);
     // The overlay's project list belongs to one showing of the overlay.
     if (this._overlayProjects && !this._readOnly) this._overlayProjects = false;
@@ -3357,6 +3426,7 @@ export class DrawingApp extends LitElement {
   /** True when the document differs from the one opened or last saved (see `markSaved`). */
   get modified(): boolean {
     if (!this.canvas) return false;
+    if (this.canvas.fillPending) return true;
     if (this.canvas.isTransformActive() || this.canvas.hasPendingText()) return true;
     const top = this._historyTop();
     if (top !== this._savedDocument.top) return true;
@@ -3630,6 +3700,8 @@ export class DrawingApp extends LitElement {
       this._viewportWidth = this.canvas.clientWidth;
       this._viewportHeight = this.canvas.clientHeight;
     }
+    this._viewProvider.setValue(this._viewport());
+    this._provider.setValue(this._provider.value, true);
     this._markDirty('viewport');
   }
 
@@ -3744,7 +3816,15 @@ export class DrawingApp extends LitElement {
             canvas,
           };
         });
-        this._state = { ...this._state, layers: newLayers, activeLayerId };
+        const order = detail.order as string[] | undefined;
+        if (order) {
+          const byId = new Map([...this._state.layers, ...newLayers].map(layer => [layer.id, layer]));
+          const restored = order.map(id => byId.get(id));
+          if (restored.some(layer => layer === undefined)) return;
+          this._state = { ...this._state, layers: restored as Layer[], activeLayerId };
+        } else {
+          this._state = { ...this._state, layers: newLayers, activeLayerId };
+        }
         break;
       }
     }
@@ -4156,7 +4236,7 @@ export class DrawingApp extends LitElement {
         <p style="font-size:0.85em;color:#999;">${this._storageError}</p>
       </div>`;
     }
-    return html`<div class="app">
+    return html`<div class="app" ${ref(this._provideControls)}>
       ${this._saveError ? this._lastSaveError instanceof StorageQuotaError ? html`
         <div class="save-banner actionable" role="alert">
           <span>Couldn't save your work: storage is full.${this.embedded ? '' : ' Delete projects you no longer need to make room.'}</span>
@@ -4236,6 +4316,7 @@ export class DrawingApp extends LitElement {
           @crop-commit=${this._onCropCommit}
           @transform-change=${this._onTransformChange}
           @pending-text-change=${this._reportModified}
+          @fill-pending-change=${this._reportModified}
           @viewport-change=${this._onViewportChange}
         ></drawing-canvas>
         ${!this._isMobile ? html`

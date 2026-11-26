@@ -12,7 +12,7 @@ export interface BufferRect {
 
 /**
  * Singleton pool managing one reusable stroke buffer canvas.
- * Never shrinks — only grows when the document exceeds the current size.
+ * Matches the current document, including after a rotation or downsize.
  * Zero allocation during painting.
  */
 export class StrokeBufferPool {
@@ -27,9 +27,10 @@ export class StrokeBufferPool {
    * full-buffer clear.
    */
   acquire(docWidth: number, docHeight: number, stale: BufferRect | null): BufferCanvas {
-    if (!this._canvas || docWidth > this._width || docHeight > this._height) {
-      this._width = Math.max(this._width, docWidth);
-      this._height = Math.max(this._height, docHeight);
+    if (!this._canvas || docWidth !== this._width || docHeight !== this._height) {
+      this.release();
+      this._width = docWidth;
+      this._height = docHeight;
       this._canvas = createOffscreenCanvas(this._width, this._height);
       return this._canvas;
     }
@@ -73,6 +74,11 @@ export class StrokeBufferPool {
     target.globalCompositeOperation = eraser ? 'destination-out' : 'source-over';
     target.drawImage(this._canvas as HTMLCanvasElement, x, y, w, h, x, y, w, h);
     target.restore();
+  }
+
+  release() {
+    if (this._canvas) this._canvas.width = this._canvas.height = 0;
+    this._canvas = null;
   }
 
   /** Get the current buffer canvas (for stamping onto during a stroke). */

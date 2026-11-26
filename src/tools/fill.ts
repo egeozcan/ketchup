@@ -1,37 +1,105 @@
-import type { PixelRect } from '../utils/image-diff.js';
+import { type PixelRect } from '../utils/image-diff.js';
 
-/**
- * Flood fill using a scanline approach for performance.
- *
- * The work stack holds flat (x, y) pairs and only span seeds are pushed: after a
- * span is filled, the rows above and below are scanned once and a seed is pushed
- * per contiguous matching run, not per pixel. A run can occasionally be seeded
- * by more than one span; the duplicate is discarded by the `visited` check when
- * popped, so it costs a stack slot but never changes the result.
- *
- * Returns the rectangle of filled pixels, or null when nothing was filled.
- * Only that rectangle is written back to the canvas, and callers can pass it
- * on as the region to diff for history.
- */
-export function floodFill(
-  ctx: CanvasRenderingContext2D,
-  startX: number,
-  startY: number,
-  fillColor: string,
-  tolerance: number = 32,
-): PixelRect | null {
+interface FillResult {
+  bounds: PixelRect;
+  patch: { x: number; y: number; before: ImageData; after: ImageData } | null;
+}
+
+const CHUNK_PIXELS = 256 * 1024;
+
+function* cropRegion(src: ImageData, r: PixelRect): Generator<void, ImageData> {
+  if (r.x === 0 && r.y === 0 && r.w === src.width && r.h === src.height) return src;
+  const cropped = new ImageData(r.w, r.h);
+  const rows = Math.max(1, Math.floor(CHUNK_PIXELS / r.w));
+  for (let row = 0; row < r.h; row++) {
+    const offset = ((r.y + row) * src.width + r.x) * 4;
+    cropped.data.set(src.data.subarray(offset, offset + r.w * 4), row * r.w * 4);
+    if ((row + 1) % rows === 0) yield;
+  }
+  return cropped;
+}
+
+/** Compute against a stable layer. The caller publishes the finished patch as one edit. */
+export function* planFill(ctx: CanvasRenderingContext2D, startX: number, startY: number,
+  fillColor: string, tolerance = 32): Generator<void, FillResult | null> {
   const { width, height } = ctx.canvas;
-
-  const sx = Math.floor(startX);
-  const sy = Math.floor(startY);
-
-  if (sx < 0 || sx >= width || sy < 0 || sy >= height) return null;
-
-  const imageData = ctx.getImageData(0, 0, width, height);
-  const data = imageData.data;
-
-  // Parse fill color
+  const px = Math.floor(startX), py = Math.floor(startY);
+  if (px < 0 || px >= width || py < 0 || py >= height) return null;
   const fc = parseColor(fillColor);
+  const colorWord = new Uint32Array(new Uint8ClampedArray([fc.r, fc.g, fc.b, fc.a]).buffer)[0];
+  // Try the neighbourhood first. Only a component touching an interior edge can escape it.
+  let radius = 128;
+  for (;;) {
+    const x = Math.max(0, px - radius), y = Math.max(0, py - radius);
+    const w = Math.min(width, px + radius) - x, h = Math.min(height, py + radius) - y;
+    const rows = Math.max(1, Math.floor(CHUNK_PIXELS / w));
+    const before = h <= rows ? ctx.getImageData(x, y, w, h) : new ImageData(w, h);
+    if (h > rows) {
+      for (let row = 0; row < h; row += rows) {
+        before.data.set(ctx.getImageData(x, y + row, w, Math.min(rows, h - row)).data, row * w * 4);
+        yield;
+      }
+    }
+    const words = new Uint32Array(before.data.buffer, before.data.byteOffset, w * h);
+    const first = words[0];
+    let uniform = true;
+    for (let offset = 0; uniform && offset < words.length; offset += CHUNK_PIXELS) {
+      const end = Math.min(words.length, offset + CHUNK_PIXELS);
+      for (let i = offset; i < end; i++) if (words[i] !== first) { uniform = false; break; }
+      if (end < words.length && uniform) yield;
+    }
+    if (uniform && tolerance === 0 && first === colorWord) return null;
+    const full = { x: 0, y: 0, w, h };
+    const after = uniform ? null : new ImageData(w, h);
+    let region = full;
+    let changed: PixelRect | null = full;
+    if (after) {
+      for (let offset = 0; offset < before.data.length; offset += CHUNK_PIXELS * 4) {
+        after.data.set(before.data.subarray(offset, offset + CHUNK_PIXELS * 4), offset);
+        if (offset + CHUNK_PIXELS * 4 < before.data.length) yield;
+      }
+      const filled = yield* fillRegion(after, px - x, py - y, colorWord, tolerance);
+      if (!filled) return null;
+      region = filled.bounds;
+      changed = filled.changed;
+    }
+    if ((region.x === 0 && x > 0) || (region.y === 0 && y > 0) ||
+        (region.x + region.w === w && x + w < width) || (region.y + region.h === h && y + h < height)) {
+      radius = radius < 512 ? radius * 4 : Math.max(width, height);
+      yield;
+      continue;
+    }
+    const bounds = { ...region, x: x + region.x, y: y + region.y };
+    if (!after) {
+      if (first === colorWord) return { bounds, patch: null };
+      const painted = new ImageData(w, h);
+      const out = new Uint32Array(painted.data.buffer);
+      for (let i = 0; i < out.length; i += CHUNK_PIXELS) {
+        out.fill(colorWord, i, i + CHUNK_PIXELS);
+        if (i + CHUNK_PIXELS < out.length) yield;
+      }
+      return { bounds, patch: { x, y, before, after: painted } };
+    }
+    if (!changed) return { bounds, patch: null };
+    return { bounds, patch: {
+      x: x + changed.x, y: y + changed.y,
+      before: yield* cropRegion(before, changed), after: yield* cropRegion(after, changed),
+    } };
+  }
+}
+
+export function floodFill(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, tolerance = 32) {
+  const plan = planFill(ctx, x, y, color, tolerance);
+  let step = plan.next();
+  while (!step.done) step = plan.next();
+  const result = step.value;
+  if (result?.patch) ctx.putImageData(result.patch.after, result.patch.x, result.patch.y);
+  return result?.bounds ?? null;
+}
+
+function* fillRegion(image: ImageData, sx: number, sy: number, colorWord: number, tolerance: number) {
+  const { width, height, data } = image;
+  const words = new Uint32Array(data.buffer, data.byteOffset, width * height);
   const targetIdx = (sy * width + sx) * 4;
   const tr = data[targetIdx];
   const tg = data[targetIdx + 1];
@@ -40,15 +108,17 @@ export function floodFill(
 
   // Don't fill if target is the same color (only safe with zero tolerance;
   // with tolerance > 0, neighbors may differ and still need filling).
-  if (tolerance === 0 && tr === fc.r && tg === fc.g && tb === fc.b && ta === fc.a) return null;
+  if (tolerance === 0 && words[sy * width + sx] === colorWord) return null;
 
-  const visited = acquireVisited(width * height);
-  const mark = visitedGen;
+  const visited = new Uint8Array(width * height);
+  const mark = 1;
   const matches = (vi: number) => colorMatch(data, vi * 4, tr, tg, tb, ta, tolerance);
 
   const stack: number[] = [sx, sy];
   let minX = width, minY = height, maxX = -1, maxY = -1;
 
+  let left = width, top = height, right = -1, bottom = -1;
+  let visitedSinceYield = 0;
   while (stack.length > 0) {
     const y = stack.pop()!;
     const x = stack.pop()!;
@@ -66,18 +136,23 @@ export function floodFill(
 
     // Fill the span
     for (let px = lx; px <= rx; px++) {
-      const pi = (row + px) * 4;
-      data[pi] = fc.r;
-      data[pi + 1] = fc.g;
-      data[pi + 2] = fc.b;
-      data[pi + 3] = fc.a;
-      visited[row + px] = mark;
+      const index = row + px;
+      if (words[index] !== colorWord) {
+        words[index] = colorWord;
+        if (px < left) left = px;
+        if (px > right) right = px;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+      }
+      visited[index] = mark;
     }
     if (lx < minX) minX = lx;
     if (rx > maxX) maxX = rx;
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
 
+    visitedSinceYield += rx - lx + 1;
+    if (visitedSinceYield >= 128 * 1024) { visitedSinceYield = 0; yield; }
     // Seed one entry per contiguous run of fillable pixels in the adjacent rows
     if (y > 0) seedRow(stack, visited, mark, matches, width, y - 1, lx, rx);
     if (y < height - 1) seedRow(stack, visited, mark, matches, width, y + 1, lx, rx);
@@ -85,14 +160,14 @@ export function floodFill(
 
   if (maxX < 0) return null;
   const bounds = { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
-  ctx.putImageData(imageData, 0, 0, bounds.x, bounds.y, bounds.w, bounds.h);
-  return bounds;
+  const changed = right < left ? null : { x: left, y: top, w: right - left + 1, h: bottom - top + 1 };
+  return { bounds, changed };
 }
 
 /** Push the left edge of each unvisited, matching run in row `y` between `lx` and `rx`. */
 function seedRow(
   stack: number[],
-  visited: Uint16Array,
+  visited: Uint8Array,
   mark: number,
   matches: (vi: number) => boolean,
   width: number,
@@ -124,23 +199,6 @@ function colorMatch(
     Math.abs(data[idx + 2] - tb) <= tolerance &&
     Math.abs(data[idx + 3] - ta) <= tolerance
   );
-}
-
-// Visited buffer reused across fills. Each fill stamps cells with a fresh
-// generation value, so the buffer only needs clearing when the counter wraps.
-let visitedBuf = new Uint16Array(0);
-let visitedGen = 0;
-
-function acquireVisited(size: number): Uint16Array {
-  if (visitedBuf.length < size) {
-    visitedBuf = new Uint16Array(size);
-    visitedGen = 0;
-  }
-  if (++visitedGen > 0xffff) {
-    visitedBuf.fill(0);
-    visitedGen = 1;
-  }
-  return visitedBuf;
 }
 
 type RGBA = { r: number; g: number; b: number; a: number };

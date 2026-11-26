@@ -5,14 +5,14 @@ const MB = 1024 * 1024;
 
 /**
  * Bytes of decoded pixels the undo stack may hold. Scales with the device's
- * memory where the browser reports it (`navigator.deviceMemory`, in GB, capped
- * at 8 by the browser), otherwise assumes 4 GB.
+ * memory where the browser reports it (`navigator.deviceMemory`, in GB, limited
+ * here to 8), otherwise assumes 4 GB.
  */
 export function historyByteBudget(): number {
   const gb = (typeof navigator !== 'undefined'
     ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
     : undefined) ?? 4;
-  return Math.max(64 * MB, Math.round(gb * 128) * MB);
+  return Math.max(64 * MB, Math.round(Math.min(8, gb) * 128) * MB);
 }
 
 const snapshotBytes = (s: LayerSnapshot) => s.imageData.data.byteLength;
@@ -20,8 +20,10 @@ const snapshotBytes = (s: LayerSnapshot) => s.imageData.data.byteLength;
 /** Bytes of decoded pixels a history entry holds in memory. */
 export function historyEntryBytes(entry: HistoryEntry): number {
   switch (entry.type) {
-    case 'draw':
     case 'patch':
+      return entry.before.data.byteLength + entry.after.data.byteLength
+        + (entry.parts ?? []).reduce((n, p) => n + p.before.data.byteLength + p.after.data.byteLength, 0);
+    case 'draw':
     case 'transform':
       return entry.before.data.byteLength + entry.after.data.byteLength;
     case 'add-layer':
@@ -54,8 +56,10 @@ export function serializedHistoryEntryBytes(entry: SerializedHistoryEntry): numb
 
 function serializedBytes(entry: SerializedHistoryEntry): number {
   switch (entry.type) {
-    case 'draw':
     case 'patch':
+      return imageBytes(entry.before) + imageBytes(entry.after)
+        + (entry.parts ?? []).reduce((n, p) => n + imageBytes(p.before) + imageBytes(p.after), 0);
+    case 'draw':
     case 'transform':
       return imageBytes(entry.before) + imageBytes(entry.after);
     case 'add-layer':

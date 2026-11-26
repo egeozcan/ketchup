@@ -89,7 +89,7 @@ export interface DrawingState {
 
 export type HistoryEntry =
   | { type: 'draw'; layerId: string; before: ImageData; after: ImageData }
-  | { type: 'patch'; layerId: string; x: number; y: number; before: ImageData; after: ImageData }
+  | { type: 'patch'; layerId: string; parts?: { x: number; y: number; before: ImageData; after: ImageData }[]; x: number; y: number; before: ImageData; after: ImageData }
   | { type: 'add-layer'; layer: LayerSnapshot; index: number }
   | { type: 'delete-layer'; layer: LayerSnapshot; index: number }
   | { type: 'reorder'; fromIndex: number; toIndex: number }
@@ -107,6 +107,9 @@ export type HistoryEntry =
     }
   | {
       type: 'merge';
+      /** With orders present, snapshots contain only the replaced layers. */
+      beforeOrder?: string[];
+      afterOrder?: string[];
       beforeLayers: LayerSnapshot[];
       afterLayers: LayerSnapshot[];
       previousActiveLayerId: string;

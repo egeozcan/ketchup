@@ -64,7 +64,7 @@ export interface SerializedLayerSnapshot {
 
 export type SerializedHistoryEntry =
   | { type: 'draw'; layerId: string; before: SerializedImageData; after: SerializedImageData }
-  | { type: 'patch'; layerId: string; x: number; y: number; before: SerializedImageData; after: SerializedImageData }
+  | { type: 'patch'; layerId: string; parts?: { x: number; y: number; before: SerializedImageData; after: SerializedImageData }[]; x: number; y: number; before: SerializedImageData; after: SerializedImageData }
   | { type: 'add-layer'; layer: SerializedLayerSnapshot; index: number }
   | { type: 'delete-layer'; layer: SerializedLayerSnapshot; index: number }
   | { type: 'reorder'; fromIndex: number; toIndex: number }
@@ -82,6 +82,9 @@ export type SerializedHistoryEntry =
     }
   | {
       type: 'merge';
+      /** With orders present, snapshots contain only the replaced layers. */
+      beforeOrder?: string[];
+      afterOrder?: string[];
       beforeLayers: SerializedLayerSnapshot[];
       afterLayers: SerializedLayerSnapshot[];
       previousActiveLayerId: string;
@@ -97,6 +100,17 @@ export interface SerializedLayer {
   opacity: number;
   blendMode?: string;
   imageBlobRef: BlobRef;
+  /** Ordered pixel replacements over the base image. Older projects have only the base. */
+  patches?: (SerializedImageData & { x: number; y: number })[];
+  pixelHash?: string;
+}
+
+export function layerBlobRefs(layer: SerializedLayer): BlobRef[] {
+  const refs = [layer.imageBlobRef];
+  if (Array.isArray(layer.patches)) {
+    for (const patch of layer.patches) if (typeof patch?.blobRef === 'string') refs.push(patch.blobRef);
+  }
+  return refs;
 }
 
 export interface ProjectMeta {

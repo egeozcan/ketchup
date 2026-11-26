@@ -11,14 +11,14 @@ import { tintAlphaMask } from '../engine/canvas-pool.js';
 import { createThrottledScheduler } from '../utils/raf-throttle.js';
 import { normalizePointerPressure } from '../utils/pointer-pressure.js';
 import { getDefaultDescriptor } from '../engine/brush-presets.js';
-import { floodFill } from '../tools/fill.js';
+import { planFill } from '../tools/fill.js';
 import { drawSelectionRect } from '../tools/select.js';
 import { drawCropOverlay, hitTestCropHandle, parseAspectRatio, constrainCropToRatio, type CropRect, type CropHandle } from '../tools/crop.js';
 import { drawText, measureTextBlock, buildFontString, LINE_HEIGHT } from '../tools/text.js';
 import { TransformManager } from '../transform/transform-manager.js';
 import { HANDLE_CONFIG_TOUCH } from '../transform/transform-types.js';
 import { detectContentBounds } from '../transform/transform-math.js';
-import { diffBounds, cropImageData, type PixelRect } from '../utils/image-diff.js';
+import { changedPixelPatch, diffBounds, cropImageData, type PixelRect } from '../utils/image-diff.js';
 import { historyEntryBytes, historyByteBudget } from '../utils/history-size.js';
 import { focusEditor } from '../utils/focus-editor.js';
 import { sizeViewCanvas, viewBackingSize, viewCanvasSize } from '../utils/view-canvas.js';
@@ -284,6 +284,41 @@ export class DrawingCanvas extends LitElement {
   public getWidth() { return this._docWidth; }
   public getHeight() { return this._docHeight; }
   public invalidateSamplingBuffer() { this._samplingDirty = true; }
+  private _fill: { plan: ReturnType<typeof planFill>; ctx: CanvasRenderingContext2D; layerId: string } | null = null;
+  private _fillTimer?: ReturnType<typeof setTimeout>;
+  get fillPending() { return this._fill !== null; }
+
+  private _advanceFill(flush: boolean) {
+    const job = this._fill;
+    if (!job) return;
+    clearTimeout(this._fillTimer);
+    const start = performance.now();
+    try {
+      do {
+        const step = job.plan.next();
+        if (step.done) {
+          this._fill = null;
+          const patch = step.value?.patch;
+          if (patch) {
+            job.ctx.putImageData(patch.after, patch.x, patch.y);
+            this._pushHistoryEntry({ type: 'patch', layerId: job.layerId, ...patch });
+            this.composite();
+          } else {
+            this.dispatchEvent(new Event('fill-pending-change', { bubbles: true, composed: true }));
+          }
+          return;
+        }
+      } while (flush || performance.now() - start < 6);
+      this._fillTimer = setTimeout(() => this._advanceFill(false), 0);
+    } catch (error) {
+      this._fill = null;
+      this.dispatchEvent(new Event('fill-pending-change', { bubbles: true, composed: true }));
+      throw error;
+    }
+  }
+
+  finishPendingFill() { this._advanceFill(true); }
+
   /** A pointer is down on the canvas (drawing, dragging, panning or pinching). */
   public isGestureActive() { return this._pointers.size > 0; }
 
@@ -298,7 +333,10 @@ export class DrawingCanvas extends LitElement {
    * redrawing thumbnails and minimaps that would come out the same.
    */
   public scheduleComposite(contentChanged = true) {
-    if (contentChanged) this._compositeContentPending = true;
+    if (contentChanged) {
+      this._baseCacheKey = '';
+      this._compositeContentPending = true;
+    }
     this._compositeScheduler.schedule();
   }
 
@@ -348,6 +386,7 @@ export class DrawingCanvas extends LitElement {
   private _redoHeldByText = false;
 
   enterTransformMode(): void {
+    this.finishPendingFill();
     if (this._transformManager) return;
     // The float would hide the crop rectangle, which would stay armed.
     if (this._cropRect) this.cancelCrop();
@@ -576,21 +615,16 @@ export class DrawingCanvas extends LitElement {
     displayCtx.translate(this._panX, this._panY);
     displayCtx.scale(this._zoom, this._zoom);
 
-    // Draw checkerboard within document bounds
-    displayCtx.save();
-    displayCtx.beginPath();
-    displayCtx.rect(0, 0, this._docWidth, this._docHeight);
-    displayCtx.clip();
-    const pattern = this._getCheckerboardPattern(displayCtx);
-    displayCtx.fillStyle = pattern;
-    displayCtx.fillRect(0, 0, this._docWidth, this._docHeight);
-    displayCtx.restore();
-
-    // Composite layers bottom-to-top
     const layers = this._ctx.value?.state.layers ?? [];
     const activeLayerId = this._ctx.value?.state.activeLayerId ?? null;
+    const dynamic = this._drawing || this._transformManager;
+    const count = dynamic ? Math.max(0, layers.findIndex(l => l.id === activeLayerId)) : layers.length;
+    if (contentChanged) this._baseCacheKey = '';
+    const cached = !contentChanged && this._drawCachedBase(displayCtx, layers, count);
+    if (!cached) this._drawCheckerboard(displayCtx);
     const hasBlend = layers.some(l => l.visible && l.blendMode !== 'normal');
-    for (const layer of layers) {
+    for (let i = cached ? count : 0; i < layers.length; i++) {
+      const layer = layers[i];
       if (!layer.visible) continue;
       displayCtx.globalAlpha = layer.opacity;
       const transform = this._transformManager && layer.id === activeLayerId ? this._transformManager : null;
@@ -750,6 +784,76 @@ export class DrawingCanvas extends LitElement {
     ctx.restore();
 
     return this._strokeTintCanvas;
+  }
+
+  private _baseCache: HTMLCanvasElement | null = null;
+  private _baseCacheKey = '';
+  private _baseCandidate = '';
+  private _basePanX = 0;
+  private _basePanY = 0;
+
+  private _drawCheckerboard(ctx: CanvasRenderingContext2D) {
+    // Draw checkerboard within document bounds
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, this._docWidth, this._docHeight);
+    ctx.clip();
+    const pattern = this._getCheckerboardPattern(ctx);
+    ctx.fillStyle = pattern;
+    ctx.fillRect(0, 0, this._docWidth, this._docHeight);
+    ctx.restore();
+  }
+
+  private _drawCachedBase(ctx: CanvasRenderingContext2D, layers: Layer[], count: number): boolean {
+    if (count < 2) return false;
+    const m = ctx.getTransform();
+    const w = ctx.canvas.width, h = ctx.canvas.height;
+    if (!w || !h || w * h > 8 * 1024 * 1024 || Math.max(w, h) > 8192) return false;
+    const docW = this._docWidth * m.a, docH = this._docHeight * m.d;
+    const key = [count, w, h, m.a, m.d, m.e - Math.floor(m.e), m.f - Math.floor(m.f)].join(',');
+    const dx = m.e - this._basePanX, dy = m.f - this._basePanY;
+    // The source holds the portion visible when it was rendered. A translation
+    // can reuse it if every document pixel now on screen lies inside that copy.
+    const covered = Number.isInteger(dx) && Number.isInteger(dy) &&
+      Math.max(0, m.e) >= dx && Math.max(0, m.f) >= dy &&
+      Math.min(w, m.e + docW) <= dx + w && Math.min(h, m.f + docH) <= dy + h;
+    const hit = key === this._baseCacheKey && covered;
+    if (!hit) {
+      // At high zoom an arbitrary pan exposes new artwork every frame. Render
+      // directly then, and while the scale is still changing.
+      if (key !== this._baseCandidate || docW > w || docH > h) {
+        this._baseCandidate = key;
+        return false;
+      }
+      const canvas = this._baseCache ??= document.createElement('canvas');
+      if (canvas.width !== w) canvas.width = w;
+      if (canvas.height !== h) canvas.height = h;
+      const base = canvas.getContext('2d');
+      if (!base) return false;
+      base.setTransform(1, 0, 0, 1, 0, 0);
+      base.fillStyle = '#3a3a3a';
+      base.fillRect(0, 0, w, h);
+      // Match the native viewport surface and transform, including its clipping
+      // and filtering of translucent artwork against the checkerboard.
+      base.setTransform(m);
+      this._drawCheckerboard(base);
+      for (const layer of layers.slice(0, count)) {
+        if (!layer.visible) continue;
+        base.globalAlpha = layer.opacity;
+        base.globalCompositeOperation = blendModeToCompositeOp(layer.blendMode);
+        base.drawImage(layer.canvas, 0, 0);
+      }
+      base.globalAlpha = 1;
+      base.globalCompositeOperation = 'source-over';
+      this._baseCacheKey = key;
+      this._basePanX = m.e;
+      this._basePanY = m.f;
+    }
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(this._baseCache!, hit ? dx : 0, hit ? dy : 0);
+    ctx.restore();
+    return true;
   }
 
   private _getCheckerboardPattern(ctx: CanvasRenderingContext2D): CanvasPattern {
@@ -982,21 +1086,45 @@ export class DrawingCanvas extends LitElement {
    * Per-layer pixel revisions, for persistence: a layer whose revision is the
    * one it had when it was stored still holds the stored pixels, so a save
    * needn't read it back. Bumped when history records a pixel change to the
-   * layer, on undo and redo of one, and for every layer on structural changes
-   * (add, delete, crop, merge) and whenever a document is opened. Pixels that
+   * layer or replays it. Merges affect only the layers they replace. Cropping
+   * and opening a document invalidate all layer revisions. Pixels that
    * are only lifted into a float don't count; callers treat the float's layer
    * as changed.
    */
   private _layerRevisions = new Map<string, number>();
   private _revisionEpoch = 0;
+  // Geometry only. Keeping old ImageData here would bypass the history memory budget.
+  private _recentEdits = new Map<string, { from: string; to: string; regions: PixelRect[] }[]>();
+
+  getEditsSince(id: string, revision: string): PixelRect[] | null {
+    const edits = this._recentEdits.get(id) ?? [];
+    const start = edits.findIndex(e => e.from === revision);
+    if (start < 0 || edits.at(-1)?.to !== this.getLayerRevision(id)) return null;
+    const regions = new Map<string, PixelRect>();
+    for (const edit of edits.slice(start)) {
+      for (const r of edit.regions) regions.set([r.x, r.y, r.w, r.h].join(','), r);
+    }
+    return [...regions.values()];
+  }
   public getLayerRevision(layerId: string): string {
     return `${this._revisionEpoch}:${this._layerRevisions.get(layerId) ?? 0}`;
   }
   private _bumpLayerRevisions(entry: HistoryEntry) {
     switch (entry.type) {
+      case 'patch': {
+        const id = entry.layerId;
+        const from = this.getLayerRevision(id);
+        this._layerRevisions.set(id, (this._layerRevisions.get(id) ?? 0) + 1);
+        const edits = this._recentEdits.get(id) ?? [];
+        const regions = [entry, ...(entry.parts ?? [])].map(p => ({ x: p.x, y: p.y, w: p.after.width, h: p.after.height }));
+        edits.push({ from, to: this.getLayerRevision(id), regions });
+        if (edits.length > 32) edits.shift();
+        this._recentEdits.set(id, edits);
+        break;
+      }
       case 'draw':
-      case 'patch':
       case 'transform':
+        this._recentEdits.delete(entry.layerId);
         this._layerRevisions.set(entry.layerId, (this._layerRevisions.get(entry.layerId) ?? 0) + 1);
         break;
       case 'visibility':
@@ -1005,16 +1133,36 @@ export class DrawingCanvas extends LitElement {
       case 'blend-mode':
       case 'reorder':
         break;
+      case 'add-layer':
+      case 'delete-layer':
+      case 'merge':
+        for (const id of entry.type === 'merge'
+          ? new Set([...entry.beforeLayers, ...entry.afterLayers].map(l => l.id))
+          : [entry.layer.id]) {
+          this._recentEdits.delete(id);
+          this._layerRevisions.set(id, (this._layerRevisions.get(id) ?? 0) + 1);
+        }
+        break;
       default:
+        this._recentEdits.clear();
         this._revisionEpoch++;
     }
   }
   public setHistory(entries: HistoryEntry[], index: number) {
+    this.finishPendingFill();
     // A document was opened or started: a drop still asking how to fit the
     // old one is dropped.
     this._documentGeneration++;
     this._revisionEpoch++;
     this._resizeDialog?.dismiss();
+    this._baseCacheKey = '';
+    if (this._baseCache) this._baseCache.width = this._baseCache.height = 0;
+    this._recentEdits.clear();
+    this._layerRevisions.clear();
+    this._engine.releaseBuffer();
+    for (const surface of [this._beforeDrawBuffer, this._samplingBuffer, this._tintPreviewCanvas, this._strokeTintCanvas]) {
+      if (surface && surface !== this._beforeDrawCanvas) surface.width = surface.height = 0;
+    }
     this._history = entries;
     this._historyIndex = Math.max(-1, Math.min(index, entries.length - 1));
     this._notifyHistory();
@@ -1068,14 +1216,17 @@ export class DrawingCanvas extends LitElement {
    * operation can have drawn, when the caller knows it, so only that much of
    * the document is read back and compared.
    */
-  private _pushDrawHistory(force = false, region?: PixelRect) {
+  private _pushDrawHistory(force = false, region?: PixelRect | PixelRect[]) {
     const state = this._ctx.value?.state;
     const ctx = this._getActiveLayerCtx();
     if (!ctx || !state || !this._beforeDrawCanvas) return;
-    const patch = this._readChangedPatch(ctx, region, force);
+    const patches = (Array.isArray(region) ? region : [region])
+      .map(r => this._readChangedPatch(ctx, r, false)).filter(p => p !== null);
+    const [first, ...parts] = patches;
+    const patch = first ?? (force ? this._readChangedPatch(ctx, { x: 0, y: 0, w: 1, h: 1 }, true) : null);
     this._beforeDrawCanvas = null;
     if (!patch) return;
-    this._pushHistoryEntry({ type: 'patch', layerId: state.activeLayerId, ...patch });
+    this._pushHistoryEntry({ type: 'patch', layerId: state.activeLayerId, ...patch, ...(parts.length ? { parts } : {}) });
   }
 
   /**
@@ -1099,21 +1250,11 @@ export class DrawingCanvas extends LitElement {
     const h = Math.min(height, Math.ceil(r.y + r.h)) - y;
     const snapshotCtx = snapshot.getContext('2d')!;
 
-    let changed: PixelRect | null = null;
-    let before: ImageData | null = null;
-    let after: ImageData | null = null;
     if (w > 0 && h > 0) {
-      before = snapshotCtx.getImageData(x, y, w, h);
-      after = ctx.getImageData(x, y, w, h);
-      changed = diffBounds(before, after);
-    }
-    if (changed && before && after) {
-      return {
-        x: x + changed.x,
-        y: y + changed.y,
-        before: cropImageData(before, changed),
-        after: cropImageData(after, changed),
-      };
+      const before = snapshotCtx.getImageData(x, y, w, h);
+      const after = ctx.getImageData(x, y, w, h);
+      const patch = changedPixelPatch(before, after, x, y);
+      if (patch) return patch;
     }
     if (!force || width <= 0 || height <= 0) return null;
     return { x: 0, y: 0, before: snapshotCtx.getImageData(0, 0, 1, 1), after: ctx.getImageData(0, 0, 1, 1) };
@@ -1124,8 +1265,10 @@ export class DrawingCanvas extends LitElement {
    * can have changed, for _pushDrawHistory(), or undefined when no stroke was
    * in progress (the change, if any, is then not bounded by a stroke).
    */
-  private _commitStroke(layerCtx: CanvasRenderingContext2D): PixelRect | undefined {
+  private _commitStroke(layerCtx: CanvasRenderingContext2D): PixelRect | PixelRect[] | undefined {
     if (!this._engine.commit(layerCtx)) return undefined;
+    const sparse = this._engine.sparseRegions();
+    if (sparse) return sparse;
     const bounds = this._engine.getDirtyBounds();
     if (!bounds) return { x: 0, y: 0, w: 0, h: 0 };
     // Margin for anti-aliased stamp edges.
@@ -1135,6 +1278,7 @@ export class DrawingCanvas extends LitElement {
 
   /** Called by drawing-app for layer structural operations */
   public pushLayerOperation(entry: HistoryEntry) {
+    this.finishPendingFill();
     this._pushHistoryEntry(entry);
   }
 
@@ -1196,12 +1340,8 @@ export class DrawingCanvas extends LitElement {
       // The layer under an inserted float is as it was before it.
       const before = layer.canvas.getContext('2d')!.getImageData(x, y, w, h);
       const region = cropImageData(after, { x, y, w, h });
-      const changed = diffBounds(before, region);
-      if (!changed) return null;
-      return {
-        type: 'patch', layerId: layer.id, x: x + changed.x, y: y + changed.y,
-        before: cropImageData(before, changed), after: cropImageData(region, changed),
-      };
+      const patch = changedPixelPatch(before, region, x, y);
+      return patch && { type: 'patch', layerId: layer.id, ...patch };
     }
     const snapshot = this._beforeDrawCanvas;
     if (!tm.hasChanged() || !snapshot) return null;
@@ -1347,6 +1487,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   public undo() {
+    this.finishPendingFill();
     // Finalize any in-progress text/brush/shape/move so it becomes its own
     // history entry before we undo. Without this, the undo modifies the
     // layer under the stroke, corrupting _beforeDrawCanvas and the history.
@@ -1393,6 +1534,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   public redo() {
+    this.finishPendingFill();
     // Committing typed text would be a new step, which ends the redo stack:
     // Redo waits until the text is done. So for a float holding work (see
     // `_floatHoldsWork`); one that changed nothing just ends below.
@@ -1445,7 +1587,10 @@ export class DrawingCanvas extends LitElement {
       }
       case 'patch': {
         const layer = state.layers.find(l => l.id === entry.layerId);
-        if (layer && !isNoOpPatch(entry)) layer.canvas.getContext('2d')!.putImageData(entry.before, entry.x, entry.y);
+        if (layer && (entry.parts || !isNoOpPatch(entry))) {
+          const ctx = layer.canvas.getContext('2d')!;
+          for (const patch of [entry, ...(entry.parts ?? [])]) ctx.putImageData(patch.before, patch.x, patch.y);
+        }
         break;
       }
       case 'add-layer': {
@@ -1531,6 +1676,7 @@ export class DrawingCanvas extends LitElement {
           detail: {
             action: 'stack-replace',
             layers: entry.beforeLayers,
+            order: entry.beforeOrder,
             activeLayerId: entry.previousActiveLayerId,
           },
         }));
@@ -1551,7 +1697,10 @@ export class DrawingCanvas extends LitElement {
       }
       case 'patch': {
         const layer = state.layers.find(l => l.id === entry.layerId);
-        if (layer && !isNoOpPatch(entry)) layer.canvas.getContext('2d')!.putImageData(entry.after, entry.x, entry.y);
+        if (layer && (entry.parts || !isNoOpPatch(entry))) {
+          const ctx = layer.canvas.getContext('2d')!;
+          for (const patch of [entry, ...(entry.parts ?? [])]) ctx.putImageData(patch.after, patch.x, patch.y);
+        }
         break;
       }
       case 'add-layer': {
@@ -1637,6 +1786,7 @@ export class DrawingCanvas extends LitElement {
           detail: {
             action: 'stack-replace',
             layers: entry.afterLayers,
+            order: entry.afterOrder,
             activeLayerId: entry.afterActiveLayerId,
           },
         }));
@@ -1646,6 +1796,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   public clearCanvas() {
+    this.finishPendingFill();
     // Finalize any in-progress brush stroke before clearing
     if (this._drawing) {
       const layerCtx = this._getActiveLayerCtx();
@@ -1730,6 +1881,7 @@ export class DrawingCanvas extends LitElement {
    * `background` fills the canvas first; `null` keeps transparency.
    */
   public renderFlattened(background: string | null = '#ffffff'): HTMLCanvasElement {
+    this.finishPendingFill();
     const exportCanvas = document.createElement('canvas');
     exportCanvas.width = this._docWidth;
     exportCanvas.height = this._docHeight;
@@ -2353,6 +2505,7 @@ export class DrawingCanvas extends LitElement {
   // --- Pointer events ---
 
   private _onPointerDown(e: PointerEvent) {
+    this.finishPendingFill();
     // Re-measure once per gesture: panels and toolbars may have shifted the canvas
     // since the last pointer interaction.
     this._invalidateCanvasRect();
@@ -2544,25 +2697,16 @@ export class DrawingCanvas extends LitElement {
     }
 
     if (activeTool === 'fill') {
-      // Round to pixel coordinates first so the bounds check matches
-      // what floodFill uses internally (Math.round).
+      // Apply the fill to the nearest document pixel.
       const fx = Math.round(p.x);
       const fy = Math.round(p.y);
       if (fx >= 0 && fy >= 0 && fx < this._docWidth && fy < this._docHeight) {
         const layerCtx = this._getActiveLayerCtx();
         if (layerCtx) {
-          this._captureBeforeDraw();
-          // WebKit may defer the snapshot's drawImage until it is read, and
-          // the fill's putImageData then shows through it (the fill had no
-          // undo step): read it now.
-          this._beforeDrawCanvas?.getContext('2d')!.getImageData(0, 0, 1, 1);
-          const filled = floodFill(layerCtx, fx, fy, this.ctx.state.strokeColor);
-          if (filled) {
-            this._pushDrawHistory(false, filled);
-            this.composite();
-          } else {
-            this._beforeDrawCanvas = null;
-          }
+          this._fill = { plan: planFill(layerCtx, fx, fy, this.ctx.state.strokeColor),
+            ctx: layerCtx, layerId: this.ctx.state.activeLayerId };
+          this._advanceFill(false);
+          if (this._fill) this.dispatchEvent(new Event('fill-pending-change', { bubbles: true, composed: true }));
         }
       }
       return;
@@ -2961,7 +3105,7 @@ export class DrawingCanvas extends LitElement {
     if (!this._drawing) return;
     const p = this._getDocPoint(e);
 
-    let region: PixelRect | undefined;
+    let region: PixelRect | PixelRect[] | undefined;
     if (isShapeTool(activeTool)) {
       // Capture before draw for shapes (they only commit on pointerup)
       this._captureBeforeDraw();
@@ -3505,6 +3649,7 @@ export class DrawingCanvas extends LitElement {
 
   /** Commit the active crop: trim all layers, push history, dispatch dimension change. */
   public commitCrop() {
+    this.finishPendingFill();
     if (!this._cropRect) return;
     // Within the document (it may have changed size under the rectangle).
     const x = Math.max(0, this._cropRect.x), y = Math.max(0, this._cropRect.y);
@@ -3812,6 +3957,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   public pasteSelection() {
+    this.finishPendingFill();
     if (!this._clipboard || !this._clipboardOrigin) return;
     // The float would hide the crop rectangle, which would stay armed.
     if (this._cropRect) this.cancelCrop();
@@ -3910,6 +4056,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   public selectAll() {
+    this.finishPendingFill();
     if (this._transformManager) this.commitTransform();
 
     const state = this._ctx.value?.state;
@@ -3943,6 +4090,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   public selectAllCanvas() {
+    this.finishPendingFill();
     if (this._transformManager) this.commitTransform();
 
     const state = this._ctx.value?.state;
@@ -4015,6 +4163,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   public deleteSelection() {
+    this.finishPendingFill();
     if (!this._transformManager) return;
     // A pasted or dropped image goes with the layer it came on, as with Escape.
     if (this._floatIsExternalImage) {
@@ -4048,6 +4197,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   public clearSelection({ keepCrop = false } = {}) {
+    this.finishPendingFill();
     if (this._textEditing) {
       this._commitText();
     }
@@ -4254,6 +4404,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   override disconnectedCallback() {
+    this.finishPendingFill();
     super.disconnectedCallback();
     if (this._textCursorInterval) {
       clearInterval(this._textCursorInterval);
@@ -4516,9 +4667,10 @@ export class DrawingCanvas extends LitElement {
     }
 
     const state = this.ctx.state;
-    this._captureBeforeDraw();
     const layerCtx = this._getActiveLayerCtx();
     if (layerCtx) {
+      let before: ImageData | undefined;
+      let x = 0, y = 0;
       drawText(
         layerCtx,
         text,
@@ -4529,8 +4681,19 @@ export class DrawingCanvas extends LitElement {
         state.fontBold,
         state.fontItalic,
         state.strokeColor,
+        (bounds = { x: 0, y: 0, w: layerCtx.canvas.width, h: layerCtx.canvas.height }) => {
+          x = Math.max(0, Math.floor(bounds.x));
+          y = Math.max(0, Math.floor(bounds.y));
+          const w = Math.min(layerCtx.canvas.width, Math.ceil(bounds.x + bounds.w)) - x;
+          const h = Math.min(layerCtx.canvas.height, Math.ceil(bounds.y + bounds.h)) - y;
+          if (w > 0 && h > 0) before = layerCtx.getImageData(x, y, w, h);
+        },
       );
-      this._pushDrawHistory();
+      if (before) {
+        const after = layerCtx.getImageData(x, y, before.width, before.height);
+        const patch = changedPixelPatch(before, after, x, y);
+        if (patch) this._pushHistoryEntry({ type: 'patch', layerId: state.activeLayerId, ...patch });
+      }
       this.composite();
     } else {
       this._beforeDrawCanvas = null;
@@ -4572,6 +4735,7 @@ export class DrawingCanvas extends LitElement {
       ></canvas>
       <canvas
         id="preview"
+        @warp-ready=${() => this.scheduleComposite(false)}
         style="position:absolute;top:0;left:0;pointer-events:none;"
       ></canvas>
       ${this._cropActionsVisible ? html`

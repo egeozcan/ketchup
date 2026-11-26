@@ -7,6 +7,16 @@ export interface PixelRect {
   h: number;
 }
 
+/** The changed part of two equally sized reads, positioned in layer coordinates. */
+export function changedPixelPatch(before: ImageData, after: ImageData, x: number, y: number) {
+  const bounds = diffBounds(before, after);
+  if (!bounds) return null;
+  return {
+    x: x + bounds.x, y: y + bounds.y,
+    before: cropImageData(before, bounds), after: cropImageData(after, bounds),
+  };
+}
+
 /** View RGBA pixel data as one 32-bit word per pixel so comparisons run 4x fewer iterations. */
 function pixelWords(img: ImageData): Uint32Array {
   return new Uint32Array(img.data.buffer, img.data.byteOffset, img.width * img.height);

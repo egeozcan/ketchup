@@ -19,7 +19,7 @@ Browser-based drawing app built with **Lit 3 web components**, **Vite 6**, and *
 
 ### State Management
 
-Uses `@lit/context` with a single `DrawingContextValue` defined in `src/contexts/drawing-context.ts`. `drawing-app.ts` is the root component and sole `ContextProvider` — it owns all `DrawingState` and rebuilds the context value in `willUpdate()`. All other components (`app-toolbar`, `tool-settings`, `drawing-canvas`, `layers-panel`) are `ContextConsumer`s with `subscribe: true`.
+`drawing-app` owns `DrawingState`. Its public `drawingContext` notifies embedders about editor and viewport changes. A provider on the inner `.app` element publishes editor updates to the built-in controls. Subscribe to `viewportContext` for pan, zoom and viewport size, as the navigator does. Both contexts are defined in `src/contexts/drawing-context.ts`.
 
 ### Tool System
 

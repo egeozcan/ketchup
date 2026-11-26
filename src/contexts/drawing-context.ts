@@ -72,4 +72,7 @@ export interface DrawingContextValue {
   setChildMode: (on: boolean) => void;
 }
 
+export const viewportContext = createContext<Pick<DrawingContextValue,
+  'zoom' | 'panX' | 'panY' | 'viewportWidth' | 'viewportHeight'>>('drawing-viewport');
+
 export const drawingContext = createContext<DrawingContextValue>('drawing-context');

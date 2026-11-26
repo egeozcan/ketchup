@@ -25,7 +25,7 @@ import {
  * full resolution.
  */
 const WARP_PREVIEW_PIXELS = 4096 * 4096;
-const WARP_DRAG_PIXELS = 1024 * 1024;
+const WARP_DRAG_PIXELS = 384 * 384;
 const WARP_GPU_DRAG_PIXELS = 2048 * 2048;
 /** Copies of the float are full resolution unless absurdly large (corners dragged far off). */
 const WARP_SNAPSHOT_PIXELS = 8192 * 8192;
@@ -65,6 +65,8 @@ export class TransformManager {
    * from the warp the preview showed, and repeated autosaves of a drafted
    * float don't redo either.
    */
+  private _cpuDraftPixels = WARP_DRAG_PIXELS;
+  private _refinement: { key: string; canvas: HTMLCanvasElement; tasks: MessageChannel } | null = null;
   private _warpCache: WarpCache | null = null;
   private _draftWarpCache: WarpCache | null = null;
 
@@ -579,7 +581,7 @@ export class TransformManager {
   private _warpPixelBudget(): number {
     const { type } = this._interaction;
     if (type === 'idle' || type === 'button' || type === 'outside-pending') return WARP_PREVIEW_PIXELS;
-    return canWarpOnGpu(this._sourceImageData) ? WARP_GPU_DRAG_PIXELS : WARP_DRAG_PIXELS;
+    return canWarpOnGpu(this._sourceImageData) ? WARP_GPU_DRAG_PIXELS : this._cpuDraftPixels;
   }
 
   /**
@@ -619,6 +621,47 @@ export class TransformManager {
         return cache;
       }
     }
+    if (!clip && maxPixels === WARP_PREVIEW_PIXELS && sw * sh > this._cpuDraftPixels &&
+        !canWarpOnGpu(this._sourceImageData)) {
+      if (this._refinement?.key !== key) {
+        this._cancelRefinement();
+        const canvas = document.createElement('canvas');
+        canvas.width = sw;
+        canvas.height = sh;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const corners = dstCorners.map(c => ({ x: c.x * scale, y: c.y * scale })) as typeof dstCorners;
+          const tasks = new MessageChannel();
+          let row = 0;
+          tasks.port1.onmessage = () => {
+            if (!this._refinement || this._refinement.canvas !== canvas) return;
+            const height = Math.min(sh - row, Math.max(1, Math.floor(64 * 1024 / sw)));
+            ctx.putImageData(warpPerspective(this._sourceImageData, corners, {
+              x: sx, y: sy + row, w: sw, h: height,
+            }), 0, row);
+            row += height;
+            if (row < sh) {
+              tasks.port2.postMessage(null);
+            } else {
+              tasks.port1.close();
+              tasks.port2.close();
+              this._refinement = null;
+              const finished = { key, canvas, scale, x: sx / scale, y: sy / scale, w: sw / scale, h: sh / scale };
+              if (this._draftWarpCache) this._draftWarpCache.canvas.width = this._draftWarpCache.canvas.height = 0;
+              this._draftWarpCache = null;
+              if (scale === 1) {
+                if (this._warpCache) this._warpCache.canvas.width = this._warpCache.canvas.height = 0;
+                this._warpCache = finished;
+              } else this._draftWarpCache = finished;
+              this._previewCanvas.dispatchEvent(new Event('warp-ready'));
+            }
+          };
+          this._refinement = { key, canvas, tasks };
+          tasks.port2.postMessage(null);
+        }
+      }
+      return this._getWarp(null, this._cpuDraftPixels);
+    }
     const cache = scale === 1 ? this._warpCache : this._draftWarpCache;
     const scaled = scale === 1
       ? dstCorners
@@ -632,7 +675,12 @@ export class TransformManager {
     const ctx = canvas.getContext('2d')!;
     const region = { x: sx, y: sy, w: sw, h: sh };
     if (!warpPerspectiveGpu(this._sourceImageData, scaled, region, ctx)) {
+      const start = performance.now();
       ctx.putImageData(warpPerspective(this._sourceImageData, scaled, region), 0, 0);
+      const elapsed = performance.now() - start;
+      if (!clip && maxPixels <= WARP_DRAG_PIXELS && elapsed > 10) {
+        this._cpuDraftPixels = Math.max(64 * 64, Math.floor(sw * sh * 8 / elapsed));
+      }
     }
     const warp = { key, canvas, x: sx / scale, y: sy / scale, w: sw / scale, h: sh / scale, scale };
     if (scale === 1) {
@@ -758,7 +806,16 @@ export class TransformManager {
 
   // --- Private helpers ---
 
+  private _cancelRefinement() {
+    if (!this._refinement) return;
+    this._refinement.tasks.port1.close();
+    this._refinement.tasks.port2.close();
+    this._refinement.canvas.width = this._refinement.canvas.height = 0;
+    this._refinement = null;
+  }
+
   private _onChange(): void {
+    this._cancelRefinement();
     this.renderPreview();
   }
 
@@ -819,6 +876,7 @@ export class TransformManager {
   }
 
   dispose(): void {
+    this._cancelRefinement();
     // Release the backing stores now rather than whenever this is collected.
     for (const cache of [this._warpCache, this._draftWarpCache]) {
       if (cache) cache.canvas.width = cache.canvas.height = 0;

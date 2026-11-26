@@ -1,3 +1,5 @@
+import type { PixelRect } from '../utils/image-diff.js';
+
 export const LINE_HEIGHT = 1.2;
 
 export function buildFontString(
@@ -24,6 +26,7 @@ export function drawText(
   bold: boolean,
   italic: boolean,
   color: string,
+  beforeDraw?: (bounds?: PixelRect) => void,
 ): void {
   if (!text) return;
   ctx.save();
@@ -32,9 +35,21 @@ export function drawText(
   ctx.textBaseline = 'top';
   const lineHeight = fontSize * LINE_HEIGHT;
   const lines = text.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    ctx.fillText(lines[i], x, y + i * lineHeight);
+  if (beforeDraw) {
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (const [i, line] of lines.entries()) {
+      const baseline = y + i * lineHeight;
+      const m = ctx.measureText(line);
+      left = Math.min(left, x - m.actualBoundingBoxLeft);
+      right = Math.max(right, x + m.actualBoundingBoxRight);
+      top = Math.min(top, baseline - m.actualBoundingBoxAscent);
+      bottom = Math.max(bottom, baseline + m.actualBoundingBoxDescent);
+    }
+    // Include the antialiased edge. Older contexts can lack ink metrics.
+    beforeDraw([left, top, right, bottom].every(Number.isFinite)
+      ? { x: left - 2, y: top - 2, w: right - left + 4, h: bottom - top + 4 } : undefined);
   }
+  for (const [i, line] of lines.entries()) ctx.fillText(line, x, y + i * lineHeight);
   ctx.restore();
 }
 

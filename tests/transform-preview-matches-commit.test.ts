@@ -54,6 +54,7 @@ describe('perspective preview and commit', () => {
     const committed = (tm as any)._warpCache;
     expect(committed.scale).toBe(1);
     expect([committed.x, committed.y, committed.w, committed.h]).toEqual([0, 0, 100, 100]);
+    tm.dispose();
   });
 
   it('keeps a draft within its pixel budget, whatever the shape of its bounds', () => {
@@ -69,10 +70,11 @@ describe('perspective preview and commit', () => {
       tm.renderTransformed(makeCanvas(100, 100).getContext('2d')!);
       const dragged = (tm as any)._draftWarpCache.canvas as HTMLCanvasElement;
       expect(dragged.width * dragged.height, `${x}, ${y} dragged`).toBeLessThanOrEqual(1024 * 1024);
+      tm.dispose();
     }
   });
 
-  it('drafts a large warp while a handle is dragged, and redoes it in full on release', () => {
+  it('drafts a large warp while a handle is dragged, and redoes it in full on release', async () => {
     const tm = new TransformManager(
       new ImageData(1500, 1500), { x: 0, y: 0, w: 1500, h: 1500 }, makeCanvas(100, 100), 1, { x: 0, y: 0 },
     );
@@ -87,7 +89,7 @@ describe('perspective preview and commit', () => {
 
     tm.onPointerUp({ x: 1500, y: 1500 });
     tm.renderTransformed(ctx);
-    expect((tm as any)._warpCache.scale).toBe(1);
+    await vi.waitFor(() => expect((tm as any)._warpCache?.scale).toBe(1), { timeout: 5000 });
   });
 
   it('snapshots only the part on the document, at full resolution, when clipped', () => {
@@ -124,7 +126,7 @@ describe('perspective preview and commit', () => {
     expect((tm as any)._warpCache).toBe(full);
   });
 
-  it('frees a draft once a full-resolution warp covers it', () => {
+  it('frees a draft once a full-resolution warp covers it', async () => {
     const tm = makePerspectiveManager();
     (tm as any)._interaction = { type: 'perspective', corner: 'se', startPoint: { x: 0, y: 0 }, startOffset: { x: 0, y: 0 } };
     (tm as any)._perspectiveCorners.se = { x: 2000, y: 2000 };
@@ -134,7 +136,7 @@ describe('perspective preview and commit', () => {
 
     tm.onPointerUp({ x: 0, y: 0 });
     tm.renderTransformed(makeCanvas(100, 100).getContext('2d')!);
-    expect((tm as any)._warpCache.scale).toBe(1);
+    await vi.waitFor(() => expect((tm as any)._warpCache?.scale).toBe(1), { timeout: 5000 });
     expect((tm as any)._draftWarpCache).toBeNull();
     expect(draft.canvas.width).toBe(0);
   });
@@ -277,7 +279,7 @@ describe('transform preview under a layer blend mode', () => {
 });
 
 describe('a pointer cancelled during a transform gesture', () => {
-  it('ends the gesture where it is, so the drafted warp is redone in full', () => {
+  it('ends the gesture where it is, so the drafted warp is redone in full', async () => {
     const canvas = new DrawingCanvas();
     const layer = makeLayer(100, 100);
     (canvas as any)._ctx = { value: { state: makeState({ layers: [layer], activeLayerId: layer.id }) } };
@@ -296,6 +298,6 @@ describe('a pointer cancelled during a transform gesture', () => {
 
     expect((tm as any)._perspectiveCorners.se).toEqual({ x: 30, y: 20 });
     expect((tm as any)._interaction.type).toBe('idle');
-    expect((tm as any)._warpCache.scale).toBe(1);
+    await vi.waitFor(() => expect((tm as any)._warpCache?.scale).toBe(1), { timeout: 5000 });
   });
 });

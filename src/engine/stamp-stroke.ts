@@ -41,7 +41,10 @@ export class StampStrokeEngine {
   private _inkState: InkState | null = null;
   private _prevStamp: StampPoint | null = null;
   private _variantCounter = 0;
-  private _snapshotCaptured = false;
+  private _pickupLayer?: CanvasRenderingContext2D;
+  private _pickupX = 0;
+  private _pickupY = 0;
+  private _dirtyTiles = new Set<number>();
   // Reusable tinting canvas for color mode — avoids per-stamp allocation
   private _tintCanvas: AnyCanvas | null = null;
   private _tintW = 0;
@@ -68,7 +71,8 @@ export class StampStrokeEngine {
     this._smoother.reset();
     this._prevStamp = null;
     this._variantCounter = 0;
-    this._snapshotCaptured = false;
+    this._pickupLayer = undefined;
+    this._dirtyTiles.clear();
     this._dirtyMinX = Infinity;
     this._dirtyMinY = Infinity;
     this._dirtyMaxX = -Infinity;
@@ -89,10 +93,7 @@ export class StampStrokeEngine {
       inputPressure = 1;
     }
 
-    if (this._colorMode && !this._snapshotCaptured && layerCtx) {
-      this._inkState.layerSnapshot = layerCtx.getImageData(0, 0, this._docWidth, this._docHeight);
-      this._snapshotCaptured = true;
-    }
+    if (this._colorMode && layerCtx) this._pickupLayer = layerCtx;
 
     const curveFn = PRESSURE_CURVES[d.pressureCurve];
     const mappedPressure = curveFn(inputPressure);
@@ -137,7 +138,26 @@ export class StampStrokeEngine {
       const effectiveFlow = applyBuildup(ink, baseFlow, stamp.speedPxPerMs);
 
       const stampSize = d.pressureSize ? Math.max(1, d.size * stamp.pressure) : d.size;
-      applyPickup(ink, state, stamp.x, stamp.y, stampSize / 2);
+      if (this._pickupLayer) {
+        const radius = Math.max(4, Math.round(stampSize / 2));
+        const x = Math.round(stamp.x), y = Math.round(stamp.y);
+        const left = Math.max(0, x - radius), top = Math.max(0, y - radius);
+        const right = Math.min(this._docWidth, x + radius + 1), bottom = Math.min(this._docHeight, y + radius + 1);
+        if (right <= left || bottom <= top) {
+          state.currentColor = state.originalColor;
+        } else {
+          const image = state.layerSnapshot;
+          if (!image || left < this._pickupX || top < this._pickupY ||
+              right > this._pickupX + image.width || bottom > this._pickupY + image.height) {
+            this._pickupX = Math.floor(left / 128) * 128;
+            this._pickupY = Math.floor(top / 128) * 128;
+            const w = Math.min(this._docWidth, Math.ceil(right / 128) * 128) - this._pickupX;
+            const h = Math.min(this._docHeight, Math.ceil(bottom / 128) * 128) - this._pickupY;
+            state.layerSnapshot = this._pickupLayer.getImageData(this._pickupX, this._pickupY, w, h);
+          }
+          applyPickup(ink, state, stamp.x - this._pickupX, stamp.y - this._pickupY, stampSize / 2);
+        }
+      }
       const diam = quantizeDiameter(stampSize);
 
       let tip: AnyCanvas;
@@ -160,6 +180,14 @@ export class StampStrokeEngine {
       // Half-diagonal covers the tip footprint at any rotation; +1 absorbs the
       // Math.round applied to the draw position below.
       const reach = Math.sqrt(tipW * tipW + tipH * tipH) / 2 + 1;
+      const columns = Math.ceil(this._docWidth / 128);
+      for (let ty = Math.max(0, Math.floor((stamp.y - reach) / 128));
+        ty <= Math.floor(Math.min(this._docHeight - 1, stamp.y + reach) / 128); ty++) {
+        for (let tx = Math.max(0, Math.floor((stamp.x - reach) / 128));
+          tx <= Math.floor(Math.min(this._docWidth - 1, stamp.x + reach) / 128); tx++) {
+          this._dirtyTiles.add(ty * columns + tx);
+        }
+      }
       if (stamp.x - reach < this._dirtyMinX) this._dirtyMinX = stamp.x - reach;
       if (stamp.y - reach < this._dirtyMinY) this._dirtyMinY = stamp.y - reach;
       if (stamp.x + reach > this._dirtyMaxX) this._dirtyMaxX = stamp.x + reach;
@@ -242,12 +270,33 @@ export class StampStrokeEngine {
     );
     this._descriptor = null;
     this._inkState = null;
+    this._pickupLayer = undefined;
     return true;
+  }
+
+  /** Disjoint regions for a sparse stroke, or null when one box is cheaper. */
+  sparseRegions() {
+    const box = this.getDirtyBounds();
+    if (!box || this._dirtyTiles.size * 128 * 128 * 2 >= box.w * box.h) return null;
+    const columns = Math.ceil(this._docWidth / 128);
+    return Array.from(this._dirtyTiles, key => {
+      const x = (key % columns) * 128, y = Math.floor(key / columns) * 128;
+      return { x, y, w: Math.min(128, this._docWidth - x), h: Math.min(128, this._docHeight - y) };
+    });
+  }
+
+  releaseBuffer() {
+    this._bufferPool.release();
+    if (this._tintCanvas) this._tintCanvas.width = this._tintCanvas.height = 0;
+    this._tintCanvas = this._tintedTip = null;
+    this._tintW = this._tintH = 0;
+    this._pickupLayer = undefined;
   }
 
   cancel() {
     this._descriptor = null;
     this._inkState = null;
+    this._pickupLayer = undefined;
     this._smoother.reset();
   }
 

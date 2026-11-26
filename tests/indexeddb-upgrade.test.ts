@@ -27,14 +27,14 @@ function appOn(backend: IndexedDBBackend, history: HistoryEntry[], index: number
 
 const versionOf = async (name: string) => (await indexedDB.databases()).find(d => d.name === name)?.version;
 
-describe('IndexedDB v4 to v5', () => {
+describe('IndexedDB v4 to v6', () => {
   const backends: IndexedDBBackend[] = [];
   afterEach(async () => {
     vi.restoreAllMocks();
     for (const b of backends.splice(0)) await b.dispose();
   });
 
-  it('opens a v4 database with projects in it at v5 and loads them as they were', async () => {
+  it('opens a v4 database with projects in it at v6 and loads them as they were', async () => {
     const name = `upgrade-v4-${Math.random()}`;
     // What an older build left: a v4 database holding a saved project.
     const old = new IndexedDBBackend({ dbName: name, version: 4 });
@@ -53,7 +53,7 @@ describe('IndexedDB v4 to v5', () => {
     const current = new IndexedDBBackend({ dbName: name });
     backends.push(current);
     await current.init();
-    expect(await versionOf(name)).toBe(5);
+    expect(await versionOf(name)).toBe(6);
     expect((await current.projects.list()).map(p => p.name)).toEqual(['Old']);
 
     const { app, canvas } = appOn(current, [], -1, 'fresh');

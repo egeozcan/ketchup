@@ -176,6 +176,15 @@ describe('malformed record checks', () => {
     expect(blobs.get).not.toHaveBeenCalled();
   });
 
+  it('drops a partial merge whose replacement would lose an untouched layer', async () => {
+    const pixel = { width: 1, height: 1, blobRef: 'ref' };
+    const layer = { id: 'base', imageData: pixel };
+    const entry = { type: 'merge', previousActiveLayerId: 'base', afterActiveLayerId: 'base',
+      beforeLayers: [layer], afterLayers: [layer], beforeOrder: ['base', 'keep'], afterOrder: ['base'] };
+    await expect(deserializeHistoryEntry(entry as any, blobs)).rejects.toBeInstanceOf(MalformedRecordError);
+    expect(blobs.get).not.toHaveBeenCalled();
+  });
+
   it('passes entries without pixels through', async () => {
     const entry = { type: 'rename', layerId: 'l', before: 'a', after: 'b' } as any;
     await expect(deserializeHistoryEntry(entry, blobs)).resolves.toEqual(entry);
