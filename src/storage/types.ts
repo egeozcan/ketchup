@@ -149,6 +149,8 @@ export interface ProjectStateRecord {
   activeLayerId: string;
   layersPanelOpen: boolean;
   historyIndex: number;
+  /** Ordered entry keys for this saved drawing. Legacy entries use their numeric record index. */
+  historyKeys?: (string | number)[];
   zoom?: number;
   panX?: number;
   panY?: number;
@@ -159,6 +161,8 @@ export interface ProjectStateRecord {
 
 export interface ProjectHistoryRecord {
   id?: number;
+  /** Stable across saves of a retained entry, even when a rewrite could reuse its index. */
+  entryKey?: string;
   projectId: string;
   index: number;
   entry: SerializedHistoryEntry;

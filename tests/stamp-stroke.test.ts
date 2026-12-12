@@ -161,7 +161,8 @@ describe('dab spacing', () => {
     }
   });
 
-  it('keeps random pressure joined and about as dense at any report rate, straight or curved', () => {
+  // Generate the same four pressure curves up front so each can run independently.
+  function pressureTrials() {
     // A seeded generator, so a failure reproduces.
     let seed = 7;
     const random = () => {
@@ -170,6 +171,13 @@ describe('dab spacing', () => {
       r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
       return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
     };
+    return Array.from({ length: 4 }, (_, trial) => ({
+      trial,
+      knots: Array.from({ length: 9 }, () => (random() < 0.3 ? 0.02 : 0.05 + 0.95 * random())),
+    }));
+  }
+
+  it.each(pressureTrials())('keeps random pressure joined and about as dense at any report rate, straight or curved (trial $trial)', ({ trial, knots }) => {
     const lay = (path: (u: number) => [number, number], pressure: (u: number) => number, step: number, spacing: number) => {
       const dabs: { x: number; y: number; w: number }[] = [];
       const spy = vi.spyOn(CanvasRenderingContext2D.prototype, 'drawImage').mockImplementation((...args: unknown[]) => {
@@ -192,26 +200,22 @@ describe('dab spacing', () => {
     };
     const straight = (u: number): [number, number] => [100 + 600 * u, 400];
     const curved = (u: number): [number, number] => [400 + 250 * Math.cos(u * 2.4), 400 + 250 * Math.sin(u * 2.4)];
-    for (let trial = 0; trial < 4; trial++) {
-      // Pressure through random knots, dips to nearly nothing included.
-      const knots = Array.from({ length: 9 }, () => (random() < 0.3 ? 0.02 : 0.05 + 0.95 * random()));
-      const pressure = (u: number) => {
-        const k = u * (knots.length - 1), i = Math.min(knots.length - 2, Math.floor(k));
-        return knots[i] + (knots[i + 1] - knots[i]) * (k - i);
-      };
-      for (const spacing of [0.1, 0.5, 0.75]) {
-        for (const path of [straight, curved]) {
-          const fine = lay(path, pressure, 1, spacing).length;
-          for (const step of [1, 3, 15, 17, 25, 60, 75, 100]) {
-            const dabs = lay(path, pressure, step, spacing);
-            for (let i = 1; i < dabs.length; i++) {
-              const gap = Math.hypot(dabs[i].x - dabs[i - 1].x, dabs[i].y - dabs[i - 1].y) - (dabs[i].w + dabs[i - 1].w) / 2;
-              expect(gap, `trial ${trial}, spacing ${spacing}, step ${step}, dab ${i}`).toBeLessThanOrEqual(0.01);
-            }
-            // Reports that miss knots draw a different pressure; compare those that don't.
-            if (path === straight && 75 % step === 0) {
-              expect(Math.abs(dabs.length - fine) / fine, `trial ${trial}, spacing ${spacing}, step ${step}`).toBeLessThan(0.2);
-            }
+    const pressure = (u: number) => {
+      const k = u * (knots.length - 1), i = Math.min(knots.length - 2, Math.floor(k));
+      return knots[i] + (knots[i + 1] - knots[i]) * (k - i);
+    };
+    for (const spacing of [0.1, 0.5, 0.75]) {
+      for (const path of [straight, curved]) {
+        const fine = lay(path, pressure, 1, spacing);
+        for (const step of [1, 3, 15, 17, 25, 60, 75, 100]) {
+          const dabs = step === 1 ? fine : lay(path, pressure, step, spacing);
+          for (let i = 1; i < dabs.length; i++) {
+            const gap = Math.hypot(dabs[i].x - dabs[i - 1].x, dabs[i].y - dabs[i - 1].y) - (dabs[i].w + dabs[i - 1].w) / 2;
+            expect(gap, `trial ${trial}, spacing ${spacing}, step ${step}, dab ${i}`).toBeLessThanOrEqual(0.01);
+          }
+          // Reports that miss knots draw a different pressure; compare those that don't.
+          if (path === straight && 75 % step === 0) {
+            expect(Math.abs(dabs.length - fine.length) / fine.length, `trial ${trial}, spacing ${spacing}, step ${step}`).toBeLessThan(0.2);
           }
         }
       }
@@ -238,4 +242,3 @@ describe('dab spacing', () => {
     expect(Math.abs(coarse - fine) / fine).toBeLessThan(0.2);
   });
 });
-

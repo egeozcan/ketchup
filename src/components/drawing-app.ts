@@ -451,7 +451,7 @@ export class DrawingApp extends LitElement {
    * the undo stack, instead of re-encoding the whole history each time the
    * oldest entry is evicted or redo entries are discarded.
    */
-  private _savedHistory = new Map<HistoryEntry, { index: number; blobRefs: BlobRef[] }>();
+  private _savedHistory = new Map<HistoryEntry, { index: number; entryKey?: string; blobRefs: BlobRef[] }>();
   /** Record index for the next stored history entry; only grows, so stored order is stack order. */
   private _nextHistoryRecordIndex = 0;
   /** Storage may hold history this session knows nothing about; the next save replaces all of it. */
@@ -903,7 +903,7 @@ export class DrawingApp extends LitElement {
     plan.add.forEach((entry, i) => {
       const refs = new Set<BlobRef>();
       collectBlobRefsFromEntry(records[i].entry, refs);
-      this._savedHistory.set(entry, { index: records[i].index, blobRefs: [...refs] });
+      this._savedHistory.set(entry, { index: records[i].index, entryKey: records[i].entryKey, blobRefs: [...refs] });
     });
     this._nextHistoryRecordIndex = plan.firstIndex + plan.add.length;
     this._historyNeedsRewrite = false;
@@ -923,7 +923,7 @@ export class DrawingApp extends LitElement {
     this._savedHistory = new Map(history.map((entry, i) => {
       const refs = new Set<BlobRef>();
       collectBlobRefsFromEntry(records[i].entry, refs);
-      return [entry, { index: records[i].index, blobRefs: [...refs] }];
+      return [entry, { index: records[i].index, entryKey: records[i].entryKey, blobRefs: [...refs] }];
     }));
     // Stored entries the load left off the stack (over the memory budget, or
     // undecodable) are tracked under stand-in keys that are never on it, so
@@ -2043,6 +2043,13 @@ export class DrawingApp extends LitElement {
           const lockAtSnapshot = this._projectLock;
           const historyPlan = this._planHistorySave(projectId, historySnapshot);
           const clearExistingHistory = historyPlan.rewrite;
+          // The plan retains a prefix, then appends newly serialized entries.
+          // Capture their identities alongside the pixels, before any awaits.
+          const retainedKeys = historySnapshot.slice(0, historySnapshot.length - historyPlan.add.length)
+            .map(entry => {
+              const saved = this._savedHistory.get(entry)!;
+              return saved.entryKey ?? saved.index;
+            });
 
           // A flush (page going away) has little time: request the save lock
           // and check the browser's view of the project lock now, alongside
@@ -2178,6 +2185,7 @@ export class DrawingApp extends LitElement {
               historyPlan.add.map(async (entry, i) => ({
                 projectId,
                 index: historyPlan.firstIndex + i,
+                entryKey: generateUUID(),
                 entry: await serializeHistoryEntry(entry, trackingBlobs),
               })),
             );
@@ -2209,6 +2217,7 @@ export class DrawingApp extends LitElement {
             activeLayerId: snapshotActiveLayerId,
             layersPanelOpen: snapshotLayersPanelOpen,
             historyIndex,
+            historyKeys: [...retainedKeys, ...serializedEntries.map(r => r.entryKey!)],
             zoom: viewport.zoom,
             panX: viewport.panX,
             panY: viewport.panY,
@@ -2746,9 +2755,16 @@ export class DrawingApp extends LitElement {
       // upward while they fit, so redo never skips over a dropped one. What
       // isn't decoded is dropped from the stack, so the first save replaces
       // stored history rather than appending to it.
-      const total = allHistoryRecords.length;
+      // An interrupted save or failed rollback can leave the new pixels
+      // paired with an old undo branch. Keep the pixels but never replay that
+      // branch. The next successful save removes its records and blobs.
+      const keys = record.historyKeys;
+      const matchingHistory = keys === undefined || (Array.isArray(keys) &&
+        keys.length === allHistoryRecords.length &&
+        allHistoryRecords.every((r, i) => (r.entryKey ?? r.index) === keys[i]));
+      const total = matchingHistory ? allHistoryRecords.length : 0;
       // The stored index counts from the oldest stored entry, kept or not.
-      const storedIndex = Math.min(record.historyIndex ?? (total - 1), total - 1);
+      const storedIndex = Math.max(-1, Math.min(record.historyIndex ?? (total - 1), total - 1));
       const budget = historyByteBudget();
       let bytes = 0;
       let keepFrom = storedIndex + 1;

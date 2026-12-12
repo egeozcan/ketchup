@@ -78,7 +78,8 @@ describe('incremental history persistence', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const canvas = (app as any).canvas;
     canvas.getLayerRevision.mockReturnValue('v1');
-    await save([]);
+    const abandoned = patch(7);
+    await save([abandoned]);
     const previous = await backend.state.get(project.id);
     canvas.getLayerRevision.mockReturnValue('v2');
     canvas.getEditsSince = () => [{ x: 1, y: 0, w: 1, h: 1 }];
@@ -90,6 +91,15 @@ describe('incremental history persistence', () => {
     const layer = (await backend.state.get(project.id))!.layers[0];
     expect(layer.imageBlobRef).toBe(previous!.layers[0].imageBlobRef);
     expect(await blobExists(backend, layer.patches![0].blobRef)).toBe(true);
+
+    // Reopen before retry. The saved pixels survived but the on-disk undo
+    // stack still describes the abandoned branch, even at the same length.
+    Object.defineProperty(app, 'updateComplete', { configurable: true, get: () => Promise.resolve(true) });
+    await (app as any)._loadProject(project.id);
+    expect(canvas.setHistory).toHaveBeenLastCalledWith([], -1);
+    expect((app as any)._state.layers[0].id).toBe('l1');
+    await save([]);
+    expect(await backend.history.getEntries(project.id)).toEqual([]);
   });
 
   it('reclaims committed batches when a later batch runs out of storage', async () => {
