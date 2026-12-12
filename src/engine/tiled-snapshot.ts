@@ -9,12 +9,12 @@
 type ReadableContext = Pick<CanvasRenderingContext2D, 'getImageData'>;
 
 /** Tile side in pixels; a power of two, so a pixel's tile is a shift away. */
-export const SNAPSHOT_TILE_SHIFT = 9;
+export const SNAPSHOT_TILE_SHIFT = 8;
 export const SNAPSHOT_TILE = 1 << SNAPSHOT_TILE_SHIFT;
 const TILE_MASK = SNAPSHOT_TILE - 1;
 
 /** Documents up to this many pixels are cheap to read whole, in one readback. */
-export const SNAPSHOT_WHOLE_PIXELS = 1024 * 1024;
+export const SNAPSHOT_WHOLE_PIXELS = SNAPSHOT_TILE * SNAPSHOT_TILE;
 
 export class TiledSnapshot {
   readonly width: number;

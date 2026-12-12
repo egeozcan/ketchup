@@ -81,7 +81,7 @@ export interface SerializedLayerSnapshot {
 
 export type SerializedHistoryEntry =
   | { type: 'draw'; layerId: string; before: SerializedImageData; after: SerializedImageData }
-  | { type: 'patch'; layerId: string; x: number; y: number; before: SerializedImageData; after: SerializedImageData }
+  | { type: 'patch'; layerId: string; parts?: { x: number; y: number; before: SerializedImageData; after: SerializedImageData }[]; x: number; y: number; before: SerializedImageData; after: SerializedImageData }
   | { type: 'add-layer'; layer: SerializedLayerSnapshot; index: number }
   | { type: 'delete-layer'; layer: SerializedLayerSnapshot; index: number }
   | { type: 'reorder'; fromIndex: number; toIndex: number }
@@ -99,6 +99,9 @@ export type SerializedHistoryEntry =
     }
   | {
       type: 'merge';
+      /** With orders present, snapshots contain only the replaced layers. */
+      beforeOrder?: string[];
+      afterOrder?: string[];
       beforeLayers: SerializedLayerSnapshot[];
       afterLayers: SerializedLayerSnapshot[];
       previousActiveLayerId: string;
@@ -116,6 +119,17 @@ export interface SerializedLayer {
   blendMode?: string;
   alphaLocked?: boolean;
   imageBlobRef: BlobRef;
+  /** Ordered pixel replacements over the base image. Older projects have only the base. */
+  patches?: (SerializedImageData & { x: number; y: number })[];
+  pixelHash?: string;
+}
+
+export function layerBlobRefs(layer: SerializedLayer): BlobRef[] {
+  const refs = [layer.imageBlobRef];
+  if (Array.isArray(layer.patches)) {
+    for (const patch of layer.patches) if (typeof patch?.blobRef === 'string') refs.push(patch.blobRef);
+  }
+  return refs;
 }
 
 export interface ProjectMeta {
@@ -135,6 +149,8 @@ export interface ProjectStateRecord {
   activeLayerId: string;
   layersPanelOpen: boolean;
   historyIndex: number;
+  /** Ordered entry keys for this saved drawing. Legacy entries use their numeric record index. */
+  historyKeys?: (string | number)[];
   zoom?: number;
   panX?: number;
   panY?: number;
@@ -145,6 +161,8 @@ export interface ProjectStateRecord {
 
 export interface ProjectHistoryRecord {
   id?: number;
+  /** Stable across saves of a retained entry, even when a rewrite could reuse its index. */
+  entryKey?: string;
   projectId: string;
   index: number;
   entry: SerializedHistoryEntry;
@@ -162,6 +180,9 @@ export interface StampEntry {
 // ---------------------------------------------------------------------------
 
 export interface BlobStore {
+  /** Optional ordered batches. A failed putMany must leave no new blobs. */
+  putMany?(data: (Blob | ArrayBuffer)[]): Promise<BlobRef[]>;
+  getMany?(refs: BlobRef[]): Promise<Blob[]>;
   put(data: Blob | ArrayBuffer): Promise<BlobRef>;
   get(ref: BlobRef): Promise<Blob>;
   delete(ref: BlobRef): Promise<void>;

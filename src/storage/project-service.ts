@@ -1,4 +1,5 @@
 // src/storage/project-service.ts
+import { layerBlobRefs } from './types.js';
 import type {
   BlobRef,
   StorageBackend,
@@ -38,7 +39,7 @@ export class ProjectService {
     ]);
 
     if (project?.thumbnailRef) blobRefs.add(project.thumbnailRef);
-    state?.layers.forEach((l) => blobRefs.add(l.imageBlobRef));
+    state?.layers.forEach(l => layerBlobRefs(l).forEach(ref => blobRefs.add(ref)));
     for (const h of history) collectBlobRefsFromEntry(h?.entry, blobRefs);
     stamps.forEach((s) => blobRefs.add(s.blobRef));
 
@@ -89,7 +90,7 @@ export class ProjectService {
         this._storage.stamps.list(p.id),
       ]);
       if (p.thumbnailRef) activeRefs.add(p.thumbnailRef);
-      state?.layers.forEach((l) => activeRefs.add(l.imageBlobRef));
+      state?.layers.forEach(l => layerBlobRefs(l).forEach(ref => activeRefs.add(ref)));
       history.forEach((h) => collectBlobRefsFromEntry(h?.entry, activeRefs));
       stamps.forEach((s) => activeRefs.add(s.blobRef));
 
@@ -120,8 +121,12 @@ export function collectBlobRefsFromEntry(
     if (isObject(layer)) addRef(layer.imageData);
   };
   switch (e.type) {
-    case 'draw':
     case 'patch':
+      if (Array.isArray(e.parts)) for (const p of e.parts) {
+        if (isObject(p)) { addRef(p.before); addRef(p.after); }
+      }
+      // fall through
+    case 'draw':
     case 'transform':
       addRef(e.before);
       addRef(e.after);

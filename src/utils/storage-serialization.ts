@@ -51,12 +51,34 @@ function checkSnapshotList(list: unknown): asserts list is SerializedLayerSnapsh
   list.forEach(checkSnapshotRecord);
 }
 
+function checkPatchRegion(p: unknown) {
+  // History replays with putImageData, which clips signed offsets at the layer edge.
+  if (!isObject(p) || !Number.isInteger(p.x) || !Number.isInteger(p.y)) malformed('invalid patch position');
+  checkImageDataRecord(p.before);
+  checkImageDataRecord(p.after);
+  if (p.before.width !== p.after.width || p.before.height !== p.after.height) malformed('patch sizes differ');
+}
+
+function unchangedLayerIds(order: unknown, snapshots: SerializedLayerSnapshot[], active: unknown): string[] {
+  if (!Array.isArray(order) || !order.every(id => typeof id === 'string') ||
+      new Set(order).size !== order.length || typeof active !== 'string' || !order.includes(active)) malformed('invalid merge order');
+  const changed = new Set(snapshots.map(l => l.id));
+  if (changed.size !== snapshots.length || snapshots.some(l => !order.includes(l.id))) malformed('invalid merge snapshots');
+  return order.filter(id => !changed.has(id));
+}
+
 /** Throws MalformedRecordError unless every pixel reference the entry needs is present and sized. */
 function checkHistoryRecord(entry: unknown): asserts entry is SerializedHistoryEntry {
   if (!isObject(entry)) malformed('not an object');
   switch (entry.type) {
-    case 'draw':
     case 'patch':
+      checkPatchRegion(entry);
+      if (entry.parts !== undefined) {
+        if (!Array.isArray(entry.parts)) malformed('invalid patch parts');
+        entry.parts.forEach(checkPatchRegion);
+      }
+      return;
+    case 'draw':
     case 'transform':
       checkImageDataRecord(entry.before);
       checkImageDataRecord(entry.after);
@@ -69,6 +91,11 @@ function checkHistoryRecord(entry: unknown): asserts entry is SerializedHistoryE
     case 'merge':
       checkSnapshotList(entry.beforeLayers);
       checkSnapshotList(entry.afterLayers);
+      if (entry.type === 'merge' && (entry.beforeOrder !== undefined || entry.afterOrder !== undefined)) {
+        const before = unchangedLayerIds(entry.beforeOrder, entry.beforeLayers, entry.previousActiveLayerId);
+        const after = unchangedLayerIds(entry.afterOrder, entry.afterLayers, entry.afterActiveLayerId);
+        if (before.length !== after.length || before.some((id, i) => id !== after[i])) malformed('unmatched merge layers');
+      }
       return;
     case 'reorder':
     case 'visibility':
@@ -95,6 +122,55 @@ async function serializeImageData(data: ImageData, blobs: BlobStore): Promise<Se
 async function deserializeImageData(s: SerializedImageData, blobs: BlobStore): Promise<ImageData> {
   const blob = await blobs.get(s.blobRef);
   return blobToImageData(blob, s.width, s.height);
+}
+
+// Keep each batch below 4 MiB decoded or 64 images. A single larger
+// image travels alone. Encode before opening IndexedDB transactions.
+function* imageBatches<T extends { width: number; height: number }>(images: T[]) {
+  for (let start = 0; start < images.length;) {
+    let end = start, pixels = 0;
+    while (end < images.length && end - start < 64) {
+      pixels += images[end].width * images[end].height;
+      if (end > start && pixels > 1024 * 1024) break;
+      end++;
+    }
+    yield images.slice(start, end);
+    start = end;
+  }
+}
+
+export async function serializeImages(images: ImageData[], blobs: BlobStore): Promise<SerializedImageData[]> {
+  const result: SerializedImageData[] = [];
+  for (const batch of imageBatches(images)) {
+    const encoded = await Promise.all(batch.map(imageDataToBlob));
+    const refs = blobs.putMany ? await blobs.putMany(encoded) : await Promise.all(encoded.map(b => blobs.put(b)));
+    batch.forEach(({ width, height }, i) => result.push({ width, height, blobRef: refs[i] }));
+  }
+  return result;
+}
+
+async function readImageBatch(batch: SerializedImageData[], blobs: BlobStore) {
+  const refs = batch.map(image => image.blobRef);
+  const encoded = blobs.getMany ? await blobs.getMany(refs) : await Promise.all(refs.map(ref => blobs.get(ref)));
+  return Promise.all(batch.map(({ width, height }, i) => blobToImageData(encoded[i], width, height)));
+}
+
+async function deserializeImages(images: SerializedImageData[], blobs: BlobStore) {
+  const result: ImageData[] = [];
+  for (const batch of imageBatches(images)) result.push(...await readImageBatch(batch, blobs));
+  return result;
+}
+
+type Patch<T> = { x: number; y: number; before: T; after: T };
+
+async function mapPatches<T, U>(
+  entry: Patch<T> & { parts?: Patch<T>[] }, blobs: BlobStore,
+  convert: (images: T[], blobs: BlobStore) => Promise<U[]>,
+) {
+  const all = [entry, ...(entry.parts ?? [])];
+  const images = await convert(all.flatMap(p => [p.before, p.after]), blobs);
+  const [first, ...parts] = all.map(({ x, y }, i) => ({ x, y, before: images[i * 2], after: images[i * 2 + 1] }));
+  return entry.parts ? { ...first, parts } : first;
 }
 
 // ---------------------------------------------------------------------------
@@ -147,6 +223,19 @@ export async function deserializeLayer(
 ): Promise<Layer> {
   const blob = await blobs.get(sl.imageBlobRef);
   const canvas = await blobToCanvas(blob, width, height);
+  if (sl.patches !== undefined && !Array.isArray(sl.patches)) malformed('invalid layer patches');
+  for (const patch of sl.patches ?? []) {
+    checkImageDataRecord(patch);
+    if (!Number.isInteger(patch.x) || !Number.isInteger(patch.y) || patch.x < 0 || patch.y < 0 ||
+        patch.x + patch.width > width || patch.y + patch.height > height) malformed('layer patch outside document');
+  }
+  // Release each decoded batch before fetching the next. Overlapping overlays
+  // must be applied in storage order even when their decodes finish out of order.
+  for (const batch of imageBatches(sl.patches ?? [])) {
+    const images = await readImageBatch(batch, blobs);
+    const ctx = canvas.getContext('2d')!;
+    batch.forEach(({ x, y }, i) => ctx.putImageData(images[i], x, y));
+  }
   return { id: sl.id, name: sl.name, visible: sl.visible, opacity: sl.opacity, blendMode: (sl.blendMode as BlendMode) ?? 'normal', alphaLocked: sl.alphaLocked === true, canvas };
 }
 
@@ -166,13 +255,8 @@ export async function serializeHistoryEntry(
       ]);
       return { type: 'draw', layerId: entry.layerId, before, after };
     }
-    case 'patch': {
-      const [before, after] = await Promise.all([
-        serializeImageData(entry.before, blobs),
-        serializeImageData(entry.after, blobs),
-      ]);
-      return { type: 'patch', layerId: entry.layerId, x: entry.x, y: entry.y, before, after };
-    }
+    case 'patch':
+      return { type: 'patch', layerId: entry.layerId, ...await mapPatches(entry, blobs, serializeImages) };
     case 'add-layer':
       return { type: 'add-layer', layer: await serializeSnapshot(entry.layer, blobs), index: entry.index };
     case 'delete-layer':
@@ -194,7 +278,7 @@ export async function serializeHistoryEntry(
         Promise.all(entry.afterLayers.map((l) => serializeSnapshot(l, blobs))),
       ]);
       return {
-        type: 'merge', beforeLayers, afterLayers,
+        ...entry, type: 'merge', beforeLayers, afterLayers,
         previousActiveLayerId: entry.previousActiveLayerId,
         afterActiveLayerId: entry.afterActiveLayerId,
       };
@@ -229,13 +313,8 @@ export async function deserializeHistoryEntry(
       ]);
       return { type: 'draw', layerId: entry.layerId, before, after };
     }
-    case 'patch': {
-      const [before, after] = await Promise.all([
-        deserializeImageData(entry.before, blobs),
-        deserializeImageData(entry.after, blobs),
-      ]);
-      return { type: 'patch', layerId: entry.layerId, x: entry.x, y: entry.y, before, after };
-    }
+    case 'patch':
+      return { type: 'patch', layerId: entry.layerId, ...await mapPatches(entry, blobs, deserializeImages) };
     case 'add-layer':
       return { type: 'add-layer', layer: await deserializeSnapshot(entry.layer, blobs), index: entry.index };
     case 'delete-layer':
@@ -257,7 +336,7 @@ export async function deserializeHistoryEntry(
         Promise.all(entry.afterLayers.map((l) => deserializeSnapshot(l, blobs))),
       ]);
       return {
-        type: 'merge', beforeLayers, afterLayers,
+        ...entry, type: 'merge', beforeLayers, afterLayers,
         previousActiveLayerId: entry.previousActiveLayerId,
         afterActiveLayerId: entry.afterActiveLayerId,
       };

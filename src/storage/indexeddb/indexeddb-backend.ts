@@ -11,6 +11,7 @@ import { migrateV3toV4 } from './migration.js';
 
 export interface IndexedDBBackendOptions {
   dbName?: string;
+  /** Optional database version. Values below the current storage format use the current version. */
   version?: number;
   /** Called with true while opening waits on another connection, false once it proceeds or fails. */
   onBlocked?: (blocked: boolean) => void;
@@ -44,7 +45,9 @@ const DEFAULT_DB_NAME = 'ketchup-projects';
 // `brush-presets`: a schema change) and is a gate as well: a v6 build doesn't
 // know the 'image' tip shape a brush may now name, and would fail on it in
 // the middle of a stroke.
-const DEFAULT_VERSION = 8;
+// v8 adds brush patterns. v9 gates sparse history and layer overlays:
+// earlier builds would load only the base PNG and lose later edits.
+const DEFAULT_VERSION = 9;
 
 export class IndexedDBBackend implements StorageBackend {
   private _projects?: ProjectStore;
@@ -95,7 +98,9 @@ export class IndexedDBBackend implements StorageBackend {
 
   constructor(opts?: IndexedDBBackendOptions) {
     this._dbName = opts?.dbName ?? DEFAULT_DB_NAME;
-    this._version = opts?.version ?? DEFAULT_VERSION;
+    // An embedded host may still pass its previous version. Never write
+    // overlays where a pre-overlay client could open just the base PNG.
+    this._version = Math.max(DEFAULT_VERSION, opts?.version ?? DEFAULT_VERSION);
     this._onBlocked = opts?.onBlocked;
     this._onVersionChange = opts?.onVersionChange;
   }

@@ -95,7 +95,12 @@ describe('brush blend modes', () => {
 
 /** The canvas mock has no colour parser: make fill's 1x1 parse of any colour read red. */
 function redIsParsed() {
-  vi.spyOn(CanvasRenderingContext2D.prototype, 'getImageData').mockImplementation(() => ({ data: new Uint8ClampedArray([255, 0, 0, 255]) }) as ImageData);
+  vi.spyOn(CanvasRenderingContext2D.prototype, 'getImageData').mockImplementation((_x, _y, width) => {
+    const image = new ImageData(width, 1);
+    if (width === 1) image.data.set([255, 0, 0, 255]);
+    else for (let a = 1; a < 256; a++) image.data.set([255, 0, 0, a], a * 4);
+    return image;
+  });
 }
 
 describe('alpha lock', () => {
@@ -138,6 +143,26 @@ describe('alpha lock', () => {
     expect(commitStroke({}, { alphaLocked: false }).onto.map(d => d.op)).toEqual(['source-over']);
   });
 
+  it('preserves redo when a locked fill would change only transparent RGB', () => {
+    const canvas = new DrawingCanvas();
+    const layer = makeLayer(100, 100, { alphaLocked: true });
+    const state = makeState({ layers: [layer], activeLayerId: layer.id, activeTool: 'fill', strokeColor: '#ff0000' });
+    (canvas as any)._ctx = { value: { state } };
+    attachCanvasElements(canvas);
+    const redo: HistoryEntry = { type: 'patch', layerId: layer.id, x: 0, y: 0,
+      before: new ImageData(1, 1), after: new ImageData(1, 1) };
+    canvas.setHistory([redo], -1);
+    redIsParsed();
+    const ctx = layer.canvas.getContext('2d')!;
+    vi.spyOn(ctx, 'getImageData').mockReturnValue(new ImageData(100, 100));
+    const put = vi.spyOn(ctx, 'putImageData');
+    (canvas as any)._onPointerDown({ button: 0, clientX: 5, clientY: 5, pointerId: 1 } as PointerEvent);
+    canvas.finishPendingFill();
+    expect(put).not.toHaveBeenCalled();
+    expect(canvas.getHistory()).toEqual([redo]);
+    expect(canvas.getHistoryIndex()).toBe(-1);
+  });
+
   it('fills an alpha-locked layer with the colour only', () => {
     const w = 3, h = 1;
     const image = new ImageData(w, h);
@@ -146,15 +171,19 @@ describe('alpha lock', () => {
     redIsParsed();
     const ctx = { canvas: { width: w, height: h }, getImageData: () => image, putImageData: put } as unknown as CanvasRenderingContext2D;
     expect(floodFill(ctx, 0, 0, '#ff0000', 255, true)).not.toBeNull();
-    expect([...image.data]).toEqual([255, 0, 0, 0, 255, 0, 0, 128, 255, 0, 0, 255]);
+    // The fill planner keeps the readback intact for undo and publishes a new patch.
+    expect(put).toHaveBeenCalledWith(expect.objectContaining({ width: 2, height: 1 }), 1, 0);
+    expect([...put.mock.calls[0][0].data]).toEqual([255, 0, 0, 128, 255, 0, 0, 255]);
+    expect([...image.data]).toEqual([0, 0, 0, 0, 10, 10, 10, 128, 10, 10, 10, 255]);
   });
 
   it('fills the alpha too when the layer is not locked', () => {
     const image = new ImageData(1, 1);
     redIsParsed();
-    const ctx = { canvas: { width: 1, height: 1 }, getImageData: () => image, putImageData: vi.fn() } as unknown as CanvasRenderingContext2D;
+    const put = vi.fn();
+    const ctx = { canvas: { width: 1, height: 1 }, getImageData: () => image, putImageData: put } as unknown as CanvasRenderingContext2D;
     floodFill(ctx, 0, 0, '#ff0000');
-    expect([...image.data]).toEqual([255, 0, 0, 255]);
+    expect([...put.mock.calls[0][0].data]).toEqual([255, 0, 0, 255]);
   });
 });
 

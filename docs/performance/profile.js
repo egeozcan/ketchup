@@ -1,0 +1,1211 @@
+// Run with playwright-cli run-code --filename (see the accompanying report).
+// Each group gets its own disposable browser context and IndexedDB.
+async (page) => {
+  const [url, request = 'draw'] = page.url().split('#');
+  const group = request.replace(/-hint$/, '');
+  const hinted = request !== group;
+  const context = await page.context().browser().newContext({
+    viewport: { width: 1280, height: 720 },
+    deviceScaleFactor: ['view2', 'verify2', 'cache2', 'zoom2'].includes(group) ? 2 : 1, serviceWorkers: 'block',
+  });
+  try {
+    const tab = await context.newPage();
+    const errors = [];
+    tab.on('pageerror', error => errors.push(error.message));
+    if (!['storage', 'encoding', 'verify', 'verify2', 'journal', 'burst', 'noise', 'crop',
+      'floats', 'flush', 'switch', 'stored', 'release-save'].includes(group)) {
+      await tab.route(url, async route => {
+        const response = await route.fetch();
+        const html = (await response.text()).replace('<drawing-app ', '<drawing-app embedded ');
+        await route.fulfill({ response, body: html });
+      });
+    }
+    await tab.addInitScript(() => {
+      const stats = window.benchCounts = { pixels: 0, reads: 0, readMs: 0, transactions: 0, blobPuts: 0, blobBytes: 0, blobGets: 0 };
+      const proto = CanvasRenderingContext2D.prototype;
+      const read = proto.getImageData;
+      proto.getImageData = function (...args) {
+        stats.pixels += args[2] * args[3];
+        stats.reads++;
+        const start = performance.now();
+        const result = read.apply(this, args);
+        stats.readMs += performance.now() - start;
+        return result;
+      };
+      const transaction = IDBDatabase.prototype.transaction;
+      IDBDatabase.prototype.transaction = function (...args) {
+        stats.transactions++;
+        return transaction.apply(this, args);
+      };
+      const store = IDBObjectStore.prototype, put = store.put, get = store.get;
+      store.put = function (...args) {
+        if (this.name === 'blobs') {
+          stats.blobPuts++;
+          stats.blobBytes += args[0].size ?? args[0].byteLength;
+        }
+        return put.apply(this, args);
+      };
+      store.get = function (...args) {
+        if (this.name === 'blobs') stats.blobGets++;
+        return get.apply(this, args);
+      };
+      window.benchReady = customElements.whenDefined('drawing-app').then(async () => {
+        const app = document.querySelector('drawing-app');
+        await app.whenReady();
+        window.readyCounts = { ...stats };
+        return performance.now();
+      });
+    });
+    await tab.goto(url);
+    const initialReady = await tab.evaluate(() => window.benchReady);
+    const nextFrame = () => tab.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const rows = [];
+    const sample = (name, result) => rows.push({ name, ...result });
+    const fixture = async (w, h, layers = 1) => {
+      await tab.evaluate(async ([w, h, layers]) => {
+        const app = document.querySelector('drawing-app');
+        await app.newDocument(w, h);
+        const c = app.canvas;
+        for (let i = 1; i < layers; i++) {
+          c.ctx.addLayer();
+          const ctx = app._state.layers[i].canvas.getContext('2d');
+          ctx.fillStyle = 'rgba(60,100,160,0.45)';
+          ctx.fillRect(i * 4, i * 8, w / 2, h / 2);
+        }
+        c.setHistory([], -1);
+        await app.updateComplete;
+        await c.updateComplete;
+      }, [w, h, layers]);
+      await nextFrame();
+    };
+    const action = async (name, args = null) => tab.evaluate(async ([name, args]) => {
+      const a = document.querySelector('drawing-app');
+      const c = a.canvas;
+      const prior = { ...window.benchCounts };
+      const start = performance.now();
+      let value;
+      let pending;
+      switch (name) {
+        case 'tool':
+          c.ctx.setTool(args);
+          break;
+        case 'wetness':
+          c.ctx.setBrushInk({ wetness: args });
+          break;
+        case 'color':
+          c.ctx.setStrokeColor(args);
+          break;
+        case 'commitText':
+          c.commitPendingText();
+          break;
+        case 'commitTransform':
+          c.commitTransform();
+          break;
+        case 'crop':
+          c.commitCrop();
+          break;
+        case 'add':
+          c.ctx.addLayer();
+          break;
+        case 'merge':
+          c.ctx.mergeLayerDown(a._state.activeLayerId);
+          break;
+        case 'undo':
+          c.undo();
+          break;
+        case 'save':
+          pending = a._save(true);
+          break;
+        case 'export':
+          pending = a.exportImage({ type: 'image/png' });
+          break;
+        case 'island': {
+          const ctx = a._state.layers[0].canvas.getContext('2d');
+          ctx.fillStyle = '#111';
+          ctx.fillRect(a._state.documentWidth / 2 - 32, a._state.documentHeight / 2 - 32, 64, 64);
+          c.composite();
+          break;
+        }
+        default: throw new Error('Unknown action ' + name);
+      }
+      const sync = performance.now() - start;
+      if (pending) value = await pending;
+      const wall = performance.now() - start;
+      if (name === 'save' && (a._dirty || a._saveFailed)) throw new Error('Save did not finish');
+      const stats = window.benchCounts;
+      const entry = c.getHistory()[c.getHistoryIndex()];
+      return {
+        sync, wall, reads: stats.reads - prior.reads, pixels: stats.pixels - prior.pixels,
+        releaseToSave: window.releaseAt && performance.now() - window.releaseAt,
+        readMs: stats.readMs - prior.readMs,
+        tx: stats.transactions - prior.transactions, pngBytes: value?.size,
+        ...(name === 'save' ? { puts: stats.blobPuts - prior.blobPuts, bytes: stats.blobBytes - prior.blobBytes } : {}),
+        entry: entry?.type, patch: entry?.type === 'patch' ? [entry.before.width, entry.before.height] : undefined,
+        historyBytes: entry?.type === 'merge' || entry?.type === 'crop'
+          ? [...entry.beforeLayers, ...entry.afterLayers].reduce((n, l) => n + l.imageData.data.byteLength, 0)
+          : entry?.type === 'add-layer' ? entry.layer.imageData.data.byteLength : undefined,
+      };
+    }, [name, args]);
+    // Surround Lit's already-installed listener on the actual input canvas. Browser dispatch
+    // and paint after the event are outside this interval. Read counters use the same interval.
+    await tab.evaluate(group => {
+      const c = document.querySelector('drawing-app').canvas;
+      window.benchEvents = {};
+      let fillStart;
+      c.addEventListener('composited', () => {
+        if (fillStart !== undefined && !c.fillPending) {
+          window.benchEvents.fillWall = performance.now() - fillStart;
+          fillStart = undefined;
+        }
+      });
+      for (const type of ['pointerdown', 'pointerup']) {
+        let start, prior;
+        c.mainCanvas.addEventListener(type, () => {
+          prior = { ...window.benchCounts };
+          start = performance.now();
+          if (type === 'pointerup' && group === 'release-save') window.releaseAt = start;
+          if (type === 'pointerdown' && c.ctx.state.activeTool === 'fill') fillStart = start;
+        }, true);
+        c.mainCanvas.addEventListener(type, () => {
+          const stats = window.benchCounts;
+          window.benchEvents[type] = {
+            sync: performance.now() - start, pixels: stats.pixels - prior.pixels, reads: stats.reads - prior.reads,
+          };
+        });
+      }
+    }, group);
+    const center = () => tab.evaluate(() => {
+      const a = document.querySelector('drawing-app');
+      const c = a.canvas;
+      const r = c.mainCanvas.getBoundingClientRect();
+      const v = c.getViewport();
+      return [r.x + v.panX + a._state.documentWidth * v.zoom / 2, r.y + v.panY + a._state.documentHeight * v.zoom / 2];
+    });
+    const press = async () => {
+      const [x, y] = await center();
+      await tab.mouse.click(x, y);
+      await tab.waitForFunction(() => !document.querySelector('drawing-app').canvas.fillPending);
+      return tab.evaluate(() => {
+        const c = document.querySelector('drawing-app').canvas;
+        const entry = c.getHistory()[c.getHistoryIndex()];
+        return { ...window.benchEvents, index: c.getHistoryIndex(), patch: entry?.type === 'patch' ? [entry.before.width, entry.before.height] : undefined };
+      });
+    };
+    const noise = () => tab.evaluate(() => {
+      const app = document.querySelector('drawing-app');
+      const ctx = app._state.layers[0].canvas.getContext('2d');
+      const data = ctx.createImageData(2048, 2048);
+      let seed = 17;
+      for (let i = 0; i < data.data.length; i += 4) {
+        seed ^= seed << 13;
+        seed ^= seed >>> 17;
+        seed ^= seed << 5;
+        data.data[i] = seed & 255;
+        data.data[i + 1] = (seed >>> 8) & 255;
+        data.data[i + 2] = (seed >>> 16) & 255;
+        data.data[i + 3] = 255;
+      }
+      ctx.putImageData(data, 0, 0);
+      app.canvas.composite();
+    });
+    const colors = ['#1155aa', '#ee5533'];
+    if (group === 'hints' || hinted) await tab.evaluate(() => {
+      window.hint = 'layer+snapshot';
+      const app = document.querySelector('drawing-app');
+      const create = app._createLayer;
+      app._createLayer = function (...args) {
+        const layer = create.apply(this, args);
+        if (window.hint.includes('layer')) layer.canvas.getContext('2d', { willReadFrequently: true });
+        return layer;
+      };
+      const capture = app.canvas._captureBeforeDraw;
+      app.canvas._captureBeforeDraw = function (...args) {
+        if (window.hint.includes('snapshot') && !this._beforeDrawBuffer?.width) {
+          const buffer = this._beforeDrawBuffer = document.createElement('canvas');
+          buffer.width = this.getWidth();
+          buffer.height = this.getHeight();
+          buffer.getContext('2d', { willReadFrequently: true });
+        }
+        return capture.apply(this, args);
+      };
+    });
+    if (['dots', 'hints', 'stored'].includes(group)) {
+      // Isolate synchronous costs by surface. The optional context hints are
+      // a diagnostic experiment confined to this disposable page.
+      await tab.evaluate(() => {
+        const app = document.querySelector('drawing-app'), c = app.canvas;
+        const now = () => performance.now();
+        const target = c.mainCanvas;
+        let current;
+        target.addEventListener('pointerdown', () => {
+          current = window.dot = { beforeRead: 0, afterRead: 0, displayCopy: 0 };
+        }, true);
+        target.addEventListener('pointerup', () => { current = null; });
+        for (const key of ['_captureBeforeDraw', '_commitStroke', '_readChangedPatch', '_pushDrawHistory', '_composite']) {
+          const fn = c[key];
+          c[key] = function (...args) {
+            const start = now();
+            try { return fn.apply(this, args); }
+            finally { if (current) current[key] = now() - start; }
+          };
+        }
+        const proto = CanvasRenderingContext2D.prototype;
+        const read = proto.getImageData, draw = proto.drawImage, border = proto.strokeRect;
+        proto.getImageData = function (...args) {
+          const start = now();
+          const result = read.apply(this, args);
+          if (current) current[this.canvas === c._beforeDrawCanvas ? 'beforeRead' : 'afterRead'] += now() - start;
+          return result;
+        };
+        proto.drawImage = function (...args) {
+          const start = now();
+          draw.apply(this, args);
+          if (current && this.canvas === target && args[0] === app._state.layers[0].canvas) {
+            current.displayCopy += now() - start;
+            // Same-colour pixel in the grey margin. Does a deferred cost move
+            // to this call if it's the next draw instead of the border?
+            if (window.hint === 'probe') {
+              const t = now();
+              this.save();
+              this.resetTransform();
+              this.fillStyle = '#3a3a3a';
+              this.fillRect(0, 0, 1, 1);
+              this.restore();
+              current.probe = now() - t;
+            }
+          }
+        };
+        proto.strokeRect = function (...args) {
+          const start = now();
+          border.apply(this, args);
+          if (current && this.canvas === target) current.border = now() - start;
+        };
+      });
+      const modes = group === 'hints' ? ['default', 'probe', 'layer', 'layer+snapshot'] : [hinted ? 'layer+snapshot' : 'default'];
+      for (const hint of modes) {
+        await tab.evaluate(h => { window.hint = h; }, hint);
+        for (const size of group === 'dots' ? [1024, 2048, 4096] : [4096]) {
+          await fixture(size, size);
+          if (group === 'stored') await action('save');
+          const [x, y] = await center();
+          for (let i = 0; i < 22; i++) {
+            await action('color', colors[i % 2]);
+            await nextFrame();
+            await tab.mouse.click(x, y);
+            const result = await tab.evaluate(i => {
+              const c = document.querySelector('drawing-app').canvas;
+              if (c.getHistoryIndex() !== i) throw new Error('Dot missing from history');
+              const e = c.getHistory()[i];
+              return { ...window.dot, down: window.benchEvents.pointerdown.sync, up: window.benchEvents.pointerup.sync,
+                pixels: window.benchEvents.pointerup.pixels, historyBytes: e.before.data.byteLength * 2 };
+            }, i);
+            if (i >= 2) sample(hint + '/' + size, result);
+          }
+        }
+      }
+    } else if (group === 'draw') {
+      for (const size of [1024, 2048, 4096]) {
+        for (const tool of ['dry', 'wet', 'text', 'island', 'fill']) {
+          await fixture(size, size);
+          await action('tool', tool === 'island' || tool === 'fill' ? 'fill' : tool === 'text' ? 'text' : 'pencil');
+          if (tool === 'dry' || tool === 'wet') await action('wetness', tool === 'wet' ? 0.91 : 0);
+          if (tool === 'island') await action('island');
+          for (let i = 0; i < 6; i++) {
+            await action('color', colors[i % 2]);
+            await nextFrame();
+            const click = await press();
+            let result = click.pointerdown;
+            if (tool === 'text') {
+              await tab.keyboard.insertText('K');
+              result = await action('commitText');
+            } else if (tool === 'dry' || tool === 'wet') {
+              result = { ...result, up: click.pointerup.sync, upPixels: click.pointerup.pixels };
+            }
+            const patch = tool === 'text' ? result.patch : click.patch;
+            if (!patch || (tool === 'fill' && patch[0] !== size) || (tool === 'island' && patch[0] !== 64))
+              throw new Error('Missing or unexpected ' + tool + ' history patch: ' + patch);
+            if (i) sample(tool + '/' + size, { ...result, patch, fillWall: tool === 'fill' || tool === 'island' ? click.fillWall : undefined });
+          }
+        }
+      }
+    } else if (group === 'fills') {
+      await tab.evaluate(() => {
+        const c = document.querySelector('drawing-app').canvas, advance = c._advanceFill;
+        c._advanceFill = function (flush) {
+          if (!c.fillPending) return advance.call(this, flush);
+          const start = performance.now();
+          advance.call(this, flush);
+          window.slices.push(performance.now() - start);
+        };
+      });
+      for (const mode of ['uniform', 'hole', 'drain']) {
+        await fixture(4096, 4096);
+        await action('tool', 'fill');
+        if (mode !== 'uniform') await tab.evaluate(() => {
+          const ctx = document.querySelector('drawing-app')._state.layers[0].canvas.getContext('2d');
+          ctx.fillStyle = '#000';
+          ctx.fillRect(400, 400, 32, 32);
+        });
+        const [x, y] = await center();
+        await tab.mouse.move(x, y);
+        for (let i = 0; i < 6; i++) {
+          await action('color', colors[i % 2]);
+          await nextFrame();
+          await tab.evaluate(([clientX, clientY, mode]) => {
+            const c = document.querySelector('drawing-app').canvas;
+            window.slices = [];
+            window.base = { ...window.benchCounts };
+            const args = { clientX, clientY, pointerId: 1, pointerType: 'mouse', bubbles: true, composed: true };
+            c.mainCanvas.dispatchEvent(new PointerEvent('pointerdown', { ...args, buttons: 1 }));
+            c.mainCanvas.dispatchEvent(new PointerEvent('pointerup', args));
+            if (!c.fillPending) throw new Error('Expected asynchronous fill');
+            if (mode === 'drain') c.finishPendingFill();
+          }, [x, y, mode]);
+          await tab.waitForFunction(() => !document.querySelector('drawing-app').canvas.fillPending);
+          const result = await tab.evaluate(([mode, i]) => {
+            const c = document.querySelector('drawing-app').canvas;
+            const e = c.getHistory()[c.getHistoryIndex()];
+            if (c.getHistoryIndex() !== i || e.after.width !== 4096 || e.after.height !== 4096 ||
+                (e.after.data[(400 * 4096 + 400) * 4] === 0) !== (mode !== 'uniform')) throw new Error('Wrong fill');
+            return { wall: window.benchEvents.fillWall, down: window.benchEvents.pointerdown.sync,
+              slices: window.slices.length, maxSlice: Math.max(...window.slices),
+              busy: window.slices.reduce((a, b) => a + b, 0), pixels: window.benchCounts.pixels - window.base.pixels,
+              historyBytes: e.before.data.byteLength * 2 };
+          }, [mode, i]);
+          if (i) sample(mode, result);
+        }
+      }
+    } else if (group === 'layers') {
+      for (const [size, layers] of [[1024, 2], [1024, 8], [2048, 2], [2048, 8]]) {
+        for (let i = 0; i < 6; i++) {
+          await fixture(size, size, layers);
+          const merged = await action('merge');
+          if (merged.entry !== 'merge') throw new Error('Missing merge entry');
+          const undo = await action('undo');
+          if (i) {
+            sample('merge/' + size + '/' + layers, merged);
+            sample('undo/' + size + '/' + layers, undo);
+          }
+        }
+      }
+    } else if (group === 'crop') {
+      for (const layers of [1, 8]) {
+        for (let i = 0; i < 6; i++) {
+          await fixture(2048, 2048, layers);
+          await action('save');
+          await tab.evaluate(() => {
+            document.querySelector('drawing-app').canvas._cropRect = { x: 64, y: 64, w: 1920, h: 1920 };
+          });
+          const crop = await action('crop');
+          if (crop.entry !== 'crop') throw new Error('Missing crop');
+          const save = await action('save');
+          await tab.reload();
+          const ready = await tab.evaluate(async layers => {
+            const wall = await window.benchReady;
+            const a = document.querySelector('drawing-app');
+            if (a._state.documentWidth !== 1920 || a._state.layers.length !== layers ||
+                a.canvas.getHistory()[0]?.type !== 'crop') throw new Error('Crop not restored');
+            return { wall, gets: window.readyCounts.blobGets };
+          }, layers);
+          const undo = await action('undo');
+          if (await tab.evaluate(() => document.querySelector('drawing-app')._state.documentWidth) !== 2048)
+            throw new Error('Undo crop failed');
+          if (i) {
+            sample('crop/' + layers, crop);
+            sample('save/' + layers, save);
+            sample('reload/' + layers, ready);
+            sample('undo/' + layers, undo);
+          }
+        }
+      }
+    } else if (group === 'add') {
+      await fixture(4096, 4096);
+      for (let i = 0; i < 6; i++) {
+        const layer = await action('add');
+        if (layer.entry !== 'add-layer') throw new Error('Layer missing');
+        if (i) sample('blank/' + (i + 2), layer);
+        await nextFrame();
+      }
+    } else if (['floats', 'flush', 'switch'].includes(group)) {
+      await tab.evaluate(() => {
+        const app = document.querySelector('drawing-app');
+        const dirty = app._markDirty, state = app._backend.state, save = state.save;
+        app._markDirty = function (kind = 'work') {
+          window.flushTrace?.dirty.push(kind);
+          return dirty.call(this, kind);
+        };
+        state.save = async function (...args) {
+          const value = await save.apply(this, args);
+          const trace = window.flushTrace;
+          if (trace) trace.writes.push(performance.now() - trace.start);
+          return value;
+        };
+      });
+      const timedFlush = () => tab.evaluate(async () => {
+        const a = document.querySelector('drawing-app');
+        const trace = window.flushTrace = { start: performance.now(), dirty: [], writes: [] };
+        const pixels = window.benchCounts.pixels;
+        const save = a._flushPendingSaveAndWait();
+        const sync = performance.now() - trace.start;
+        await save;
+        const wall = performance.now() - trace.start;
+        window.flushTrace = null;
+        if (a._dirty || a._saveFailed || !trace.writes.length) throw new Error('Unfinished flush');
+        return { sync, wall, pixels: window.benchCounts.pixels - pixels, dirty: trace.dirty, writes: trace.writes,
+          lastStateWrite: trace.writes.at(-1), passes: trace.writes.length };
+      });
+      let destination;
+      if (group === 'switch') {
+        await fixture(512, 512);
+        await action('save');
+        destination = await tab.evaluate(() => document.querySelector('drawing-app')._currentProject.id);
+      }
+      for (const size of group === 'floats' ? [2048, 4096] : [4096]) {
+        const modes = group === 'switch' ? ['settled', 'active', 'wake'] : group === 'flush' ? ['pending'] : ['commit', 'pending'];
+        for (const mode of modes) {
+          for (let i = 0; i < 6; i++) {
+            await fixture(size, size);
+            await tab.evaluate(() => {
+              const app = document.querySelector('drawing-app');
+              const ctx = app._state.layers[0].canvas.getContext('2d');
+              ctx.fillStyle = '#1155aa';
+              ctx.fillRect(128, 128, 64, 64);
+              app.canvas.setViewport(0.5, 100, 100);
+            });
+            await nextFrame();
+            await action('save');
+            // Switching tools makes a settings save due, including the float
+            // if it is still pending when that save runs.
+            await action('tool', 'select');
+            await nextFrame();
+            const [x, y] = await tab.evaluate(() => {
+              const r = document.querySelector('drawing-app').canvas.mainCanvas.getBoundingClientRect();
+              return [r.x + 164, r.y + 164];
+            });
+            await tab.mouse.move(x, y);
+            await tab.mouse.down();
+            await tab.mouse.move(x + 32, y + 32);
+            await tab.mouse.up();
+            await tab.evaluate(() => {
+              const c = document.querySelector('drawing-app').canvas;
+              const v = c.getTransformValues();
+              if (v?.width !== 64 || v.height !== 64) throw new Error('Missed selection: ' + JSON.stringify(v));
+              c.setTransformValue('x', v.x + 128);
+            });
+            if (group === 'switch') {
+              await nextFrame();
+              await timedFlush();
+              if (mode === 'settled') {
+                await action('commitTransform');
+                await nextFrame();
+              }
+              const result = await tab.evaluate(async ([id, mode]) => {
+                const app = document.querySelector('drawing-app'), end = app._endSwitch;
+                let done;
+                const complete = new Promise(resolve => { done = resolve; });
+                app._endSwitch = function (...args) { end.apply(this, args); done(); };
+                const trace = window.flushTrace = { start: performance.now(), dirty: [], writes: [] };
+                app.canvas.ctx.switchProject(id);
+                const sync = performance.now() - trace.start;
+                // Diagnostic control: only shorten the inter-save timer. Use
+                // the same wake callback as a second flush during a save.
+                let wakes = 0;
+                const timer = mode === 'wake' ? setInterval(() => {
+                  if (app._wakeSaveSleep) { wakes++; app._wakeSaveSleep(); }
+                }, 5) : undefined;
+                await complete;
+                const wall = performance.now() - trace.start;
+                clearInterval(timer);
+                app._endSwitch = end;
+                window.flushTrace = null;
+                if (app._currentProject.id !== id || app._state.documentWidth !== 512 || !trace.writes.length)
+                  throw new Error('Project switch failed');
+                return { sync, wall, wakes, dirty: trace.dirty, writes: trace.writes,
+                  lastStateWrite: trace.writes.at(-1), passes: trace.writes.length };
+              }, [destination, mode]);
+              if (i) sample(mode, result);
+              continue;
+            }
+            if (group === 'floats') await nextFrame();
+            const first = mode === 'pending' ? await timedFlush() : null;
+            const commit = await action('commitTransform');
+            if (commit.patch?.join() !== '192,64') throw new Error('Unexpected patch ' + commit.patch);
+            if (group === 'floats') await nextFrame();
+            const after = await timedFlush();
+            if (i) {
+              if (first) sample(mode + '/save/' + size, first);
+              sample(mode + '/commit/' + size, commit);
+              sample(mode + '/after/' + size, after);
+            }
+          }
+        }
+      }
+    } else if (group === 'release-save') {
+      // Include work deferred from the pointer handler and the trip through
+      // Playwright between mouse.up and the explicit flush. No idle frames.
+      for (const shape of ['dot', 'horizontal', 'diagonal']) {
+        await fixture(4096, 4096);
+        await action('save');
+        const [mx, my] = await center();
+        const z = await tab.evaluate(() => document.querySelector('drawing-app').canvas.getZoom());
+        const dx = shape === 'dot' ? 0 : 4096 * z * 0.3 / (shape === 'diagonal' ? Math.SQRT2 : 1);
+        const dy = shape === 'diagonal' ? dx : 0;
+        for (let i = 0; i < 12; i++) {
+          const y = my + (i - 6) * 32 * z;
+          await tab.mouse.move(mx - dx, y - dy);
+          await tab.mouse.down();
+          if (dx) await tab.mouse.move(mx + dx, y + dy, { steps: 3 });
+          await tab.mouse.up();
+          const result = await action('save');
+          if (!result.releaseToSave || !result.puts || !result.patch) throw new Error('Missing edit');
+          if (i >= 2) sample(shape, result);
+        }
+      }
+    } else if (['journal', 'burst', 'noise'].includes(group)) {
+      // Reopen the same project repeatedly. The digest check is outside the
+      // ready interval and the counters are frozen at whenReady().
+      const snapshot = () => tab.evaluate(async () => {
+        const a = document.querySelector('drawing-app'), layer = a._state.layers[0];
+        const ctx = layer.canvas.getContext('2d');
+        const hash = await crypto.subtle.digest('SHA-256', ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height).data);
+        const history = a.canvas.getHistory();
+        const parts = history.flatMap(p => [p, ...(p.parts ?? [])]);
+        const historyBytes = parts.reduce((n, p) => n + p.before.data.byteLength + p.after.data.byteLength, 0);
+        const bytes = new Uint8Array(historyBytes);
+        let offset = 0;
+        for (const p of parts) {
+          for (const image of [p.before, p.after]) {
+            bytes.set(image.data, offset);
+            offset += image.data.byteLength;
+          }
+        }
+        const undoHash = await crypto.subtle.digest('SHA-256', bytes);
+        const digest = [hash, undoHash].map(h => [...new Uint8Array(h)].join(','));
+        const geometry = history.map(entry => [entry, ...(entry.parts ?? [])]
+          .map(p => [p.x, p.y, p.before.width, p.before.height]));
+        return { digest: [digest, geometry], entries: history.length, parts: parts.length, historyBytes };
+      });
+      const reload = async (label, count) => {
+        const expected = await snapshot();
+        if (expected.entries !== count) throw new Error('Unexpected history count');
+        for (let j = 0; j < 6; j++) {
+          await tab.reload();
+          const result = await tab.evaluate(async () => {
+            const wall = await window.benchReady;
+            const { transactions, blobGets } = window.readyCounts;
+            return { wall, tx: transactions, gets: blobGets };
+          });
+          const { digest, ...sizes } = await snapshot();
+          if (JSON.stringify({ digest, ...sizes }) !== JSON.stringify(expected)) throw new Error('Reload mismatch');
+          if (j) sample(label + '/reload/' + count, { ...result, ...sizes });
+        }
+      };
+      const save = async (label, expected) => {
+        const data = await action('save');
+        const info = await tab.evaluate(() => {
+          const app = document.querySelector('drawing-app'), c = app.canvas;
+          const blob = app._savedLayerBlobs.get(app._state.activeLayerId);
+          const history = c.getHistory();
+          return { overlays: blob.patches?.length ?? 0, entries: history.length, parts: (history.at(-1).parts?.length ?? 0) + 1 };
+        });
+        if (info.entries !== expected || !data.reads || !data.puts) throw new Error('Edit did not flush');
+        sample(label + (info.overlays ? '/delta' : '/checkpoint'), { ...data, ...info });
+      };
+      if (group === 'journal') {
+        for (const shape of ['horizontal', 'diagonal']) {
+          await fixture(4096, 4096);
+          await action('save');
+          for (let i = 1; i <= 20; i++) {
+            const [mx, my] = await center();
+            const z = await tab.evaluate(() => document.querySelector('drawing-app').canvas.getZoom());
+            const dx = 4096 * z * 0.3 / (shape === 'diagonal' ? Math.SQRT2 : 1);
+            const dy = shape === 'diagonal' ? dx : 0;
+            const y = my + (i - 10) * 32 * z;
+            await tab.mouse.move(mx - dx, y - dy);
+            await tab.mouse.down();
+            await tab.mouse.move(mx + dx, y + dy, { steps: 3 });
+            await tab.mouse.up();
+            await save(shape, i);
+            if ([1, 10, 20].includes(i)) await reload(shape, i);
+          }
+        }
+      } else {
+        for (const n of [32, 33]) {
+          for (let i = 0; i < 5; i++) {
+            await fixture(2048, 2048);
+            if (group === 'noise') await noise();
+            await action('save');
+            const [x, y] = await center();
+            for (let j = 0; j < n; j++) await tab.mouse.click(x - 160 + j * 10, y);
+            await save('dots/' + n, n);
+          }
+          await reload('dots', n);
+        }
+      }
+    } else if (group === 'storage') {
+      for (const [size, layers] of [[1024, 1], [2048, 1], [2048, 4], [4096, 1]]) {
+        await fixture(size, size, layers);
+        await action('save');
+        for (let i = 0; i < 6; i++) {
+          await action('color', colors[i % 2]);
+          const setting = await action('save');
+          const stroke = await press();
+          if (!stroke.patch) throw new Error('Missing persisted stroke');
+          const edit = await action('save');
+          const png = await action('export');
+          if (i) {
+            sample('setting/' + size + '/' + layers, setting);
+            sample('edit/' + size + '/' + layers, edit);
+            sample('export/' + size + '/' + layers, png);
+          }
+        }
+        for (let i = 0; i < 6; i++) {
+          await tab.reload();
+          const ready = await tab.evaluate(async () => {
+            const wall = await window.benchReady;
+            const a = document.querySelector('drawing-app');
+            return { wall, pixels: window.benchCounts.pixels, layers: a._state.layers.length, entries: a.canvas.getHistory().length };
+          });
+          if (ready.layers !== layers || ready.entries !== 6) throw new Error('Reload fixture mismatch: ' + JSON.stringify(ready));
+          if (i) sample('reload/' + size + '/' + layers, ready);
+        }
+      }
+    } else if (group === 'encoding') {
+      for (const content of ['flat', 'noise']) {
+        await fixture(2048, 2048);
+        if (content === 'noise') await noise();
+        await action('save');
+        for (let i = 0; i < 6; i++) {
+          await action('color', colors[i % 2]);
+          if (!(await press()).patch) throw new Error('Missing stroke');
+          const saved = await action('save');
+          const exported = await action('export');
+          if (i) {
+            sample(content + '/save', saved);
+            sample(content + '/export', exported);
+          }
+        }
+      }
+      for (let i = 0; i < 6; i++) {
+        await fixture(2048, 2048, 8);
+        await action('save');
+        await action('merge');
+        const saved = await action('save');
+        if (i) sample('merge/save', saved);
+      }
+    } else if (group === 'cache' || group === 'cache2') {
+      // Check both actual reuse and a fresh rasterization at each position.
+      // Integer pans must preserve the scale and fractional phase.
+      await fixture(1024, 1024, 3);
+      const results = await tab.evaluate(async () => {
+        const app = document.querySelector('drawing-app'), c = app.canvas;
+        const layers = app._state.layers;
+        layers[0].canvas.getContext('2d').clearRect(50, 30, 900, 900);
+        c.ctx.setLayerBlendMode(layers[2].id, 'multiply');
+        c.ctx.setLayerOpacity(layers[1].id, 0.61);
+        await app.updateComplete;
+        const hash = async () => {
+          const bytes = await (await app.exportImage({ type: 'image/png' })).arrayBuffer();
+          return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].join(',');
+        };
+        const before = await hash();
+        const ctx = c.mainCanvas.getContext('2d');
+        const get = () => ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height).data;
+        const difference = (a, b) => {
+          let pixels = 0, max = 0, overOne = 0;
+          for (let i = 0; i < a.length; i += 4) {
+            let d = 0;
+            for (let j = i; j < i + 4; j++) d = Math.max(d, Math.abs(a[j] - b[j]));
+            if (d) pixels++;
+            if (d > 1) overOne++;
+            max = Math.max(max, d);
+          }
+          return { pixels, max, overOne };
+        };
+        const results = [];
+        let renders = 0;
+        const checker = c._drawCheckerboard;
+        c._drawCheckerboard = function (...args) {
+          renders++;
+          return checker.apply(this, args);
+        };
+        for (const zoom of [0.375, 0.475, 0.5, 0.6, 0.325, 0.333, 0.49, 0.51, 0.52, 0.599]) {
+          c.setViewport(zoom, 52, 8);
+          c._composite(true);
+          const baseline = get();
+          c._composite(false);
+          c._composite(false);
+          if (!c._baseCacheKey) throw new Error('Bypassed cache');
+          const same = difference(baseline, get());
+          const beforePan = renders;
+          c.setViewport(zoom, 55, 10);
+          c._composite(false);
+          const shifted = get();
+          if (renders !== beforePan) throw new Error('Integer pan repainted the base');
+          c._composite(true);
+          const direct = get();
+          if (renders === beforePan) throw new Error('Fresh composite reused stale pixels');
+          c._composite(true);
+          results.push({ zoom, same, translated: difference(shifted, direct), repeat: difference(get(), direct) });
+        }
+        c._drawCheckerboard = checker;
+        if (before !== await hash()) throw new Error('PNG changed on pan');
+        return results;
+      });
+      for (const result of results) {
+        if (result.same.pixels || result.translated.pixels || result.repeat.pixels)
+          throw new Error('Pixel mismatch ' + JSON.stringify(result));
+        sample('pan/' + result.zoom, { ...result, pngEqual: true });
+      }
+    } else if (['view1', 'view2', 'zoom2'].includes(group)) {
+      const cases = group === 'zoom2' ? [[8, 'fractional'], [8, 'actual'], [8, 'zoom']] : [[1, 'pan'], [8, 'pan']];
+      for (const [layers, mode] of cases) {
+        await fixture(2048, 2048, layers);
+        const result = await tab.evaluate(async mode => {
+          const app = document.querySelector('drawing-app');
+          const c = app.canvas;
+          if (mode === 'actual') c.setViewport(1, -500, -700);
+          const rect = c.mainCanvas.getBoundingClientRect();
+          let cached = 0;
+          const draw = c._drawCachedBase;
+          c._drawCachedBase = function (...args) {
+            const previousKey = this._baseCacheKey;
+            const hit = draw.apply(this, args);
+            if (hit && measuring && previousKey === this._baseCacheKey) cached++;
+            return hit;
+          };
+          const elements = ['app-toolbar', 'tool-settings', 'layers-panel']
+            .map(tag => app.shadowRoot.querySelector(tag)).filter(Boolean);
+          const counts = {};
+          const originals = elements.map(el => el.performUpdate);
+          const originalComposite = c._composite;
+          const composite = [];
+          const times = [];
+          let measuring = false;
+          elements.forEach((el, index) => {
+            counts[el.localName] = 0;
+            el.performUpdate = function (...args) {
+              if (measuring) counts[el.localName]++;
+              return originals[index].apply(this, args);
+            };
+          });
+          c._composite = function (...args) {
+            const start = performance.now();
+            const result = originalComposite.apply(this, args);
+            if (measuring) composite.push(performance.now() - start);
+            return result;
+          };
+          for (let i = 0; i < 120; i++) {
+            const t = await new Promise(requestAnimationFrame);
+            measuring = i >= 20;
+            if (measuring) times.push(t);
+            c.mainCanvas.dispatchEvent(new WheelEvent('wheel', {
+              clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2, ctrlKey: mode === 'zoom',
+              deltaY: (i % 20 < 10 ? 1 : -1) * (mode === 'fractional' ? 1.25 : 2),
+              bubbles: true, composed: true, cancelable: true,
+            }));
+          }
+          const end = await new Promise(requestAnimationFrame);
+          times.push(end);
+          elements.forEach((el, index) => el.performUpdate = originals[index]);
+          c._composite = originalComposite;
+          c._drawCachedBase = draw;
+          return {
+            cached, zoom: c.getZoom(),
+            bitmap: [c.mainCanvas.width, c.mainCanvas.height], counts, composite,
+            frames: times.slice(1).map((t, i) => Math.round((t - times[i]) * 10) / 10),
+          };
+        }, mode);
+        if (!result.composite.length) throw new Error('Pan never composited');
+        sample(mode + '/' + layers, result);
+      }
+    } else if (group === 'warp') {
+      // Exercise the supported fallback even on a GPU workstation.
+      await tab.evaluate(() => {
+        const get = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function (kind, ...args) {
+          return kind === 'webgl2' ? null : get.call(this, kind, ...args);
+        };
+      });
+      for (const size of [512, 1024, 2048]) {
+        for (let i = 0; i < 6; i++) {
+          await fixture(size, size);
+          const result = await tab.evaluate(async size => {
+            const c = document.querySelector('drawing-app').canvas;
+            c.selectAllCanvas();
+            const tm = c._transformManager;
+            const modifiers = { ctrl: true, alt: false, shift: false };
+            tm.onPointerDown({ x: 0, y: 0 }, modifiers);
+            if (tm._interaction.type !== 'perspective') throw new Error('Corner missed');
+            const point = { x: size / 8, y: size / 12 };
+            const start = performance.now();
+            tm.onPointerMove(point, modifiers);
+            c._composite(false);
+            const draft = performance.now();
+            c._composite(false);
+            const cached = performance.now();
+            tm.onPointerUp(point);
+            c.composite();
+            const resting = performance.now();
+            if (tm._refinement) {
+              await new Promise(resolve => c.previewCanvas.addEventListener('warp-ready', resolve, { once: true }));
+            }
+            return { draft: draft - start, cached: cached - draft, resting: resting - cached,
+              refined: performance.now() - resting };
+          }, size);
+          if (i) sample('cpu/' + size, result);
+        }
+      }
+    } else if (group === 'strokes') {
+      await tab.evaluate(() => {
+        const c = document.querySelector('drawing-app').canvas;
+        for (const key of ['_composite', '_captureBeforeDraw', '_commitStroke', '_readChangedPatch', '_pushDrawHistory']) {
+          const original = c[key];
+          c[key] = function (...args) {
+            const start = performance.now();
+            try { return original.apply(this, args); }
+            finally { window.strokeTrace?.[key].push(performance.now() - start); }
+          };
+        }
+      });
+      for (const [size, layers, shape] of [[2048, 1, 'level'], [2048, 1, 'diagonal'], [2048, 8, 'diagonal'], [4096, 1, 'level'], [4096, 1, 'diagonal'], [4096, 1, 'dot']]) {
+        await fixture(size, size, layers);
+        const [mx, my] = await center();
+        const zoom = await tab.evaluate(() => document.querySelector('drawing-app').canvas.getZoom());
+        const length = size * zoom * 0.6;
+        const dx = shape === 'dot' ? 0 : shape === 'level' ? length : length / Math.sqrt(2);
+        const dy = shape === 'diagonal' ? dx : 0;
+        for (let i = 0; i < 6; i++) {
+          await action('color', colors[i % 2]);
+          await nextFrame();
+          await tab.mouse.move(mx - dx / 2, my - dy / 2);
+          await tab.evaluate(() => {
+            const trace = window.strokeTrace = { times: [], _composite: [], _captureBeforeDraw: [], _commitStroke: [], _readChangedPatch: [], _pushDrawHistory: [] };
+            const frame = t => { trace.times.push(t); trace.raf = requestAnimationFrame(frame); };
+            trace.raf = requestAnimationFrame(frame);
+          });
+          await tab.mouse.down();
+          if (dx) await tab.mouse.move(mx + dx / 2, my + dy / 2, { steps: 32 });
+          await tab.mouse.up();
+          const result = await tab.evaluate(() => {
+            const t = window.strokeTrace;
+            cancelAnimationFrame(t.raf);
+            window.strokeTrace = null;
+            const c = document.querySelector('drawing-app').canvas;
+            const entry = c.getHistory()[c.getHistoryIndex()];
+            if (entry?.type !== 'patch') throw new Error('Stroke did not record history');
+            return {
+              down: window.benchEvents.pointerdown.sync, up: window.benchEvents.pointerup.sync,
+              capture: t._captureBeforeDraw[0], commit: t._commitStroke[0], history: t._pushDrawHistory[0],
+              diff: t._readChangedPatch.length ? t._readChangedPatch.reduce((sum, ms) => sum + ms, 0) : null,
+              patch: [entry.before.width, entry.before.height], historyBytes: [entry, ...(entry.parts ?? [])].reduce((n, p) => n + p.before.data.byteLength + p.after.data.byteLength, 0),
+              frames: t.times.slice(1).map((time, j) => Math.round((time - t.times[j]) * 10) / 10),
+              composite: t._composite,
+            };
+          });
+          if (i === 5) result.finalPixels = await tab.evaluate(async () => {
+            const app = document.querySelector('drawing-app');
+            const canvas = app._state.layers.find(l => l.id === app._state.activeLayerId).canvas;
+            const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+            const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', pixels.data));
+            return Array.from(digest, n => n.toString(16).padStart(2, '0')).join('');
+          });
+          if (i) sample(shape + '/' + size + '/' + layers, result);
+        }
+      }
+    } else if (group === 'warp-check') {
+      await fixture(768, 768);
+      const result = await tab.evaluate(async () => {
+        const get = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+          return type === 'webgl2' ? null : get.call(this, type, ...args);
+        };
+        const a = document.querySelector('drawing-app'), c = a.canvas;
+        const layer = a._state.layers[0].canvas.getContext('2d');
+        layer.clearRect(0, 0, 768, 768);
+        layer.fillStyle = '#617fdd';
+        layer.fillRect(0, 0, 768, 180);
+        layer.fillStyle = 'rgba(187, 30, 92, .47)';
+        layer.fillRect(110, 55, 620, 640);
+        c.selectAllCanvas();
+        const tm = c._transformManager;
+        const mods = { ctrl: true, alt: false, shift: false };
+        tm.onPointerDown({ x: 0, y: 0 }, mods);
+        tm.onPointerMove({ x: 57, y: 38 }, mods);
+        tm.onPointerUp({ x: 57, y: 38 });
+        c.composite();
+        const old = tm._refinement;
+        if (!old) throw new Error('No pending CPU preview');
+        tm.x += 15;
+        if (old.canvas.width !== 0) throw new Error('Old preview survived corner change');
+        c.composite();
+        await new Promise(r => c.previewCanvas.addEventListener('warp-ready', r, { once: true }));
+        const refined = tm._warpCache;
+        if (!refined || refined.scale !== 1) throw new Error('Missing full preview');
+        const expected = document.createElement('canvas');
+        expected.width = expected.height = 768;
+        const ctx = expected.getContext('2d');
+        ctx.drawImage(refined.canvas, refined.x, refined.y);
+        tm._warpCache = null;
+        const committed = document.createElement('canvas');
+        committed.width = committed.height = 768;
+        tm.commit(committed);
+        const before = ctx.getImageData(0, 0, 768, 768).data;
+        const after = committed.getContext('2d').getImageData(0, 0, 768, 768).data;
+        if (!before.some(n => n !== 0) || !before.every((n, i) => n === after[i])) throw new Error('CPU refinement differs from commit');
+        return { passed: true };
+      });
+      sample('cpu/refined-pixels-and-cancel', result);
+    } else if (group === 'verify' || group === 'verify2') {
+      const snapshot = () => tab.evaluate(async () => {
+        const a = document.querySelector('drawing-app');
+        const layers = await Promise.all(a._state.layers.map(async l => {
+          const pixels = l.canvas.getContext('2d').getImageData(0, 0, l.canvas.width, l.canvas.height);
+          const digest = await crypto.subtle.digest('SHA-256', pixels.data);
+          return [l.id, l.name, l.visible, l.opacity, l.blendMode, !!l.alphaLocked, [...new Uint8Array(digest)]];
+        }));
+        return JSON.stringify([a._state.activeLayerId, layers]);
+      });
+      const check = (actual, expected, label) => {
+        if (actual !== expected) throw new Error('Mismatch: ' + label);
+      };
+      const redo = () => tab.evaluate(() => document.querySelector('drawing-app').canvas.redo());
+      const reload = async () => { await tab.reload(); await tab.evaluate(() => window.benchReady); };
+      // Older history can contain a patch that Canvas clips at replay time.
+      for (const x of [-2, -1, 63, 64]) {
+        await fixture(64, 64);
+        const projectId = await tab.evaluate(x => {
+          const a = document.querySelector('drawing-app');
+          const before = new ImageData(2, 1), after = new ImageData(2, 1);
+          before.data.set([0, 0, 0, 255, 0, 0, 0, 255]);
+          after.data.fill(255);
+          a.canvas.setHistory([{ type: 'patch', layerId: a._state.activeLayerId, x, y: 0, before, after }], 0);
+          return a._currentProject.id;
+        }, x);
+        await action('save');
+        await reload();
+        check(await tab.evaluate(() => document.querySelector('drawing-app').canvas.getHistoryIndex()), 0,
+          'retained clipped undo entry');
+        const original = await snapshot();
+        await action('undo');
+        const undone = await snapshot();
+        check(undone !== original, x === -1 || x === 63, 'undo clips at the layer edge');
+        await action('save');
+        await reload();
+        check(await tab.evaluate(() => document.querySelector('drawing-app')._currentProject.id), projectId,
+          'reopened original project after clipped undo');
+        check(await snapshot(), undone, 'clipped undo persisted pixels');
+        await redo();
+        check(await snapshot(), original, 'clipped redo pixels');
+      }
+      sample('history/clipped-undo-save-reload', { passed: true });
+      for (const mode of ['down', 'visible']) {
+        await fixture(256, 256, 4);
+        await tab.evaluate(() => {
+          const a = document.querySelector('drawing-app');
+          const layers = a._state.layers;
+          const c = a.canvas;
+          layers[0].canvas.getContext('2d').clearRect(0, 0, 200, 200);
+          c.ctx.setLayerVisibility(layers[1].id, false);
+          c.ctx.setLayerOpacity(layers[2].id, 0.65);
+          c.ctx.setLayerBlendMode(layers[3].id, 'multiply');
+          c.setHistory([], -1);
+        });
+        await nextFrame();
+        await action('save');
+        const before = await snapshot();
+        await tab.evaluate(mode => {
+          const a = document.querySelector('drawing-app');
+          window.untouchedLayer = a._state.layers[1].canvas;
+          if (mode === 'down') a.canvas.ctx.mergeLayerDown(a._state.activeLayerId);
+          else a.canvas.ctx.mergeVisibleLayers();
+        }, mode);
+        const merged = await snapshot();
+        if (before === merged) throw new Error('Merge left fixture unchanged');
+        await action('undo');
+        check(await snapshot(), before, mode + ' undo');
+        check(await tab.evaluate(() => document.querySelector('drawing-app')._state.layers[1].canvas === window.untouchedLayer),
+          true, 'untouched layer identity');
+        await redo();
+        check(await snapshot(), merged, mode + ' redo');
+        await action('save');
+        await reload();
+        check(await snapshot(), merged, mode + ' reload');
+        await action('undo');
+        check(await snapshot(), before, mode + ' persisted undo');
+        sample('merge/' + mode, { passed: true });
+      }
+      await fixture(1024, 1024);
+      await action('save');
+      const blank = await snapshot();
+      const [cx, cy] = await center();
+      const zoom = await tab.evaluate(() => document.querySelector('drawing-app').canvas.getZoom());
+      await tab.mouse.move(cx - zoom * 380, cy - zoom * 380);
+      await tab.mouse.down();
+      await tab.mouse.move(cx + zoom * 380, cy + zoom * 380, { steps: 24 });
+      await tab.mouse.up();
+      const drawn = await snapshot();
+      if (drawn === blank) throw new Error('Empty sparse stroke');
+      const sparse = await tab.evaluate(() => document.querySelector('drawing-app').canvas.getHistory().at(-1).parts?.length);
+      if (!sparse) throw new Error('Sparse path missed');
+      await action('save');
+      await reload();
+      check(await snapshot(), drawn, 'sparse persisted pixels');
+      await action('undo');
+      check(await snapshot(), blank, 'sparse undo');
+      await action('save');
+      await reload();
+      check(await snapshot(), blank, 'persisted undo');
+      await redo();
+      check(await snapshot(), drawn, 'persisted sparse redo');
+      sample('sparse/save-undo-redo', { parts: sparse + 1, passed: true });
+      await fixture(128, 128);
+      await tab.evaluate(() => {
+        const a = document.querySelector('drawing-app'), c = a.canvas;
+        const layer = a._state.layers[0], ctx = layer.canvas.getContext('2d');
+        ctx.clearRect(0, 0, 128, 128);
+        const faint = new ImageData(1, 1);
+        faint.data[3] = 1;
+        ctx.putImageData(faint, 10, 10);
+        c.ctx.setLayerAlphaLocked(layer.id, true);
+        c.setHistory([], -1);
+      });
+      await action('tool', 'fill');
+      await action('color', '#ff0000');
+      await action('save');
+      const faint = await snapshot();
+      const tinted = await press();
+      check(String(tinted.patch), '1,1', 'locked fill changes only the faint pixel');
+      const red = await snapshot();
+      if (red === faint) throw new Error('Locked fill missed the faint pixel');
+      await action('save');
+      await reload();
+      check(await snapshot(), red, 'locked overlay on reload');
+      await action('undo');
+      check(await snapshot(), faint, 'locked fill undo');
+      await action('color', '#010101');
+      await press();
+      check(await snapshot(), faint, 'locked fill rounds to the same colour');
+      await redo();
+      check(await snapshot(), red, 'invisible locked fill preserved redo');
+      sample('fill/locked-undo-redo', { passed: true });
+      await fixture(512, 512);
+      await action('tool', 'text');
+      await tab.evaluate(() => {
+        const api = document.querySelector('drawing-app').canvas.ctx;
+        api.setFontFamily('serif');
+        api.setFontItalic(true);
+        api.setFontSize(43);
+      });
+      const clean = await snapshot();
+      await press();
+      await tab.keyboard.insertText('ƒjÁ');
+      await tab.keyboard.press('Shift+Enter');
+      await tab.keyboard.insertText('gÅy');
+      await action('commitText');
+      const ink = await snapshot();
+      if (ink === clean) throw new Error('Text produced no ink');
+      await action('undo');
+      check(await snapshot(), clean, 'multiline italic glyph overhang');
+      await redo();
+      check(await snapshot(), ink, 'text redo');
+      sample('text/overhang', { passed: true });
+      await fixture(1024, 1024, 3);
+      const comparePan = await tab.evaluate(() => {
+        const a = document.querySelector('drawing-app'), c = a.canvas;
+        const layers = a._state.layers;
+        layers[0].canvas.getContext('2d').clearRect(50, 30, 900, 900);
+        c.ctx.setLayerBlendMode(layers[2].id, 'multiply');
+        c.ctx.setLayerOpacity(layers[1].id, 0.61);
+        const ctx = c.mainCanvas.getContext('2d');
+        const get = () => ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height).data;
+        const results = [];
+        for (const [zoom, x, y] of [[1, 6, 9], [0.375, 7, -11], [0.475, 52, 8], [0.733, 51, -10], [0.733, 51.25, -10.625], [1.15, -123.75, 30.25]]) {
+          c.setViewport(zoom, x, y);
+          c._composite(true);
+          const expected = get();
+          c._composite(false);
+          c._composite(false);
+          if (1024 * zoom * devicePixelRatio <= Math.min(ctx.canvas.width, ctx.canvas.height) && !c._baseCacheKey)
+            throw new Error('Cache bypassed');
+          const actual = get();
+          if (c._baseCacheKey && x > 0 && y > 0) {
+            c.setViewport(zoom, x + 3, y + 2);
+            c._composite(false);
+            const translated = get();
+            c._composite(true);
+            const direct = get();
+            if (translated.some((v, i) => v !== direct[i])) throw new Error('Translated cache differs at zoom ' + zoom);
+          }
+          let changed = 0, maxDifference = 0;
+          for (let i = 0; i < actual.length; i++) {
+            if (actual[i] !== expected[i]) changed++;
+            maxDifference = Math.max(maxDifference, Math.abs(actual[i] - expected[i]));
+          }
+          results.push({ zoom, changed, maxDifference });
+        }
+        return results;
+      });
+      if (comparePan.some(r => r.changed)) throw new Error('Pan pixel mismatch ' + JSON.stringify(comparePan));
+      sample('pan/pixels', { passed: true });
+      for (const operation of ['save', 'transform', 'shortcut']) {
+        await fixture(1536, 1536);
+        await action('tool', 'fill');
+        await action('color', '#1155aa');
+        const pendingFill = await tab.evaluate(async operation => {
+          const a = document.querySelector('drawing-app'), c = a.canvas;
+          const ctx = a._state.layers[0].canvas.getContext('2d');
+          ctx.fillStyle = '#000';
+          ctx.fillRect(1000, 0, 2, 1536);
+          ctx.fillRect(400, 400, 32, 32);
+          const r = c.mainCanvas.getBoundingClientRect(), v = c.getViewport();
+          const args = { pointerId: 1, button: 0, clientX: r.x + v.panX + 700 * v.zoom,
+            clientY: r.y + v.panY + 700 * v.zoom, bubbles: true, composed: true };
+          c.mainCanvas.dispatchEvent(new PointerEvent('pointerdown', args));
+          const pending = c.fillPending;
+          c.mainCanvas.dispatchEvent(new PointerEvent('pointerup', args));
+          if (operation !== 'save') {
+            if (operation === 'shortcut') {
+              a.dispatchEvent(new KeyboardEvent('keydown', { key: 't', ctrlKey: true, bubbles: true, cancelable: true }));
+            } else {
+              c.enterTransformMode();
+            }
+            if (!c.isTransformActive() || c.fillPending) throw new Error('Transform lifted unfinished fill');
+            c.cancelTransform();
+          }
+          await a._save(true);
+          const pixels = ctx.getImageData(0, 0, 1536, 1536).data;
+          for (let i = 0; i < pixels.length; i += 4) {
+            const x = (i / 4) % 1536, y = Math.floor(i / 4 / 1536);
+            const wall = x === 1000 || x === 1001 || (x >= 400 && x < 432 && y >= 400 && y < 432);
+            const expected = wall ? 0 : x < 1000 ? 0x1155aa : 0xffffff;
+            if (((pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2]) !== expected || pixels[i + 3] !== 255)
+              throw new Error('Fill changed wrong pixel at ' + [x, y]);
+          }
+          return pending;
+        }, operation);
+        check(pendingFill, true, operation + ' overlaps fill');
+        const filled = await snapshot();
+        await reload();
+        check(await snapshot(), filled, operation + ' during fill preserves pixels on reload');
+        sample('fill/' + operation + '-while-pending', { passed: true });
+      }
+    } else if (group === 'pool') {
+      for (const [w, h] of [[4096, 256], [256, 4096], [256, 256]]) {
+        await fixture(w, h);
+        await press();
+        const dimensions = await tab.evaluate(() => {
+          const buf = document.querySelector('drawing-app').canvas._engine._bufferPool.current;
+          return [buf.width, buf.height];
+        });
+        sample('pool/' + w + 'x' + h, { dimensions });
+      }
+    } else {
+      throw new Error('Unknown group ' + group);
+    }
+    if (errors.length) throw new Error(errors.join('\n'));
+    return { group: request, initialReady, rows };
+  } finally {
+    await context.close();
+  }
+}

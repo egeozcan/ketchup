@@ -40,7 +40,7 @@ export function viewBackingSize(width: number, height: number, scale: number): {
  * getContext of a canvas decides that), for a canvas every frame covers
  * completely: the browser then needn't blend it with the page behind.
  */
-export const OPAQUE_VIEW: CanvasRenderingContext2DSettings = { alpha: false };
+export const OPAQUE_VIEW: CanvasRenderingContext2DSettings = { alpha: false, willReadFrequently: false };
 
 export function sizeViewCanvas(canvas: HTMLCanvasElement, width: number, height: number, scale: number, opaque = false): void {
   const backing = viewBackingSize(width, height, scale);
@@ -49,6 +49,9 @@ export function sizeViewCanvas(canvas: HTMLCanvasElement, width: number, height:
   canvas.style.width = `${width}px`;
   canvas.style.height = `${height}px`;
   sizings.set(canvas, { width, height, backingWidth: backing.width, backingHeight: backing.height });
+  // Keep the display on the same rendering path as the pan cache. With the
+  // default heuristic Chrome can switch just the display after pixel reads,
+  // changing fractional-scale sampling and blending between adjacent frames.
   (opaque ? canvas.getContext('2d', OPAQUE_VIEW) : canvas.getContext('2d'))?.setTransform(backing.width / width, 0, 0, backing.height / height, 0, 0);
 }
 

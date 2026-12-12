@@ -34,6 +34,30 @@ describe('layers around the active one are drawn from flattened copies', () => {
     expect(drawnLayers(false)).toEqual([-1, 2, -1]);
   });
 
+  it('draws each group once when the fitted view switches to a live stroke and back', () => {
+    const { canvas, layers } = setupCanvas();
+    const { mainCanvas } = attachCanvasElements(canvas, 320, 320);
+    const display = vi.spyOn(mainCanvas.getContext('2d')!, 'drawImage');
+    const view = canvas as any;
+    view._composite(true);
+    const cache = view._baseCache;
+    const below = view._layerStackBelow, above = view._layerStackAbove;
+    const base = vi.spyOn(cache.getContext('2d'), 'drawImage');
+    expect(display.mock.calls.map(args => args[0])).toEqual([cache]);
+    display.mockClear();
+    base.mockClear();
+    view._drawing = true;
+    view._composite(false);
+    expect(base.mock.calls.map(args => args[0])).toEqual([below]);
+    expect(display.mock.calls.map(args => args[0])).toEqual([cache, layers[2].canvas, above]);
+    display.mockClear();
+    base.mockClear();
+    view._drawing = false;
+    view._composite(true);
+    expect(base.mock.calls.map(args => args[0])).toEqual([below, layers[2].canvas, above]);
+    expect(display.mock.calls.map(args => args[0])).toEqual([cache]);
+  });
+
   it('flattens each group once and reuses it while only the active layer changes', () => {
     const { canvas, layers, drawnLayers } = setupCanvas();
     const flatten = vi.spyOn(canvas as any, '_flattenLayers');

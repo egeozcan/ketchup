@@ -118,6 +118,40 @@ describe('loading history with damaged records', () => {
     expect((app as any)._historyNeedsRewrite).toBe(true);
   });
 
+  it('does not replay a different branch with the same record indices after an interrupted rewrite', async () => {
+    const { app, backend, project, loaded, records } = await savedApp();
+    await backend.history.replaceAll(project.id, records.map(r => ({ ...r, entryKey: 'other-' + r.index })));
+    await (app as any)._loadProject(project.id);
+    expect(loaded()).toEqual({ xs: [], index: -1 });
+  });
+
+  it('retains legacy entries without keys across incremental saves and reloads', async () => {
+    const { app, backend, project, loaded, records } = await savedApp();
+    const state = (await backend.state.get(project.id))!;
+    await backend.state.save({ ...state, historyKeys: undefined });
+    await backend.history.replaceAll(project.id, records.map(r => ({ ...r, entryKey: undefined })));
+    await (app as any)._loadProject(project.id);
+    expect(loaded()).toEqual({ xs: [1, 2, 3], index: 2 });
+    const canvas = (app as any).canvas;
+    const history = canvas.setHistory.mock.calls.at(-1)[0];
+    canvas.getHistory.mockReturnValue([...history, patch(4)]);
+    canvas.getHistoryIndex.mockReturnValue(3);
+    (app as any)._dirty = true;
+    await (app as any)._save(true);
+    await (app as any)._loadProject(project.id);
+    expect(loaded()).toEqual({ xs: [1, 2, 3, 4], index: 3 });
+  });
+
+  it('keeps redo that fits after skipping an oversized older undo', async () => {
+    const { app, backend, project, loaded, corrupt } = await savedApp();
+    const state = (await backend.state.get(project.id))!;
+    await backend.state.save({ ...state, historyIndex: 1 });
+    await corrupt(0, e => { e.before.width = e.after.width = 3; return e; });
+    vi.spyOn(await import('../src/utils/history-size.ts'), 'historyByteBudget').mockReturnValue(16);
+    await (app as any)._loadProject(project.id);
+    expect(loaded()).toEqual({ xs: [2, 3], index: 0 });
+  });
+
   it('drops a malformed redo entry and what follows it', async () => {
     const { app, backend, project, corrupt, loaded } = await savedApp();
     const state = (await backend.state.get(project.id))!;
@@ -173,6 +207,15 @@ describe('malformed record checks', () => {
       .rejects.toBeInstanceOf(MalformedRecordError);
     await expect(deserializeHistoryEntry({ type: 'add-layer', layer: { id: 'a' }, index: 0 } as any, blobs))
       .rejects.toBeInstanceOf(MalformedRecordError);
+    expect(blobs.get).not.toHaveBeenCalled();
+  });
+
+  it('drops a partial merge whose replacement would lose an untouched layer', async () => {
+    const pixel = { width: 1, height: 1, blobRef: 'ref' };
+    const layer = { id: 'base', imageData: pixel };
+    const entry = { type: 'merge', previousActiveLayerId: 'base', afterActiveLayerId: 'base',
+      beforeLayers: [layer], afterLayers: [layer], beforeOrder: ['base', 'keep'], afterOrder: ['base'] };
+    await expect(deserializeHistoryEntry(entry as any, blobs)).rejects.toBeInstanceOf(MalformedRecordError);
     expect(blobs.get).not.toHaveBeenCalled();
   });
 

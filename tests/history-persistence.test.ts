@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
+import { StorageQuotaError } from '../src/storage/errors.ts';
 import { collectBlobRefsFromEntry } from '../src/storage/project-service.ts';
 import type { BlobRef, SerializedHistoryEntry } from '../src/storage/types.ts';
 import type { HistoryEntry } from '../src/types.ts';
@@ -59,6 +60,64 @@ async function blobExists(backend: MockBackend, ref: BlobRef) {
 describe('incremental history persistence', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('removes a first state record before freeing its blobs on history failure', async () => {
+    const { app, backend, project, save } = await setupApp();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(backend.history, 'replaceAll').mockRejectedValueOnce(new StorageQuotaError('full'));
+    const stateWrite = vi.spyOn(backend.state, 'save');
+    await save([patch(1)]);
+    expect((app as any)._saveFailed).toBe(true);
+    expect(await backend.state.get(project.id)).toBeNull();
+    expect(await blobExists(backend, stateWrite.mock.calls[0][0].layers[0].imageBlobRef)).toBe(false);
+  });
+
+  it('keeps the saved overlay readable if history and state rollback both fail', async () => {
+    const { app, backend, project, save } = await setupApp();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const canvas = (app as any).canvas;
+    canvas.getLayerRevision.mockReturnValue('v1');
+    const abandoned = patch(7);
+    await save([abandoned]);
+    const previous = await backend.state.get(project.id);
+    canvas.getLayerRevision.mockReturnValue('v2');
+    canvas.getEditsSince = () => [{ x: 1, y: 0, w: 1, h: 1 }];
+    const write = backend.state.save.bind(backend.state);
+    vi.spyOn(backend.state, 'save').mockImplementationOnce(write).mockRejectedValueOnce(new StorageQuotaError('rollback failed'));
+    vi.spyOn(backend.history, 'updateEntries').mockRejectedValueOnce(new StorageQuotaError('history failed'));
+    await save([patch(1)]);
+    expect((app as any)._saveFailed).toBe(true);
+    const layer = (await backend.state.get(project.id))!.layers[0];
+    expect(layer.imageBlobRef).toBe(previous!.layers[0].imageBlobRef);
+    expect(await blobExists(backend, layer.patches![0].blobRef)).toBe(true);
+
+    // Reopen before retry. The saved pixels survived but the on-disk undo
+    // stack still describes the abandoned branch, even at the same length.
+    Object.defineProperty(app, 'updateComplete', { configurable: true, get: () => Promise.resolve(true) });
+    await (app as any)._loadProject(project.id);
+    expect(canvas.setHistory).toHaveBeenLastCalledWith([], -1);
+    expect((app as any)._state.layers[0].id).toBe('l1');
+    await save([]);
+    expect(await backend.history.getEntries(project.id)).toEqual([]);
+  });
+
+  it('reclaims committed batches when a later batch runs out of storage', async () => {
+    const { app, backend, save, stored } = await setupApp();
+    await save([]);
+    const refs: BlobRef[] = [];
+    backend.blobs.putMany = async data => {
+      if (refs.length) throw new StorageQuotaError('full');
+      refs.push(...await Promise.all(data.map(blob => backend.blobs.put(blob))));
+      return refs;
+    };
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const part = (x: number) => ({ x, y: 0, before: new ImageData(1, 1), after: new ImageData(1, 1) });
+    await save([{ type: 'patch', layerId: 'l1', ...part(0), parts: Array.from({ length: 32 }, (_, i) => part(i + 1)) }]);
+    expect((app as any)._saveFailed).toBe(true);
+    expect(refs).toHaveLength(64);
+    expect(await Promise.all(refs.map(ref => blobExists(backend, ref)))).not.toContain(true);
+    expect(await stored()).toEqual([]);
   });
 
   it('appends only entries that are not stored yet', async () => {
@@ -253,7 +312,6 @@ describe('incremental history persistence', () => {
         } else {
           (app as any)._dirtyVersion++;
           (app as any)._saveRequested = true;
-          (app as any)._forceFlushNextSave = true;
         }
       }
       return getProject(id);

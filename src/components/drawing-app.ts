@@ -14,12 +14,14 @@ import type { DrawingState, HistoryEntry, Layer, LayerSnapshot, ToolType } from 
 import type { DrawingCanvas } from './drawing-canvas.js';
 import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageNotFoundError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
 import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, SerializedLayer, StampEntry } from '../storage/types.js';
-import { canvasToBlob, PixelDecodeError } from '../utils/canvas-helpers.js';
+import { layerBlobRefs } from '../storage/types.js';
+import { createLayerCanvas, canvasToBlob, PixelDecodeError } from '../utils/canvas-helpers.js';
+import { planLayerPatches } from '../utils/layer-patches.js';
 import { hashImageData } from '../utils/image-diff.js';
 import { hashImageDataOffThread } from '../utils/hash-worker.js';
 import { historyByteBudget, serializedHistoryEntryBytes } from '../utils/history-size.js';
 import {
-  serializeLayerFromImageData, deserializeLayer,
+  serializeLayerFromImageData, deserializeLayer, serializeImages,
   serializeHistoryEntry, deserializeHistoryEntry, MalformedRecordError,
 } from '../utils/storage-serialization.js';
 import { toolForShortcut, CHILD_TOOL_SET } from './tool-icons.js';
@@ -46,6 +48,7 @@ interface DocumentMark {
 /** What stores a layer's saved blob: its pixel hash, and the canvas and revision it was stored from (see `getLayerRevision`). */
 interface SavedLayerBlob {
   hash: string;
+  patches?: SerializedLayer['patches'];
   blobRef: BlobRef;
   rev?: string | null;
   canvas?: HTMLCanvasElement;
@@ -73,6 +76,11 @@ function keepsFloat(tool: ToolType): boolean {
  */
 export function shouldUseMobileLayout(width: number, currentlyMobile: boolean): boolean {
   return currentlyMobile ? width <= MOBILE_EXIT_WIDTH : width < MOBILE_ENTER_WIDTH;
+}
+
+/** Keep the same record identity and blob references on save and on reload. */
+function savedHistoryRecord(record: ProjectHistoryRecord) {
+  return { index: record.index, entryKey: record.entryKey, blobRefs: historyRecordBlobRefs(record) };
 }
 
 /** The blobs a stored history record points at; for a malformed one, every `blobRef` found in it. */
@@ -300,9 +308,7 @@ export class DrawingApp extends LitElement {
 
   private _createLayer(width: number, height: number): Layer {
     this._layerCounter++;
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
+    const canvas = createLayerCanvas(width, height);
     return {
       id: generateUUID(),
       name: `Layer ${this._layerCounter}`,
@@ -424,7 +430,9 @@ export class DrawingApp extends LitElement {
   private _saveInProgress = false;
   private _savePromise: Promise<void> | null = null;
   private _saveRequested = false;
-  private _forceFlushNextSave = false;
+  // A caller awaiting a flush waits for the entire loop, including writes
+  // requested while a previous snapshot was being saved.
+  private _flushingSave = false;
   private _dirtyVersion = 0;
   /** Bumped by every `'work'` dirty mark: anything that can change layer pixels. */
   private _contentVersion = 0;
@@ -448,7 +456,7 @@ export class DrawingApp extends LitElement {
    * the undo stack, instead of re-encoding the whole history each time the
    * oldest entry is evicted or redo entries are discarded.
    */
-  private _savedHistory = new Map<HistoryEntry, { index: number; blobRefs: BlobRef[] }>();
+  private _savedHistory = new Map<HistoryEntry, { index: number; entryKey?: string; blobRefs: BlobRef[] }>();
   /** Record index for the next stored history entry; only grows, so stored order is stack order. */
   private _nextHistoryRecordIndex = 0;
   /** Storage may hold history this session knows nothing about; the next save replaces all of it. */
@@ -533,6 +541,7 @@ export class DrawingApp extends LitElement {
   }
 
   private _snapshotLayer(layer: Layer): LayerSnapshot {
+    this.canvas?.finishPendingFill?.();
     const ctx = layer.canvas.getContext('2d')!;
     return {
       id: layer.id,
@@ -556,9 +565,7 @@ export class DrawingApp extends LitElement {
   private _compositeLayers(layers: Layer[], background: string | null = '#ffffff'): HTMLCanvasElement {
     const w = this._state.documentWidth;
     const h = this._state.documentHeight;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
+    const canvas = createLayerCanvas(w, h);
     const ctx = canvas.getContext('2d')!;
     if (background) {
       ctx.fillStyle = background;
@@ -688,6 +695,10 @@ export class DrawingApp extends LitElement {
     this._scheduleSave();
   }
 
+  private _pixelEditInProgress() {
+    return this.canvas?.isGestureActive?.() || this.canvas?.fillPending;
+  }
+
   /**
    * Debounce an autosave. A save reads back and encodes layers on the main
    * thread, so while a pointer gesture is in progress it waits for the gesture
@@ -698,7 +709,7 @@ export class DrawingApp extends LitElement {
     if (this._saveTimer) clearTimeout(this._saveTimer);
     this._saveTimer = setTimeout(() => {
       this._saveTimer = null;
-      if (deferrals < DrawingApp.MAX_SAVE_DEFERRALS && this.canvas?.isGestureActive?.()) {
+      if (deferrals < DrawingApp.MAX_SAVE_DEFERRALS && this._pixelEditInProgress()) {
         this._scheduleSave(deferrals + 1);
         return;
       }
@@ -894,11 +905,7 @@ export class DrawingApp extends LitElement {
     this._trackedProjectId = projectId;
     if (plan.rewrite) this._savedHistory.clear();
     for (const [entry] of plan.remove) this._savedHistory.delete(entry);
-    plan.add.forEach((entry, i) => {
-      const refs = new Set<BlobRef>();
-      collectBlobRefsFromEntry(records[i].entry, refs);
-      this._savedHistory.set(entry, { index: records[i].index, blobRefs: [...refs] });
-    });
+    plan.add.forEach((entry, i) => this._savedHistory.set(entry, savedHistoryRecord(records[i])));
     this._nextHistoryRecordIndex = plan.firstIndex + plan.add.length;
     this._historyNeedsRewrite = false;
   }
@@ -914,11 +921,7 @@ export class DrawingApp extends LitElement {
   ) {
     this._trackedProjectId = projectId;
     this._trackingGeneration++;
-    this._savedHistory = new Map(history.map((entry, i) => {
-      const refs = new Set<BlobRef>();
-      collectBlobRefsFromEntry(records[i].entry, refs);
-      return [entry, { index: records[i].index, blobRefs: [...refs] }];
-    }));
+    this._savedHistory = new Map(history.map((entry, i) => [entry, savedHistoryRecord(records[i])]));
     // Stored entries the load left off the stack (over the memory budget, or
     // undecodable) are tracked under stand-in keys that are never on it, so
     // the next save deletes just them, as entries that left the stack,
@@ -928,8 +931,7 @@ export class DrawingApp extends LitElement {
     const indices = new Set(all.map(r => r.index));
     const distinct = indices.size === all.length && all.every(r => Number.isSafeInteger(r.index));
     for (const record of distinct ? dropped : []) {
-      this._savedHistory.set({ type: 'dropped' } as unknown as HistoryEntry,
-        { index: record.index, blobRefs: historyRecordBlobRefs(record) });
+      this._savedHistory.set({ type: 'dropped' } as unknown as HistoryEntry, savedHistoryRecord(record));
     }
     this._nextHistoryRecordIndex = all.reduce((next, r) => Math.max(next, Number.isSafeInteger(r.index) ? r.index + 1 : next), 0);
     this._historyNeedsRewrite = !distinct && dropped.length > 0;
@@ -1200,7 +1202,7 @@ export class DrawingApp extends LitElement {
   /** Edits on the canvas that storage doesn't have yet. */
   private _hasUnsavedWork() {
     return (this._dirty && this._contentVersion !== this._storedContentVersion)
-      || !!this.canvas?.hasPendingText?.();
+      || !!this.canvas?.fillPending || !!this.canvas?.hasPendingText?.();
   }
 
   /** Whether this tab may write project `id`: it holds its lock, or nothing is locked. */
@@ -1833,19 +1835,22 @@ export class DrawingApp extends LitElement {
   }
 
   /** Downscale the display canvas to a project thumbnail; encoding the full viewport each save is wasted work. */
-  private _renderThumbnail(source: HTMLCanvasElement): HTMLCanvasElement {
+  private async _renderThumbnail(): Promise<Blob | null> {
+    const source = this.canvas?.mainCanvas;
+    if (!source) return null;
     const scale = Math.min(1, DrawingApp.THUMBNAIL_SIZE / Math.max(source.width, source.height, 1));
     const thumb = document.createElement('canvas');
     thumb.width = Math.max(1, Math.round(source.width * scale));
     thumb.height = Math.max(1, Math.round(source.height * scale));
     thumb.getContext('2d')!.drawImage(source, 0, 0, thumb.width, thumb.height);
-    return thumb;
+    return canvasToBlob(thumb);
   }
 
   private async _save(flushing = false) {
+    if (flushing) this.canvas?.finishPendingFill?.();
     if (this._savePromise) {
       if (flushing) {
-        this._forceFlushNextSave = true;
+        this._flushingSave = true;
         // Cut the pause between saves short so this flush writes at once.
         this._wakeSaveSleep?.();
       }
@@ -1863,6 +1868,7 @@ export class DrawingApp extends LitElement {
     }
 
     const enterGeneration = this._enterGeneration;
+    this._flushingSave = flushing;
     this._savePromise = (async () => {
       this._saveInProgress = true;
       this._saveFailed = false;
@@ -1871,7 +1877,6 @@ export class DrawingApp extends LitElement {
         // Nothing can retry a save the project is no longer this tab's for.
         if (this._saveError && !this._canSaveProject(savingId)) this._clearSaveError();
       }
-      let flushingThisRun = flushing;
       // Snapshots retaken before a write gets in; counted per write, so a long
       // run of passes that each got stored never adds up to a failure.
       let restarts = 0;
@@ -1889,12 +1894,9 @@ export class DrawingApp extends LitElement {
           // A gesture can leave layers mid-change (a move drag shifts the layer
           // and may restore it without a history entry), so a snapshot taken
           // during one is stored but not trusted as the saved content.
-          let snapshotTrusted = !this.canvas?.isGestureActive?.();
+          let snapshotTrusted = !this._pixelEditInProgress();
           const saveStartTime = Date.now();
-          const forceFlush = this._forceFlushNextSave;
-          this._forceFlushNextSave = false;
           this._saveRequested = false;
-          const skipDelay = flushingThisRun || forceFlush;
           // Only drawing changes show the indicator; tool and viewport changes
           // save quietly so the spinner doesn't flash on every tool switch.
           if (this._unsavedWork) {
@@ -1983,9 +1985,23 @@ export class DrawingApp extends LitElement {
             if (!preview || preview.layerId !== layerId) throw new Error(`Could not read the float on layer ${layerId}`);
             return preview.imageData;
           };
+          const deltas = this._state.layers.map((layer, i) => {
+            const saved = this._savedLayerBlobs.get(layer.id);
+            if (!snapshotTrusted || reuseSaved || layerUnchanged[i] || floatKey?.layerId === layer.id ||
+                this._trackedProjectId !== projectId || saved?.canvas !== layer.canvas || !saved.rev) return null;
+            const regions = this.canvas?.getEditsSince?.(layer.id, saved.rev);
+            const { width, height } = layer.canvas;
+            const plan = regions && planLayerPatches(regions, saved.patches ?? [], width, height);
+            if (!plan) return null;
+            const ctx = layer.canvas.getContext('2d')!;
+            return {
+              retained: plan.retained,
+              updates: plan.reads.map(r => ({ x: r.x, y: r.y, data: ctx.getImageData(r.x, r.y, r.w, r.h) })),
+            };
+          });
           const layerSnapshots = this._state.layers.map((l, i) => {
             const meta = { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, blendMode: l.blendMode, alphaLocked: l.alphaLocked === true };
-            if (reuseSaved || layerUnchanged[i]) return { ...meta, imageData: null as ImageData | null };
+            if (reuseSaved || layerUnchanged[i] || deltas[i]) return { ...meta, imageData: null as ImageData | null };
             if (floatKey && l.id === floatKey.layerId) {
               return { ...meta, imageData: readLayerWithFloat(l.id) as ImageData | null };
             }
@@ -1998,10 +2014,11 @@ export class DrawingApp extends LitElement {
           // stored state is read below. That takes the snapshot's pixels
           // along (read back just above, so nothing else holds them): they are
           // back in the snapshot by the time anything reads them.
-          const layerHashJobs = layerSnapshots.map((snap): Promise<string> | string => {
+          const layerHashJobs = layerSnapshots.map((snap, i): Promise<string> | string => {
+            if (deltas[i]) return '';
             if (!snap.imageData) return this._savedLayerBlobs.get(snap.id)!.hash;
             // The float's merged pixels belong to the canvas's cached preview of its commit: they stay here.
-            if (skipDelay || (floatKey && snap.id === floatKey.layerId)) return hashImageData(snap.imageData);
+            if (this._flushingSave || (floatKey && snap.id === floatKey.layerId)) return hashImageData(snap.imageData);
             return hashImageDataOffThread(snap.imageData).then(hashed => {
               snap.imageData = hashed.imageData;
               return hashed.hash;
@@ -2022,12 +2039,19 @@ export class DrawingApp extends LitElement {
           const lockAtSnapshot = this._projectLock;
           const historyPlan = this._planHistorySave(projectId, historySnapshot);
           const clearExistingHistory = historyPlan.rewrite;
+          // The plan retains a prefix, then appends newly serialized entries.
+          // Capture their identities alongside the pixels, before any awaits.
+          const retainedKeys = historySnapshot.slice(0, historySnapshot.length - historyPlan.add.length)
+            .map(entry => {
+              const saved = this._savedHistory.get(entry)!;
+              return saved.entryKey ?? saved.index;
+            });
 
           // A flush (page going away) has little time: request the save lock
           // and check the browser's view of the project lock now, alongside
           // the reads and encoding below, instead of after them.
           let earlyWrite: Promise<boolean> | null = null;
-          if (skipDelay) {
+          if (this._flushingSave) {
             const gate = new Promise<(() => Promise<boolean>) | null>(resolve => { proceedWrite = resolve; });
             earlyWrite = this._holdingSaveLock(projectId, async () => {
               if (this._locks && !(await this._holdsProjectLock(projectId))) return false;
@@ -2036,6 +2060,14 @@ export class DrawingApp extends LitElement {
             });
             earlyWrite.catch(() => {});
           }
+
+          // Capture the preview at snapshot time and encode it in parallel
+          // with storage. Only metadata needs it, so a slow thumbnail cannot
+          // delay writing the drawing and undo.
+          const thumbKey = `${contentVersionAtSnapshot}|${viewport.zoom},${viewport.panX},${viewport.panY}`
+            + `|${viewportSize?.width}x${viewportSize?.height}`;
+          let thumbnailPromise = floatKey || thumbKey !== this._savedThumbKey
+            ? this._renderThumbnail().catch(() => null) : null;
 
           // Capture old blob refs before serializing new ones, so we can reclaim them after save.
           const blobs = this._backend!.blobs;
@@ -2058,20 +2090,30 @@ export class DrawingApp extends LitElement {
           }
 
           const layerHashes = await Promise.all(layerHashJobs);
-          const oldLayerRefs = oldState?.layers.map(l => l.imageBlobRef) ?? [];
+          const oldLayerRefs = oldState?.layers.flatMap(layerBlobRefs) ?? [];
           const oldThumbRef = oldProject.thumbnailRef ?? null;
+
+          if (!oldThumbRef && !thumbnailPromise) thumbnailPromise = this._renderThumbnail().catch(() => null);
 
           // Track blob refs as they're created during serialization so partial
           // failures (e.g. quota hit on the Nth blob) can still be rolled back.
           const pendingBlobRefs: BlobRef[] = [];
+          let serializationFailed = false;
           const trackingBlobs: BlobStore = {
             get: (ref) => blobs.get(ref),
             delete: (ref) => blobs.delete(ref),
             deleteMany: (refs) => blobs.deleteMany(refs),
             gc: blobs.gc ? (activeRefs) => blobs.gc!(activeRefs) : undefined,
+            putMany: blobs.putMany && (async data => {
+              const refs = await blobs.putMany!(data);
+              if (serializationFailed) await blobs.deleteMany(refs).catch(() => {});
+              else pendingBlobRefs.push(...refs);
+              return refs;
+            }),
             async put(data: Blob | ArrayBuffer): Promise<BlobRef> {
               const ref = await blobs.put(data);
-              pendingBlobRefs.push(ref);
+              if (serializationFailed) await blobs.delete(ref).catch(() => {});
+              else pendingBlobRefs.push(ref);
               return ref;
             },
           };
@@ -2083,14 +2125,27 @@ export class DrawingApp extends LitElement {
           let restart = false;
           try {
             serializedLayers = await Promise.all(
-              layerSnapshots.map((snap, i) => {
+              layerSnapshots.map(async (snap, i) => {
                 // Unchanged since the last save and still referenced by the
                 // stored state: keep the stored PNG rather than re-encoding it.
                 const saved = this._savedLayerBlobs.get(snap.id);
-                if (saved && saved.hash === layerHashes[i] && oldLayerRefs.includes(saved.blobRef)) {
+                const old = oldState?.layers.find(l => l.id === snap.id);
+                const sameBase = saved && old?.imageBlobRef === saved.blobRef &&
+                  (old.patches?.length ?? 0) === (saved.patches?.length ?? 0) &&
+                  (old.patches ?? []).every((p, j) => p.blobRef === saved.patches?.[j].blobRef &&
+                    p.x === saved.patches[j].x && p.y === saved.patches[j].y &&
+                    p.width === saved.patches[j].width && p.height === saved.patches[j].height);
+                const delta = deltas[i];
+                if (sameBase && delta) {
+                  const images = await serializeImages(delta.updates.map(p => p.data), trackingBlobs);
+                  const patches = delta.retained.concat(delta.updates.map(({ x, y }, j) => ({ x, y, ...images[j] })));
+                  return { id: snap.id, name: snap.name, visible: snap.visible, opacity: snap.opacity,
+                    blendMode: snap.blendMode, alphaLocked: snap.alphaLocked, imageBlobRef: saved.blobRef, patches };
+                }
+                if (!delta && sameBase && saved.hash === layerHashes[i]) {
                   return {
                     id: snap.id, name: snap.name, visible: snap.visible, opacity: snap.opacity,
-                    blendMode: snap.blendMode, alphaLocked: snap.alphaLocked, imageBlobRef: saved.blobRef,
+                    blendMode: snap.blendMode, alphaLocked: snap.alphaLocked, imageBlobRef: saved.blobRef, patches: saved.patches, pixelHash: old.pixelHash,
                   };
                 }
                 let imageData = snap.imageData;
@@ -2118,7 +2173,7 @@ export class DrawingApp extends LitElement {
                   layerHashes[i] = hashImageData(imageData);
                   snapshotTrusted = false;
                 }
-                return serializeLayerFromImageData(snap, imageData, trackingBlobs);
+                return { ...await serializeLayerFromImageData(snap, imageData, trackingBlobs), pixelHash: layerHashes[i] };
               }),
             );
 
@@ -2126,11 +2181,13 @@ export class DrawingApp extends LitElement {
               historyPlan.add.map(async (entry, i) => ({
                 projectId,
                 index: historyPlan.firstIndex + i,
+                entryKey: generateUUID(),
                 entry: await serializeHistoryEntry(entry, trackingBlobs),
               })),
             );
           } catch (serializeErr) {
-            // Partial serialization — clean up any blobs already written.
+            // Sibling encodes can still finish after Promise.all rejects.
+            serializationFailed = true;
             if (pendingBlobRefs.length > 0) {
               blobs.deleteMany(pendingBlobRefs).catch(() => {});
             }
@@ -2156,6 +2213,7 @@ export class DrawingApp extends LitElement {
             activeLayerId: snapshotActiveLayerId,
             layersPanelOpen: snapshotLayersPanelOpen,
             historyIndex,
+            historyKeys: [...retainedKeys, ...serializedEntries.map(r => r.entryKey!)],
             zoom: viewport.zoom,
             panX: viewport.panX,
             panY: viewport.panY,
@@ -2163,28 +2221,19 @@ export class DrawingApp extends LitElement {
             viewportHeight: viewportSize?.height,
           };
 
-          // The thumbnail only needs refreshing when the drawing changed; a
-          // viewport- or setting-only save keeps the stored one.
-          let thumbnail: Blob | null = null;
-          const thumbKey = `${contentVersionAtSnapshot}|${viewport.zoom},${viewport.panX},${viewport.panY}`
-            + `|${viewportSize?.width}x${viewportSize?.height}`;
-          const thumbnailCurrent = !floatKey && oldThumbRef && thumbKey === this._savedThumbKey;
-          if (this.canvas?.mainCanvas && !thumbnailCurrent) {
-            try { thumbnail = await canvasToBlob(this._renderThumbnail(this.canvas.mainCanvas)); } catch { /* non-critical */ }
-          }
-
           // Thumbnail and blob cleanup run holding the save lock too, so a tab
           // taking the project over (which waits for it) finds them done.
           const finishWrite = async () => {
             // Update project metadata (thumbnail failure is non-fatal for data integrity)
             let newThumbRef = oldThumbRef;
             try {
+              const thumbnail = await thumbnailPromise;
               if (thumbnail) {
                 newThumbRef = await blobs.put(thumbnail);
                 await this._backend!.projects.update(projectId, { thumbnailRef: newThumbRef });
                 if (this._currentProject?.id === projectId && this._trackingGeneration === trackingGeneration) {
-                  // The thumbnail is rendered after the snapshot's awaits; trust it
-                  // only if the view it captured is still the snapshot's.
+                  // A missing stored preview may have been regenerated after
+                  // the snapshot. Trust it only if the view still matches.
                   const vpNow = this.canvas?.getViewport();
                   const viewUnchanged = vpNow?.zoom === viewport.zoom
                     && vpNow.panX === viewport.panX && vpNow.panY === viewport.panY;
@@ -2206,7 +2255,7 @@ export class DrawingApp extends LitElement {
             // Best-effort: state and history are already stored, so nothing
             // here (a malformed stored record, say) may fail the save.
             try {
-              const newLayerRefs = new Set(layers.map(l => l.imageBlobRef));
+              const newLayerRefs = new Set(layers.flatMap(layerBlobRefs));
               const staleRefs: BlobRef[] = oldLayerRefs.filter(r => !newLayerRefs.has(r));
               if (oldThumbRef && oldThumbRef !== newThumbRef) {
                 staleRefs.push(oldThumbRef);
@@ -2241,31 +2290,36 @@ export class DrawingApp extends LitElement {
           const writeState = async () => {
             if (this._projectLock !== lockAtSnapshot || this._trackingGeneration !== trackingGeneration) return false;
             if (!earlyWrite && this._locks && !(await this._holdsProjectLock(projectId))) return false;
-            // Save state + history atomically: if either fails, restore the
-            // previous state record (so the project doesn't point at deleted
-            // blob refs) and clean up the new blobs. Written together, so
-            // storage closing for an upgrade waits for both (`writeTogether`).
+            // State and history are separate writes. On history failure undo
+            // the state write before reclaiming its pixels. Storage closing
+            // for an upgrade waits for both (`writeTogether`).
             const backend = this._backend!;
             const writeBoth = async () => {
+              let stateWritten = false;
               try {
-                await this._backend!.state.save(stateRecord);
+                await backend.state.save(stateRecord);
+                stateWritten = true;
                 if (clearExistingHistory) {
-                  await this._backend!.history.replaceAll(projectId, serializedEntries);
+                  await backend.history.replaceAll(projectId, serializedEntries);
                 } else if (historyPlan.remove.length > 0 || serializedEntries.length > 0) {
                   // _planHistorySave only plans an incremental save when updateEntries exists.
-                  await this._backend!.history.updateEntries!(
+                  await backend.history.updateEntries!(
                     projectId,
                     historyPlan.remove.map(([, saved]) => saved.index),
                     serializedEntries,
                   );
                 }
               } catch (saveErr) {
-                // Restore the previous state record so the project isn't left
-                // pointing at blob refs we're about to delete.
-                if (oldState) {
-                  await this._backend!.state.save(oldState).catch((rollbackErr) => {
-                    console.error('Failed to rollback state after save failure:', rollbackErr);
-                  });
+                if (stateWritten) {
+                  try {
+                    if (oldState) await backend.state.save(oldState);
+                    else await backend.state.delete(projectId);
+                  } catch (rollbackErr) {
+                    // The new state may still be live. Leave the blobs for
+                    // reference-based garbage collection instead of deleting pixels.
+                    console.error('Failed to restore state after save failure:', rollbackErr);
+                    throw saveErr;
+                  }
                 }
                 blobs.deleteMany(pendingBlobRefs).catch(() => {});
                 throw saveErr;
@@ -2297,7 +2351,7 @@ export class DrawingApp extends LitElement {
             this._savedLayerBlobs = new Map(layerSnapshots.map((snap, i) => (
               [snap.id, {
                 hash: layerHashes[i],
-                blobRef: layers[i].imageBlobRef,
+                blobRef: layers[i].imageBlobRef, patches: layers[i].patches,
                 rev: snapshotTrusted ? layerRevs[i] : null,
                 canvas: layerCanvases[i],
               }]
@@ -2324,7 +2378,7 @@ export class DrawingApp extends LitElement {
           // Keep saves at least this far apart (and the indicator, when shown,
           // up long enough not to flash), but skip the delay when flushing
           // (beforeunload/visibilitychange) to avoid data loss on page close.
-          if (!skipDelay && !this._forceFlushNextSave) {
+          if (!this._flushingSave) {
             const elapsed = Date.now() - saveStartTime;
             if (elapsed < 1500) {
               await new Promise<void>(resolve => {
@@ -2344,11 +2398,10 @@ export class DrawingApp extends LitElement {
           }
           // Edits landed during this save. Unless flushing, let the debounce
           // pick them up so the next save also waits out a stroke in progress.
-          if (!flushingThisRun && !this._forceFlushNextSave && this.canvas?.isGestureActive?.()) {
+          if (!this._flushingSave && this._pixelEditInProgress()) {
             this._scheduleSave();
             break;
           }
-          flushingThisRun = false;
         }
       } catch (err) {
         // A project since replaced is no news about this one; storage closed
@@ -2379,6 +2432,7 @@ export class DrawingApp extends LitElement {
     try {
       await this._savePromise;
     } finally {
+      this._flushingSave = false;
       this._savePromise = null;
     }
   }
@@ -2697,21 +2751,30 @@ export class DrawingApp extends LitElement {
       // upward while they fit, so redo never skips over a dropped one. What
       // isn't decoded is dropped from the stack, so the first save replaces
       // stored history rather than appending to it.
-      const total = allHistoryRecords.length;
+      // An interrupted save or failed rollback can leave the new pixels
+      // paired with an old undo branch. Keep the pixels but never replay that
+      // branch. The next successful save removes its records and blobs.
+      const keys = record.historyKeys;
+      const matchingHistory = keys === undefined || (Array.isArray(keys) &&
+        keys.length === allHistoryRecords.length &&
+        allHistoryRecords.every((r, i) => (r.entryKey ?? r.index) === keys[i]));
+      const total = matchingHistory ? allHistoryRecords.length : 0;
       // The stored index counts from the oldest stored entry, kept or not.
-      const storedIndex = Math.min(record.historyIndex ?? (total - 1), total - 1);
+      const storedIndex = Math.max(-1, Math.min(record.historyIndex ?? (total - 1), total - 1));
       const budget = historyByteBudget();
       let bytes = 0;
       let keepFrom = storedIndex + 1;
       while (keepFrom > 0) {
-        bytes += serializedHistoryEntryBytes(allHistoryRecords[keepFrom - 1].entry);
-        if (bytes > budget && keepFrom < storedIndex + 1) break;
+        const size = serializedHistoryEntryBytes(allHistoryRecords[keepFrom - 1].entry);
+        if (bytes + size > budget && keepFrom < storedIndex + 1) break;
+        bytes += size;
         keepFrom--;
       }
       let keepTo = storedIndex + 1;
       while (keepTo < total) {
-        bytes += serializedHistoryEntryBytes(allHistoryRecords[keepTo].entry);
-        if (bytes > budget) break;
+        const size = serializedHistoryEntryBytes(allHistoryRecords[keepTo].entry);
+        if (bytes + size > budget) break;
+        bytes += size;
         keepTo++;
       }
       const candidates = allHistoryRecords.slice(keepFrom, keepTo);
@@ -2747,13 +2810,10 @@ export class DrawingApp extends LitElement {
       if (superseded()) return;
       keepFrom = firstKept;
       const historyRecords = allHistoryRecords.slice(keepFrom, keepTo);
-      // The stored PNGs are what these layers were just decoded from, so a
-      // layer still holding the same pixels at the next save can keep its blob.
-      const layerBlobs = new Map(layers.map((layer, i) => {
-        const imageData = layer.canvas.getContext('2d')!
-          .getImageData(0, 0, layer.canvas.width, layer.canvas.height);
-        return [layer.id, { hash: hashImageData(imageData), blobRef: record.layers[i].imageBlobRef }];
-      }));
+      // Revisions identify an unedited decoded canvas even for legacy blobs without hashes.
+      const layerBlobs = new Map(record.layers.map(layer => [layer.id, {
+        hash: layer.pixelHash ?? '', blobRef: layer.imageBlobRef, patches: layer.patches,
+      }]));
 
       // Restore layer counter to max existing layer number
       const maxNum = layers.reduce((max, l) => {
@@ -2953,9 +3013,7 @@ export class DrawingApp extends LitElement {
         const base = layers[0];
         const w = this._state.documentWidth;
         const h = this._state.documentHeight;
-        const cleared = document.createElement('canvas');
-        cleared.width = w;
-        cleared.height = h;
+        const cleared = createLayerCanvas(w, h);
         const cctx = cleared.getContext('2d')!;
         cctx.fillStyle = '#ffffff';
         cctx.fillRect(0, 0, w, h);
@@ -3088,7 +3146,7 @@ export class DrawingApp extends LitElement {
         if (idx <= 0) return; // bottom layer or not found
 
         this.canvas?.clearSelection();
-        const beforeLayers = this._snapshotAllLayers();
+        const beforeLayers = layers.slice(idx - 1, idx + 1).map(l => this._snapshotLayer(l));
         const previousActiveLayerId = this._state.activeLayerId;
 
         // Composite: bottom layer first, then active layer on top
@@ -3104,9 +3162,10 @@ export class DrawingApp extends LitElement {
             : l);
 
         this._state = { ...this._state, layers: newLayers, activeLayerId: bottomLayer.id };
-        const afterLayers = this._snapshotAllLayers();
+        const afterLayers = [this._snapshotLayer(newLayers.find(l => l.id === bottomLayer.id)!)];
         this.canvas?.pushLayerOperation({
           type: 'merge',
+          beforeOrder: layers.map(l => l.id), afterOrder: newLayers.map(l => l.id),
           beforeLayers,
           afterLayers,
           previousActiveLayerId,
@@ -3120,7 +3179,7 @@ export class DrawingApp extends LitElement {
         if (visibleLayers.length < 2) return;
 
         this.canvas?.clearSelection();
-        const beforeLayers = this._snapshotAllLayers();
+        const beforeLayers = visibleLayers.map(l => this._snapshotLayer(l));
         const previousActiveLayerId = this._state.activeLayerId;
 
         // Target is the bottom-most visible layer
@@ -3141,9 +3200,10 @@ export class DrawingApp extends LitElement {
         const afterActiveLayerId = activeLayerSurvived ? previousActiveLayerId : target.id;
 
         this._state = { ...this._state, layers: newLayers, activeLayerId: afterActiveLayerId };
-        const afterLayers = this._snapshotAllLayers();
+        const afterLayers = [this._snapshotLayer(newLayers.find(l => l.id === target.id)!)];
         this.canvas?.pushLayerOperation({
           type: 'merge',
+          beforeOrder: layers.map(l => l.id), afterOrder: newLayers.map(l => l.id),
           beforeLayers,
           afterLayers,
           previousActiveLayerId,
@@ -3596,6 +3656,7 @@ export class DrawingApp extends LitElement {
   /** True when the document differs from the one opened or last saved (see `markSaved`). */
   get modified(): boolean {
     if (!this.canvas) return false;
+    if (this.canvas.fillPending) return true;
     if (this.canvas.isTransformActive() || this.canvas.hasPendingText()) return true;
     const top = this._historyTop();
     if (top !== this._savedDocument.top) return true;
@@ -3923,9 +3984,7 @@ export class DrawingApp extends LitElement {
         const snapshot = detail.snapshot as LayerSnapshot;
         const currentWidth = this._state.documentWidth;
         const currentHeight = this._state.documentHeight;
-        const canvas = document.createElement('canvas');
-        canvas.width = currentWidth;
-        canvas.height = currentHeight;
+        const canvas = createLayerCanvas(currentWidth, currentHeight);
         canvas.getContext('2d')!.putImageData(snapshot.imageData, 0, 0);
         const layer: Layer = {
           id: snapshot.id,
@@ -3965,9 +4024,7 @@ export class DrawingApp extends LitElement {
         const newLayers = this._state.layers.map(layer => {
           const snap = snapshots.find(s => s.id === layer.id);
           if (!snap) return layer;
-          const canvas = document.createElement('canvas');
-          canvas.width = snap.imageData.width;
-          canvas.height = snap.imageData.height;
+          const canvas = createLayerCanvas(snap.imageData.width, snap.imageData.height);
           canvas.getContext('2d')!.putImageData(snap.imageData, 0, 0);
           return { ...layer, canvas, visible: snap.visible, opacity: snap.opacity, blendMode: snap.blendMode ?? ('normal' as BlendMode), alphaLocked: snap.alphaLocked === true, name: snap.name };
         });
@@ -3979,9 +4036,7 @@ export class DrawingApp extends LitElement {
         const snapshots = detail.layers as LayerSnapshot[];
         const activeLayerId = detail.activeLayerId as string;
         const newLayers: Layer[] = snapshots.map(snap => {
-          const canvas = document.createElement('canvas');
-          canvas.width = snap.imageData.width;
-          canvas.height = snap.imageData.height;
+          const canvas = createLayerCanvas(snap.imageData.width, snap.imageData.height);
           canvas.getContext('2d')!.putImageData(snap.imageData, 0, 0);
           return {
             id: snap.id,
@@ -3993,7 +4048,15 @@ export class DrawingApp extends LitElement {
             canvas,
           };
         });
-        this._state = { ...this._state, layers: newLayers, activeLayerId };
+        const order = detail.order as string[] | undefined;
+        if (order) {
+          const byId = new Map([...this._state.layers, ...newLayers].map(layer => [layer.id, layer]));
+          const restored = order.map(id => byId.get(id));
+          if (restored.some(layer => layer === undefined)) return;
+          this._state = { ...this._state, layers: restored as Layer[], activeLayerId };
+        } else {
+          this._state = { ...this._state, layers: newLayers, activeLayerId };
+        }
         break;
       }
     }
@@ -4507,6 +4570,7 @@ export class DrawingApp extends LitElement {
           @crop-commit=${this._onCropCommit}
           @transform-change=${this._onTransformChange}
           @pending-text-change=${this._reportModified}
+          @fill-pending-change=${this._reportModified}
           @viewport-change=${this._onViewportChange}
         ></drawing-canvas>
         ${!this._isMobile ? html`

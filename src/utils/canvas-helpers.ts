@@ -193,20 +193,33 @@ async function encodeRaw(imageData: ImageData): Promise<Blob> {
 }
 
 /** Parsed header when the blob is in the raw format, null for anything else (PNG). */
-async function readRawHeader(blob: Blob): Promise<{ width: number; height: number } | null> {
+async function readRawHeader(blob: Blob) {
   if (blob.size < RAW_HEADER_BYTES) return null;
-  const view = new DataView(await blob.slice(0, RAW_HEADER_BYTES).arrayBuffer());
+  // Sparse undo can have hundreds of small images. Fetch header and payload
+  // together for those, and keep large layers streaming.
+  const small = blob.size <= 64 * 1024;
+  const bytes = await blob.slice(0, small ? blob.size : RAW_HEADER_BYTES).arrayBuffer();
+  const view = new DataView(bytes);
   for (let i = 0; i < 4; i++) if (view.getUint8(i) !== RAW_MAGIC[i]) return null;
   if (view.getUint32(4) !== RAW_VERSION) throw new Error('Unsupported stored pixel format version');
-  return { width: view.getUint32(8), height: view.getUint32(12) };
+  return {
+    width: view.getUint32(8), height: view.getUint32(12),
+    body: small ? new Uint8Array(bytes, RAW_HEADER_BYTES) : undefined,
+  };
 }
 
-async function decodeRaw(blob: Blob, width: number, height: number): Promise<ImageData> {
+async function decodeRaw(blob: Blob, raw: { width: number; height: number; body?: Uint8Array<ArrayBuffer> }): Promise<ImageData> {
+  const { width, height, body } = raw;
   if (!canDecompress()) throw new Error('DecompressionStream is unavailable');
   checkRawSize(width, height);
   const out = new Uint8ClampedArray(width * height * 4);
-  const reader = blob.slice(RAW_HEADER_BYTES).stream()
-    .pipeThrough(new DecompressionStream('deflate')).getReader();
+  const stream = body ? new ReadableStream<Uint8Array<ArrayBuffer>>({
+    start(controller) {
+      controller.enqueue(body);
+      controller.close();
+    },
+  }) : blob.slice(RAW_HEADER_BYTES).stream();
+  const reader = stream.pipeThrough(new DecompressionStream('deflate')).getReader();
   let off = 0;
   try {
     for (;;) {
@@ -238,6 +251,16 @@ async function decodePng(blob: Blob): Promise<ImageBitmap> {
   }
 }
 
+/** Editable layers and their undo snapshots are read on every stroke.
+ * The context options must be set on the first getContext call. */
+export function createLayerCanvas(width: number, height: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext('2d', { willReadFrequently: true });
+  return canvas;
+}
+
 /** Decode a stored pixel blob (raw format or legacy PNG) to ImageData of width x height. */
 export async function blobToImageData(
   blob: Blob,
@@ -246,9 +269,9 @@ export async function blobToImageData(
 ): Promise<ImageData> {
   const raw = await readRawHeader(blob);
   if (raw) {
-    if (raw.width === width && raw.height === height) return decodeRaw(blob, width, height);
+    if (raw.width === width && raw.height === height) return decodeRaw(blob, raw);
     // Size differs from what the record says (shouldn't happen): clip/pad like the PNG path did.
-    const src = await decodeRaw(blob, raw.width, raw.height);
+    const src = await decodeRaw(blob, raw);
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
@@ -272,14 +295,12 @@ export async function blobToCanvas(
   width: number,
   height: number,
 ): Promise<HTMLCanvasElement> {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  const canvas = createLayerCanvas(width, height);
   const ctx = canvas.getContext('2d')!;
   const raw = await readRawHeader(blob);
   if (raw) {
     // putImageData is the only canvas touch, so no extra rounding on load.
-    ctx.putImageData(await decodeRaw(blob, raw.width, raw.height), 0, 0);
+    ctx.putImageData(await decodeRaw(blob, raw), 0, 0);
     return canvas;
   }
   const bitmap = await decodePng(blob);

@@ -308,6 +308,7 @@ export class StampStrokeEngine {
   private _nextTipId = 1;
   // Union of every stamp footprint laid down this stroke, in document pixels.
   // Lets the canvas repaint only the touched region of the stroke buffer.
+  private _dirtyTiles = new Set<number>();
   private _dirtyMinX = Infinity;
   private _dirtyMinY = Infinity;
   private _dirtyMaxX = -Infinity;
@@ -360,6 +361,7 @@ export class StampStrokeEngine {
     this._strokeDabColor = null;
     this._clearTintCache();
     this._snapshotCaptured = false;
+    this._dirtyTiles.clear();
     this._dirtyMinX = Infinity;
     this._dirtyMinY = Infinity;
     this._dirtyMaxX = -Infinity;
@@ -708,6 +710,14 @@ export class StampStrokeEngine {
         // Half-diagonal covers the tip footprint at any rotation, times the
         // lean's stretch (the squash only shortens a dab); +1 absorbs resampling spill at the fractional edges.
         const reach = Math.sqrt(drawW * drawW + drawH * drawH) / 2 * lean.stretch + 1;
+        const columns = Math.ceil(this._docWidth / 128);
+        for (let ty = Math.max(0, Math.floor((py - reach) / 128));
+          ty <= Math.floor(Math.min(this._docHeight - 1, py + reach) / 128); ty++) {
+          for (let tx = Math.max(0, Math.floor((px - reach) / 128));
+            tx <= Math.floor(Math.min(this._docWidth - 1, px + reach) / 128); tx++) {
+            this._dirtyTiles.add(ty * columns + tx);
+          }
+        }
         if (px - reach < this._dirtyMinX) this._dirtyMinX = px - reach;
         if (py - reach < this._dirtyMinY) this._dirtyMinY = py - reach;
         if (px + reach > this._dirtyMaxX) this._dirtyMaxX = px + reach;
@@ -960,6 +970,28 @@ export class StampStrokeEngine {
     this._unpinTip();
     this._clearTintCache();
     return true;
+  }
+
+  /** Disjoint regions for a sparse stroke, or null when one box is cheaper. */
+  sparseRegions() {
+    const box = this.getDirtyBounds();
+    if (!box || this._dirtyTiles.size * 128 * 128 * 2 >= box.w * box.h) return null;
+    const columns = Math.ceil(this._docWidth / 128);
+    return Array.from(this._dirtyTiles, key => {
+      const x = (key % columns) * 128, y = Math.floor(key / columns) * 128;
+      return { x, y, w: Math.min(128, this._docWidth - x), h: Math.min(128, this._docHeight - y) };
+    });
+  }
+
+  releaseBuffer() {
+    this._bufferPool.release();
+    for (const canvas of [this._tintCanvas, this._grainCanvas, this._dabScratch]) {
+      if (canvas) canvas.width = canvas.height = 0;
+    }
+    this._tintCanvas = this._tintedTip = this._grainCanvas = this._dabScratch = null;
+    this._tintW = this._tintH = 0;
+    this._dirtyTiles.clear();
+    this._clearTintCache();
   }
 
   cancel() {
