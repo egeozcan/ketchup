@@ -107,6 +107,24 @@ describe('raw KTCH pixel format', () => {
     expect(Array.from((put.mock.calls[0][0] as ImageData).data)).toEqual(Array.from(pixels(4, 3).data));
   });
 
+  it('fetches a small history image in one read while streaming a large payload', async () => {
+    installStreams();
+    const helpers = await freshHelpers();
+    for (const width of [8, 160]) {
+      const source = pixels(width, width);
+      let seed = 41;
+      for (let i = 0; i < source.data.length; i++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        source.data[i] = seed >>> 24;
+      }
+      const blob = await helpers.imageDataToBlob(source);
+      const slice = vi.spyOn(blob, 'slice');
+      const result = await helpers.blobToImageData(blob, width, width);
+      expect(result.data.every((byte, i) => byte === source.data[i])).toBe(true);
+      expect(slice.mock.calls).toEqual(width === 8 ? [[0, blob.size]] : [[0, 16], [16]]);
+    }
+  });
+
   it('roundtrips a layer through the storage serializer', async () => {
     installStreams();
     await freshHelpers();

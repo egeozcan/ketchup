@@ -18,7 +18,9 @@ import { drawText, measureTextBlock, buildFontString, LINE_HEIGHT } from '../too
 import { TransformManager } from '../transform/transform-manager.js';
 import { HANDLE_CONFIG_TOUCH } from '../transform/transform-types.js';
 import { detectContentBounds } from '../transform/transform-math.js';
-import { changedPixelPatch, diffBounds, cropImageData, type PixelRect } from '../utils/image-diff.js';
+import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
+import { createLayerCanvas } from '../utils/canvas-helpers.js';
+import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, type PixelRect } from '../utils/image-diff.js';
 import { historyEntryBytes, historyByteBudget } from '../utils/history-size.js';
 import { focusEditor } from '../utils/focus-editor.js';
 import { sizeViewCanvas, viewBackingSize, viewCanvasSize } from '../utils/view-canvas.js';
@@ -620,7 +622,7 @@ export class DrawingCanvas extends LitElement {
     const dynamic = this._drawing || this._transformManager;
     const count = dynamic ? Math.max(0, layers.findIndex(l => l.id === activeLayerId)) : layers.length;
     if (contentChanged) this._baseCacheKey = '';
-    const cached = !contentChanged && this._drawCachedBase(displayCtx, layers, count);
+    const cached = this._drawCachedBase(displayCtx, layers, count);
     if (!cached) this._drawCheckerboard(displayCtx);
     const hasBlend = layers.some(l => l.visible && l.blendMode !== 'normal');
     for (let i = cached ? count : 0; i < layers.length; i++) {
@@ -788,9 +790,6 @@ export class DrawingCanvas extends LitElement {
 
   private _baseCache: HTMLCanvasElement | null = null;
   private _baseCacheKey = '';
-  private _baseCandidate = '';
-  private _basePanX = 0;
-  private _basePanY = 0;
 
   private _drawCheckerboard(ctx: CanvasRenderingContext2D) {
     // Draw checkerboard within document bounds
@@ -809,33 +808,24 @@ export class DrawingCanvas extends LitElement {
     const m = ctx.getTransform();
     const w = ctx.canvas.width, h = ctx.canvas.height;
     if (!w || !h || w * h > 8 * 1024 * 1024 || Math.max(w, h) > 8192) return false;
-    const docW = this._docWidth * m.a, docH = this._docHeight * m.d;
-    const key = [count, w, h, m.a, m.d, m.e - Math.floor(m.e), m.f - Math.floor(m.f)].join(',');
-    const dx = m.e - this._basePanX, dy = m.f - this._basePanY;
-    // The source holds the portion visible when it was rendered. A translation
-    // can reuse it if every document pixel now on screen lies inside that copy.
-    const covered = Number.isInteger(dx) && Number.isInteger(dy) &&
-      Math.max(0, m.e) >= dx && Math.max(0, m.f) >= dy &&
-      Math.min(w, m.e + docW) <= dx + w && Math.min(h, m.f + docH) <= dy + h;
-    const hit = key === this._baseCacheKey && covered;
-    if (!hit) {
-      // At high zoom an arbitrary pan exposes new artwork every frame. Render
-      // directly then, and while the scale is still changing.
-      if (key !== this._baseCandidate || docW > w || docH > h) {
-        this._baseCandidate = key;
-        return false;
-      }
+    // Rasterize the entire fitted document at a stable device-pixel origin.
+    // Including integer pan in the raster transform can change filtering by a
+    // few channel values even at identical scale and subpixel phase. Apply the
+    // integer part only when copying, including on a fresh content render.
+    const dx = Math.floor(m.e), dy = Math.floor(m.f);
+    const phaseX = m.e - dx, phaseY = m.f - dy;
+    if (this._docWidth * m.a + phaseX > w || this._docHeight * m.d + phaseY > h) return false;
+    const key = [count, w, h, m.a, m.d, phaseX, phaseY].join(',');
+    if (key !== this._baseCacheKey) {
       const canvas = this._baseCache ??= document.createElement('canvas');
       if (canvas.width !== w) canvas.width = w;
       if (canvas.height !== h) canvas.height = h;
-      const base = canvas.getContext('2d');
+      const base = canvas.getContext('2d', { willReadFrequently: false });
       if (!base) return false;
       base.setTransform(1, 0, 0, 1, 0, 0);
       base.fillStyle = '#3a3a3a';
       base.fillRect(0, 0, w, h);
-      // Match the native viewport surface and transform, including its clipping
-      // and filtering of translucent artwork against the checkerboard.
-      base.setTransform(m);
+      base.setTransform(m.a, 0, 0, m.d, phaseX, phaseY);
       this._drawCheckerboard(base);
       for (const layer of layers.slice(0, count)) {
         if (!layer.visible) continue;
@@ -846,12 +836,10 @@ export class DrawingCanvas extends LitElement {
       base.globalAlpha = 1;
       base.globalCompositeOperation = 'source-over';
       this._baseCacheKey = key;
-      this._basePanX = m.e;
-      this._basePanY = m.f;
     }
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(this._baseCache!, hit ? dx : 0, hit ? dy : 0);
+    ctx.drawImage(this._baseCache!, dx, dy);
     ctx.restore();
     return true;
   }
@@ -1118,7 +1106,7 @@ export class DrawingCanvas extends LitElement {
         const edits = this._recentEdits.get(id) ?? [];
         const regions = [entry, ...(entry.parts ?? [])].map(p => ({ x: p.x, y: p.y, w: p.after.width, h: p.after.height }));
         edits.push({ from, to: this.getLayerRevision(id), regions });
-        if (edits.length > 32) edits.shift();
+        if (edits.length > MAX_LAYER_PATCHES) edits.shift();
         this._recentEdits.set(id, edits);
         break;
       }
@@ -1186,9 +1174,7 @@ export class DrawingCanvas extends LitElement {
     const { width, height } = ctx.canvas;
     let buffer = this._beforeDrawBuffer;
     if (!buffer || buffer.width !== width || buffer.height !== height) {
-      buffer = document.createElement('canvas');
-      buffer.width = width;
-      buffer.height = height;
+      buffer = createLayerCanvas(width, height);
       this._beforeDrawBuffer = buffer;
     }
     const bufferCtx = buffer.getContext('2d')!;
@@ -1220,8 +1206,9 @@ export class DrawingCanvas extends LitElement {
     const state = this._ctx.value?.state;
     const ctx = this._getActiveLayerCtx();
     if (!ctx || !state || !this._beforeDrawCanvas) return;
-    const patches = (Array.isArray(region) ? region : [region])
-      .map(r => this._readChangedPatch(ctx, r, false)).filter(p => p !== null);
+    const patches = Array.isArray(region)
+      ? readTileChanges(this._beforeDrawCanvas.getContext('2d')!, ctx, region)
+      : [this._readChangedPatch(ctx, region, false)].filter(p => p !== null);
     const [first, ...parts] = patches;
     const patch = first ?? (force ? this._readChangedPatch(ctx, { x: 0, y: 0, w: 1, h: 1 }, true) : null);
     this._beforeDrawCanvas = null;
@@ -3681,9 +3668,7 @@ export class DrawingCanvas extends LitElement {
     for (const layer of state.layers) {
       const ctx = layer.canvas.getContext('2d')!;
       const cropped = ctx.getImageData(rect.x, rect.y, rect.w, rect.h);
-      const newCanvas = document.createElement('canvas');
-      newCanvas.width = rect.w;
-      newCanvas.height = rect.h;
+      const newCanvas = createLayerCanvas(rect.w, rect.h);
       newCanvas.getContext('2d')!.putImageData(cropped, 0, 0);
       layer.canvas = newCanvas;
     }

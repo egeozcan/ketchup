@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
+import { StorageQuotaError } from '../src/storage/errors.ts';
 import { collectBlobRefsFromEntry } from '../src/storage/project-service.ts';
 import type { BlobRef, SerializedHistoryEntry } from '../src/storage/types.ts';
 import type { HistoryEntry } from '../src/types.ts';
@@ -59,6 +60,24 @@ async function blobExists(backend: MockBackend, ref: BlobRef) {
 describe('incremental history persistence', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('reclaims committed batches when a later batch runs out of storage', async () => {
+    const { app, backend, save, stored } = await setupApp();
+    await save([]);
+    const refs: BlobRef[] = [];
+    backend.blobs.putMany = async data => {
+      if (refs.length) throw new StorageQuotaError('full');
+      refs.push(...await Promise.all(data.map(blob => backend.blobs.put(blob))));
+      return refs;
+    };
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const part = (x: number) => ({ x, y: 0, before: new ImageData(1, 1), after: new ImageData(1, 1) });
+    await save([{ type: 'patch', layerId: 'l1', ...part(0), parts: Array.from({ length: 32 }, (_, i) => part(i + 1)) }]);
+    expect((app as any)._saveFailed).toBe(true);
+    expect(refs).toHaveLength(64);
+    expect(await Promise.all(refs.map(ref => blobExists(backend, ref)))).not.toContain(true);
+    expect(await stored()).toEqual([]);
   });
 
   it('appends only entries that are not stored yet', async () => {
@@ -253,7 +272,6 @@ describe('incremental history persistence', () => {
         } else {
           (app as any)._dirtyVersion++;
           (app as any)._saveRequested = true;
-          (app as any)._forceFlushNextSave = true;
         }
       }
       return getProject(id);

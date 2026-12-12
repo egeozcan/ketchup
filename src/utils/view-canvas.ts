@@ -44,7 +44,11 @@ export function sizeViewCanvas(canvas: HTMLCanvasElement, width: number, height:
   canvas.style.width = `${width}px`;
   canvas.style.height = `${height}px`;
   sizings.set(canvas, { width, height, backingWidth: backing.width, backingHeight: backing.height });
-  canvas.getContext('2d')?.setTransform(backing.width / width, 0, 0, backing.height / height, 0, 0);
+  // Keep the display on the same rendering path as the pan cache. With the
+  // default heuristic Chrome can switch just the display after pixel reads,
+  // changing fractional-scale sampling and blending between adjacent frames.
+  canvas.getContext('2d', { willReadFrequently: false })
+    ?.setTransform(backing.width / width, 0, 0, backing.height / height, 0, 0);
 }
 
 /**

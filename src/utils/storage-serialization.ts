@@ -123,6 +123,55 @@ async function deserializeImageData(s: SerializedImageData, blobs: BlobStore): P
   return blobToImageData(blob, s.width, s.height);
 }
 
+// Keep each batch below 4 MiB decoded or 64 images. A single larger
+// image travels alone. Encode before opening IndexedDB transactions.
+function* imageBatches<T extends { width: number; height: number }>(images: T[]) {
+  for (let start = 0; start < images.length;) {
+    let end = start, pixels = 0;
+    while (end < images.length && end - start < 64) {
+      pixels += images[end].width * images[end].height;
+      if (end > start && pixels > 1024 * 1024) break;
+      end++;
+    }
+    yield images.slice(start, end);
+    start = end;
+  }
+}
+
+export async function serializeImages(images: ImageData[], blobs: BlobStore): Promise<SerializedImageData[]> {
+  const result: SerializedImageData[] = [];
+  for (const batch of imageBatches(images)) {
+    const encoded = await Promise.all(batch.map(imageDataToBlob));
+    const refs = blobs.putMany ? await blobs.putMany(encoded) : await Promise.all(encoded.map(b => blobs.put(b)));
+    batch.forEach(({ width, height }, i) => result.push({ width, height, blobRef: refs[i] }));
+  }
+  return result;
+}
+
+async function readImageBatch(batch: SerializedImageData[], blobs: BlobStore) {
+  const refs = batch.map(image => image.blobRef);
+  const encoded = blobs.getMany ? await blobs.getMany(refs) : await Promise.all(refs.map(ref => blobs.get(ref)));
+  return Promise.all(batch.map(({ width, height }, i) => blobToImageData(encoded[i], width, height)));
+}
+
+async function deserializeImages(images: SerializedImageData[], blobs: BlobStore) {
+  const result: ImageData[] = [];
+  for (const batch of imageBatches(images)) result.push(...await readImageBatch(batch, blobs));
+  return result;
+}
+
+type Patch<T> = { x: number; y: number; before: T; after: T };
+
+async function mapPatches<T, U>(
+  entry: Patch<T> & { parts?: Patch<T>[] }, blobs: BlobStore,
+  convert: (images: T[], blobs: BlobStore) => Promise<U[]>,
+) {
+  const all = [entry, ...(entry.parts ?? [])];
+  const images = await convert(all.flatMap(p => [p.before, p.after]), blobs);
+  const [first, ...parts] = all.map(({ x, y }, i) => ({ x, y, before: images[i * 2], after: images[i * 2 + 1] }));
+  return entry.parts ? { ...first, parts } : first;
+}
+
 // ---------------------------------------------------------------------------
 // LayerSnapshot ↔ SerializedLayerSnapshot
 // ---------------------------------------------------------------------------
@@ -176,7 +225,13 @@ export async function deserializeLayer(
     checkImageDataRecord(patch);
     if (!Number.isInteger(patch.x) || !Number.isInteger(patch.y) || patch.x < 0 || patch.y < 0 ||
         patch.x + patch.width > width || patch.y + patch.height > height) malformed('layer patch outside document');
-    canvas.getContext('2d')!.putImageData(await deserializeImageData(patch, blobs), patch.x, patch.y);
+  }
+  // Release each decoded batch before fetching the next. Overlapping overlays
+  // must be applied in storage order even when their decodes finish out of order.
+  for (const batch of imageBatches(sl.patches ?? [])) {
+    const images = await readImageBatch(batch, blobs);
+    const ctx = canvas.getContext('2d')!;
+    batch.forEach(({ x, y }, i) => ctx.putImageData(images[i], x, y));
   }
   return { id: sl.id, name: sl.name, visible: sl.visible, opacity: sl.opacity, blendMode: (sl.blendMode as BlendMode) ?? 'normal', canvas };
 }
@@ -197,16 +252,8 @@ export async function serializeHistoryEntry(
       ]);
       return { type: 'draw', layerId: entry.layerId, before, after };
     }
-    case 'patch': {
-      const [before, after] = await Promise.all([
-        serializeImageData(entry.before, blobs),
-        serializeImageData(entry.after, blobs),
-      ]);
-      const parts = entry.parts && await Promise.all(entry.parts.map(async p => ({
-        x: p.x, y: p.y, before: await serializeImageData(p.before, blobs), after: await serializeImageData(p.after, blobs),
-      })));
-      return { type: 'patch', layerId: entry.layerId, x: entry.x, y: entry.y, before, after, ...(parts ? { parts } : {}) };
-    }
+    case 'patch':
+      return { type: 'patch', layerId: entry.layerId, ...await mapPatches(entry, blobs, serializeImages) };
     case 'add-layer':
       return { type: 'add-layer', layer: await serializeSnapshot(entry.layer, blobs), index: entry.index };
     case 'delete-layer':
@@ -262,16 +309,8 @@ export async function deserializeHistoryEntry(
       ]);
       return { type: 'draw', layerId: entry.layerId, before, after };
     }
-    case 'patch': {
-      const [before, after] = await Promise.all([
-        deserializeImageData(entry.before, blobs),
-        deserializeImageData(entry.after, blobs),
-      ]);
-      const parts = entry.parts && await Promise.all(entry.parts.map(async p => ({
-        x: p.x, y: p.y, before: await deserializeImageData(p.before, blobs), after: await deserializeImageData(p.after, blobs),
-      })));
-      return { type: 'patch', layerId: entry.layerId, x: entry.x, y: entry.y, before, after, ...(parts ? { parts } : {}) };
-    }
+    case 'patch':
+      return { type: 'patch', layerId: entry.layerId, ...await mapPatches(entry, blobs, deserializeImages) };
     case 'add-layer':
       return { type: 'add-layer', layer: await deserializeSnapshot(entry.layer, blobs), index: entry.index };
     case 'delete-layer':

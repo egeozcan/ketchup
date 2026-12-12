@@ -157,6 +157,9 @@ export interface StampEntry {
 // ---------------------------------------------------------------------------
 
 export interface BlobStore {
+  /** Optional ordered batches. A failed putMany must leave no new blobs. */
+  putMany?(data: (Blob | ArrayBuffer)[]): Promise<BlobRef[]>;
+  getMany?(refs: BlobRef[]): Promise<Blob[]>;
   put(data: Blob | ArrayBuffer): Promise<BlobRef>;
   get(ref: BlobRef): Promise<Blob>;
   delete(ref: BlobRef): Promise<void>;

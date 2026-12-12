@@ -10,11 +10,12 @@ import type { DrawingCanvas } from './drawing-canvas.js';
 import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageNotFoundError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
 import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, SerializedLayer, StampEntry } from '../storage/types.js';
 import { layerBlobRefs } from '../storage/types.js';
-import { canvasToBlob, imageDataToBlob, PixelDecodeError } from '../utils/canvas-helpers.js';
+import { createLayerCanvas, canvasToBlob, PixelDecodeError } from '../utils/canvas-helpers.js';
+import { planLayerPatches } from '../utils/layer-patches.js';
 import { hashImageData } from '../utils/image-diff.js';
 import { historyByteBudget, serializedHistoryEntryBytes } from '../utils/history-size.js';
 import {
-  serializeLayerFromImageData, deserializeLayer,
+  serializeLayerFromImageData, deserializeLayer, serializeImages,
   serializeHistoryEntry, deserializeHistoryEntry, MalformedRecordError,
 } from '../utils/storage-serialization.js';
 import { toolForShortcut, CHILD_TOOL_SET } from './tool-icons.js';
@@ -292,9 +293,7 @@ export class DrawingApp extends LitElement {
 
   private _createLayer(width: number, height: number): Layer {
     this._layerCounter++;
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
+    const canvas = createLayerCanvas(width, height);
     return {
       id: generateUUID(),
       name: `Layer ${this._layerCounter}`,
@@ -417,7 +416,9 @@ export class DrawingApp extends LitElement {
   private _saveInProgress = false;
   private _savePromise: Promise<void> | null = null;
   private _saveRequested = false;
-  private _forceFlushNextSave = false;
+  // A caller awaiting a flush waits for the entire loop, including writes
+  // requested while a previous snapshot was being saved.
+  private _flushingSave = false;
   private _dirtyVersion = 0;
   /** Bumped by every `'work'` dirty mark: anything that can change layer pixels. */
   private _contentVersion = 0;
@@ -562,9 +563,7 @@ export class DrawingApp extends LitElement {
   private _compositeLayers(layers: Layer[], background: string | null = '#ffffff'): HTMLCanvasElement {
     const w = this._state.documentWidth;
     const h = this._state.documentHeight;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
+    const canvas = createLayerCanvas(w, h);
     const ctx = canvas.getContext('2d')!;
     if (background) {
       ctx.fillStyle = background;
@@ -1766,20 +1765,22 @@ export class DrawingApp extends LitElement {
   }
 
   /** Downscale the display canvas to a project thumbnail; encoding the full viewport each save is wasted work. */
-  private _renderThumbnail(source: HTMLCanvasElement): HTMLCanvasElement {
+  private async _renderThumbnail(): Promise<Blob | null> {
+    const source = this.canvas?.mainCanvas;
+    if (!source) return null;
     const scale = Math.min(1, DrawingApp.THUMBNAIL_SIZE / Math.max(source.width, source.height, 1));
     const thumb = document.createElement('canvas');
     thumb.width = Math.max(1, Math.round(source.width * scale));
     thumb.height = Math.max(1, Math.round(source.height * scale));
     thumb.getContext('2d')!.drawImage(source, 0, 0, thumb.width, thumb.height);
-    return thumb;
+    return canvasToBlob(thumb);
   }
 
   private async _save(flushing = false) {
     if (flushing) this.canvas?.finishPendingFill?.();
     if (this._savePromise) {
       if (flushing) {
-        this._forceFlushNextSave = true;
+        this._flushingSave = true;
         // Cut the pause between saves short so this flush writes at once.
         this._wakeSaveSleep?.();
       }
@@ -1797,6 +1798,7 @@ export class DrawingApp extends LitElement {
     }
 
     const enterGeneration = this._enterGeneration;
+    this._flushingSave = flushing;
     this._savePromise = (async () => {
       this._saveInProgress = true;
       this._saveFailed = false;
@@ -1805,7 +1807,6 @@ export class DrawingApp extends LitElement {
         // Nothing can retry a save the project is no longer this tab's for.
         if (this._saveError && !this._canSaveProject(savingId)) this._clearSaveError();
       }
-      let flushingThisRun = flushing;
       // Snapshots retaken before a write gets in; counted per write, so a long
       // run of passes that each got stored never adds up to a failure.
       let restarts = 0;
@@ -1825,10 +1826,7 @@ export class DrawingApp extends LitElement {
           // during one is stored but not trusted as the saved content.
           let snapshotTrusted = !this._pixelEditInProgress();
           const saveStartTime = Date.now();
-          const forceFlush = this._forceFlushNextSave;
-          this._forceFlushNextSave = false;
           this._saveRequested = false;
-          const skipDelay = flushingThisRun || forceFlush;
           // Only drawing changes show the indicator; tool and viewport changes
           // save quietly so the spinner doesn't flash on every tool switch.
           if (this._unsavedWork) {
@@ -1912,16 +1910,14 @@ export class DrawingApp extends LitElement {
             if (!snapshotTrusted || reuseSaved || layerUnchanged[i] || floatKey?.layerId === layer.id ||
                 this._trackedProjectId !== projectId || saved?.canvas !== layer.canvas || !saved.rev) return null;
             const regions = this.canvas?.getEditsSince?.(layer.id, saved.rev);
-            if (!regions?.length || (saved.patches?.length ?? 0) + regions.length > 64) return null;
-            // Undo clips older patches at the canvas edge. Checkpoint the actual
-            // pixels when the journal contains geometry outside this layer.
             const { width, height } = layer.canvas;
-            if (regions.some(r => r.x < 0 || r.y < 0 || r.x + r.w > width || r.y + r.h > height)) return null;
-            const area = regions.reduce((sum, r) => sum + r.w * r.h, 0);
-            const existing = (saved.patches ?? []).reduce((sum, p) => sum + p.width * p.height, 0);
-            if ((area + existing) * 4 > layer.canvas.width * layer.canvas.height) return null;
+            const plan = regions && planLayerPatches(regions, saved.patches ?? [], width, height);
+            if (!plan) return null;
             const ctx = layer.canvas.getContext('2d')!;
-            return regions.map(r => ({ x: r.x, y: r.y, data: ctx.getImageData(r.x, r.y, r.w, r.h) }));
+            return {
+              retained: plan.retained,
+              updates: plan.reads.map(r => ({ x: r.x, y: r.y, data: ctx.getImageData(r.x, r.y, r.w, r.h) })),
+            };
           });
           const layerSnapshots = this._state.layers.map((l, i) => {
             const meta = { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, blendMode: l.blendMode };
@@ -1954,7 +1950,7 @@ export class DrawingApp extends LitElement {
           // and check the browser's view of the project lock now, alongside
           // the reads and encoding below, instead of after them.
           let earlyWrite: Promise<boolean> | null = null;
-          if (skipDelay) {
+          if (this._flushingSave) {
             const gate = new Promise<(() => Promise<boolean>) | null>(resolve => { proceedWrite = resolve; });
             earlyWrite = this._holdingSaveLock(projectId, async () => {
               if (this._locks && !(await this._holdsProjectLock(projectId))) return false;
@@ -1963,6 +1959,14 @@ export class DrawingApp extends LitElement {
             });
             earlyWrite.catch(() => {});
           }
+
+          // Capture the preview at snapshot time and encode it in parallel
+          // with storage. Only metadata needs it, so a slow thumbnail cannot
+          // delay writing the drawing and undo.
+          const thumbKey = `${contentVersionAtSnapshot}|${viewport.zoom},${viewport.panX},${viewport.panY}`
+            + `|${viewportSize?.width}x${viewportSize?.height}`;
+          let thumbnailPromise = floatKey || thumbKey !== this._savedThumbKey
+            ? this._renderThumbnail().catch(() => null) : null;
 
           // Capture old blob refs before serializing new ones, so we can reclaim them after save.
           const blobs = this._backend!.blobs;
@@ -1987,6 +1991,8 @@ export class DrawingApp extends LitElement {
           const oldLayerRefs = oldState?.layers.flatMap(layerBlobRefs) ?? [];
           const oldThumbRef = oldProject.thumbnailRef ?? null;
 
+          if (!oldThumbRef && !thumbnailPromise) thumbnailPromise = this._renderThumbnail().catch(() => null);
+
           // Track blob refs as they're created during serialization so partial
           // failures (e.g. quota hit on the Nth blob) can still be rolled back.
           const pendingBlobRefs: BlobRef[] = [];
@@ -1996,6 +2002,12 @@ export class DrawingApp extends LitElement {
             delete: (ref) => blobs.delete(ref),
             deleteMany: (refs) => blobs.deleteMany(refs),
             gc: blobs.gc ? (activeRefs) => blobs.gc!(activeRefs) : undefined,
+            putMany: blobs.putMany && (async data => {
+              const refs = await blobs.putMany!(data);
+              if (serializationFailed) await blobs.deleteMany(refs).catch(() => {});
+              else pendingBlobRefs.push(...refs);
+              return refs;
+            }),
             async put(data: Blob | ArrayBuffer): Promise<BlobRef> {
               const ref = await blobs.put(data);
               if (serializationFailed) await blobs.delete(ref).catch(() => {});
@@ -2023,16 +2035,8 @@ export class DrawingApp extends LitElement {
                     p.width === saved.patches[j].width && p.height === saved.patches[j].height);
                 const delta = deltas[i];
                 if (sameBase && delta) {
-                  const patches = [...(old.patches ?? [])];
-                  for (const p of delta) {
-                    const record = { x: p.x, y: p.y, width: p.data.width, height: p.data.height,
-                      blobRef: await trackingBlobs.put(await imageDataToBlob(p.data)) };
-                    // An exact replacement supersedes the previous pixels at that location.
-                    const duplicate = patches.findIndex(q => q.x === p.x && q.y === p.y &&
-                      q.width === record.width && q.height === record.height);
-                    if (duplicate >= 0) patches.splice(duplicate, 1);
-                    patches.push(record);
-                  }
+                  const images = await serializeImages(delta.updates.map(p => p.data), trackingBlobs);
+                  const patches = delta.retained.concat(delta.updates.map(({ x, y }, j) => ({ x, y, ...images[j] })));
                   return { id: snap.id, name: snap.name, visible: snap.visible, opacity: snap.opacity,
                     blendMode: snap.blendMode, imageBlobRef: saved.blobRef, patches };
                 }
@@ -2113,28 +2117,19 @@ export class DrawingApp extends LitElement {
             viewportHeight: viewportSize?.height,
           };
 
-          // The thumbnail only needs refreshing when the drawing changed; a
-          // viewport- or setting-only save keeps the stored one.
-          let thumbnail: Blob | null = null;
-          const thumbKey = `${contentVersionAtSnapshot}|${viewport.zoom},${viewport.panX},${viewport.panY}`
-            + `|${viewportSize?.width}x${viewportSize?.height}`;
-          const thumbnailCurrent = !floatKey && oldThumbRef && thumbKey === this._savedThumbKey;
-          if (this.canvas?.mainCanvas && !thumbnailCurrent) {
-            try { thumbnail = await canvasToBlob(this._renderThumbnail(this.canvas.mainCanvas)); } catch { /* non-critical */ }
-          }
-
           // Thumbnail and blob cleanup run holding the save lock too, so a tab
           // taking the project over (which waits for it) finds them done.
           const finishWrite = async () => {
             // Update project metadata (thumbnail failure is non-fatal for data integrity)
             let newThumbRef = oldThumbRef;
             try {
+              const thumbnail = await thumbnailPromise;
               if (thumbnail) {
                 newThumbRef = await blobs.put(thumbnail);
                 await this._backend!.projects.update(projectId, { thumbnailRef: newThumbRef });
                 if (this._currentProject?.id === projectId && this._trackingGeneration === trackingGeneration) {
-                  // The thumbnail is rendered after the snapshot's awaits; trust it
-                  // only if the view it captured is still the snapshot's.
+                  // A missing stored preview may have been regenerated after
+                  // the snapshot. Trust it only if the view still matches.
                   const vpNow = this.canvas?.getViewport();
                   const viewUnchanged = vpNow?.zoom === viewport.zoom
                     && vpNow.panX === viewport.panX && vpNow.panY === viewport.panY;
@@ -2274,7 +2269,7 @@ export class DrawingApp extends LitElement {
           // Keep saves at least this far apart (and the indicator, when shown,
           // up long enough not to flash), but skip the delay when flushing
           // (beforeunload/visibilitychange) to avoid data loss on page close.
-          if (!skipDelay && !this._forceFlushNextSave) {
+          if (!this._flushingSave) {
             const elapsed = Date.now() - saveStartTime;
             if (elapsed < 1500) {
               await new Promise<void>(resolve => {
@@ -2294,11 +2289,10 @@ export class DrawingApp extends LitElement {
           }
           // Edits landed during this save. Unless flushing, let the debounce
           // pick them up so the next save also waits out a stroke in progress.
-          if (!flushingThisRun && !this._forceFlushNextSave && this._pixelEditInProgress()) {
+          if (!this._flushingSave && this._pixelEditInProgress()) {
             this._scheduleSave();
             break;
           }
-          flushingThisRun = false;
         }
       } catch (err) {
         // A project since replaced is no news about this one; storage closed
@@ -2329,6 +2323,7 @@ export class DrawingApp extends LitElement {
     try {
       await this._savePromise;
     } finally {
+      this._flushingSave = false;
       this._savePromise = null;
     }
   }
@@ -2891,9 +2886,7 @@ export class DrawingApp extends LitElement {
         const base = layers[0];
         const w = this._state.documentWidth;
         const h = this._state.documentHeight;
-        const cleared = document.createElement('canvas');
-        cleared.width = w;
-        cleared.height = h;
+        const cleared = createLayerCanvas(w, h);
         const cctx = cleared.getContext('2d')!;
         cctx.fillStyle = '#ffffff';
         cctx.fillRect(0, 0, w, h);
@@ -3748,9 +3741,7 @@ export class DrawingApp extends LitElement {
         const snapshot = detail.snapshot as LayerSnapshot;
         const currentWidth = this._state.documentWidth;
         const currentHeight = this._state.documentHeight;
-        const canvas = document.createElement('canvas');
-        canvas.width = currentWidth;
-        canvas.height = currentHeight;
+        const canvas = createLayerCanvas(currentWidth, currentHeight);
         canvas.getContext('2d')!.putImageData(snapshot.imageData, 0, 0);
         const layer: Layer = {
           id: snapshot.id,
@@ -3789,9 +3780,7 @@ export class DrawingApp extends LitElement {
         const newLayers = this._state.layers.map(layer => {
           const snap = snapshots.find(s => s.id === layer.id);
           if (!snap) return layer;
-          const canvas = document.createElement('canvas');
-          canvas.width = snap.imageData.width;
-          canvas.height = snap.imageData.height;
+          const canvas = createLayerCanvas(snap.imageData.width, snap.imageData.height);
           canvas.getContext('2d')!.putImageData(snap.imageData, 0, 0);
           return { ...layer, canvas, visible: snap.visible, opacity: snap.opacity, blendMode: snap.blendMode ?? ('normal' as BlendMode), name: snap.name };
         });
@@ -3803,9 +3792,7 @@ export class DrawingApp extends LitElement {
         const snapshots = detail.layers as LayerSnapshot[];
         const activeLayerId = detail.activeLayerId as string;
         const newLayers: Layer[] = snapshots.map(snap => {
-          const canvas = document.createElement('canvas');
-          canvas.width = snap.imageData.width;
-          canvas.height = snap.imageData.height;
+          const canvas = createLayerCanvas(snap.imageData.width, snap.imageData.height);
           canvas.getContext('2d')!.putImageData(snap.imageData, 0, 0);
           return {
             id: snap.id,

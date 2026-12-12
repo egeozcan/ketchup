@@ -1,16 +1,19 @@
 // Run with playwright-cli run-code --filename (see the accompanying report).
 // Each group gets its own disposable browser context and IndexedDB.
 async (page) => {
-  const [url, group = 'draw'] = page.url().split('#');
+  const [url, request = 'draw'] = page.url().split('#');
+  const group = request.replace(/-hint$/, '');
+  const hinted = request !== group;
   const context = await page.context().browser().newContext({
     viewport: { width: 1280, height: 720 },
-    deviceScaleFactor: group === 'view2' || group === 'verify2' ? 2 : 1, serviceWorkers: 'block',
+    deviceScaleFactor: ['view2', 'verify2', 'cache2', 'zoom2'].includes(group) ? 2 : 1, serviceWorkers: 'block',
   });
   try {
     const tab = await context.newPage();
     const errors = [];
     tab.on('pageerror', error => errors.push(error.message));
-    if (!['storage', 'encoding', 'verify', 'verify2'].includes(group)) {
+    if (!['storage', 'encoding', 'verify', 'verify2', 'journal', 'burst', 'noise', 'crop',
+      'floats', 'flush', 'switch', 'stored', 'release-save'].includes(group)) {
       await tab.route(url, async route => {
         const response = await route.fetch();
         const html = (await response.text()).replace('<drawing-app ', '<drawing-app embedded ');
@@ -18,7 +21,7 @@ async (page) => {
       });
     }
     await tab.addInitScript(() => {
-      const stats = window.benchCounts = { pixels: 0, reads: 0, readMs: 0, transactions: 0 };
+      const stats = window.benchCounts = { pixels: 0, reads: 0, readMs: 0, transactions: 0, blobPuts: 0, blobBytes: 0, blobGets: 0 };
       const proto = CanvasRenderingContext2D.prototype;
       const read = proto.getImageData;
       proto.getImageData = function (...args) {
@@ -34,9 +37,22 @@ async (page) => {
         stats.transactions++;
         return transaction.apply(this, args);
       };
+      const store = IDBObjectStore.prototype, put = store.put, get = store.get;
+      store.put = function (...args) {
+        if (this.name === 'blobs') {
+          stats.blobPuts++;
+          stats.blobBytes += args[0].size ?? args[0].byteLength;
+        }
+        return put.apply(this, args);
+      };
+      store.get = function (...args) {
+        if (this.name === 'blobs') stats.blobGets++;
+        return get.apply(this, args);
+      };
       window.benchReady = customElements.whenDefined('drawing-app').then(async () => {
         const app = document.querySelector('drawing-app');
         await app.whenReady();
+        window.readyCounts = { ...stats };
         return performance.now();
       });
     });
@@ -82,6 +98,15 @@ async (page) => {
         case 'commitText':
           c.commitPendingText();
           break;
+        case 'commitTransform':
+          c.commitTransform();
+          break;
+        case 'crop':
+          c.commitCrop();
+          break;
+        case 'add':
+          c.ctx.addLayer();
+          break;
         case 'merge':
           c.ctx.mergeLayerDown(a._state.activeLayerId);
           break;
@@ -111,17 +136,19 @@ async (page) => {
       const entry = c.getHistory()[c.getHistoryIndex()];
       return {
         sync, wall, reads: stats.reads - prior.reads, pixels: stats.pixels - prior.pixels,
+        releaseToSave: window.releaseAt && performance.now() - window.releaseAt,
         readMs: stats.readMs - prior.readMs,
         tx: stats.transactions - prior.transactions, pngBytes: value?.size,
+        ...(name === 'save' ? { puts: stats.blobPuts - prior.blobPuts, bytes: stats.blobBytes - prior.blobBytes } : {}),
         entry: entry?.type, patch: entry?.type === 'patch' ? [entry.before.width, entry.before.height] : undefined,
-        historyBytes: entry?.type === 'merge'
+        historyBytes: entry?.type === 'merge' || entry?.type === 'crop'
           ? [...entry.beforeLayers, ...entry.afterLayers].reduce((n, l) => n + l.imageData.data.byteLength, 0)
-          : undefined,
+          : entry?.type === 'add-layer' ? entry.layer.imageData.data.byteLength : undefined,
       };
     }, [name, args]);
     // Surround Lit's already-installed listener on the actual input canvas. Browser dispatch
     // and paint after the event are outside this interval. Read counters use the same interval.
-    await tab.evaluate(() => {
+    await tab.evaluate(group => {
       const c = document.querySelector('drawing-app').canvas;
       window.benchEvents = {};
       let fillStart;
@@ -136,6 +163,7 @@ async (page) => {
         c.mainCanvas.addEventListener(type, () => {
           prior = { ...window.benchCounts };
           start = performance.now();
+          if (type === 'pointerup' && group === 'release-save') window.releaseAt = start;
           if (type === 'pointerdown' && c.ctx.state.activeTool === 'fill') fillStart = start;
         }, true);
         c.mainCanvas.addEventListener(type, () => {
@@ -145,7 +173,7 @@ async (page) => {
           };
         });
       }
-    });
+    }, group);
     const center = () => tab.evaluate(() => {
       const a = document.querySelector('drawing-app');
       const c = a.canvas;
@@ -163,8 +191,119 @@ async (page) => {
         return { ...window.benchEvents, index: c.getHistoryIndex(), patch: entry?.type === 'patch' ? [entry.before.width, entry.before.height] : undefined };
       });
     };
+    const noise = () => tab.evaluate(() => {
+      const app = document.querySelector('drawing-app');
+      const ctx = app._state.layers[0].canvas.getContext('2d');
+      const data = ctx.createImageData(2048, 2048);
+      let seed = 17;
+      for (let i = 0; i < data.data.length; i += 4) {
+        seed ^= seed << 13;
+        seed ^= seed >>> 17;
+        seed ^= seed << 5;
+        data.data[i] = seed & 255;
+        data.data[i + 1] = (seed >>> 8) & 255;
+        data.data[i + 2] = (seed >>> 16) & 255;
+        data.data[i + 3] = 255;
+      }
+      ctx.putImageData(data, 0, 0);
+      app.canvas.composite();
+    });
     const colors = ['#1155aa', '#ee5533'];
-    if (group === 'draw') {
+    if (group === 'hints' || hinted) await tab.evaluate(() => {
+      window.hint = 'layer+snapshot';
+      const app = document.querySelector('drawing-app');
+      const create = app._createLayer;
+      app._createLayer = function (...args) {
+        const layer = create.apply(this, args);
+        if (window.hint.includes('layer')) layer.canvas.getContext('2d', { willReadFrequently: true });
+        return layer;
+      };
+      const capture = app.canvas._captureBeforeDraw;
+      app.canvas._captureBeforeDraw = function (...args) {
+        if (window.hint.includes('snapshot') && !this._beforeDrawBuffer?.width) {
+          const buffer = this._beforeDrawBuffer = document.createElement('canvas');
+          buffer.width = this.getWidth();
+          buffer.height = this.getHeight();
+          buffer.getContext('2d', { willReadFrequently: true });
+        }
+        return capture.apply(this, args);
+      };
+    });
+    if (['dots', 'hints', 'stored'].includes(group)) {
+      // Isolate synchronous costs by surface. The optional context hints are
+      // a diagnostic experiment confined to this disposable page.
+      await tab.evaluate(() => {
+        const app = document.querySelector('drawing-app'), c = app.canvas;
+        const now = () => performance.now();
+        const target = c.mainCanvas;
+        let current;
+        target.addEventListener('pointerdown', () => {
+          current = window.dot = { beforeRead: 0, afterRead: 0, displayCopy: 0 };
+        }, true);
+        target.addEventListener('pointerup', () => { current = null; });
+        for (const key of ['_captureBeforeDraw', '_commitStroke', '_readChangedPatch', '_pushDrawHistory', '_composite']) {
+          const fn = c[key];
+          c[key] = function (...args) {
+            const start = now();
+            try { return fn.apply(this, args); }
+            finally { if (current) current[key] = now() - start; }
+          };
+        }
+        const proto = CanvasRenderingContext2D.prototype;
+        const read = proto.getImageData, draw = proto.drawImage, border = proto.strokeRect;
+        proto.getImageData = function (...args) {
+          const start = now();
+          const result = read.apply(this, args);
+          if (current) current[this.canvas === c._beforeDrawCanvas ? 'beforeRead' : 'afterRead'] += now() - start;
+          return result;
+        };
+        proto.drawImage = function (...args) {
+          const start = now();
+          draw.apply(this, args);
+          if (current && this.canvas === target && args[0] === app._state.layers[0].canvas) {
+            current.displayCopy += now() - start;
+            // Same-colour pixel in the grey margin. Does a deferred cost move
+            // to this call if it's the next draw instead of the border?
+            if (window.hint === 'probe') {
+              const t = now();
+              this.save();
+              this.resetTransform();
+              this.fillStyle = '#3a3a3a';
+              this.fillRect(0, 0, 1, 1);
+              this.restore();
+              current.probe = now() - t;
+            }
+          }
+        };
+        proto.strokeRect = function (...args) {
+          const start = now();
+          border.apply(this, args);
+          if (current && this.canvas === target) current.border = now() - start;
+        };
+      });
+      const modes = group === 'hints' ? ['default', 'probe', 'layer', 'layer+snapshot'] : [hinted ? 'layer+snapshot' : 'default'];
+      for (const hint of modes) {
+        await tab.evaluate(h => { window.hint = h; }, hint);
+        for (const size of group === 'dots' ? [1024, 2048, 4096] : [4096]) {
+          await fixture(size, size);
+          if (group === 'stored') await action('save');
+          const [x, y] = await center();
+          for (let i = 0; i < 22; i++) {
+            await action('color', colors[i % 2]);
+            await nextFrame();
+            await tab.mouse.click(x, y);
+            const result = await tab.evaluate(i => {
+              const c = document.querySelector('drawing-app').canvas;
+              if (c.getHistoryIndex() !== i) throw new Error('Dot missing from history');
+              const e = c.getHistory()[i];
+              return { ...window.dot, down: window.benchEvents.pointerdown.sync, up: window.benchEvents.pointerup.sync,
+                pixels: window.benchEvents.pointerup.pixels, historyBytes: e.before.data.byteLength * 2 };
+            }, i);
+            if (i >= 2) sample(hint + '/' + size, result);
+          }
+        }
+      }
+    } else if (group === 'draw') {
       for (const size of [1024, 2048, 4096]) {
         for (const tool of ['dry', 'wet', 'text', 'island', 'fill']) {
           await fixture(size, size);
@@ -189,6 +328,53 @@ async (page) => {
           }
         }
       }
+    } else if (group === 'fills') {
+      await tab.evaluate(() => {
+        const c = document.querySelector('drawing-app').canvas, advance = c._advanceFill;
+        c._advanceFill = function (flush) {
+          if (!c.fillPending) return advance.call(this, flush);
+          const start = performance.now();
+          advance.call(this, flush);
+          window.slices.push(performance.now() - start);
+        };
+      });
+      for (const mode of ['uniform', 'hole', 'drain']) {
+        await fixture(4096, 4096);
+        await action('tool', 'fill');
+        if (mode !== 'uniform') await tab.evaluate(() => {
+          const ctx = document.querySelector('drawing-app')._state.layers[0].canvas.getContext('2d');
+          ctx.fillStyle = '#000';
+          ctx.fillRect(400, 400, 32, 32);
+        });
+        const [x, y] = await center();
+        await tab.mouse.move(x, y);
+        for (let i = 0; i < 6; i++) {
+          await action('color', colors[i % 2]);
+          await nextFrame();
+          await tab.evaluate(([clientX, clientY, mode]) => {
+            const c = document.querySelector('drawing-app').canvas;
+            window.slices = [];
+            window.base = { ...window.benchCounts };
+            const args = { clientX, clientY, pointerId: 1, pointerType: 'mouse', bubbles: true, composed: true };
+            c.mainCanvas.dispatchEvent(new PointerEvent('pointerdown', { ...args, buttons: 1 }));
+            c.mainCanvas.dispatchEvent(new PointerEvent('pointerup', args));
+            if (!c.fillPending) throw new Error('Expected asynchronous fill');
+            if (mode === 'drain') c.finishPendingFill();
+          }, [x, y, mode]);
+          await tab.waitForFunction(() => !document.querySelector('drawing-app').canvas.fillPending);
+          const result = await tab.evaluate(([mode, i]) => {
+            const c = document.querySelector('drawing-app').canvas;
+            const e = c.getHistory()[c.getHistoryIndex()];
+            if (c.getHistoryIndex() !== i || e.after.width !== 4096 || e.after.height !== 4096 ||
+                (e.after.data[(400 * 4096 + 400) * 4] === 0) !== (mode !== 'uniform')) throw new Error('Wrong fill');
+            return { wall: window.benchEvents.fillWall, down: window.benchEvents.pointerdown.sync,
+              slices: window.slices.length, maxSlice: Math.max(...window.slices),
+              busy: window.slices.reduce((a, b) => a + b, 0), pixels: window.benchCounts.pixels - window.base.pixels,
+              historyBytes: e.before.data.byteLength * 2 };
+          }, [mode, i]);
+          if (i) sample(mode, result);
+        }
+      }
     } else if (group === 'layers') {
       for (const [size, layers] of [[1024, 2], [1024, 8], [2048, 2], [2048, 8]]) {
         for (let i = 0; i < 6; i++) {
@@ -200,6 +386,260 @@ async (page) => {
             sample('merge/' + size + '/' + layers, merged);
             sample('undo/' + size + '/' + layers, undo);
           }
+        }
+      }
+    } else if (group === 'crop') {
+      for (const layers of [1, 8]) {
+        for (let i = 0; i < 6; i++) {
+          await fixture(2048, 2048, layers);
+          await action('save');
+          await tab.evaluate(() => {
+            document.querySelector('drawing-app').canvas._cropRect = { x: 64, y: 64, w: 1920, h: 1920 };
+          });
+          const crop = await action('crop');
+          if (crop.entry !== 'crop') throw new Error('Missing crop');
+          const save = await action('save');
+          await tab.reload();
+          const ready = await tab.evaluate(async layers => {
+            const wall = await window.benchReady;
+            const a = document.querySelector('drawing-app');
+            if (a._state.documentWidth !== 1920 || a._state.layers.length !== layers ||
+                a.canvas.getHistory()[0]?.type !== 'crop') throw new Error('Crop not restored');
+            return { wall, gets: window.readyCounts.blobGets };
+          }, layers);
+          const undo = await action('undo');
+          if (await tab.evaluate(() => document.querySelector('drawing-app')._state.documentWidth) !== 2048)
+            throw new Error('Undo crop failed');
+          if (i) {
+            sample('crop/' + layers, crop);
+            sample('save/' + layers, save);
+            sample('reload/' + layers, ready);
+            sample('undo/' + layers, undo);
+          }
+        }
+      }
+    } else if (group === 'add') {
+      await fixture(4096, 4096);
+      for (let i = 0; i < 6; i++) {
+        const layer = await action('add');
+        if (layer.entry !== 'add-layer') throw new Error('Layer missing');
+        if (i) sample('blank/' + (i + 2), layer);
+        await nextFrame();
+      }
+    } else if (['floats', 'flush', 'switch'].includes(group)) {
+      await tab.evaluate(() => {
+        const app = document.querySelector('drawing-app');
+        const dirty = app._markDirty, state = app._backend.state, save = state.save;
+        app._markDirty = function (kind = 'work') {
+          window.flushTrace?.dirty.push(kind);
+          return dirty.call(this, kind);
+        };
+        state.save = async function (...args) {
+          const value = await save.apply(this, args);
+          const trace = window.flushTrace;
+          if (trace) trace.writes.push(performance.now() - trace.start);
+          return value;
+        };
+      });
+      const timedFlush = () => tab.evaluate(async () => {
+        const a = document.querySelector('drawing-app');
+        const trace = window.flushTrace = { start: performance.now(), dirty: [], writes: [] };
+        const pixels = window.benchCounts.pixels;
+        const save = a._flushPendingSaveAndWait();
+        const sync = performance.now() - trace.start;
+        await save;
+        const wall = performance.now() - trace.start;
+        window.flushTrace = null;
+        if (a._dirty || a._saveFailed || !trace.writes.length) throw new Error('Unfinished flush');
+        return { sync, wall, pixels: window.benchCounts.pixels - pixels, dirty: trace.dirty, writes: trace.writes,
+          lastStateWrite: trace.writes.at(-1), passes: trace.writes.length };
+      });
+      let destination;
+      if (group === 'switch') {
+        await fixture(512, 512);
+        await action('save');
+        destination = await tab.evaluate(() => document.querySelector('drawing-app')._currentProject.id);
+      }
+      for (const size of group === 'floats' ? [2048, 4096] : [4096]) {
+        const modes = group === 'switch' ? ['settled', 'active', 'wake'] : group === 'flush' ? ['pending'] : ['commit', 'pending'];
+        for (const mode of modes) {
+          for (let i = 0; i < 6; i++) {
+            await fixture(size, size);
+            await tab.evaluate(() => {
+              const app = document.querySelector('drawing-app');
+              const ctx = app._state.layers[0].canvas.getContext('2d');
+              ctx.fillStyle = '#1155aa';
+              ctx.fillRect(128, 128, 64, 64);
+              app.canvas.setViewport(0.5, 100, 100);
+            });
+            await nextFrame();
+            await action('save');
+            // Switching tools makes a settings save due, including the float
+            // if it is still pending when that save runs.
+            await action('tool', 'select');
+            await nextFrame();
+            const [x, y] = await tab.evaluate(() => {
+              const r = document.querySelector('drawing-app').canvas.mainCanvas.getBoundingClientRect();
+              return [r.x + 164, r.y + 164];
+            });
+            await tab.mouse.move(x, y);
+            await tab.mouse.down();
+            await tab.mouse.move(x + 32, y + 32);
+            await tab.mouse.up();
+            await tab.evaluate(() => {
+              const c = document.querySelector('drawing-app').canvas;
+              const v = c.getTransformValues();
+              if (v?.width !== 64 || v.height !== 64) throw new Error('Missed selection: ' + JSON.stringify(v));
+              c.setTransformValue('x', v.x + 128);
+            });
+            if (group === 'switch') {
+              await nextFrame();
+              await timedFlush();
+              if (mode === 'settled') {
+                await action('commitTransform');
+                await nextFrame();
+              }
+              const result = await tab.evaluate(async ([id, mode]) => {
+                const app = document.querySelector('drawing-app'), end = app._endSwitch;
+                let done;
+                const complete = new Promise(resolve => { done = resolve; });
+                app._endSwitch = function (...args) { end.apply(this, args); done(); };
+                const trace = window.flushTrace = { start: performance.now(), dirty: [], writes: [] };
+                app.canvas.ctx.switchProject(id);
+                const sync = performance.now() - trace.start;
+                // Diagnostic control: only shorten the inter-save timer. Use
+                // the same wake callback as a second flush during a save.
+                let wakes = 0;
+                const timer = mode === 'wake' ? setInterval(() => {
+                  if (app._wakeSaveSleep) { wakes++; app._wakeSaveSleep(); }
+                }, 5) : undefined;
+                await complete;
+                const wall = performance.now() - trace.start;
+                clearInterval(timer);
+                app._endSwitch = end;
+                window.flushTrace = null;
+                if (app._currentProject.id !== id || app._state.documentWidth !== 512 || !trace.writes.length)
+                  throw new Error('Project switch failed');
+                return { sync, wall, wakes, dirty: trace.dirty, writes: trace.writes,
+                  lastStateWrite: trace.writes.at(-1), passes: trace.writes.length };
+              }, [destination, mode]);
+              if (i) sample(mode, result);
+              continue;
+            }
+            if (group === 'floats') await nextFrame();
+            const first = mode === 'pending' ? await timedFlush() : null;
+            const commit = await action('commitTransform');
+            if (commit.patch?.join() !== '192,64') throw new Error('Unexpected patch ' + commit.patch);
+            if (group === 'floats') await nextFrame();
+            const after = await timedFlush();
+            if (i) {
+              if (first) sample(mode + '/save/' + size, first);
+              sample(mode + '/commit/' + size, commit);
+              sample(mode + '/after/' + size, after);
+            }
+          }
+        }
+      }
+    } else if (group === 'release-save') {
+      // Include work deferred from the pointer handler and the trip through
+      // Playwright between mouse.up and the explicit flush. No idle frames.
+      for (const shape of ['dot', 'horizontal', 'diagonal']) {
+        await fixture(4096, 4096);
+        await action('save');
+        const [mx, my] = await center();
+        const z = await tab.evaluate(() => document.querySelector('drawing-app').canvas.getZoom());
+        const dx = shape === 'dot' ? 0 : 4096 * z * 0.3 / (shape === 'diagonal' ? Math.SQRT2 : 1);
+        const dy = shape === 'diagonal' ? dx : 0;
+        for (let i = 0; i < 12; i++) {
+          const y = my + (i - 6) * 32 * z;
+          await tab.mouse.move(mx - dx, y - dy);
+          await tab.mouse.down();
+          if (dx) await tab.mouse.move(mx + dx, y + dy, { steps: 3 });
+          await tab.mouse.up();
+          const result = await action('save');
+          if (!result.releaseToSave || !result.puts || !result.patch) throw new Error('Missing edit');
+          if (i >= 2) sample(shape, result);
+        }
+      }
+    } else if (['journal', 'burst', 'noise'].includes(group)) {
+      // Reopen the same project repeatedly. The digest check is outside the
+      // ready interval and the counters are frozen at whenReady().
+      const snapshot = () => tab.evaluate(async () => {
+        const a = document.querySelector('drawing-app'), layer = a._state.layers[0];
+        const ctx = layer.canvas.getContext('2d');
+        const hash = await crypto.subtle.digest('SHA-256', ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height).data);
+        const history = a.canvas.getHistory();
+        const parts = history.flatMap(p => [p, ...(p.parts ?? [])]);
+        const historyBytes = parts.reduce((n, p) => n + p.before.data.byteLength + p.after.data.byteLength, 0);
+        const bytes = new Uint8Array(historyBytes);
+        let offset = 0;
+        for (const p of parts) {
+          for (const image of [p.before, p.after]) {
+            bytes.set(image.data, offset);
+            offset += image.data.byteLength;
+          }
+        }
+        const undoHash = await crypto.subtle.digest('SHA-256', bytes);
+        const digest = [hash, undoHash].map(h => [...new Uint8Array(h)].join(','));
+        const geometry = history.map(entry => [entry, ...(entry.parts ?? [])]
+          .map(p => [p.x, p.y, p.before.width, p.before.height]));
+        return { digest: [digest, geometry], entries: history.length, parts: parts.length, historyBytes };
+      });
+      const reload = async (label, count) => {
+        const expected = await snapshot();
+        if (expected.entries !== count) throw new Error('Unexpected history count');
+        for (let j = 0; j < 6; j++) {
+          await tab.reload();
+          const result = await tab.evaluate(async () => {
+            const wall = await window.benchReady;
+            const { transactions, blobGets } = window.readyCounts;
+            return { wall, tx: transactions, gets: blobGets };
+          });
+          const { digest, ...sizes } = await snapshot();
+          if (JSON.stringify({ digest, ...sizes }) !== JSON.stringify(expected)) throw new Error('Reload mismatch');
+          if (j) sample(label + '/reload/' + count, { ...result, ...sizes });
+        }
+      };
+      const save = async (label, expected) => {
+        const data = await action('save');
+        const info = await tab.evaluate(() => {
+          const app = document.querySelector('drawing-app'), c = app.canvas;
+          const blob = app._savedLayerBlobs.get(app._state.activeLayerId);
+          const history = c.getHistory();
+          return { overlays: blob.patches?.length ?? 0, entries: history.length, parts: (history.at(-1).parts?.length ?? 0) + 1 };
+        });
+        if (info.entries !== expected || !data.reads || !data.puts) throw new Error('Edit did not flush');
+        sample(label + (info.overlays ? '/delta' : '/checkpoint'), { ...data, ...info });
+      };
+      if (group === 'journal') {
+        for (const shape of ['horizontal', 'diagonal']) {
+          await fixture(4096, 4096);
+          await action('save');
+          for (let i = 1; i <= 20; i++) {
+            const [mx, my] = await center();
+            const z = await tab.evaluate(() => document.querySelector('drawing-app').canvas.getZoom());
+            const dx = 4096 * z * 0.3 / (shape === 'diagonal' ? Math.SQRT2 : 1);
+            const dy = shape === 'diagonal' ? dx : 0;
+            const y = my + (i - 10) * 32 * z;
+            await tab.mouse.move(mx - dx, y - dy);
+            await tab.mouse.down();
+            await tab.mouse.move(mx + dx, y + dy, { steps: 3 });
+            await tab.mouse.up();
+            await save(shape, i);
+            if ([1, 10, 20].includes(i)) await reload(shape, i);
+          }
+        }
+      } else {
+        for (const n of [32, 33]) {
+          for (let i = 0; i < 5; i++) {
+            await fixture(2048, 2048);
+            if (group === 'noise') await noise();
+            await action('save');
+            const [x, y] = await center();
+            for (let j = 0; j < n; j++) await tab.mouse.click(x - 160 + j * 10, y);
+            await save('dots/' + n, n);
+          }
+          await reload('dots', n);
         }
       }
     } else if (group === 'storage') {
@@ -233,25 +673,7 @@ async (page) => {
     } else if (group === 'encoding') {
       for (const content of ['flat', 'noise']) {
         await fixture(2048, 2048);
-        if (content === 'noise') {
-          await tab.evaluate(() => {
-            const app = document.querySelector('drawing-app');
-            const ctx = app._state.layers[0].canvas.getContext('2d');
-            const data = ctx.createImageData(2048, 2048);
-            let seed = 17;
-            for (let i = 0; i < data.data.length; i += 4) {
-              seed ^= seed << 13;
-              seed ^= seed >>> 17;
-              seed ^= seed << 5;
-              data.data[i] = seed & 255;
-              data.data[i + 1] = (seed >>> 8) & 255;
-              data.data[i + 2] = (seed >>> 16) & 255;
-              data.data[i + 3] = 255;
-            }
-            ctx.putImageData(data, 0, 0);
-            app.canvas.composite();
-          });
-        }
+        if (content === 'noise') await noise();
         await action('save');
         for (let i = 0; i < 6; i++) {
           await action('color', colors[i % 2]);
@@ -271,12 +693,87 @@ async (page) => {
         const saved = await action('save');
         if (i) sample('merge/save', saved);
       }
-    } else if (group === 'view1' || group === 'view2') {
-      for (const layers of [1, 8]) {
+    } else if (group === 'cache' || group === 'cache2') {
+      // Check both actual reuse and a fresh rasterization at each position.
+      // Integer pans must preserve the scale and fractional phase.
+      await fixture(1024, 1024, 3);
+      const results = await tab.evaluate(async () => {
+        const app = document.querySelector('drawing-app'), c = app.canvas;
+        const layers = app._state.layers;
+        layers[0].canvas.getContext('2d').clearRect(50, 30, 900, 900);
+        c.ctx.setLayerBlendMode(layers[2].id, 'multiply');
+        c.ctx.setLayerOpacity(layers[1].id, 0.61);
+        await app.updateComplete;
+        const hash = async () => {
+          const bytes = await (await app.exportImage({ type: 'image/png' })).arrayBuffer();
+          return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].join(',');
+        };
+        const before = await hash();
+        const ctx = c.mainCanvas.getContext('2d');
+        const get = () => ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height).data;
+        const difference = (a, b) => {
+          let pixels = 0, max = 0, overOne = 0;
+          for (let i = 0; i < a.length; i += 4) {
+            let d = 0;
+            for (let j = i; j < i + 4; j++) d = Math.max(d, Math.abs(a[j] - b[j]));
+            if (d) pixels++;
+            if (d > 1) overOne++;
+            max = Math.max(max, d);
+          }
+          return { pixels, max, overOne };
+        };
+        const results = [];
+        let renders = 0;
+        const checker = c._drawCheckerboard;
+        c._drawCheckerboard = function (...args) {
+          renders++;
+          return checker.apply(this, args);
+        };
+        for (const zoom of [0.375, 0.475, 0.5, 0.6, 0.325, 0.333, 0.49, 0.51, 0.52, 0.599]) {
+          c.setViewport(zoom, 52, 8);
+          c._composite(true);
+          const baseline = get();
+          c._composite(false);
+          c._composite(false);
+          if (!c._baseCacheKey) throw new Error('Bypassed cache');
+          const same = difference(baseline, get());
+          const beforePan = renders;
+          c.setViewport(zoom, 55, 10);
+          c._composite(false);
+          const shifted = get();
+          if (renders !== beforePan) throw new Error('Integer pan repainted the base');
+          c._composite(true);
+          const direct = get();
+          if (renders === beforePan) throw new Error('Fresh composite reused stale pixels');
+          c._composite(true);
+          results.push({ zoom, same, translated: difference(shifted, direct), repeat: difference(get(), direct) });
+        }
+        c._drawCheckerboard = checker;
+        if (before !== await hash()) throw new Error('PNG changed on pan');
+        return results;
+      });
+      for (const result of results) {
+        if (result.same.pixels || result.translated.pixels || result.repeat.pixels)
+          throw new Error('Pixel mismatch ' + JSON.stringify(result));
+        sample('pan/' + result.zoom, { ...result, pngEqual: true });
+      }
+    } else if (['view1', 'view2', 'zoom2'].includes(group)) {
+      const cases = group === 'zoom2' ? [[8, 'fractional'], [8, 'actual'], [8, 'zoom']] : [[1, 'pan'], [8, 'pan']];
+      for (const [layers, mode] of cases) {
         await fixture(2048, 2048, layers);
-        const result = await tab.evaluate(async () => {
+        const result = await tab.evaluate(async mode => {
           const app = document.querySelector('drawing-app');
           const c = app.canvas;
+          if (mode === 'actual') c.setViewport(1, -500, -700);
+          const rect = c.mainCanvas.getBoundingClientRect();
+          let cached = 0;
+          const draw = c._drawCachedBase;
+          c._drawCachedBase = function (...args) {
+            const previousKey = this._baseCacheKey;
+            const hit = draw.apply(this, args);
+            if (hit && measuring && previousKey === this._baseCacheKey) cached++;
+            return hit;
+          };
           const elements = ['app-toolbar', 'tool-settings', 'layers-panel']
             .map(tag => app.shadowRoot.querySelector(tag)).filter(Boolean);
           const counts = {};
@@ -303,20 +800,24 @@ async (page) => {
             measuring = i >= 20;
             if (measuring) times.push(t);
             c.mainCanvas.dispatchEvent(new WheelEvent('wheel', {
-              deltaY: i % 20 < 10 ? 2 : -2, bubbles: true, composed: true, cancelable: true,
+              clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2, ctrlKey: mode === 'zoom',
+              deltaY: (i % 20 < 10 ? 1 : -1) * (mode === 'fractional' ? 1.25 : 2),
+              bubbles: true, composed: true, cancelable: true,
             }));
           }
           const end = await new Promise(requestAnimationFrame);
           times.push(end);
           elements.forEach((el, index) => el.performUpdate = originals[index]);
           c._composite = originalComposite;
+          c._drawCachedBase = draw;
           return {
+            cached, zoom: c.getZoom(),
             bitmap: [c.mainCanvas.width, c.mainCanvas.height], counts, composite,
             frames: times.slice(1).map((t, i) => Math.round((t - times[i]) * 10) / 10),
           };
-        });
+        }, mode);
         if (!result.composite.length) throw new Error('Pan never composited');
-        sample('pan/' + layers, result);
+        sample(mode + '/' + layers, result);
       }
     } else if (group === 'warp') {
       // Exercise the supported fallback even on a GPU workstation.
@@ -358,7 +859,7 @@ async (page) => {
     } else if (group === 'strokes') {
       await tab.evaluate(() => {
         const c = document.querySelector('drawing-app').canvas;
-        for (const key of ['_composite', '_captureBeforeDraw', '_commitStroke', '_readChangedPatch']) {
+        for (const key of ['_composite', '_captureBeforeDraw', '_commitStroke', '_readChangedPatch', '_pushDrawHistory']) {
           const original = c[key];
           c[key] = function (...args) {
             const start = performance.now();
@@ -379,7 +880,7 @@ async (page) => {
           await nextFrame();
           await tab.mouse.move(mx - dx / 2, my - dy / 2);
           await tab.evaluate(() => {
-            const trace = window.strokeTrace = { times: [], _composite: [], _captureBeforeDraw: [], _commitStroke: [], _readChangedPatch: [] };
+            const trace = window.strokeTrace = { times: [], _composite: [], _captureBeforeDraw: [], _commitStroke: [], _readChangedPatch: [], _pushDrawHistory: [] };
             const frame = t => { trace.times.push(t); trace.raf = requestAnimationFrame(frame); };
             trace.raf = requestAnimationFrame(frame);
           });
@@ -395,11 +896,19 @@ async (page) => {
             if (entry?.type !== 'patch') throw new Error('Stroke did not record history');
             return {
               down: window.benchEvents.pointerdown.sync, up: window.benchEvents.pointerup.sync,
-              capture: t._captureBeforeDraw[0], commit: t._commitStroke[0], diff: t._readChangedPatch.reduce((sum, ms) => sum + ms, 0),
+              capture: t._captureBeforeDraw[0], commit: t._commitStroke[0], history: t._pushDrawHistory[0],
+              diff: t._readChangedPatch.length ? t._readChangedPatch.reduce((sum, ms) => sum + ms, 0) : null,
               patch: [entry.before.width, entry.before.height], historyBytes: [entry, ...(entry.parts ?? [])].reduce((n, p) => n + p.before.data.byteLength + p.after.data.byteLength, 0),
               frames: t.times.slice(1).map((time, j) => Math.round((time - t.times[j]) * 10) / 10),
               composite: t._composite,
             };
+          });
+          if (i === 5) result.finalPixels = await tab.evaluate(async () => {
+            const app = document.querySelector('drawing-app');
+            const canvas = app._state.layers.find(l => l.id === app._state.activeLayerId).canvas;
+            const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+            const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', pixels.data));
+            return Array.from(digest, n => n.toString(16).padStart(2, '0')).join('');
           });
           if (i) sample(shape + '/' + size + '/' + layers, result);
         }
@@ -665,7 +1174,7 @@ async (page) => {
       throw new Error('Unknown group ' + group);
     }
     if (errors.length) throw new Error(errors.join('\n'));
-    return { group, initialReady, rows };
+    return { group: request, initialReady, rows };
   } finally {
     await context.close();
   }
