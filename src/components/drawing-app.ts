@@ -1,10 +1,15 @@
 import { LitElement, html, css, type PropertyValues } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { ContextProvider } from '@lit/context';
-import { ref } from 'lit/directives/ref.js';
-import { drawingContext, viewportContext, type DrawingContextValue } from '../contexts/drawing-context.js';
-import { blendModeToCompositeOp, type BlendMode, type BrushDescriptor, type TipDescriptor, type InkDescriptor } from '../engine/types.js';
-import { getDefaultDescriptor, getPresetById } from '../engine/brush-presets.js';
+import { drawingContext, viewportContext, type DrawingContextValue, type ViewportValue } from '../contexts/drawing-context.js';
+import { blendModeToCompositeOp, isBrushBlendMode, type BlendMode, type BrushDescriptor, type TipDescriptor, type InkDescriptor, type BrushDynamics, type BrushJitter, type BrushScatter, type BrushColorDynamics, type BrushFade, type BrushTexture } from '../engine/types.js';
+import { copyDescriptor, getDefaultDescriptor, getPresetById, normalizeBrushDescriptor } from '../engine/brush-presets.js';
+import { BrushLibrary, toBrushPreset } from '../engine/brush-library.js';
+import { AbrParseError } from '../engine/abr/errors.js';
+import type { TipMask } from '../engine/tip-mask.js';
+import { hasTipMask } from '../engine/tip-images.js';
+import { getDefaultTipDescriptor } from '../engine/brush-capabilities.js';
+import { maskFromImageData, maskFromImageFile } from '../utils/tip-from-image.js';
 import type { DrawingState, HistoryEntry, Layer, LayerSnapshot, ToolType } from '../types.js';
 import type { DrawingCanvas } from './drawing-canvas.js';
 import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageNotFoundError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
@@ -13,6 +18,7 @@ import { layerBlobRefs } from '../storage/types.js';
 import { createLayerCanvas, canvasToBlob, PixelDecodeError } from '../utils/canvas-helpers.js';
 import { planLayerPatches } from '../utils/layer-patches.js';
 import { hashImageData } from '../utils/image-diff.js';
+import { hashImageDataOffThread } from '../utils/hash-worker.js';
 import { historyByteBudget, serializedHistoryEntryBytes } from '../utils/history-size.js';
 import {
   serializeLayerFromImageData, deserializeLayer, serializeImages,
@@ -20,6 +26,7 @@ import {
 } from '../utils/storage-serialization.js';
 import { toolForShortcut, CHILD_TOOL_SET } from './tool-icons.js';
 import { DEFAULT_STAMP_SIZE, normalizeStampSize } from '../tools/stamp-size.js';
+import { normalizeStabilizer } from '../engine/stabilizer.js';
 import './app-toolbar.js';
 import './tool-settings.js';
 import { generateUUID } from '../utils/uuid.js';
@@ -88,6 +95,9 @@ function historyRecordBlobRefs(record: ProjectHistoryRecord): BlobRef[] {
   }
   return [...refs].filter(ref => typeof ref === 'string' && ref !== '');
 }
+
+/** Largest .abr file read (bigger libraries exist, but not for a browser to hold twice over). */
+const MAX_ABR_FILE_BYTES = 512 * 1024 * 1024;
 
 @customElement('drawing-app')
 export class DrawingApp extends LitElement {
@@ -300,6 +310,7 @@ export class DrawingApp extends LitElement {
       visible: true,
       opacity: 1.0,
       blendMode: 'normal' as BlendMode,
+      alphaLocked: false,
       canvas,
     };
   }
@@ -308,11 +319,9 @@ export class DrawingApp extends LitElement {
   @state() private _canUndo = false;
   @state() private _canRedo = false;
   @state() private _saving = false;
-  private _viewportZoom = 1;
-  private _viewportPanX = 0;
-  private _viewportPanY = 0;
-  private _viewportWidth = 800;
-  private _viewportHeight = 600;
+  /** The view as last reported by the canvas; provided on its own context, so pan and zoom don't re-render the app. */
+  private _viewport: ViewportValue = { zoom: 1, panX: 0, panY: 0, viewportWidth: 800, viewportHeight: 600 };
+  private _viewportProvider!: ContextProvider<typeof viewportContext>;
   @state() private _currentProject: StorageProjectMeta | null = null;
   @state() private _projectList: StorageProjectMeta[] = [];
   @state() private _isMobile = false;
@@ -484,25 +493,7 @@ export class DrawingApp extends LitElement {
     this._confirmDialog?.dismiss();
   }
 
-  private _viewProvider = new ContextProvider(this, { context: viewportContext, initialValue: this._viewport() });
-
-  private _viewport() {
-    return { zoom: this._viewportZoom, panX: this._viewportPanX, panY: this._viewportPanY,
-      viewportWidth: this._viewportWidth, viewportHeight: this._viewportHeight };
-  }
-
   private _provider!: ContextProvider<typeof drawingContext>;
-  private _controlsProvider?: ContextProvider<typeof drawingContext>;
-
-  // Hosts subscribing to the public context receive every viewport change. Inside
-  // the editor, only the navigator subscribes to the separate viewport context.
-  private _controlsRoot?: HTMLElement;
-  private _provideControls = (root?: Element) => {
-    if (!(root instanceof HTMLElement) || root === this._controlsRoot) return;
-    this._controlsRoot = root;
-    this._controlsProvider = new ContextProvider(root, { context: drawingContext, initialValue: this._provider.value });
-    this._controlsProvider.hostConnected();
-  };
 
   constructor() {
     super();
@@ -531,11 +522,16 @@ export class DrawingApp extends LitElement {
       fontBold: false,
       fontItalic: false,
       eyedropperSampleAll: true,
+      stabilizer: 0,
       childMode: false,
     };
     this._provider = new ContextProvider(this, {
       context: drawingContext,
       initialValue: this._buildContextValue(),
+    });
+    this._viewportProvider = new ContextProvider(this, {
+      context: viewportContext,
+      initialValue: this._viewport,
     });
   }
 
@@ -548,6 +544,7 @@ export class DrawingApp extends LitElement {
       visible: layer.visible,
       opacity: layer.opacity,
       blendMode: layer.blendMode,
+      alphaLocked: layer.alphaLocked === true,
       imageData: ctx.getImageData(0, 0, layer.canvas.width, layer.canvas.height),
     };
   }
@@ -762,6 +759,81 @@ export class DrawingApp extends LitElement {
     if (!this._dirty || !this._autosave || this._projectLoads > 0) return;
     this._cancelSaveRetry();
     if (!this._savePromise) this._scheduleSave();
+  }
+
+  /** The user's brush library, once storage is open (and the backend keeps one). */
+  private _library?: BrushLibrary;
+  private _userPresets() {
+    return (this._library?.presets ?? []).map(toBrushPreset);
+  }
+
+  /** Loads the active brush's sampled tip, if it names one that isn't in memory, so strokes can paint with it. */
+  private _syncTipImage() {
+    const tip = this._state.brush.tip;
+    const id = tip.shape === 'image' ? tip.imageId ?? null : null;
+    // ensureTip shares a read under way and remembers a failed one until the library is loaded again, so asking on every update is cheap.
+    // Also when it is loaded already (by another editor): the library then holds it too.
+    if (id) void this._library?.ensureTip(id);
+  }
+
+  /** Brush changes being stored: a reload for an update, or closing storage, waits for them. */
+  private _brushOps = new Set<Promise<unknown>>();
+
+  private _trackBrushOp<T>(op: Promise<T>): Promise<T> {
+    const tracked = op.finally(() => this._brushOps.delete(tracked));
+    this._brushOps.add(tracked);
+    return tracked;
+  }
+
+  private _brushStorageMessage(err: unknown): string {
+    return err instanceof StorageQuotaError
+      ? 'There is no room to store brushes. Delete some projects or brushes to make room.'
+      : 'Could not store the brush.';
+  }
+
+  /** Stores a sampled tip with a brush made on the current one, and selects it. Resolves to a message on failure. */
+  private async _defineBrush(mask: TipMask, name: string): Promise<string | null> {
+    const library = this._library;
+    if (!library) return 'Custom brushes are not available here.';
+    try {
+      const [preset] = await this._trackBrushOp(library.add([{ name, mask, descriptor: this._state.brush }]));
+      this._buildContextValue().selectPreset(preset.id);
+      return null;
+    } catch (err) {
+      console.error('Could not define the brush:', err);
+      return this._brushStorageMessage(err);
+    }
+  }
+
+  /** Reads a Photoshop brush file and stores its brushes as a group named after the file. */
+  private _importBrushFile(file: File, onProgress?: (fraction: number) => void): Promise<{ ok: boolean; message: string }> {
+    // Tracked from the read on, so a reload or storage upgrade doesn't cut in while the file is parsed.
+    return this._trackBrushOp(this._readAndStoreBrushFile(file, onProgress));
+  }
+
+  private async _readAndStoreBrushFile(file: File, onProgress?: (fraction: number) => void): Promise<{ ok: boolean; message: string }> {
+    const library = this._library;
+    if (!library) return { ok: false, message: 'Custom brushes are not available here.' };
+    if (file.size > MAX_ABR_FILE_BYTES) return { ok: false, message: 'That file is too large to import.' };
+    try {
+      // Only an import needs the .abr reader, so it is loaded then, not with the app.
+      const { planAbrImport, logUnmapped } = await import('../engine/abr/to-brushes.js');
+      const plan = await planAbrImport(await file.arrayBuffer(), { onProgress: onProgress && (f => onProgress(0.9 * f)) });
+      const group = file.name.replace(/\.[^.]*$/, '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Imported brushes';
+      await library.importBrushes({ group, tips: plan.tips, brushes: plan.brushes, patterns: plan.patterns });
+      onProgress?.(1);
+      logUnmapped(file.name, plan.unmapped);
+      const n = plan.brushes.length;
+      return {
+        ok: true,
+        message: `Imported ${n} brush${n === 1 ? '' : 'es'}${plan.skipped > 0 ? `, ${plan.skipped} skipped` : ''}`,
+      };
+    } catch (err) {
+      if (err instanceof AbrParseError) return { ok: false, message: err.message };
+      if (err instanceof StorageQuotaError) return { ok: false, message: this._brushStorageMessage(err) };
+      console.error('Could not import the brushes:', err);
+      return { ok: false, message: err instanceof DOMException && err.name === 'NotReadableError' ? 'That file could not be read.' : 'Could not import the brushes.' };
+    }
   }
 
   private _updateBrush(partial: Partial<BrushDescriptor>) {
@@ -1252,6 +1324,8 @@ export class DrawingApp extends LitElement {
       }
       // Another tab created, renamed or deleted a project.
       else if (type === 'projects') void this._refreshProjects();
+      // Another tab added or deleted custom brushes.
+      else if (type === 'brushes') void this._library?.reload();
       // Let go of by a tab whose editor left the page: edit it here again,
       // if this tab is the one in view (a hidden tab tries for a free lock
       // when it comes into view, so a background tab doesn't take the
@@ -1853,6 +1927,15 @@ export class DrawingApp extends LitElement {
             pressureCurve: this._state.brush.pressureCurve,
             tip: { ...this._state.brush.tip },
             ink: { ...this._state.brush.ink },
+            dynamics: { ...this._state.brush.dynamics },
+            jitter: { ...this._state.brush.jitter },
+            scatter: { ...this._state.brush.scatter },
+            color: { ...this._state.brush.color },
+            fade: { ...this._state.brush.fade },
+            texture: { ...this._state.brush.texture },
+            blendMode: this._state.brush.blendMode,
+            airbrush: this._state.brush.airbrush,
+            airbrushRate: this._state.brush.airbrushRate,
             activePreset: this._state.activePreset,
             isPresetModified: this._state.isPresetModified,
             cropAspectRatio: this._state.cropAspectRatio,
@@ -1861,6 +1944,7 @@ export class DrawingApp extends LitElement {
             fontBold: this._state.fontBold,
             fontItalic: this._state.fontItalic,
             eyedropperSampleAll: this._state.eyedropperSampleAll,
+            stabilizer: this._state.stabilizer,
             childMode: this._state.childMode,
           };
           const snapshotWidth = this._state.documentWidth;
@@ -1920,7 +2004,7 @@ export class DrawingApp extends LitElement {
             };
           });
           const layerSnapshots = this._state.layers.map((l, i) => {
-            const meta = { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, blendMode: l.blendMode };
+            const meta = { id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, blendMode: l.blendMode, alphaLocked: l.alphaLocked === true };
             if (reuseSaved || layerUnchanged[i] || deltas[i]) return { ...meta, imageData: null as ImageData | null };
             if (floatKey && l.id === floatKey.layerId) {
               return { ...meta, imageData: readLayerWithFloat(l.id) as ImageData | null };
@@ -1929,8 +2013,22 @@ export class DrawingApp extends LitElement {
             const imageData = ctx.getImageData(0, 0, l.canvas.width, l.canvas.height);
             return { ...meta, imageData: imageData as ImageData | null };
           });
-          const layerHashes = layerSnapshots.map((snap, i) =>
-            deltas[i] ? '' : snap.imageData ? hashImageData(snap.imageData) : this._savedLayerBlobs.get(snap.id)!.hash);
+          // Hashing a large layer is a pause of its own, so outside a flush
+          // (which has no time for the trip) it goes to a worker while the
+          // stored state is read below. That takes the snapshot's pixels
+          // along (read back just above, so nothing else holds them): they are
+          // back in the snapshot by the time anything reads them.
+          const layerHashJobs = layerSnapshots.map((snap, i): Promise<string> | string => {
+            if (deltas[i]) return '';
+            if (!snap.imageData) return this._savedLayerBlobs.get(snap.id)!.hash;
+            // The float's merged pixels belong to the canvas's cached preview of its commit: they stay here.
+            if (this._flushingSave || (floatKey && snap.id === floatKey.layerId)) return hashImageData(snap.imageData);
+            return hashImageDataOffThread(snap.imageData).then(hashed => {
+              snap.imageData = hashed.imageData;
+              return hashed.hash;
+            });
+          });
+          for (const job of layerHashJobs) if (typeof job !== 'string') job.catch(() => {});
           const viewport = this.canvas?.getViewport() ?? { zoom: 1, panX: 0, panY: 0 };
           const viewportSize = this.canvas?.getViewportSize() ?? null;
           // With a float, as its commit would leave the stack (redo entries
@@ -1988,6 +2086,7 @@ export class DrawingApp extends LitElement {
             break;
           }
 
+          const layerHashes = await Promise.all(layerHashJobs);
           const oldLayerRefs = oldState?.layers.flatMap(layerBlobRefs) ?? [];
           const oldThumbRef = oldProject.thumbnailRef ?? null;
 
@@ -2038,12 +2137,12 @@ export class DrawingApp extends LitElement {
                   const images = await serializeImages(delta.updates.map(p => p.data), trackingBlobs);
                   const patches = delta.retained.concat(delta.updates.map(({ x, y }, j) => ({ x, y, ...images[j] })));
                   return { id: snap.id, name: snap.name, visible: snap.visible, opacity: snap.opacity,
-                    blendMode: snap.blendMode, imageBlobRef: saved.blobRef, patches };
+                    blendMode: snap.blendMode, alphaLocked: snap.alphaLocked, imageBlobRef: saved.blobRef, patches };
                 }
                 if (!delta && sameBase && saved.hash === layerHashes[i]) {
                   return {
                     id: snap.id, name: snap.name, visible: snap.visible, opacity: snap.opacity,
-                    blendMode: snap.blendMode, imageBlobRef: saved.blobRef, patches: saved.patches, pixelHash: old.pixelHash,
+                    blendMode: snap.blendMode, alphaLocked: snap.alphaLocked, imageBlobRef: saved.blobRef, patches: saved.patches, pixelHash: old.pixelHash,
                   };
                 }
                 let imageData = snap.imageData;
@@ -2577,6 +2676,7 @@ export class DrawingApp extends LitElement {
       fontBold: false,
       fontItalic: false,
       eyedropperSampleAll: true,
+      stabilizer: 0,
       childMode: false,
     };
     // Child mode, which kept the compact layout at any width, is off now.
@@ -2709,19 +2809,27 @@ export class DrawingApp extends LitElement {
         : layers[0].id;
       // Restore brush descriptor from flat saved fields (backward compat)
       const ts = record.toolSettings;
-      const defaultDesc = getDefaultDescriptor();
-      const restoredBrush: BrushDescriptor = {
-        size: ts.brushSize ?? defaultDesc.size,
-        opacity: ts.opacity ?? defaultDesc.opacity,
-        flow: ts.flow ?? defaultDesc.flow,
-        hardness: ts.hardness ?? defaultDesc.hardness,
-        spacing: ts.spacing ?? defaultDesc.spacing,
-        pressureSize: ts.pressureSize ?? defaultDesc.pressureSize,
-        pressureOpacity: ts.pressureOpacity ?? defaultDesc.pressureOpacity,
-        pressureCurve: ts.pressureCurve ?? defaultDesc.pressureCurve,
-        tip: { ...defaultDesc.tip, ...(ts.tip ?? {}) },
-        ink: { ...defaultDesc.ink, ...(ts.ink ?? {}) },
-      };
+      const restoredBrush: BrushDescriptor = normalizeBrushDescriptor({
+        size: ts.brushSize,
+        opacity: ts.opacity,
+        flow: ts.flow,
+        hardness: ts.hardness,
+        spacing: ts.spacing,
+        pressureSize: ts.pressureSize,
+        pressureOpacity: ts.pressureOpacity,
+        pressureCurve: ts.pressureCurve,
+        tip: ts.tip,
+        ink: ts.ink,
+        dynamics: ts.dynamics as BrushDynamics | undefined,
+        jitter: ts.jitter as BrushJitter | undefined,
+        scatter: ts.scatter as BrushScatter | undefined,
+        color: ts.color as BrushColorDynamics | undefined,
+        fade: ts.fade as BrushFade | undefined,
+        texture: ts.texture as BrushTexture | undefined,
+        blendMode: ts.blendMode as BrushDescriptor['blendMode'] | undefined,
+        airbrush: ts.airbrush,
+        airbrushRate: ts.airbrushRate,
+      });
       this._state = {
         activeTool: ts.activeTool === 'marker' as string ? 'pencil' : ts.activeTool,
         strokeColor: ts.strokeColor,
@@ -2744,6 +2852,7 @@ export class DrawingApp extends LitElement {
         fontBold: ts.fontBold ?? false,
         fontItalic: ts.fontItalic ?? false,
         eyedropperSampleAll: ts.eyedropperSampleAll ?? true,
+        stabilizer: normalizeStabilizer(ts.stabilizer),
         childMode: ts.childMode ?? false,
       };
       // The layout the view is restored into: the size observer may not have
@@ -2830,7 +2939,6 @@ export class DrawingApp extends LitElement {
   }
 
   private _buildContextValue(): DrawingContextValue {
-    const app = this;
     return {
       state: this._state,
       setTool: (tool: ToolType) => {
@@ -2890,7 +2998,7 @@ export class DrawingApp extends LitElement {
         const cctx = cleared.getContext('2d')!;
         cctx.fillStyle = '#ffffff';
         cctx.fillRect(0, 0, w, h);
-        const baseLayer: Layer = { ...base, visible: true, opacity: 1, blendMode: 'normal' as BlendMode, canvas: cleared };
+        const baseLayer: Layer = { ...base, visible: true, opacity: 1, blendMode: 'normal' as BlendMode, alphaLocked: false, canvas: cleared };
         this._state = { ...this._state, layers: [baseLayer], activeLayerId: baseLayer.id };
         const afterLayers = this._snapshotAllLayers();
         this.canvas?.pushLayerOperation({
@@ -3002,6 +3110,17 @@ export class DrawingApp extends LitElement {
         this.canvas?.pushLayerOperation({ type: 'blend-mode', layerId: id, before, after: mode });
         this._markDirty();
       },
+      setLayerAlphaLocked: (id: string, locked: boolean) => {
+        const layer = this._state.layers.find(l => l.id === id);
+        if (!layer || (layer.alphaLocked === true) === locked) return;
+        const before = layer.alphaLocked === true;
+        const newLayers = this._state.layers.map(l =>
+          l.id === id ? { ...l, alphaLocked: locked } : l
+        );
+        this._state = { ...this._state, layers: newLayers };
+        this.canvas?.pushLayerOperation({ type: 'alpha-lock', layerId: id, before, after: locked });
+        this._markDirty();
+      },
       mergeLayerDown: (id: string) => {
         const layers = this._state.layers;
         const idx = layers.findIndex(l => l.id === id);
@@ -3092,6 +3211,7 @@ export class DrawingApp extends LitElement {
           visible: true,
           opacity: 1,
           blendMode: 'normal' as BlendMode,
+          alphaLocked: false,
           canvas: mergedCanvas,
         };
 
@@ -3138,19 +3258,123 @@ export class DrawingApp extends LitElement {
       setBrushInk: (ink: Partial<InkDescriptor>) => {
         this._updateBrush({ ink: { ...this._state.brush.ink, ...ink } });
       },
+      setBrushDynamics: (dynamics: Partial<BrushDynamics>) => {
+        this._updateBrush({ dynamics: { ...this._state.brush.dynamics, ...dynamics } });
+      },
+      setBrushJitter: (jitter: Partial<BrushJitter>) => {
+        this._updateBrush({ jitter: { ...this._state.brush.jitter, ...jitter } });
+      },
+      setBrushScatter: (scatter: Partial<BrushScatter>) => {
+        this._updateBrush({ scatter: { ...this._state.brush.scatter, ...scatter } });
+      },
+      setBrushColorDynamics: (color: Partial<BrushColorDynamics>) => {
+        this._updateBrush({ color: { ...this._state.brush.color, ...color } });
+      },
+      setBrushFade: (fade: Partial<BrushFade>) => {
+        this._updateBrush({ fade: { ...this._state.brush.fade, ...fade } });
+      },
+      setBrushTexture: (texture: Partial<BrushTexture>) => {
+        this._updateBrush({ texture: { ...this._state.brush.texture, ...texture } });
+      },
       selectPreset: (presetId: string) => {
-        const preset = getPresetById(presetId);
+        const preset = getPresetById(presetId) ?? this._userPresets().find(p => p.id === presetId);
         if (!preset) return;
         const desc = preset.descriptor;
         this._state = {
           ...this._state,
-          brush: { ...desc, tip: { ...desc.tip }, ink: { ...desc.ink } },
+          brush: copyDescriptor(desc),
           activePreset: presetId,
           isPresetModified: false,
         };
         this._markDirty('setting');
       },
+      userTips: this._library?.tips ?? [],
+      userPresets: this._userPresets(),
+      defineBrushFromSelection: async () => {
+        const image = this.canvas?.getFloatImage();
+        if (!image) return 'Select part of the image first.';
+        const mask = maskFromImageData(image);
+        if (!mask) return 'The selection has nothing to paint with: it is all white or transparent.';
+        return this._defineBrush(mask, `Brush ${this._userPresets().length + 1}`);
+      },
+      defineBrushFromFile: async (file: Blob, name?: string) => {
+        let mask;
+        try {
+          mask = await maskFromImageFile(file);
+        } catch {
+          return 'That file could not be read as an image.';
+        }
+        if (!mask) return 'The image has nothing to paint with: it is all white or transparent.';
+        return this._defineBrush(mask, name?.replace(/\.[^.]*$/, '').trim() || `Brush ${this._userPresets().length + 1}`);
+      },
+      loadUserTips: (groups?: string[]) => {
+        const wanted = groups ? new Set(groups) : null;
+        for (const p of this._library?.presets ?? []) {
+          if (p.tipId && (!wanted || wanted.has(p.group ?? ''))) void this._library!.ensureTip(p.tipId);
+        }
+      },
+      importBrushFile: (file: File, onProgress?: (fraction: number) => void) => this._importBrushFile(file, onProgress),
+      deleteUserGroup: async (group: string) => {
+        const count = this._library?.presets.filter(p => p.group === group).length ?? 0;
+        if (count === 0) return;
+        const ok = await this._confirm({
+          message: `Delete the ${count === 1 ? 'brush' : `${count} brushes`} imported from "${group}"? Projects that use their tips will paint with a round tip.`,
+          confirmLabel: 'Delete',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await this._trackBrushOp(Promise.resolve(this._library?.removeGroup(group)));
+        } catch (err) {
+          this._notice = this._brushStorageMessage(err);
+        }
+      },
+      selectUserTip: (tipId: string) => {
+        const meta = this._library?.tipMeta(tipId);
+        if (!meta) return;
+        this._updateBrush({
+          tip: { ...getDefaultTipDescriptor('image'), imageId: tipId },
+          spacing: meta.spacing,
+        });
+      },
+      deleteUserPreset: async (presetId: string) => {
+        // The tip goes with the last preset that uses it, and other projects' brushes with it.
+        const tipId = this._library?.presets.find(p => p.id === presetId)?.tipId;
+        if (tipId && !this._library!.presets.some(p => p.id !== presetId && p.tipId === tipId)) {
+          const ok = await this._confirm({
+            message: 'Delete this brush and its tip image? Projects that use the tip will paint with a round tip.',
+            confirmLabel: 'Delete',
+            danger: true,
+          });
+          if (!ok) return;
+        }
+        try {
+          await this._trackBrushOp(Promise.resolve(this._library?.removePreset(presetId)));
+        } catch (err) {
+          this._notice = this._brushStorageMessage(err);
+        }
+      },
+      deleteUserTip: async (tipId: string) => {
+        const uses = this._library?.presets.filter(p => p.tipId === tipId).length ?? 0;
+        const ok = await this._confirm({
+          message: uses > 0
+            ? `Delete this tip and the ${uses === 1 ? 'brush' : `${uses} brushes`} made from it? Projects that use it will paint with a round tip.`
+            : 'Delete this tip? Projects that use it will paint with a round tip.',
+          confirmLabel: 'Delete',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await this._trackBrushOp(Promise.resolve(this._library?.removeTip(tipId)));
+        } catch (err) {
+          this._notice = this._brushStorageMessage(err);
+        }
+      },
       setEyedropperSampleAll: (v: boolean) => { this._state = { ...this._state, eyedropperSampleAll: v }; this._markDirty('setting'); },
+      setStabilizer: (percent: number) => {
+        this._state = { ...this._state, stabilizer: normalizeStabilizer(percent, this._state.stabilizer) };
+        this._markDirty('setting');
+      },
       confirm: (options: ConfirmOptions) => this._confirm(options),
       canUndo: this._canUndo,
       canRedo: this._canRedo,
@@ -3158,11 +3382,6 @@ export class DrawingApp extends LitElement {
       currentProject: this._currentProject,
       projectList: this._projectList,
       saving: this._saving,
-      get zoom() { return app._viewportZoom; },
-      get panX() { return app._viewportPanX; },
-      get panY() { return app._viewportPanY; },
-      get viewportWidth() { return app._viewportWidth; },
-      get viewportHeight() { return app._viewportHeight; },
       isMobile: this._isMobile,
       switchProject: (id: string) => {
         if (id === this._currentProject?.id) return;
@@ -3306,9 +3525,8 @@ export class DrawingApp extends LitElement {
     // Nothing edits again here after storage was upgraded elsewhere (a load
     // or hand-over under way may have made the tab editable since).
     if (this._updateRequired && !this._readOnly) this._readOnly = true;
-    const value = this._buildContextValue();
-    this._provider.setValue(value);
-    this._controlsProvider?.setValue(value);
+    this._syncTipImage();
+    this._provider.setValue(this._buildContextValue());
     this.toggleAttribute('mobile', this._isMobile);
     // The overlay's project list belongs to one showing of the overlay.
     if (this._overlayProjects && !this._readOnly) this._overlayProjects = false;
@@ -3687,14 +3905,20 @@ export class DrawingApp extends LitElement {
   private _onViewportChange() {
     if (this.canvas) {
       const vp = this.canvas.getViewport();
-      this._viewportZoom = vp.zoom;
-      this._viewportPanX = vp.panX;
-      this._viewportPanY = vp.panY;
-      this._viewportWidth = this.canvas.clientWidth;
-      this._viewportHeight = this.canvas.clientHeight;
+      const next: ViewportValue = {
+        zoom: vp.zoom,
+        panX: vp.panX,
+        panY: vp.panY,
+        viewportWidth: this.canvas.clientWidth,
+        viewportHeight: this.canvas.clientHeight,
+      };
+      const prev = this._viewport;
+      if (next.zoom !== prev.zoom || next.panX !== prev.panX || next.panY !== prev.panY
+        || next.viewportWidth !== prev.viewportWidth || next.viewportHeight !== prev.viewportHeight) {
+        this._viewport = next;
+        this._viewportProvider?.setValue(next);
+      }
     }
-    this._viewProvider.setValue(this._viewport());
-    this._provider.setValue(this._provider.value, true);
     this._markDirty('viewport');
   }
 
@@ -3749,6 +3973,7 @@ export class DrawingApp extends LitElement {
           visible: snapshot.visible,
           opacity: snapshot.opacity,
           blendMode: snapshot.blendMode ?? ('normal' as BlendMode),
+          alphaLocked: snapshot.alphaLocked === true,
           canvas,
         };
         const newLayers = [...this._state.layers];
@@ -3782,7 +4007,7 @@ export class DrawingApp extends LitElement {
           if (!snap) return layer;
           const canvas = createLayerCanvas(snap.imageData.width, snap.imageData.height);
           canvas.getContext('2d')!.putImageData(snap.imageData, 0, 0);
-          return { ...layer, canvas, visible: snap.visible, opacity: snap.opacity, blendMode: snap.blendMode ?? ('normal' as BlendMode), name: snap.name };
+          return { ...layer, canvas, visible: snap.visible, opacity: snap.opacity, blendMode: snap.blendMode ?? ('normal' as BlendMode), alphaLocked: snap.alphaLocked === true, name: snap.name };
         });
         this._applyDocumentDimensions(width, height);
         this._state = { ...this._state, layers: newLayers };
@@ -3800,6 +4025,7 @@ export class DrawingApp extends LitElement {
             visible: snap.visible,
             opacity: snap.opacity,
             blendMode: snap.blendMode ?? ('normal' as BlendMode),
+            alphaLocked: snap.alphaLocked === true,
             canvas,
           };
         });
@@ -3849,9 +4075,13 @@ export class DrawingApp extends LitElement {
     // Back after a while away (a cached view, say): reopen what leaving closed.
     // A failing save's retry stopped while out of the document: resume.
     if (this._saveError && this._dirty) this._scheduleSaveRetry();
+    // Back after letting go of the shared brush registries (see disconnectedCallback).
+    if (this._library?.released && !(this._backendClosed && this._backend)) void this._library.reload();
     if (this._backendClosed && this._backend) {
       this._backendClosed = false;
+      // The library may have changed meanwhile (other tabs say so only to open ones).
       const reopen = this._backend.init()
+        .then(() => this._library?.reload())
         .catch(e => {
           // Another window upgraded storage while this editor was away.
           if (e instanceof StorageClosedError && e.versionChange) this._enterStorageClosed();
@@ -3928,6 +4158,15 @@ export class DrawingApp extends LitElement {
       this._ownsBackend = !callerSupplied;
       this._autosave = !(this.embedded && !callerSupplied);
       this._projectService = new ProjectService(backend);
+      // Custom brushes are the user's, not a project's: loaded before any
+      // project, so a brush restored with a sampled tip finds it.
+      let brushStore;
+      try { brushStore = backend.brushes; } catch { /* a backend that isn't open keeps none */ }
+      if (brushStore) {
+        const library = new BrushLibrary(brushStore, () => this.requestUpdate(), () => this._tabs?.postMessage({ type: 'brushes' }));
+        this._library = library;
+        await library.load().catch(err => console.error('Could not load custom brushes:', err));
+      }
       this._storageProvider = new ContextProvider(this, {
         context: storageBackendContext,
         initialValue: this._backend,
@@ -4004,6 +4243,8 @@ export class DrawingApp extends LitElement {
     // settles. dispose() closes the IDBDatabase, so calling it while _save()
     // still has open transactions would cause InvalidStateError and silently
     // drop the user's final edits.
+    // The tips and patterns this editor registered are shared by every editor on the page: let go of them if it stays out.
+    setTimeout(() => { if (!this.isConnected) this._library?.release(); }, 0);
     if (this._dirty || this._savePromise) {
       // Capture the backend ref and ownership flag now — if the element
       // reconnects before the save settles, _initStorage() will assign a
@@ -4088,6 +4329,11 @@ export class DrawingApp extends LitElement {
       void this._backendReopen.then(() => this._closeBackend(backend));
       return;
     }
+    // A brush being stored finishes first.
+    if (backend === this._backend && this._brushOps.size > 0) {
+      void Promise.allSettled([...this._brushOps]).then(() => this._closeBackend(backend));
+      return;
+    }
     if (backend === this._backend) this._backendClosed = true;
     void backend.dispose();
   }
@@ -4109,6 +4355,8 @@ export class DrawingApp extends LitElement {
     try {
       if (this._dirty || this._savePromise) await this._flushPendingSaveAndWait();
       await this._savesDone();
+      // A brush being stored goes in before storage closes.
+      await Promise.allSettled([...this._brushOps]);
       // Work kept from a take-over can't be stored in its project, and the
       // reload this window now needs would lose it: stored as a new project
       // while storage is still open (what "Keep them as a new project" does).
@@ -4168,7 +4416,7 @@ export class DrawingApp extends LitElement {
   private _reloadIfIdle() {
     if (!this._updateReady && !this._storageClosed) return;
     if (this._hasUnsavedWork() || this._savePromise || this._stranded || this._claiming || this._keeping
-      || this._handingOver || this._projectLoads > 0 || (this._dirty && !this._storageClosed)
+      || this._handingOver || this._projectLoads > 0 || (this._dirty && !this._storageClosed) || this._brushOps.size > 0
       // A crop being set up, a selection being dragged, a dropped image's resize dialog.
       || this.canvas?.hasInteractionInProgress?.()) return;
     this._reload();
@@ -4223,7 +4471,7 @@ export class DrawingApp extends LitElement {
         <p style="font-size:0.85em;color:#999;">${this._storageError}</p>
       </div>`;
     }
-    return html`<div class="app" ${ref(this._provideControls)}>
+    return html`<div class="app">
       ${this._saveError ? this._lastSaveError instanceof StorageQuotaError ? html`
         <div class="save-banner actionable" role="alert">
           <span>Couldn't save your work: storage is full.${this.embedded ? '' : ' Delete projects you no longer need to make room.'}</span>

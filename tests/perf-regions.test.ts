@@ -375,6 +375,24 @@ describe('saves that reuse stored layers', () => {
     expect(canvas.getEditsSince(layer.id, from)).toHaveLength(64);
   });
 
+  it('retains the alpha lock across an overlay save and a metadata-only save', async () => {
+    let revision = 0;
+    const { backend, project, layer, save } = await setupSave({
+      getLayerRevision: () => String(revision),
+      getEditsSince: () => [{ x: 1, y: 1, w: 2, h: 2 }],
+    });
+    await save('work');
+    const stored = async () => (await backend.state.get(project.id))!.layers[0];
+    const base = (await stored()).imageBlobRef;
+    layer.alphaLocked = true;
+    revision++;
+    await save('work');
+    const overlay = await stored();
+    expect(overlay).toMatchObject({ alphaLocked: true, imageBlobRef: base, patches: [{ x: 1, y: 1 }] });
+    await save('setting');
+    expect(await stored()).toMatchObject({ alphaLocked: true, imageBlobRef: base, patches: overlay.patches });
+  });
+
   it('coalesces nearby edits and replaces covered overlays before checking the area limit', async () => {
     let revision = 0;
     let regions = [{ x: 0, y: 0, w: 4, h: 8 }, { x: 4, y: 0, w: 4, h: 8 }];

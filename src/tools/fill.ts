@@ -21,12 +21,14 @@ function* cropRegion(src: ImageData, r: PixelRect): Generator<void, ImageData> {
 
 /** Compute against a stable layer. The caller publishes the finished patch as one edit. */
 export function* planFill(ctx: CanvasRenderingContext2D, startX: number, startY: number,
-  fillColor: string, tolerance = 32): Generator<void, FillResult | null> {
+  fillColor: string, tolerance = 32, keepAlpha = false): Generator<void, FillResult | null> {
   const { width, height } = ctx.canvas;
   const px = Math.floor(startX), py = Math.floor(startY);
   if (px < 0 || px >= width || py < 0 || py >= height) return null;
   const fc = parseColor(fillColor);
-  const colorWord = new Uint32Array(new Uint8ClampedArray([fc.r, fc.g, fc.b, fc.a]).buffer)[0];
+  // Encode the alpha mask in the same native byte order as the image words.
+  const alphaMask = keepAlpha ? new Uint32Array(new Uint8Array([0, 0, 0, 255]).buffer)[0] : 0;
+  const rgb = new Uint32Array(new Uint8ClampedArray([fc.r, fc.g, fc.b, keepAlpha ? 0 : fc.a]).buffer)[0];
   // Try the neighbourhood first. Only a component touching an interior edge can escape it.
   let radius = 128;
   for (;;) {
@@ -42,6 +44,7 @@ export function* planFill(ctx: CanvasRenderingContext2D, startX: number, startY:
     }
     const words = new Uint32Array(before.data.buffer, before.data.byteOffset, w * h);
     const first = words[0];
+    const colorWord = (rgb | (first & alphaMask)) >>> 0;
     let uniform = true;
     for (let offset = 0; uniform && offset < words.length; offset += CHUNK_PIXELS) {
       const end = Math.min(words.length, offset + CHUNK_PIXELS);
@@ -58,7 +61,7 @@ export function* planFill(ctx: CanvasRenderingContext2D, startX: number, startY:
         after.data.set(before.data.subarray(offset, offset + CHUNK_PIXELS * 4), offset);
         if (offset + CHUNK_PIXELS * 4 < before.data.length) yield;
       }
-      const filled = yield* fillRegion(after, px - x, py - y, colorWord, tolerance);
+      const filled = yield* fillRegion(after, px - x, py - y, rgb, alphaMask, tolerance);
       if (!filled) return null;
       region = filled.bounds;
       changed = filled.changed;
@@ -88,8 +91,8 @@ export function* planFill(ctx: CanvasRenderingContext2D, startX: number, startY:
   }
 }
 
-export function floodFill(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, tolerance = 32) {
-  const plan = planFill(ctx, x, y, color, tolerance);
+export function floodFill(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, tolerance = 32, keepAlpha = false) {
+  const plan = planFill(ctx, x, y, color, tolerance, keepAlpha);
   let step = plan.next();
   while (!step.done) step = plan.next();
   const result = step.value;
@@ -97,7 +100,7 @@ export function floodFill(ctx: CanvasRenderingContext2D, x: number, y: number, c
   return result?.bounds ?? null;
 }
 
-function* fillRegion(image: ImageData, sx: number, sy: number, colorWord: number, tolerance: number) {
+function* fillRegion(image: ImageData, sx: number, sy: number, rgb: number, alphaMask: number, tolerance: number) {
   const { width, height, data } = image;
   const words = new Uint32Array(data.buffer, data.byteOffset, width * height);
   const targetIdx = (sy * width + sx) * 4;
@@ -108,7 +111,8 @@ function* fillRegion(image: ImageData, sx: number, sy: number, colorWord: number
 
   // Don't fill if target is the same color (only safe with zero tolerance;
   // with tolerance > 0, neighbors may differ and still need filling).
-  if (tolerance === 0 && words[sy * width + sx] === colorWord) return null;
+  const target = words[sy * width + sx];
+  if (tolerance === 0 && target === ((rgb | (target & alphaMask)) >>> 0)) return null;
 
   const visited = new Uint8Array(width * height);
   const mark = 1;
@@ -137,6 +141,7 @@ function* fillRegion(image: ImageData, sx: number, sy: number, colorWord: number
     // Fill the span
     for (let px = lx; px <= rx; px++) {
       const index = row + px;
+      const colorWord = (rgb | (words[index] & alphaMask)) >>> 0;
       if (words[index] !== colorWord) {
         words[index] = colorWord;
         if (px < left) left = px;

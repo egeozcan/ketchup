@@ -5,15 +5,23 @@ import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
 import { storageBackendContext, projectServiceContext } from '../storage/storage-context.js';
 import type { StampEntry } from '../storage/types.js';
-import type { PressureCurveName, TipShape, OrientationMode, BrushDescriptor, BrushPreset } from '../engine/types.js';
-import { BRUSH_PRESETS } from '../engine/brush-presets.js';
+import type { PressureCurveName, TipShape, OrientationMode, BrushDescriptor, BrushDynamics, BrushJitter, BrushPreset, BrushBlendMode, BrushTexture, TextureMode } from '../engine/types.js';
+import { BRUSH_BLEND_MODE_LABELS, TEXTURE_MODE_LABELS } from '../engine/types.js';
+import { BRUSH_PRESETS, MAX_SCATTER, MAX_SCATTER_COUNT, colorDynamicsActive, copyDescriptor, MIN_AIRBRUSH_RATE, MAX_AIRBRUSH_RATE, normalizeAirbrushRate } from '../engine/brush-presets.js';
+import { texturePatternList } from '../engine/brush-texture.js';
 import { getDefaultTipDescriptor, getTipCapabilities } from '../engine/brush-capabilities.js';
-import { StampStrokeEngine } from '../engine/stamp-stroke.js';
+import { isTipMissing, tipMaskRevision } from '../engine/tip-images.js';
+import { tipFootprint, tipGenerators } from '../engine/tip-generators.js';
+import type { BrushTipMeta } from '../storage/types.js';
+import { StampStrokeEngine, tiltStretch } from '../engine/stamp-stroke.js';
 import { getStampThumbnailUrl, removeStampThumbnail } from '../utils/stamp-thumbnail-cache.js';
 import { MAX_STAMP_SIZE, MIN_STAMP_SIZE } from '../tools/stamp-size.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { toolIcons, toolLabels, toolShortcuts } from './tool-icons.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
+
+/** How the brush preview's imagined pen leans: toward the viewer, across the mostly level stroke, so tilt shows. */
+const PREVIEW_TILT = { tiltX: 0, tiltY: 50 };
 
 /** Icons for the project dropdown's per-row actions. */
 const projectActionIcons = {
@@ -41,6 +49,42 @@ const presetColors = [
   '#ff9999', '#ffcc99', '#ffff99', '#99ff99', '#99ccff',
   '#cc99ff', '#cccccc', '#666666',
 ];
+
+/** Built-in preset groups, in the order the picker lists them. */
+const PRESET_CATEGORIES: { id: BrushPreset['category']; label: string }[] = [
+  { id: 'basic', label: 'Basic' },
+  { id: 'artistic', label: 'Artistic' },
+  { id: 'effects', label: 'Effects' },
+];
+
+type BrushPage = 'stroke' | 'tip' | 'stylus' | 'shape' | 'scatter' | 'color' | 'texture' | 'ink';
+
+/** Brush settings pages, in the order Photoshop's Brush Settings panel lists its sections. */
+const BRUSH_PAGES: { id: BrushPage; label: string }[] = [
+  { id: 'stroke', label: 'Stroke' },
+  { id: 'tip', label: 'Tip' },
+  { id: 'stylus', label: 'Stylus' },
+  { id: 'shape', label: 'Shape' },
+  { id: 'scatter', label: 'Scatter' },
+  { id: 'color', label: 'Color' },
+  { id: 'texture', label: 'Texture' },
+  { id: 'ink', label: 'Ink' },
+];
+
+/** Whether a page has settings that change how the brush paints, so its tab can say so without being opened. */
+function brushPageInUse(page: BrushPage, b: BrushDescriptor): boolean {
+  switch (page) {
+    case 'stylus': return b.pressureSize || b.pressureOpacity || b.dynamics.tilt > 0;
+    case 'shape': return b.dynamics.sizeVelocity !== 0 || b.dynamics.flowVelocity !== 0 ||
+      b.fade.taperStart > 0 || b.fade.sizeLength > 0 ||
+      b.jitter.size > 0 || b.jitter.angle > 0 || b.jitter.roundness > 0 || b.jitter.flow > 0;
+    case 'scatter': return b.scatter.amount > 0 || b.scatter.count > 1;
+    case 'color': return colorDynamicsActive(b.color);
+    case 'texture': return b.texture.pattern !== 'none';
+    case 'ink': return b.ink.depletion > 0 || b.ink.buildup > 0 || b.ink.wetness > 0;
+    default: return false;
+  }
+}
 
 @customElement('tool-settings')
 export class ToolSettings extends LitElement {
@@ -672,19 +716,29 @@ export class ToolSettings extends LitElement {
       color: #888;
     }
 
+    /* As wide as a preview and a full name need, not as narrow as the button. */
     .brush-dropdown-panel {
       position: absolute;
       top: 100%;
       left: 0;
-      right: 0;
+      width: 22.5rem;
+      max-width: calc(100vw - 1rem);
+      box-sizing: border-box;
       z-index: 50;
       background: #333;
       border: 1px solid #555;
       border-radius: 0.375rem;
       margin-top: 0.125rem;
-      max-height: 300px;
+      max-height: min(30rem, calc(100vh - 6rem));
       overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 0.25rem 0;
       box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+    }
+
+    :host([mobile]) .brush-dropdown-panel {
+      width: auto;
+      right: 0;
     }
 
     .brush-dropdown-item {
@@ -701,6 +755,130 @@ export class ToolSettings extends LitElement {
       text-align: left;
     }
 
+    .brush-dropdown-item span {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .brush-dropdown-row {
+      display: flex;
+      align-items: center;
+    }
+    .brush-dropdown-row .brush-dropdown-item {
+      flex: 1;
+      min-width: 0;
+    }
+    .brush-dropdown-delete {
+      background: none;
+      border: none;
+      color: #999;
+      cursor: pointer;
+      padding: 0.25rem 0.5rem;
+      font-size: 1rem;
+      line-height: 1;
+    }
+    .brush-dropdown-delete:hover {
+      color: #f88;
+    }
+    .brush-dropdown-heading {
+      padding: 0.375rem 0.5rem 0.25rem;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: #999;
+      text-transform: uppercase;
+      border-top: 1px solid #444;
+    }
+
+    .brush-dropdown-heading:first-child {
+      border-top: none;
+    }
+
+    /* Imported groups are named after their files, so keep the name as typed. */
+    .brush-dropdown-heading.group-heading .group-toggle {
+      text-transform: none;
+      letter-spacing: normal;
+      font-weight: normal;
+      font-size: 0.75rem;
+    }
+    .brush-dropdown-heading.group-heading {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0;
+    }
+    .group-toggle {
+      flex: 1;
+      min-width: 0;
+      background: none;
+      border: none;
+      color: inherit;
+      font: inherit;
+      text-transform: inherit;
+      text-align: left;
+      padding: 0.25rem 0.5rem;
+      cursor: pointer;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .import-progress {
+      width: 100%;
+      height: 0.5rem;
+    }
+    .tip-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.25rem;
+      max-height: 7.5rem;
+      overflow-y: auto;
+    }
+    .tip-cell {
+      position: relative;
+    }
+    .tip-cell > button.tip-pick {
+      display: block;
+      width: 2.5rem;
+      height: 2.5rem;
+      padding: 0;
+      background: #fff;
+      border: 2px solid #555;
+      border-radius: 0.25rem;
+      cursor: pointer;
+    }
+    .tip-cell > button.tip-pick.active {
+      border-color: #7ab8ff;
+    }
+    .tip-cell > button.tip-pick img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    .tip-cell > button.tip-delete {
+      position: absolute;
+      top: -0.25rem;
+      right: -0.25rem;
+      width: 1rem;
+      height: 1rem;
+      padding: 0;
+      border-radius: 50%;
+      background: #222;
+      color: #ddd;
+      border: 1px solid #666;
+      font-size: 0.75rem;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .tip-message {
+      font-size: 0.75rem;
+      color: #bbb;
+    }
+    .tip-message.error {
+      color: #f99;
+    }
     .brush-dropdown-item:hover {
       background: #444;
     }
@@ -711,11 +889,16 @@ export class ToolSettings extends LitElement {
     }
 
     .brush-dropdown-item img {
+      flex: none;
       width: 120px;
       height: 36px;
       border-radius: 0.25rem;
       object-fit: cover;
       overflow: hidden;
+    }
+
+    .brush-dropdown-item img.tip-thumb {
+      width: 56px;
     }
 
     /* Pill-button shape selector */
@@ -910,7 +1093,7 @@ export class ToolSettings extends LitElement {
     }
 
     .panel-trigger:focus-visible,
-    .advanced-toggle:focus-visible {
+    .brush-page-btn:focus-visible {
       outline: 2px solid #5b8cf7;
       outline-offset: 1px;
     }
@@ -962,7 +1145,8 @@ export class ToolSettings extends LitElement {
     }
 
     .brush-panel {
-      width: 20rem;
+      width: 34rem;
+      max-width: calc(100vw - 1rem);
       max-height: calc(100vh - 6rem);
       overflow-y: auto;
       overscroll-behavior: contain;
@@ -1010,41 +1194,65 @@ export class ToolSettings extends LitElement {
       grid-column: 2 / -1;
     }
 
-    .advanced-group {
-      flex-wrap: wrap;
-      gap: 0.5rem;
+    /* Brush settings: a column of page tabs beside the page on show. */
+    .brush-settings {
+      display: grid;
+      grid-template-columns: 6.5rem minmax(0, 1fr);
+      gap: 0.75rem;
+      min-height: 17rem;
     }
 
-    .brush-panel .advanced-group {
+    .brush-pages {
       display: flex;
       flex-direction: column;
-      align-items: stretch;
-      gap: 0.5rem;
+      gap: 0.125rem;
+      padding-right: 0.5rem;
+      border-right: 1px solid #4a4a4a;
     }
 
-    .advanced-toggle {
+    .brush-page-btn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.25rem;
       background: none;
       border: none;
-      padding: 0.125rem 0;
+      border-radius: 0.25rem;
+      padding: 0.375rem 0.5rem;
       color: #aaa;
       cursor: pointer;
       font-size: 0.8125rem;
       text-align: left;
-      border-radius: 0.25rem;
+      white-space: nowrap;
     }
 
-    .advanced-toggle:hover {
+    .brush-page-btn:hover {
+      background: #444;
       color: #ddd;
     }
 
-    .brush-panel .advanced-toggle {
-      grid-column: 1 / -1;
-      color: #999;
-      font-size: 0.6875rem;
-      font-weight: 600;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-      margin-top: 0.25rem;
+    .brush-page-btn.active {
+      background: #5b8cf7;
+      color: #fff;
+    }
+
+    .page-dot {
+      flex: none;
+      width: 0.375rem;
+      height: 0.375rem;
+      border-radius: 50%;
+      background: #5b8cf7;
+    }
+
+    .brush-page-btn.active .page-dot {
+      background: #fff;
+    }
+
+    .brush-page {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      min-width: 0;
     }
 
     /* Narrower desktop windows: keep the bar on one row. */
@@ -1087,6 +1295,26 @@ export class ToolSettings extends LitElement {
       min-width: 0;
     }
 
+    :host([mobile]) .brush-settings {
+      grid-template-columns: minmax(0, 1fr);
+      width: 100%;
+      min-height: 0;
+    }
+
+    :host([mobile]) .brush-pages {
+      flex-direction: row;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 0 0 0.375rem;
+      border-right: none;
+      border-bottom: 1px solid #4a4a4a;
+    }
+
+    :host([mobile]) .brush-page-btn {
+      min-height: 2.75rem;
+      padding: 0 0.75rem;
+    }
+
     :host([mobile]) .separator {
       display: none;
     }
@@ -1108,12 +1336,21 @@ export class ToolSettings extends LitElement {
   @state() private _stampMessage = '';
   @state() private _stampMessageError = false;
   @state() private _projectDropdownOpen = false;
-  @state() private _advancedOpen = false;
+  /** The brush settings page on show; kept while the panel closes, as Photoshop's Brush Settings does. */
+  @state() private _brushPage: BrushPage = 'stroke';
   @state() private _brushDropdownOpen = false;
+  @state() private _tipMessage = '';
+  @state() private _tipMessageError = false;
+  /** Imported groups open in the preset picker; they start closed, since one file can hold thousands of brushes. */
+  @state() private _openGroups = new Set<string>();
+  /** 0..1 while a brush file is being imported, else null. */
+  @state() private _importProgress: number | null = null;
+  private _tipThumbUrls = new Map<string, string>();
   /** Which desktop settings panel (color or brush) is open, if any. */
   @state() private _openPanel: 'color' | 'brush' | null = null;
   private _refocusAfterClose = false;
   private _previewCache = new Map<string, string>();
+  private _tipPreviewCache = new Map<string, string>();
   private _customPreviewKey = '';
   private _customPreviewUrl = '';
   private _previewCanvas: HTMLCanvasElement | null = null;
@@ -1517,7 +1754,8 @@ export class ToolSettings extends LitElement {
   }
 
   private _generatePreview(preset: BrushPreset, eraser = false): string {
-    const cacheKey = `${eraser ? 'eraser' : 'paint'}:${preset.id}`;
+    // A sampled tip's image may arrive after the first preview, which showed it round.
+    const cacheKey = `${eraser ? 'eraser' : 'paint'}:${preset.id}:${tipMaskRevision(preset.descriptor.tip.imageId)}`;
     const cached = this._previewCache.get(cacheKey);
     if (cached) return cached;
 
@@ -1526,8 +1764,53 @@ export class ToolSettings extends LitElement {
     return url;
   }
 
+  /**
+   * The brush's tip on its own, as Photoshop's brush picker shows it: its shape
+   * at its angle, light on dark as the stroke previews are, fitted to the box.
+   * A sampled tip whose image hasn't loaded yet shows an empty box until it has.
+   */
+  private _tipPreview(d: BrushDescriptor): string {
+    const tip = d.tip;
+    const key = [tip.shape, tip.imageId ?? '', tipMaskRevision(tip.imageId), d.hardness.toFixed(2), tip.aspect,
+      tip.orientation === 'fixed' ? tip.angle : 0, tip.bristles ?? '', tip.spread ?? ''].join(':');
+    const cached = this._tipPreviewCache.get(key);
+    if (cached) return cached;
+
+    // Drawn at 1.5x the 56x36 box, wide since sampled tips are often strokes themselves.
+    const W = 84, H = 54, pad = 4;
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#2a2a2a';
+    ctx.fillRect(0, 0, W, H);
+    if (!isTipMissing(tip)) {
+      // Fit the turned footprint, not the upright one, so a slanted tip isn't clipped.
+      const angle = tip.orientation === 'fixed' ? tip.angle * Math.PI / 180 : 0;
+      const { w, h } = tipFootprint(H, tip);
+      const cos = Math.abs(Math.cos(angle)), sin = Math.abs(Math.sin(angle));
+      const k = Math.min((W - 2 * pad) / (w * cos + h * sin), (H - 2 * pad) / (w * sin + h * cos));
+      // Generated at twice the drawn size, so the downscale keeps soft edges and fine detail smooth.
+      const src = tipGenerators[tip.shape](Math.max(2, Math.round(Math.max(w, h) * k * 2)), d.hardness, tip);
+      const tint = document.createElement('canvas');
+      tint.width = src.width;
+      tint.height = src.height;
+      const tctx = tint.getContext('2d')!;
+      tctx.drawImage(src as HTMLCanvasElement, 0, 0);
+      tctx.globalCompositeOperation = 'source-in';
+      tctx.fillStyle = '#cccccc';
+      tctx.fillRect(0, 0, tint.width, tint.height);
+      ctx.translate(W / 2, H / 2);
+      ctx.rotate(angle);
+      ctx.drawImage(tint, -w * k / 2, -h * k / 2, w * k, h * k);
+    }
+    const url = canvas.toDataURL();
+    this._tipPreviewCache.set(key, url);
+    return url;
+  }
+
   private _generateCustomPreview(descriptor: BrushDescriptor, eraser = false): string {
-    const key = `${eraser ? 'eraser' : 'paint'}:${JSON.stringify(descriptor)}`;
+    const key = `${eraser ? 'eraser' : 'paint'}:${tipMaskRevision(descriptor.tip.imageId)}:${JSON.stringify(descriptor)}`;
     if (key === this._customPreviewKey) return this._customPreviewUrl;
 
     this._customPreviewKey = key;
@@ -1549,19 +1832,33 @@ export class ToolSettings extends LitElement {
     ctx.fillStyle = '#2a2a2a';
     ctx.fillRect(0, 0, W, H);
 
-    const previewSize = Math.max(2, Math.min(18, 2 + Math.log2(Math.max(1, descriptor.size)) * 2.5));
-    const d: BrushDescriptor = {
-      ...descriptor,
-      size: previewSize,
-      tip: { ...descriptor.tip },
-      ink: { ...descriptor.ink },
-    };
+    // With scatter the dab shrinks to leave room for the spread, keeping the ratio the slider sets.
+    const scatterRoom = 12;
+    const fitted = Math.max(2, Math.min(18, 2 + Math.log2(Math.max(1, descriptor.size)) * 2.5));
+    // A sampled tip's character is its shape, which a dab under 18px long (its long side) loses to a
+    // sliver: show it as large as the preview allows while the S-curve keeps some swing, as
+    // Photoshop's stroke preview does. Drawn shapes keep the size scale, which tells a fine brush
+    // from a broad one.
+    const image = descriptor.tip.shape === 'image';
+    const minSwing = 8;
+    // How far a dab of size 1 reaches up and down from the path: all the way round if it turns.
+    const { w: unitW, h: unitH } = tipFootprint(1, descriptor.tip);
+    const angle = descriptor.tip.angle * Math.PI / 180;
+    const turns = descriptor.tip.orientation !== 'fixed' || descriptor.jitter.angle > 0;
+    const unitReach = turns ? Math.hypot(unitW, unitH) / 2 : (Math.abs(unitW * Math.sin(angle)) + Math.abs(unitH * Math.cos(angle))) / 2;
+    const previewSize = image
+      ? Math.max(2, Math.min(W / 3, (H / 2 - 2 - minSwing) / (unitReach + descriptor.scatter.amount)))
+      : descriptor.scatter.amount > 0 ? Math.max(2, Math.min(fitted, scatterRoom / descriptor.scatter.amount)) : fitted;
+    // The preview strokes an empty canvas, where a mode such as Behind would show nothing.
+    const d: BrushDescriptor = { ...copyDescriptor(descriptor), size: previewSize, blendMode: 'normal' };
 
     // Generate S-curve points — keep amplitude small enough that
     // the largest stamp (previewSize) stays fully within the canvas
     const padX = 8;
-    const maxTipR = previewSize / 2 + 2; // half the largest stamp + margin
-    const amplitude = Math.max(2, (H / 2 - maxTipR) * 0.8);
+    // Half the largest stamp, as long as the preview's lean stretches it, + margin.
+    const maxTipR = (image ? previewSize * unitReach : previewSize / 2) * tiltStretch(PREVIEW_TILT.tiltX, PREVIEW_TILT.tiltY, d.dynamics.tilt).stretch + 2;
+    const room = Math.max(0, H / 2 - maxTipR);
+    const amplitude = Math.max(2, (room - d.scatter.amount * previewSize) * 0.8);
     const cy = H / 2;
     const totalLen = W - padX * 2;
 
@@ -1590,7 +1887,10 @@ export class ToolSettings extends LitElement {
       strokeCtx.fillStyle = '#cccccc';
       strokeCtx.fillRect(0, 0, W, H);
     }
-    this._previewEngine.begin(d, '#cccccc', eraser, W, H);
+    // A fixed seed, so the preview changes only with the settings, not with a fresh roll of the jitter.
+    // Grey shows no change of hue, so a brush that varies colour is previewed in two vivid ones.
+    const varies = !eraser && colorDynamicsActive(d.color);
+    this._previewEngine.begin(d, varies ? '#e8a23a' : '#cccccc', eraser, W, H, { seed: 1, secondaryColor: varies ? '#3a8ce8' : undefined });
 
     let timestamp = 0;
 
@@ -1602,7 +1902,7 @@ export class ToolSettings extends LitElement {
       // respond to while preserving the same geometric path.
       timestamp += t > 0.35 && t < 0.65 ? 4 : 1;
       const layerCtx = !eraser && d.ink.wetness > 0 ? sampleCtx : undefined;
-      this._previewEngine.stroke(x, y, pressure, layerCtx, timestamp);
+      this._previewEngine.stroke(x, y, pressure, layerCtx, timestamp, PREVIEW_TILT);
     }
     this._previewEngine.commit(strokeCtx);
 
@@ -1731,6 +2031,7 @@ export class ToolSettings extends LitElement {
   private _toggleBrushDropdown() {
     this._brushDropdownOpen = !this._brushDropdownOpen;
     if (this._brushDropdownOpen) {
+      this.ctx.loadUserTips?.(['', ...this._openGroups]);
       // Close on outside click
       requestAnimationFrame(() => {
         document.addEventListener('click', this._onBrushDropdownOutsideClick);
@@ -1880,165 +2181,543 @@ export class ToolSettings extends LitElement {
           </button>
         </div>
       </div>
+      <div class="separator"></div>
+      <div class="transform-section">
+        <label>Brush</label>
+        <div class="transform-row">
+          <button
+            class="pill-btn"
+            title="Make a brush tip from the selection: dark parts paint, light and transparent parts don't."
+            @click=${this._defineFromSelection}
+          >Define brush</button>
+        </div>
+        ${this._renderTipMessage()}
+      </div>
     `;
   }
 
+  private _renderTipMessage() {
+    return this._tipMessage
+      ? html`<div class="tip-message ${this._tipMessageError ? 'error' : ''}" role="status">${this._tipMessage}</div>`
+      : nothing;
+  }
+
+  private _showTipMessage(message: string | null, ok = '') {
+    this._tipMessage = message ?? ok;
+    this._tipMessageError = message !== null;
+  }
+
+  private _defineFromSelection = async () => {
+    this._showTipMessage(null);
+    this._showTipMessage(await this.ctx.defineBrushFromSelection(), 'Brush added to Custom.');
+  };
+
+  private _defineFromFile = async (e: Event) => {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    // Cleared so choosing the same file again fires change.
+    input.value = '';
+    if (!file) return;
+    this._showTipMessage(null);
+    this._showTipMessage(await this.ctx.defineBrushFromFile(file, file.name), 'Brush added to Custom.');
+  };
+
+  private _importBrushes = async (e: Event) => {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || this._importProgress !== null) return;
+    this._showTipMessage(null);
+    this._importProgress = 0;
+    try {
+      const { ok, message } = await this.ctx.importBrushFile(file, f => { this._importProgress = f; });
+      this._showTipMessage(ok ? null : message, ok ? message : '');
+    } finally {
+      this._importProgress = null;
+    }
+  };
+
+  private _toggleGroup(group: string) {
+    const open = new Set(this._openGroups);
+    if (open.has(group)) open.delete(group);
+    else {
+      open.add(group);
+      this.ctx.loadUserTips?.([group]);
+    }
+    this._openGroups = open;
+  }
+
+  /** The custom presets of the picker: the user's own under "Custom", then each import under its file's name, closed until opened. */
+  private _renderCustomPresets(userPresets: BrushPreset[]) {
+    const own = userPresets.filter(p => !p.group);
+    const groups = [...new Set(userPresets.flatMap(p => (p.group ? [p.group] : [])))];
+    return html`
+      ${own.length > 0 ? html`
+        <div class="brush-dropdown-heading">Custom</div>
+        ${own.map(preset => this._renderPresetRow(preset, true))}
+      ` : nothing}
+      ${groups.map(group => {
+        const open = this._openGroups.has(group);
+        const members = userPresets.filter(p => p.group === group);
+        return html`
+          <div class="brush-dropdown-heading group-heading">
+            <button class="group-toggle" aria-expanded=${open ? 'true' : 'false'} title=${group}
+              @click=${() => this._toggleGroup(group)}>
+              <span aria-hidden="true">${open ? '▾' : '▸'}</span> ${group} (${members.length})
+            </button>
+            <button class="brush-dropdown-delete" title="Delete these brushes" aria-label=${`Delete brushes imported from ${group}`}
+              @click=${() => { void this.ctx.deleteUserGroup(group); }}>&times;</button>
+          </div>
+          ${open ? members.map(preset => this._renderPresetRow(preset, true)) : nothing}
+        `;
+      })}
+    `;
+  }
+
+  /** A small picture of a library tip: its mask in black on white, as sampled brushes are drawn. */
+  private _tipThumbUrl(tip: BrushTipMeta): string {
+    const cached = this._tipThumbUrls.get(tip.id);
+    if (cached) return cached;
+    const { width, height, alpha } = tip.thumb;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d')!;
+    const img = ctx.createImageData(width, height);
+    for (let i = 0, p = 0; i < alpha.length; i++, p += 4) {
+      img.data[p] = img.data[p + 1] = img.data[p + 2] = 255 - alpha[i];
+      img.data[p + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    const url = canvas.toDataURL();
+    this._tipThumbUrls.set(tip.id, url);
+    return url;
+  }
+
+  private _renderTipLibrary() {
+    // Imported tips are browsed through their group in the preset picker.
+    const tips = (this.ctx.userTips ?? []).filter(t => !t.group);
+    const imageId = this.ctx.state.brush.tip.shape === 'image' ? this.ctx.state.brush.tip.imageId : undefined;
+    return html`
+      <div class="section">
+        <label>Custom</label>
+        <div class="pill-row">
+          <button class="pill-btn" title="Make a brush tip from an image: dark parts paint, light and transparent parts don't."
+            @click=${(e: Event) => ((e.currentTarget as HTMLElement).nextElementSibling as HTMLInputElement | null)?.click()}
+          >From image…</button>
+          <input type="file" accept="image/*" hidden aria-label="Image to make a brush tip from" @change=${this._defineFromFile} />
+          <button class="pill-btn" ?disabled=${this._importProgress !== null}
+            title="Import the brushes of a Photoshop brush file (.abr): tips, spacing, dynamics, scattering, texture and colour settings."
+            @click=${(e: Event) => ((e.currentTarget as HTMLElement).nextElementSibling as HTMLInputElement | null)?.click()}
+          >Import brushes (.abr)…</button>
+          <input type="file" accept=".abr" hidden aria-label="Photoshop brush file to import" @change=${this._importBrushes} />
+        </div>
+      </div>
+      ${this._importProgress !== null ? html`
+        <progress class="import-progress" max="1" .value=${this._importProgress} aria-label="Importing brushes"></progress>
+      ` : nothing}
+      ${this._renderTipMessage()}
+      ${tips.length > 0 ? html`
+        <div class="tip-grid" role="list">
+          ${tips.map(tip => html`
+            <div class="tip-cell" role="listitem">
+              <button class="tip-pick ${imageId === tip.id ? 'active' : ''}" title=${tip.name} aria-label=${`Use tip ${tip.name}`}
+                aria-pressed=${imageId === tip.id ? 'true' : 'false'}
+                @click=${() => this.ctx.selectUserTip(tip.id)}>
+                <img src=${this._tipThumbUrl(tip)} alt="" />
+              </button>
+              <button class="tip-delete" title="Delete tip" aria-label=${`Delete tip ${tip.name}`}
+                @click=${() => { void this.ctx.deleteUserTip(tip.id); }}>&times;</button>
+            </div>
+          `)}
+        </div>
+      ` : nothing}
+    `;
+  }
+
+  private _renderPresetRow(preset: BrushPreset, deletable: boolean) {
+    const { state } = this.ctx;
+    const eraser = state.activeTool === 'eraser';
+    return html`
+      <div class="brush-dropdown-row">
+        <button
+          class="brush-dropdown-item ${state.activePreset === preset.id && !state.isPresetModified ? 'active' : ''}"
+          @click=${() => this._selectPreset(preset.id)}
+        >
+          <img class="tip-thumb" src=${this._tipPreview(preset.descriptor)} alt="" />
+          <img src=${this._generatePreview(preset, eraser)} alt="" />
+          <span>${preset.name}</span>
+        </button>
+        ${deletable ? html`
+          <button class="brush-dropdown-delete" title="Delete brush" aria-label=${`Delete brush ${preset.name}`}
+            @click=${() => { void this.ctx.deleteUserPreset(preset.id); }}>&times;</button>
+        ` : nothing}
+      </div>
+    `;
+  }
+
+  /** Arrow keys, Home and End move between the brush settings tabs, as a tablist's keyboard pattern expects. */
+  private _onBrushTabKey(e: KeyboardEvent, ids: BrushPage[]) {
+    const at = ids.indexOf(this._brushPage);
+    const step = ({ ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 } as Record<string, number>)[e.key];
+    let next: number;
+    if (step !== undefined) next = (Math.max(0, at) + step + ids.length) % ids.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = ids.length - 1;
+    else return;
+    e.preventDefault();
+    this._brushPage = ids[next];
+    void this.updateComplete.then(() =>
+      this.shadowRoot?.querySelector<HTMLElement>(`#brush-tab-${ids[next]}`)?.focus());
+  }
+
   /**
-   * Secondary brush controls. On desktop they live in the "Brush settings"
-   * panel so the bar stays one row; the mobile sheet shows them inline.
+   * Secondary brush controls, one page at a time behind a list of tabs. On
+   * desktop they live in the "Brush settings" panel so the bar stays one
+   * row; the mobile sheet shows them inline, with the tabs in a strip.
    */
   private _renderBrushDetails() {
-    const { brush, activeTool } = this.ctx.state;
+    const { brush, activeTool, stabilizer } = this.ctx.state;
     const tipCapabilities = getTipCapabilities(brush.tip.shape);
     const tipDefaults = getDefaultTipDescriptor(brush.tip.shape);
-    const inPanel = !this.ctx.isMobile;
-    const heading = (text: string) => inPanel ? html`<div class="panel-heading">${text}</div>` : nothing;
-    const advancedToggle = html`
-      <button
-        class="advanced-toggle"
-        aria-expanded=${this._advancedOpen ? 'true' : 'false'}
-        @click=${() => { this._advancedOpen = !this._advancedOpen; }}
-      >Advanced ${this._advancedOpen ? html`&#9650;` : html`&#9660;`}</button>
+    const speedControl = (label: string, key: keyof BrushDynamics, hint: string) => {
+      const value = Math.round(brush.dynamics[key] * 100);
+      return html`
+        <div class="section">
+          <label title=${hint}>${label}</label>
+          <input type="range" min="-100" max="100" aria-label=${label} .value=${String(value)}
+            @input=${(e: Event) => this.ctx.setBrushDynamics({ [key]: Number((e.target as HTMLInputElement).value) / 100 })} />
+          <span class="size-value">${value > 0 ? '+' : ''}${value}%</span>
+        </div>
+      `;
+    };
+    const fadeControl = (label: string, key: 'taperStart' | 'sizeLength', max: number, hint: string) => {
+      const value = Math.round(brush.fade[key]);
+      return html`
+        <div class="section">
+          <label title=${hint}>${label}</label>
+          <input type="range" min="0" max=${max} step="5" aria-label=${label} .value=${String(Math.min(max, value))}
+            @input=${(e: Event) => this.ctx.setBrushFade({ [key]: Number((e.target as HTMLInputElement).value) })} />
+          <span class="size-value">${value > 0 ? `${value}${key === 'sizeLength' && brush.fade.sizeUnit === 'dabs' ? ' dabs' : 'px'}` : 'Off'}</span>
+        </div>
+      `;
+    };
+    const jitterControl = (label: string, key: keyof BrushJitter, hint: string) => {
+      const value = Math.round(brush.jitter[key] * 100);
+      return html`
+        <div class="section">
+          <label title=${hint}>${label}</label>
+          <input type="range" min="0" max="100" aria-label=${`${label} jitter`} .value=${String(value)}
+            @input=${(e: Event) => this.ctx.setBrushJitter({ [key]: Number((e.target as HTMLInputElement).value) / 100 })} />
+          <span class="size-value">${value}%</span>
+        </div>
+      `;
+    };
+    const scatterSlider = (label: string, key: 'amount' | 'count' | 'countJitter', hint: string, min: number, max: number, show: number, toValue: (v: number) => number) => html`
+      <div class="section">
+        <label title=${hint}>${label}</label>
+        <input type="range" min=${min} max=${max} aria-label=${`${label} scatter`} .value=${String(show)}
+          @input=${(e: Event) => this.ctx.setBrushScatter({ [key]: toValue(Number((e.target as HTMLInputElement).value)) })} />
+        <span class="size-value">${key === 'count' ? show : `${show}%`}</span>
+      </div>
     `;
+    const colorSlider = (label: string, key: 'hue' | 'saturation' | 'brightness' | 'purity' | 'fgBg', hint: string, min = 0) => html`
+      <div class="section">
+        <label title=${hint}>${label}</label>
+        <input type="range" min=${min} max="100" aria-label=${`${label} color`} .value=${String(Math.round(brush.color[key] * 100))}
+          @input=${(e: Event) => this.ctx.setBrushColorDynamics({ [key]: Number((e.target as HTMLInputElement).value) / 100 })} />
+        <span class="size-value">${Math.round(brush.color[key] * 100)}%</span>
+      </div>
+    `;
+    const colorSwitch = (label: string, key: 'fgBgPressure' | 'perTip', hint: string) => html`
+      <div class="section">
+        <label class="checkbox-label" title=${hint}>
+          <input type="checkbox" aria-label=${`${label} color`} .checked=${brush.color[key]}
+            @change=${(e: Event) => this.ctx.setBrushColorDynamics({ [key]: (e.target as HTMLInputElement).checked })} />
+          ${label}
+        </label>
+      </div>
+    `;
+    const textureSlider = (label: string, key: 'scale' | 'depth', hint: string, min: number, max: number) => html`
+      <div class="section">
+        <label title=${hint}>${label}</label>
+        <input type="range" min=${min} max=${max} aria-label=${`${label} texture`} .value=${String(Math.round(brush.texture[key] * 100))}
+          @input=${(e: Event) => this.ctx.setBrushTexture({ [key]: Number((e.target as HTMLInputElement).value) / 100 })} />
+        <span class="size-value">${Math.round(brush.texture[key] * 100)}%</span>
+      </div>
+    `;
+    const textureSwitch = (label: string, key: 'invert' | 'depthPressure' | 'perTip', hint: string) => html`
+      <div class="section">
+        <label class="checkbox-label" title=${hint}>
+          <input type="checkbox" aria-label=${`${label} texture`} .checked=${brush.texture[key]}
+            @change=${(e: Event) => this.ctx.setBrushTexture({ [key]: (e.target as HTMLInputElement).checked } as Partial<BrushTexture>)} />
+          ${label}
+        </label>
+      </div>
+    `;
+    const pages: Record<BrushPage, () => unknown> = {
+      stroke: () => html`
+      ${activeTool !== 'eraser' ? html`
+      <div class="section">
+        <label title="How the stroke combines with the layer. Behind paints only under what is already there; Clear erases. On a layer with its transparency locked, Behind and Clear do nothing.">Mode</label>
+        <select class="font-select" aria-label="Brush mode" .value=${brush.blendMode}
+          @change=${(e: Event) => this.ctx.setBrush({ blendMode: (e.target as HTMLSelectElement).value as BrushBlendMode })}>
+          ${(Object.keys(BRUSH_BLEND_MODE_LABELS) as BrushBlendMode[]).map(m => html`<option value=${m} ?selected=${brush.blendMode === m}>${BRUSH_BLEND_MODE_LABELS[m]}</option>`)}
+        </select>
+      </div>
+      ` : nothing}
+      <div class="section">
+        <label>Flow</label>
+        <input type="range" aria-label="Brush flow" min="1" max="100" .value=${String(Math.round(brush.flow * 100))}
+          @input=${(e: Event) => this.ctx.setBrush({ flow: Number((e.target as HTMLInputElement).value) / 100 })} />
+        <span class="size-value">${Math.round(brush.flow * 100)}%</span>
+      </div>
+      <div class="section">
+        <label class="checkbox-label" title="Keep laying dabs while the pen is held still or moves slowly, so paint builds up toward the opacity. Needs a flow under 100%.">
+          <input type="checkbox" aria-label="Airbrush" .checked=${brush.airbrush}
+            @change=${(e: Event) => this.ctx.setBrush({ airbrush: (e.target as HTMLInputElement).checked })} />
+          Airbrush
+        </label>
+      </div>
+      ${brush.airbrush ? html`
+      <div class="section">
+        <label title="How many dabs a held airbrush lays per second.">Rate</label>
+        <input type="range" aria-label="Airbrush rate" min=${MIN_AIRBRUSH_RATE} max=${MAX_AIRBRUSH_RATE} .value=${String(Math.round(brush.airbrushRate))}
+          @input=${(e: Event) => this.ctx.setBrush({ airbrushRate: normalizeAirbrushRate(Number((e.target as HTMLInputElement).value)) })} />
+        <span class="size-value">${Math.round(brush.airbrushRate)}/s</span>
+      </div>
+      ` : nothing}
+      <div class="section">
+        <label title="Steadies the line: it trails the pointer, more so the higher this is.">Stabilizer</label>
+        <input type="range" min="0" max="100" aria-label="Stabilizer" .value=${String(Math.round(stabilizer))}
+          @input=${(e: Event) => this.ctx.setStabilizer(Number((e.target as HTMLInputElement).value))} />
+        <span class="size-value">${Math.round(stabilizer)}%</span>
+      </div>
+      `,
+      tip: () => html`
+      <div class="section">
+        <label>Tip</label>
+        <div class="pill-row">
+          ${(['round', 'flat', 'chisel', 'calligraphy', 'fan', 'splatter'] as TipShape[]).map(shape => html`
+            <button
+              class="pill-btn ${brush.tip.shape === shape ? 'active' : ''}"
+              @click=${() => {
+                if (brush.tip.shape !== shape) {
+                  this.ctx.setBrushTip(getDefaultTipDescriptor(shape));
+                }
+              }}
+            >${shape.charAt(0).toUpperCase() + shape.slice(1)}</button>
+          `)}
+        </div>
+      </div>
+      ${this._renderTipLibrary()}
+      ${tipCapabilities.hardness ? html`<div class="section">
+        <label>Hardness</label>
+        <input type="range" aria-label="Brush hardness" min="0" max="100" .value=${String(Math.round(brush.hardness * 100))}
+          @input=${(e: Event) => this.ctx.setBrush({ hardness: Number((e.target as HTMLInputElement).value) / 100 })} />
+        <span class="size-value">${Math.round(brush.hardness * 100)}%</span>
+      </div>` : nothing}
+      <div class="section">
+        <label>Spacing</label>
+        <input type="range" min="5" max="100" aria-label="Spacing" .value=${String(Math.round(brush.spacing * 100))}
+          @input=${(e: Event) => this.ctx.setBrush({ spacing: Number((e.target as HTMLInputElement).value) / 100 })} />
+        <span class="size-value">${Math.round(brush.spacing * 100)}%</span>
+      </div>
+      ${tipCapabilities.aspect ? html`
+      <div class="section">
+        <label>Aspect</label>
+        <input type="range" min="1" max="6" step="0.5" .value=${String(brush.tip.aspect)}
+          @input=${(e: Event) => this.ctx.setBrushTip({ aspect: Number((e.target as HTMLInputElement).value) })} />
+        <span class="size-value">${brush.tip.aspect}</span>
+      </div>
+      ` : nothing}
+      ${tipCapabilities.rotation ? html`
+      <div class="section">
+        <label>${brush.tip.orientation === 'fixed' ? 'Angle' : 'Offset'}</label>
+        <input type="range" min="0" max="360" .value=${String(brush.tip.angle)}
+          @input=${(e: Event) => this.ctx.setBrushTip({ angle: Number((e.target as HTMLInputElement).value) })} />
+        <span class="size-value">${brush.tip.angle}&deg;</span>
+      </div>
+      <div class="section">
+        <label>Orient</label>
+        <select class="font-select" aria-label="Tip orientation" .value=${brush.tip.orientation}
+          @change=${(e: Event) => this.ctx.setBrushTip({ orientation: (e.target as HTMLSelectElement).value as OrientationMode })}>
+          <option value="fixed">Fixed</option>
+          <option value="direction">Direction</option>
+          <option value="tilt">Pen tilt</option>
+          <option value="twist">Pen rotation</option>
+        </select>
+      </div>
+      ` : nothing}
+      ${tipCapabilities.bristles ? html`
+        <div class="section">
+          <label>Bristles</label>
+          <input type="range" min="1" max="20" .value=${String(brush.tip.bristles ?? tipDefaults.bristles)}
+            @input=${(e: Event) => this.ctx.setBrushTip({ bristles: Number((e.target as HTMLInputElement).value) })} />
+          <span class="size-value">${brush.tip.bristles ?? tipDefaults.bristles}</span>
+        </div>
+        <div class="section">
+          <label>Spread</label>
+          <input type="range" min="0" max="200" .value=${String(Math.round((brush.tip.spread ?? tipDefaults.spread!) * (brush.tip.shape === 'fan' ? 1 : 100)))}
+            @input=${(e: Event) => {
+              const v = Number((e.target as HTMLInputElement).value);
+              this.ctx.setBrushTip({ spread: brush.tip.shape === 'fan' ? v : v / 100 });
+            }} />
+          <span class="size-value">${brush.tip.shape === 'fan'
+            ? (brush.tip.spread ?? tipDefaults.spread)
+            : Math.round((brush.tip.spread ?? tipDefaults.spread!) * 100) + '%'}</span>
+        </div>
+      ` : nothing}
+      `,
+      stylus: () => html`
+      <div class="section">
+        <label class="checkbox-label" title="Affects pressure-sensitive pen or stylus input; mouse input uses full pressure.">
+          <input type="checkbox" .checked=${brush.pressureSize}
+            @change=${(e: Event) => this.ctx.setBrush({ pressureSize: (e.target as HTMLInputElement).checked })} />
+          Stylus Size
+        </label>
+      </div>
+      <div class="section">
+        <label class="checkbox-label" title="Affects pressure-sensitive pen or stylus input; mouse input uses full pressure.">
+          <input type="checkbox" .checked=${brush.pressureOpacity}
+            @change=${(e: Event) => this.ctx.setBrush({ pressureOpacity: (e.target as HTMLInputElement).checked })} />
+          Stylus Opacity
+        </label>
+      </div>
+      <div class="section">
+        <label title="Stretches dabs along the way a tilting pen or stylus leans; upright, mouse and touch input are unaffected.">Stylus Tilt</label>
+        <input type="range" min="0" max="100" aria-label="Stylus tilt" .value=${String(Math.round(brush.dynamics.tilt * 100))}
+          @input=${(e: Event) => this.ctx.setBrushDynamics({ tilt: Number((e.target as HTMLInputElement).value) / 100 })} />
+        <span class="size-value">${Math.round(brush.dynamics.tilt * 100)}%</span>
+      </div>
+      ${(brush.pressureSize || brush.pressureOpacity) ? html`
+      <div class="section">
+        <label title="Maps pressure-sensitive pen or stylus input; mouse input uses full pressure.">Stylus Curve</label>
+        <select class="font-select" aria-label="Stylus curve" .value=${brush.pressureCurve}
+          @change=${(e: Event) => this.ctx.setBrush({ pressureCurve: (e.target as HTMLSelectElement).value as PressureCurveName })}>
+          <option value="linear">Linear</option>
+          <option value="light">Light</option>
+          <option value="heavy">Heavy</option>
+        </select>
+      </div>
+      ` : nothing}
+      `,
+      shape: () => html`
+      ${brush.pressureSize || brush.fade.sizeLength > 0 || brush.fade.taperStart > 0 ? html`
+      <div class="section">
+        <label title="How thick the lightest touch draws, as a share of the size; also the smallest size the taper and size fade reach.">Minimum Size</label>
+        <input type="range" min="0" max="100" aria-label="Minimum size" .value=${String(Math.round(brush.dynamics.minSize * 100))}
+          @input=${(e: Event) => this.ctx.setBrushDynamics({ minSize: Number((e.target as HTMLInputElement).value) / 100 })} />
+        <span class="size-value">${Math.round(brush.dynamics.minSize * 100)}%</span>
+      </div>
+      ` : nothing}
+      ${speedControl('Size by speed', 'sizeVelocity', 'Positive: dabs grow the faster you draw. Negative: they shrink.')}
+      ${speedControl('Flow by speed', 'flowVelocity', 'Positive: ink flows more the faster you draw. Negative: less.')}
+      ${fadeControl('Taper start', 'taperStart', 500, 'The dab grows from its smallest size to full over this distance at the start of each stroke, to a point. The smallest size is set by Minimum Size.')}
+      ${fadeControl('Size fade', 'sizeLength', 2000, 'The dab shrinks along the stroke, reaching its smallest size at this distance. Flow fades with Depletion under Ink.')}
+      ${jitterControl('Size', 'size', 'How much smaller than the brush size each dab can randomly be.')}
+      ${jitterControl('Angle', 'angle', 'How far each dab can randomly turn, as a share of a full turn.')}
+      ${jitterControl('Roundness', 'roundness', 'How much each dab can randomly be squashed across its axis.')}
+      ${jitterControl('Flow', 'flow', 'How much fainter than the brush flow each dab can randomly be. The stroke opacity still caps the result.')}
+      `,
+      scatter: () => html`
+      ${scatterSlider('Scatter', 'amount', 'How far dabs can land from the stroke, to either side, as a share of the brush size.', 0, MAX_SCATTER * 100, Math.round(brush.scatter.amount * 100), v => v / 100)}
+      <div class="section">
+        <label class="checkbox-label" title="Scatter along the stroke as well as across it.">
+          <input type="checkbox" aria-label="Both axes" .checked=${brush.scatter.bothAxes}
+            @change=${(e: Event) => this.ctx.setBrushScatter({ bothAxes: (e.target as HTMLInputElement).checked })} />
+          Both axes
+        </label>
+      </div>
+      ${scatterSlider('Count', 'count', 'How many dabs are laid at each step of the stroke.', 1, MAX_SCATTER_COUNT, brush.scatter.count, v => v)}
+      ${scatterSlider('Count jitter', 'countJitter', 'How many dabs a step can randomly lose, as a share of the count.', 0, 100, Math.round(brush.scatter.countJitter * 100), v => v / 100)}
+      `,
+      color: () => html`
+      ${colorSlider('Hue', 'hue', 'How far each dab\'s hue can randomly turn, up to half a turn either way. Needs a colour that is not grey.')}
+      ${colorSlider('Saturation', 'saturation', 'How much more or less colourful each dab can randomly be.')}
+      ${colorSlider('Brightness', 'brightness', 'How much lighter or darker each dab can randomly be.')}
+      ${colorSlider('Purity', 'purity', 'Makes the whole stroke less colourful (toward grey at -100%) or more.', -100)}
+      ${colorSlider('FG/BG', 'fgBg', 'How far each dab can randomly move from the stroke colour toward the fill colour.')}
+      <div class="section">
+        <label title="The colour FG/BG moves each dab toward; it is also the fill colour of shapes.">Fill colour</label>
+        <input type="color" aria-label="Fill colour" .value=${this.ctx.state.fillColor} @input=${(e: Event) => this._onFillColor(e)} />
+      </div>
+      ${colorSwitch('Pressure', 'fgBgPressure', 'Let pen pressure set the mix instead of chance: light pressure goes toward the fill colour. A mouse always presses fully.')}
+      ${colorSwitch('Per tip', 'perTip', 'Vary the colour at every dab. Off picks one variation for the whole stroke.')}
+      `,
+      texture: () => html`
+      <div class="section">
+        <label title="The paper grain that holes the paint. It stays fixed on the canvas, so a second pass over a spot shows the same grain.">Pattern</label>
+        <select class="font-select" aria-label="Texture pattern" .value=${brush.texture.pattern}
+          @change=${(e: Event) => this.ctx.setBrushTexture({ pattern: (e.target as HTMLSelectElement).value })}>
+          <option value="none" ?selected=${brush.texture.pattern === 'none'}>None</option>
+          ${texturePatternList().map(p => html`<option value=${p.id} ?selected=${brush.texture.pattern === p.id}>${p.label}</option>`)}
+        </select>
+      </div>
+      ${textureSlider('Scale', 'scale', 'How large the grain is.', 10, 400)}
+      ${textureSlider('Depth', 'depth', 'How strongly the grain holes the paint.', 0, 100)}
+      <div class="section">
+        <label title="Multiply thins the paint by the grain. Subtract takes the grain off the paint, so thin strokes break up first. Height only lets paint into the pits once the stroke is heavy.">Mode</label>
+        <select class="font-select" aria-label="Texture mode" .value=${brush.texture.mode}
+          @change=${(e: Event) => this.ctx.setBrushTexture({ mode: (e.target as HTMLSelectElement).value as TextureMode })}>
+          ${(Object.keys(TEXTURE_MODE_LABELS) as TextureMode[]).map(m => html`<option value=${m} ?selected=${brush.texture.mode === m}>${TEXTURE_MODE_LABELS[m]}</option>`)}
+        </select>
+      </div>
+      ${textureSwitch('Invert', 'invert', 'Swap the grain\'s peaks and pits.')}
+      ${textureSwitch('Per tip', 'perTip', 'Grain every dab on its own. Off grains the stroke as a whole, so overlapping dabs do not fill the pits in.')}
+      ${brush.texture.perTip ? textureSwitch('Depth by pressure', 'depthPressure', 'Let pen pressure scale the depth of each dab: light pressure shows less grain. A mouse always presses fully.') : nothing}
+      `,
+      ink: () => html`
+      <div class="section">
+        <label title="Fades the flow along the stroke (Photoshop's flow fade); at 100% it reaches nothing at the length below.">Depletion</label>
+        <input type="range" min="0" max="100" .value=${String(Math.round(brush.ink.depletion * 100))}
+          @input=${(e: Event) => this.ctx.setBrushInk({ depletion: Number((e.target as HTMLInputElement).value) / 100 })} />
+        <span class="size-value">${Math.round(brush.ink.depletion * 100)}%</span>
+      </div>
+      ${brush.ink.depletion > 0 ? html`
+        <div class="section">
+          <label>Depl. Len</label>
+          <input type="range" min="100" max="2000" .value=${String(brush.ink.depletionLength)}
+            @input=${(e: Event) => this.ctx.setBrushInk({ depletionLength: Number((e.target as HTMLInputElement).value) })} />
+          <span class="size-value">${brush.ink.depletionLength}px</span>
+        </div>
+      ` : nothing}
+      ${(brush.flow < 1 || brush.pressureOpacity || brush.dynamics.flowVelocity !== 0) ? html`
+      <div class="section">
+        <label>Buildup</label>
+        <input type="range" min="0" max="100" .value=${String(Math.round(brush.ink.buildup * 100))}
+          @input=${(e: Event) => this.ctx.setBrushInk({ buildup: Number((e.target as HTMLInputElement).value) / 100 })} />
+        <span class="size-value">${Math.round(brush.ink.buildup * 100)}%</span>
+      </div>
+      ` : nothing}
+      ${activeTool !== 'eraser' ? html`
+      <div class="section">
+        <label>Wetness</label>
+        <input type="range" min="0" max="100" .value=${String(Math.round(brush.ink.wetness * 100))}
+          @input=${(e: Event) => this.ctx.setBrushInk({ wetness: Number((e.target as HTMLInputElement).value) / 100 })} />
+        <span class="size-value">${Math.round(brush.ink.wetness * 100)}%</span>
+      </div>
+      ` : nothing}
+      `,
+    };
+    const shown = BRUSH_PAGES.filter(p => p.id !== 'color' || activeTool !== 'eraser');
+    const page = shown.some(p => p.id === this._brushPage) ? this._brushPage : 'stroke';
     return html`
-        ${heading('Stroke')}
-        <div class="section">
-          <label>Flow</label>
-          <input type="range" aria-label="Brush flow" min="1" max="100" .value=${String(Math.round(brush.flow * 100))}
-            @input=${(e: Event) => this.ctx.setBrush({ flow: Number((e.target as HTMLInputElement).value) / 100 })} />
-          <span class="size-value">${Math.round(brush.flow * 100)}%</span>
+      <div class="brush-settings">
+        <div class="brush-pages" role="tablist" aria-label="Brush settings pages" aria-orientation=${this.ctx.isMobile ? 'horizontal' : 'vertical'}>
+          ${shown.map(p => html`
+            <button class="brush-page-btn ${p.id === page ? 'active' : ''}" role="tab" id=${`brush-tab-${p.id}`}
+              aria-selected=${p.id === page ? 'true' : 'false'} aria-controls="brush-page"
+              tabindex=${p.id === page ? '0' : '-1'}
+              @click=${() => { this._brushPage = p.id; }}
+              @keydown=${(e: KeyboardEvent) => this._onBrushTabKey(e, shown.map(t => t.id))}
+            >${p.label}${brushPageInUse(p.id, brush) ? html`<span class="page-dot" title="In use"></span>` : nothing}</button>
+          `)}
         </div>
-        <div class="section">
-          <label>Hardness</label>
-          <input type="range" aria-label="Brush hardness" min="0" max="100" .value=${String(Math.round(brush.hardness * 100))}
-            @input=${(e: Event) => this.ctx.setBrush({ hardness: Number((e.target as HTMLInputElement).value) / 100 })} />
-          <span class="size-value">${Math.round(brush.hardness * 100)}%</span>
+        <div class="brush-page" id="brush-page" role="tabpanel" aria-labelledby=${`brush-tab-${page}`}>
+          ${pages[page]()}
         </div>
-        <div class="section">
-          <label>Spacing</label>
-          <input type="range" min="5" max="100" aria-label="Spacing" .value=${String(Math.round(brush.spacing * 100))}
-            @input=${(e: Event) => this.ctx.setBrush({ spacing: Number((e.target as HTMLInputElement).value) / 100 })} />
-          <span class="size-value">${Math.round(brush.spacing * 100)}%</span>
-        </div>
-        ${heading('Stylus')}
-        <div class="section">
-          <label class="checkbox-label" title="Affects pressure-sensitive pen or stylus input; mouse input uses full pressure.">
-            <input type="checkbox" .checked=${brush.pressureSize}
-              @change=${(e: Event) => this.ctx.setBrush({ pressureSize: (e.target as HTMLInputElement).checked })} />
-            Stylus Size
-          </label>
-        </div>
-        <div class="section">
-          <label class="checkbox-label" title="Affects pressure-sensitive pen or stylus input; mouse input uses full pressure.">
-            <input type="checkbox" .checked=${brush.pressureOpacity}
-              @change=${(e: Event) => this.ctx.setBrush({ pressureOpacity: (e.target as HTMLInputElement).checked })} />
-            Stylus Opacity
-          </label>
-        </div>
-        ${(brush.pressureSize || brush.pressureOpacity) ? html`
-        <div class="section">
-          <label title="Maps pressure-sensitive pen or stylus input; mouse input uses full pressure.">Stylus Curve</label>
-          <select class="font-select" aria-label="Stylus curve" .value=${brush.pressureCurve}
-            @change=${(e: Event) => this.ctx.setBrush({ pressureCurve: (e.target as HTMLSelectElement).value as PressureCurveName })}>
-            <option value="linear">Linear</option>
-            <option value="light">Light</option>
-            <option value="heavy">Heavy</option>
-          </select>
-        </div>
-        ` : nothing}
-        <div class="section">${advancedToggle}</div>
-        ${this._advancedOpen ? html`
-          <div class="section advanced-group">
-            <div class="section">
-              <label>Tip</label>
-              <div class="pill-row">
-                ${(['round', 'flat', 'chisel', 'calligraphy', 'fan', 'splatter'] as TipShape[]).map(shape => html`
-                  <button
-                    class="pill-btn ${brush.tip.shape === shape ? 'active' : ''}"
-                    @click=${() => {
-                      if (brush.tip.shape !== shape) {
-                        this.ctx.setBrushTip(getDefaultTipDescriptor(shape));
-                      }
-                    }}
-                  >${shape.charAt(0).toUpperCase() + shape.slice(1)}</button>
-                `)}
-              </div>
-            </div>
-            ${tipCapabilities.aspect ? html`
-            <div class="section">
-              <label>Aspect</label>
-              <input type="range" min="1" max="6" step="0.5" .value=${String(brush.tip.aspect)}
-                @input=${(e: Event) => this.ctx.setBrushTip({ aspect: Number((e.target as HTMLInputElement).value) })} />
-              <span class="size-value">${brush.tip.aspect}</span>
-            </div>
-            ` : nothing}
-            ${tipCapabilities.rotation ? html`
-            <div class="section">
-              <label>${brush.tip.orientation === 'direction' ? 'Offset' : 'Angle'}</label>
-              <input type="range" min="0" max="360" .value=${String(brush.tip.angle)}
-                @input=${(e: Event) => this.ctx.setBrushTip({ angle: Number((e.target as HTMLInputElement).value) })} />
-              <span class="size-value">${brush.tip.angle}&deg;</span>
-            </div>
-            <div class="section">
-              <label>Orient</label>
-              <select class="font-select" aria-label="Tip orientation" .value=${brush.tip.orientation}
-                @change=${(e: Event) => this.ctx.setBrushTip({ orientation: (e.target as HTMLSelectElement).value as OrientationMode })}>
-                <option value="fixed">Fixed</option>
-                <option value="direction">Direction</option>
-              </select>
-            </div>
-            ` : nothing}
-            ${tipCapabilities.bristles ? html`
-              <div class="section">
-                <label>Bristles</label>
-                <input type="range" min="1" max="20" .value=${String(brush.tip.bristles ?? tipDefaults.bristles)}
-                  @input=${(e: Event) => this.ctx.setBrushTip({ bristles: Number((e.target as HTMLInputElement).value) })} />
-                <span class="size-value">${brush.tip.bristles ?? tipDefaults.bristles}</span>
-              </div>
-              <div class="section">
-                <label>Spread</label>
-                <input type="range" min="0" max="200" .value=${String(Math.round((brush.tip.spread ?? tipDefaults.spread!) * (brush.tip.shape === 'fan' ? 1 : 100)))}
-                  @input=${(e: Event) => {
-                    const v = Number((e.target as HTMLInputElement).value);
-                    this.ctx.setBrushTip({ spread: brush.tip.shape === 'fan' ? v : v / 100 });
-                  }} />
-                <span class="size-value">${brush.tip.shape === 'fan'
-                  ? (brush.tip.spread ?? tipDefaults.spread)
-                  : Math.round((brush.tip.spread ?? tipDefaults.spread!) * 100) + '%'}</span>
-              </div>
-            ` : nothing}
-            <div class="section">
-              <label>Depletion</label>
-              <input type="range" min="0" max="100" .value=${String(Math.round(brush.ink.depletion * 100))}
-                @input=${(e: Event) => this.ctx.setBrushInk({ depletion: Number((e.target as HTMLInputElement).value) / 100 })} />
-              <span class="size-value">${Math.round(brush.ink.depletion * 100)}%</span>
-            </div>
-            ${brush.ink.depletion > 0 ? html`
-              <div class="section">
-                <label>Depl. Len</label>
-                <input type="range" min="100" max="2000" .value=${String(brush.ink.depletionLength)}
-                  @input=${(e: Event) => this.ctx.setBrushInk({ depletionLength: Number((e.target as HTMLInputElement).value) })} />
-                <span class="size-value">${brush.ink.depletionLength}px</span>
-              </div>
-            ` : nothing}
-            ${(brush.flow < 1 || brush.pressureOpacity) ? html`
-            <div class="section">
-              <label>Buildup</label>
-              <input type="range" min="0" max="100" .value=${String(Math.round(brush.ink.buildup * 100))}
-                @input=${(e: Event) => this.ctx.setBrushInk({ buildup: Number((e.target as HTMLInputElement).value) / 100 })} />
-              <span class="size-value">${Math.round(brush.ink.buildup * 100)}%</span>
-            </div>
-            ` : nothing}
-            ${activeTool !== 'eraser' ? html`
-            <div class="section">
-              <label>Wetness</label>
-              <input type="range" min="0" max="100" .value=${String(Math.round(brush.ink.wetness * 100))}
-                @input=${(e: Event) => this.ctx.setBrushInk({ wetness: Number((e.target as HTMLInputElement).value) / 100 })} />
-              <span class="size-value">${Math.round(brush.ink.wetness * 100)}%</span>
-            </div>
-            ` : nothing}
-          </div>
-        ` : nothing}
+      </div>
     `;
   }
 
@@ -2047,6 +2726,13 @@ export class ToolSettings extends LitElement {
 
     const state = this.ctx.state;
     const { strokeColor, fillColor, useFill, activeTool, stampImage, stampSize, brush } = state;
+    const userPresets = this.ctx.userPresets ?? [];
+    const knownPreset = BRUSH_PRESETS.find(p => p.id === state.activePreset)
+      ?? userPresets.find(p => p.id === state.activePreset);
+    const activePreset = knownPreset ?? BRUSH_PRESETS[0];
+    // A custom preset deleted (here or in another tab) leaves its settings in use, as a brush of no preset.
+    const presetModified = state.isPresetModified || (!knownPreset && state.activePreset !== 'round');
+    if (this._brushDropdownOpen) this.ctx.loadUserTips?.(['', ...this._openGroups]);
 
     // Select tool: show transform controls or a hint
     if (activeTool === 'select') {
@@ -2202,26 +2888,19 @@ export class ToolSettings extends LitElement {
         <div class="section">
           <div class="brush-dropdown-wrap">
             <button class="brush-dropdown-btn" @click=${() => this._toggleBrushDropdown()}>
-              <img src=${state.isPresetModified
+              <img src=${presetModified
                 ? this._generateCustomPreview(brush, activeTool === 'eraser')
-                : this._generatePreview(
-                    BRUSH_PRESETS.find(p => p.id === state.activePreset) ?? BRUSH_PRESETS[0],
-                    activeTool === 'eraser',
-                  )} alt="" />
-              <span>${(BRUSH_PRESETS.find(p => p.id === state.activePreset) ?? BRUSH_PRESETS[0]).name}${state.isPresetModified ? ' *' : ''}</span>
+                : this._generatePreview(activePreset, activeTool === 'eraser')} alt="" />
+              <span>${knownPreset || !presetModified ? activePreset.name : 'Custom'}${presetModified ? ' *' : ''}</span>
               <span class="chevron">&#9660;</span>
             </button>
             ${this._brushDropdownOpen ? html`
               <div class="brush-dropdown-panel">
-                ${BRUSH_PRESETS.map(preset => html`
-                  <button
-                    class="brush-dropdown-item ${state.activePreset === preset.id && !state.isPresetModified ? 'active' : ''}"
-                    @click=${() => this._selectPreset(preset.id)}
-                  >
-                    <img src=${this._generatePreview(preset, activeTool === 'eraser')} alt="" />
-                    <span>${preset.name}</span>
-                  </button>
+                ${PRESET_CATEGORIES.map(({ id, label }) => html`
+                  <div class="brush-dropdown-heading">${label}</div>
+                  ${BRUSH_PRESETS.filter(p => p.category === id).map(preset => this._renderPresetRow(preset, false))}
                 `)}
+                ${this._renderCustomPresets(userPresets)}
               </div>
             ` : nothing}
           </div>

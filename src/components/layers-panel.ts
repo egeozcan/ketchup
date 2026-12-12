@@ -178,8 +178,8 @@ export class LayersPanel extends LitElement {
       display: flex;
       align-items: center;
       justify-content: center;
-      width: 22px;
-      height: 22px;
+      width: 24px;
+      height: 24px;
       border: none;
       border-radius: 4px;
       background: transparent;
@@ -199,6 +199,36 @@ export class LayersPanel extends LitElement {
     }
 
     .vis-btn svg {
+      width: 14px;
+      height: 14px;
+    }
+
+    /* ── Lock transparency button ──────────────── */
+    .lock-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: #666;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+    }
+
+    .lock-btn:hover {
+      background: #555;
+      color: #fff;
+    }
+
+    .lock-btn[aria-pressed='true'] {
+      color: #f2c14e;
+    }
+
+    .lock-btn svg {
       width: 14px;
       height: 14px;
     }
@@ -237,6 +267,8 @@ export class LayersPanel extends LitElement {
     }
 
     /* ── Reorder buttons ───────────────────────── */
+    /* Every button in the row is at least 24px square (WCAG 2.5.8 target
+       size); no other spacing keeps two stacked arrows clear of each other. */
     .reorder-btns {
       display: flex;
       flex-direction: column;
@@ -248,8 +280,8 @@ export class LayersPanel extends LitElement {
       display: flex;
       align-items: center;
       justify-content: center;
-      width: 16px;
-      height: 12px;
+      width: 24px;
+      height: 24px;
       border: none;
       border-radius: 3px;
       background: transparent;
@@ -516,8 +548,21 @@ export class LayersPanel extends LitElement {
   private _onComposited = (e: Event) => {
     // Pan, zoom and in-progress strokes recomposite without touching layer pixels.
     if ((e as CustomEvent<{ contentChanged?: boolean } | null>).detail?.contentChanged === false) return;
+    // What changed is the active layer (a gesture draws on it before history
+    // records anything) or a layer whose revision moved; the rest keep their
+    // thumbnails. A composite from something without revisions redraws all.
+    const source = e.target as { getLayerRevision?: (layerId: string) => string } | null;
+    this._revisionSource = typeof source?.getLayerRevision === 'function' ? source as { getLayerRevision(layerId: string): string } : null;
+    const activeId = this._ctx.value?.state.activeLayerId;
+    if (activeId) this._thumbTouched.add(activeId);
     this._thumbnailScheduler.schedule();
   };
+
+  private _revisionSource: { getLayerRevision(layerId: string): string } | null = null;
+  /** Layers that were active at a content change since their thumbnails were last drawn. */
+  private _thumbTouched = new Set<string>();
+  /** What each thumbnail canvas was last drawn from. */
+  private _thumbDrawn = new WeakMap<HTMLCanvasElement, { canvas: HTMLCanvasElement; key: string }>();
 
   private _onDocClick = () => {
     this._closeContextMenu();
@@ -599,6 +644,16 @@ export class LayersPanel extends LitElement {
   private _plusIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
 
   private _trashIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`;
+
+  private _lockOpen = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></svg>`;
+  private _lockClosed = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+
+  // ── Lock transparency toggle ───────────────
+
+  private _toggleAlphaLock(layer: Layer, e: Event) {
+    e.stopPropagation();
+    this.ctx.setLayerAlphaLocked(layer.id, !layer.alphaLocked);
+  }
 
   // ── Visibility toggle ──────────────────────
 
@@ -1162,6 +1217,16 @@ export class LayersPanel extends LitElement {
             </button>
           ` : ''}
 
+          <button
+            class="lock-btn"
+            aria-label=${`Lock transparent pixels of ${layer.name}`}
+            aria-pressed=${layer.alphaLocked ? 'true' : 'false'}
+            title=${layer.alphaLocked ? 'Unlock transparent pixels' : 'Lock transparent pixels'}
+            @click=${(e: Event) => this._toggleAlphaLock(layer, e)}
+          >
+            ${layer.alphaLocked ? this._lockClosed : this._lockOpen}
+          </button>
+
           <div class="reorder-btns">
             <button
               class="reorder-btn"
@@ -1249,9 +1314,9 @@ export class LayersPanel extends LitElement {
     }
     this._restoreReorderFocus();
 
-    // Every viewport change (wheel zoom, pan, pinch) rebuilds the context value and
-    // re-renders this panel, so painting thumbnails on every update would redraw
-    // every layer once per wheel tick. Only a structural change — a row added,
+    // Most context changes (a tool, a colour, a brush setting) re-render this
+    // panel without touching a layer, so painting thumbnails on every update
+    // would downscale every layer for nothing. Only a structural change — a row added,
     // removed, reordered, or rendered for the first time — needs them here;
     // content changes come through the throttled `composited` path instead.
     const layers = this._ctx.value?.state.layers ?? null;
@@ -1259,22 +1324,35 @@ export class LayersPanel extends LitElement {
     if (layers !== this._lastThumbLayers || rowCount !== this._lastThumbRowCount) {
       this._lastThumbLayers = layers;
       this._lastThumbRowCount = rowCount;
-      this._updateThumbnails();
+      this._updateThumbnails(true);
     }
   }
 
   private _lastThumbLayers: readonly unknown[] | null = null;
   private _lastThumbRowCount = -1;
 
-  private _updateThumbnails() {
+  /**
+   * Draws the layer thumbnails. Each is a downscale of a full-size layer, so
+   * unless `all` is set (the rows themselves changed) only those whose layer
+   * changed are redrawn: the ones active at a content change, and any whose
+   * canvas, size, opacity or pixel revision is not what was last drawn.
+   */
+  private _updateThumbnails(all = false) {
     const layers = this._ctx.value?.state.layers ?? [];
     const thumbnails = this.shadowRoot?.querySelectorAll<HTMLCanvasElement>('.layer-thumb');
     if (!thumbnails) return;
+    const revisions = this._revisionSource;
+    const touched = this._thumbTouched;
+    this._thumbTouched = new Set();
 
     const reversed = [...layers].reverse();
     thumbnails.forEach((thumb, i) => {
       const layer = reversed[i];
       if (!layer) return;
+      const key = `${layer.id}|${revisions?.getLayerRevision(layer.id) ?? ''}|${layer.opacity}|${layer.canvas.width}x${layer.canvas.height}|${thumb.width}x${thumb.height}`;
+      const drawn = this._thumbDrawn.get(thumb);
+      if (!all && revisions && !touched.has(layer.id) && drawn && drawn.canvas === layer.canvas && drawn.key === key) return;
+      this._thumbDrawn.set(thumb, { canvas: layer.canvas, key });
       const ctx = thumb.getContext('2d')!;
       ctx.clearRect(0, 0, thumb.width, thumb.height);
       // Mini checkerboard to show transparency

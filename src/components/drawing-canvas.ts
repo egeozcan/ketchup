@@ -5,11 +5,13 @@ import { drawingContext, type DrawingContextValue } from '../contexts/drawing-co
 import type { Point, HistoryEntry, Layer, LayerSnapshot } from '../types.js';
 import { drawShapePreview, isShapeTool, shapeBounds } from '../tools/shapes.js';
 import { StampStrokeEngine } from '../engine/stamp-stroke.js';
+import { blendsInMemory, paintStroke } from '../engine/stroke-buffer-pool.js';
+import { stabilizerTimeConstant } from '../engine/stabilizer.js';
 import { blendModeToCompositeOp } from '../engine/types.js';
 import type { BrushDescriptor } from '../engine/types.js';
 import { tintAlphaMask } from '../engine/canvas-pool.js';
 import { createThrottledScheduler } from '../utils/raf-throttle.js';
-import { normalizePointerPressure } from '../utils/pointer-pressure.js';
+import { normalizePointerPressure, pointerTilt, pointerTwist } from '../utils/pointer-pressure.js';
 import { getDefaultDescriptor } from '../engine/brush-presets.js';
 import { planFill } from '../tools/fill.js';
 import { drawSelectionRect } from '../tools/select.js';
@@ -23,7 +25,7 @@ import { createLayerCanvas } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, type PixelRect } from '../utils/image-diff.js';
 import { historyEntryBytes, historyByteBudget } from '../utils/history-size.js';
 import { focusEditor } from '../utils/focus-editor.js';
-import { sizeViewCanvas, viewBackingSize, viewCanvasSize } from '../utils/view-canvas.js';
+import { OPAQUE_VIEW, sizeViewCanvas, viewBackingSize, viewCanvasSize } from '../utils/view-canvas.js';
 import './resize-dialog.js';
 import type { ResizeDialog } from './resize-dialog.js';
 
@@ -54,6 +56,12 @@ function releasedAt(e: PointerEvent, clientX: number, clientY: number): PointerE
     timeStamp: e.timeStamp, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey,
     preventDefault: () => e.preventDefault(),
   } as PointerEvent;
+}
+
+/** The samples a pointermove stands for, oldest first: its coalesced events where the browser reports them. */
+function coalescedSamples(e: PointerEvent): PointerEvent[] {
+  const samples = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
+  return samples.length > 0 ? samples : [e];
 }
 
 @customElement('drawing-canvas')
@@ -194,7 +202,7 @@ export class DrawingCanvas extends LitElement {
   private _compositeScheduler = createThrottledScheduler(() => this._composite(this._compositeContentPending));
   /**
    * Wheel and pinch deliver many events per frame on some devices, and each
-   * viewport-change re-renders the whole app through the context; coalesce
+   * viewport-change re-renders the navigator and schedules a save; coalesce
    * them to one per frame.
    */
   private _viewportChangeScheduler = createThrottledScheduler(() => this._dispatchViewportChange());
@@ -579,9 +587,12 @@ export class DrawingCanvas extends LitElement {
     return {
       ...fallback,
       size: state.brushSize ?? fallback.size,
-      tip: { ...fallback.tip },
-      ink: { ...fallback.ink },
     };
+  }
+
+  private _activeLayer(): Layer | undefined {
+    const state = this._ctx.value?.state;
+    return state?.layers.find(l => l.id === state.activeLayerId);
   }
 
   private _getActiveLayerCtx(): CanvasRenderingContext2D | null {
@@ -599,7 +610,7 @@ export class DrawingCanvas extends LitElement {
     if (!this.mainCanvas) return;
     this._compositeScheduler.cancel();
     this._compositeContentPending = false;
-    const displayCtx = this.mainCanvas.getContext('2d')!;
+    const displayCtx = this.mainCanvas.getContext('2d', OPAQUE_VIEW)!;
     const vw = this._vw;
     if (!this._transformManager && this._transformViewCanvas) {
       // Free the scratch canvas once the transform has ended.
@@ -620,14 +631,20 @@ export class DrawingCanvas extends LitElement {
     const layers = this._ctx.value?.state.layers ?? [];
     const activeLayerId = this._ctx.value?.state.activeLayerId ?? null;
     const dynamic = this._drawing || this._transformManager;
-    const count = dynamic ? Math.max(0, layers.findIndex(l => l.id === activeLayerId)) : layers.length;
+    const activeIndex = layers.findIndex(l => l.id === activeLayerId);
+    const count = dynamic ? Math.max(0, activeIndex) : layers.length;
+    // Use the same flattened groups in cached and live frames so filtering
+    // around the active layer stays consistent as a stroke starts or ends.
+    const stacks = this._layerStacks(layers, activeIndex);
     if (contentChanged) this._baseCacheKey = '';
-    const cached = this._drawCachedBase(displayCtx, layers, count);
+    const cached = this._drawCachedBase(displayCtx, layers, count, activeIndex, stacks);
     if (!cached) this._drawCheckerboard(displayCtx);
     const hasBlend = layers.some(l => l.visible && l.blendMode !== 'normal');
+    if (!cached && stacks?.below) displayCtx.drawImage(stacks.below, 0, 0);
     for (let i = cached ? count : 0; i < layers.length; i++) {
       const layer = layers[i];
       if (!layer.visible) continue;
+      if (stacks && ((i < activeIndex && stacks.below) || (i > activeIndex && stacks.above))) continue;
       displayCtx.globalAlpha = layer.opacity;
       const transform = this._transformManager && layer.id === activeLayerId ? this._transformManager : null;
       // Commit merges the float onto its layer with source-over. Source-over is
@@ -654,8 +671,9 @@ export class DrawingCanvas extends LitElement {
         // destination-out would punch through the checkerboard and workspace
         // behind the document, so it merges onto a temp copy of the layer first.
         // Partial layer opacity and blend modes also have to merge, because the
-        // stroke's own opacity must be applied before the layer's is.
-        const canDrawDirect = !preview.eraser && layer.opacity >= 1 && layer.blendMode === 'normal';
+        // stroke's own opacity must be applied before the layer's is, and so do
+        // the brush's own mode and an alpha-locked layer.
+        const canDrawDirect = !preview.eraser && preview.mode === 'normal' && !preview.alphaLocked && layer.opacity >= 1 && layer.blendMode === 'normal';
 
         if (canDrawDirect) {
           displayCtx.drawImage(layer.canvas, 0, 0);
@@ -678,26 +696,31 @@ export class DrawingCanvas extends LitElement {
           // Start with the layer content. The layer doesn't change until the
           // stroke commits, and the stroke's bounds only grow, so after one full
           // copy per stroke only the stroke's region needs refreshing.
+          // A stroke blended in memory costs per pixel, so there only what the
+          // latest dabs touched is redone: the buffer is as the last frame saw
+          // it everywhere else, and the copy already holds that frame's result.
+          const delta = this._engine.takePreviewDelta();
+          let r: { x: number; y: number; w: number; h: number } | null = b;
           if (this._tintPreviewNeedsCopy) {
             tintCtx.clearRect(0, 0, this._docWidth, this._docHeight);
             tintCtx.drawImage(layer.canvas, 0, 0);
             this._tintPreviewNeedsCopy = false;
           } else {
-            tintCtx.clearRect(b.x, b.y, b.w, b.h);
-            tintCtx.drawImage(layer.canvas, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
+            if (blendsInMemory(preview)) r = delta;
+            if (r) {
+              tintCtx.clearRect(r.x, r.y, r.w, r.h);
+              tintCtx.drawImage(layer.canvas, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+            }
           }
 
-          tintCtx.globalAlpha = preview.opacity;
-          if (preview.eraser) {
-            // Apply eraser: destination-out on the layer copy
-            tintCtx.globalCompositeOperation = 'destination-out';
-            tintCtx.drawImage(preview.canvas as HTMLCanvasElement, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
-          } else if (preview.color === null) {
-            // Color mode / wet brush — preview already has correct colors
-            tintCtx.drawImage(preview.canvas as HTMLCanvasElement, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
-          } else {
-            const tinted = this._tintStrokeRegion(preview.canvas as HTMLCanvasElement, b, preview.color);
-            tintCtx.drawImage(tinted, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
+          // The same call commit makes, so the preview shows what commit writes:
+          // erasing, the brush's mode and the layer's alpha lock all apply here.
+          // (An eraser's coverage is used as is, never tinted.)
+          if (r) {
+            const strokeSrc = preview.eraser || preview.color === null
+              ? preview.canvas
+              : this._tintStrokeRegion(preview.canvas as HTMLCanvasElement, r, preview.color);
+            paintStroke(tintCtx, strokeSrc, r, preview);
           }
 
           tintCtx.globalAlpha = 1;
@@ -734,6 +757,7 @@ export class DrawingCanvas extends LitElement {
       }
       displayCtx.globalAlpha = 1.0;
     }
+    if ((!cached || dynamic) && stacks?.above) displayCtx.drawImage(stacks.above, 0, 0);
 
     // Document border
     displayCtx.strokeStyle = 'rgba(0,0,0,0.3)';
@@ -747,6 +771,79 @@ export class DrawingCanvas extends LitElement {
       detail: { contentChanged },
     }));
     if (contentChanged) this.invalidateSamplingBuffer();
+  }
+
+  private _layerStacksKey: { layers: readonly Layer[]; activeIndex: number; revisions: string } | null = null;
+  private _layerStackBelow: HTMLCanvasElement | null = null;
+  private _layerStackAbove: HTMLCanvasElement | null = null;
+
+  /**
+   * The visible layers under and over the active one, each group flattened
+   * into one document-size canvas. Source-over is associative, so drawing a
+   * flattened group gives what drawing its layers one by one does (up to
+   * rounding and resampling), but only for normally blended layers: a group
+   * holding a blend mode, or fewer than two visible layers, has no copy
+   * (null) and is drawn layer by layer.
+   *
+   * The copies are rebuilt when the layers array, the active layer, the
+   * document size or the pixel revision of a layer in them changes. Gestures
+   * draw on the active layer before history records anything, which is why
+   * it is never in a copy; any other layer's pixels change only with a
+   * revision bump (see getLayerRevision) or a new layers array.
+   */
+  private _layerStacks(
+    layers: readonly Layer[],
+    activeIndex: number,
+  ): { below: HTMLCanvasElement | null; above: HTMLCanvasElement | null } | null {
+    if (activeIndex < 0) {
+      this._releaseLayerStacks();
+      return null;
+    }
+    let revisions = `${this._docWidth}x${this._docHeight}`;
+    for (let i = 0; i < layers.length; i++) {
+      if (i !== activeIndex) revisions += `|${this.getLayerRevision(layers[i].id)}`;
+    }
+    const key = this._layerStacksKey;
+    if (!key || key.layers !== layers || key.activeIndex !== activeIndex || key.revisions !== revisions) {
+      this._baseCacheKey = '';
+      this._layerStackBelow = this._flattenLayers(layers.slice(0, activeIndex), this._layerStackBelow);
+      this._layerStackAbove = this._flattenLayers(layers.slice(activeIndex + 1), this._layerStackAbove);
+      this._layerStacksKey = { layers, activeIndex, revisions };
+    }
+    return { below: this._layerStackBelow, above: this._layerStackAbove };
+  }
+
+  private _flattenLayers(group: readonly Layer[], reuse: HTMLCanvasElement | null): HTMLCanvasElement | null {
+    const visible = group.filter(l => l.visible);
+    if (visible.length < 2 || visible.some(l => l.blendMode !== 'normal')) {
+      if (reuse) reuse.width = reuse.height = 0;
+      return null;
+    }
+    let canvas = reuse;
+    if (!canvas || canvas.width !== this._docWidth || canvas.height !== this._docHeight) {
+      if (canvas) canvas.width = canvas.height = 0;
+      canvas = document.createElement('canvas');
+      canvas.width = this._docWidth;
+      canvas.height = this._docHeight;
+    }
+    const ctx = canvas.getContext('2d')!;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    for (const layer of visible) {
+      ctx.globalAlpha = layer.opacity;
+      ctx.drawImage(layer.canvas, 0, 0);
+    }
+    ctx.globalAlpha = 1;
+    return canvas;
+  }
+
+  private _releaseLayerStacks() {
+    for (const canvas of [this._layerStackBelow, this._layerStackAbove]) {
+      if (canvas) canvas.width = canvas.height = 0;
+    }
+    this._layerStackBelow = this._layerStackAbove = null;
+    this._layerStacksKey = null;
   }
 
   /**
@@ -803,11 +900,15 @@ export class DrawingCanvas extends LitElement {
     ctx.restore();
   }
 
-  private _drawCachedBase(ctx: CanvasRenderingContext2D, layers: Layer[], count: number): boolean {
+  private _drawCachedBase(
+    ctx: CanvasRenderingContext2D, layers: Layer[], count: number, activeIndex: number,
+    stacks: ReturnType<DrawingCanvas['_layerStacks']>,
+  ): boolean {
     if (count < 2) return false;
     const m = ctx.getTransform();
     const w = ctx.canvas.width, h = ctx.canvas.height;
-    if (!w || !h || w * h > 8 * 1024 * 1024 || Math.max(w, h) > 8192) return false;
+    // On small views the extra backing store and blit cost more than drawing the stacks.
+    if (w * h < 256 * 256 || w * h > 8 * 1024 * 1024 || Math.max(w, h) > 8192) return false;
     // Rasterize the entire fitted document at a stable device-pixel origin.
     // Including integer pan in the raster transform can change filtering by a
     // few channel values even at identical scale and subpixel phase. Apply the
@@ -820,14 +921,17 @@ export class DrawingCanvas extends LitElement {
       const canvas = this._baseCache ??= document.createElement('canvas');
       if (canvas.width !== w) canvas.width = w;
       if (canvas.height !== h) canvas.height = h;
-      const base = canvas.getContext('2d', { willReadFrequently: false });
+      const base = canvas.getContext('2d', OPAQUE_VIEW);
       if (!base) return false;
       base.setTransform(1, 0, 0, 1, 0, 0);
       base.fillStyle = '#3a3a3a';
       base.fillRect(0, 0, w, h);
       base.setTransform(m.a, 0, 0, m.d, phaseX, phaseY);
       this._drawCheckerboard(base);
-      for (const layer of layers.slice(0, count)) {
+      if (stacks?.below) base.drawImage(stacks.below, 0, 0);
+      for (let i = stacks?.below ? activeIndex : 0; i < count; i++) {
+        if (i > activeIndex && stacks?.above) break;
+        const layer = layers[i];
         if (!layer.visible) continue;
         base.globalAlpha = layer.opacity;
         base.globalCompositeOperation = blendModeToCompositeOp(layer.blendMode);
@@ -835,6 +939,7 @@ export class DrawingCanvas extends LitElement {
       }
       base.globalAlpha = 1;
       base.globalCompositeOperation = 'source-over';
+      if (count === layers.length && stacks?.above) base.drawImage(stacks.above, 0, 0);
       this._baseCacheKey = key;
     }
     ctx.save();
@@ -989,7 +1094,7 @@ export class DrawingCanvas extends LitElement {
 
   /** Sizes the display and preview canvases to the view, at device resolution. */
   private _sizeViewCanvases(width: number, height: number, scale: number) {
-    sizeViewCanvas(this.mainCanvas, width, height, scale);
+    sizeViewCanvas(this.mainCanvas, width, height, scale, true);
     sizeViewCanvas(this.previewCanvas, width, height, scale);
   }
 
@@ -1119,6 +1224,7 @@ export class DrawingCanvas extends LitElement {
       case 'opacity':
       case 'rename':
       case 'blend-mode':
+      case 'alpha-lock':
       case 'reorder':
         break;
       case 'add-layer':
@@ -1147,6 +1253,7 @@ export class DrawingCanvas extends LitElement {
     if (this._baseCache) this._baseCache.width = this._baseCache.height = 0;
     this._recentEdits.clear();
     this._layerRevisions.clear();
+    this._releaseLayerStacks();
     this._engine.releaseBuffer();
     for (const surface of [this._beforeDrawBuffer, this._samplingBuffer, this._tintPreviewCanvas, this._strokeTintCanvas]) {
       if (surface && surface !== this._beforeDrawCanvas) surface.width = surface.height = 0;
@@ -1253,6 +1360,7 @@ export class DrawingCanvas extends LitElement {
    * in progress (the change, if any, is then not bounded by a stroke).
    */
   private _commitStroke(layerCtx: CanvasRenderingContext2D): PixelRect | PixelRect[] | undefined {
+    this._stopAirbrush();
     if (!this._engine.commit(layerCtx)) return undefined;
     const sparse = this._engine.sparseRegions();
     if (sparse) return sparse;
@@ -1262,6 +1370,35 @@ export class DrawingCanvas extends LitElement {
     const pad = 2;
     return { x: bounds.x - pad, y: bounds.y - pad, w: bounds.w + pad * 2, h: bounds.h + pad * 2 };
   }
+
+  /**
+   * The airbrush loop: one requestAnimationFrame at a time, only while a brush
+   * stroke whose brush is an airbrush is under way. Each frame asks the engine
+   * for the dabs time owes (it counts time, not frames) and redoes the preview
+   * as a move does. It ends itself when the stroke is gone, and every end of a
+   * stroke (commit, cancel, blur, leaving the document) stops it outright.
+   */
+  private _airbrushFrame = 0;
+
+  private _startAirbrush() {
+    if (this._airbrushFrame || !this._drawing || !this._engine.airbrushActive) return;
+    this._airbrushFrame = requestAnimationFrame(this._onAirbrushFrame);
+  }
+
+  private _stopAirbrush() {
+    if (!this._airbrushFrame) return;
+    cancelAnimationFrame(this._airbrushFrame);
+    this._airbrushFrame = 0;
+  }
+
+  private _onAirbrushFrame = (now: number) => {
+    this._airbrushFrame = 0;
+    const { activeTool } = this.ctx.state;
+    if (!this._drawing || !this._engine.airbrushActive || (activeTool !== 'pencil' && activeTool !== 'eraser')) return;
+    // In-progress frames change no layer pixels, as with movement.
+    if (this._engine.tick(now) > 0) this.scheduleComposite(false);
+    this._airbrushFrame = requestAnimationFrame(this._onAirbrushFrame);
+  };
 
   /** Called by drawing-app for layer structural operations */
   public pushLayerOperation(entry: HistoryEntry) {
@@ -1398,6 +1535,7 @@ export class DrawingCanvas extends LitElement {
       case 'opacity':
       case 'rename':
       case 'blend-mode':
+      case 'alpha-lock':
       case 'transform':
         return entry.layerId;
       case 'add-layer':
@@ -1645,6 +1783,17 @@ export class DrawingCanvas extends LitElement {
         }
         break;
       }
+      case 'alpha-lock': {
+        const layer = state.layers.find(l => l.id === entry.layerId);
+        if (layer) {
+          layer.alphaLocked = entry.before;
+          this.dispatchEvent(new CustomEvent('layer-undo', {
+            bubbles: true, composed: true,
+            detail: { action: 'refresh' },
+          }));
+        }
+        break;
+      }
       case 'crop': {
         this.dispatchEvent(new CustomEvent('layer-undo', {
           bubbles: true, composed: true,
@@ -1748,6 +1897,17 @@ export class DrawingCanvas extends LitElement {
         const layer = state.layers.find(l => l.id === entry.layerId);
         if (layer) {
           (layer as unknown as Record<string, unknown>).blendMode = entry.after;
+          this.dispatchEvent(new CustomEvent('layer-undo', {
+            bubbles: true, composed: true,
+            detail: { action: 'refresh' },
+          }));
+        }
+        break;
+      }
+      case 'alpha-lock': {
+        const layer = state.layers.find(l => l.id === entry.layerId);
+        if (layer) {
+          layer.alphaLocked = entry.after;
           this.dispatchEvent(new CustomEvent('layer-undo', {
             bubbles: true, composed: true,
             detail: { action: 'refresh' },
@@ -2384,6 +2544,8 @@ export class DrawingCanvas extends LitElement {
   };
 
   private _onWindowBlur = () => {
+    this._stopAirbrush();
+    this._engine.suspendAirbrush();
     this._altSampling = false;
     this._clearEyedropperPreview();
     // Something may be copied elsewhere now; see paste().
@@ -2425,7 +2587,8 @@ export class DrawingCanvas extends LitElement {
     previewCtx.stroke();
 
     // Inner dashed ring for hardness
-    if (hardness < 1) {
+    // A sampled tip has its own edge, which the hardness doesn't shape.
+    if (hardness < 1 && brush.tip.shape !== 'image') {
       const innerRadius = outerRadius * hardness;
       previewCtx.beginPath();
       previewCtx.arc(cx, cy, innerRadius, 0, Math.PI * 2);
@@ -2664,12 +2827,9 @@ export class DrawingCanvas extends LitElement {
       this._captureBeforeDraw();
       const layerCtx = this._getActiveLayerCtx();
       if (!layerCtx) return;
-      // Snapshot the entire active layer to a temp canvas
-      const tmp = document.createElement('canvas');
-      tmp.width = this._docWidth;
-      tmp.height = this._docHeight;
-      tmp.getContext('2d')!.drawImage(layerCtx.canvas, 0, 0);
-      this._moveTempCanvas = tmp;
+      // The layer as it was is what gets moved: the copy just captured for
+      // history, which nothing writes to until the move ends.
+      this._moveTempCanvas = this._beforeDrawCanvas;
       this._moveStartPoint = p;
       return;
     }
@@ -2690,7 +2850,7 @@ export class DrawingCanvas extends LitElement {
       if (fx >= 0 && fy >= 0 && fx < this._docWidth && fy < this._docHeight) {
         const layerCtx = this._getActiveLayerCtx();
         if (layerCtx) {
-          this._fill = { plan: planFill(layerCtx, fx, fy, this.ctx.state.strokeColor),
+          this._fill = { plan: planFill(layerCtx, fx, fy, this.ctx.state.strokeColor, undefined, this._activeLayer()?.alphaLocked === true),
             ctx: layerCtx, layerId: this.ctx.state.activeLayerId };
           this._advanceFill(false);
           if (this._fill) this.dispatchEvent(new Event('fill-pending-change', { bubbles: true, composed: true }));
@@ -2770,13 +2930,20 @@ export class DrawingCanvas extends LitElement {
       const desc = this._brushDescriptor;
       const color = this.ctx.state.strokeColor;
       const eraser = this.ctx.state.activeTool === 'eraser';
-      this._engine.begin(desc, color, eraser, this._docWidth, this._docHeight);
+      this._engine.begin(desc, color, eraser, this._docWidth, this._docHeight, {
+        stabilizerMs: stabilizerTimeConstant(this.ctx.state.stabilizer),
+        secondaryColor: this.ctx.state.fillColor,
+        alphaLocked: this._activeLayer()?.alphaLocked === true,
+        // Client (screen) pixels per document pixel, through a host's CSS zoom too.
+        viewScale: this._zoom / this._clientScale(this._getCanvasRect()).x,
+      });
       // The tint scratch canvas is only cleared inside the previous stroke's bounds,
       // so wipe it once per stroke before reusing it.
       this._strokeTintNeedsClear = true;
       this._tintPreviewNeedsCopy = true;
       const layerCtx = desc.ink.wetness > 0 ? this._getActiveLayerCtx() ?? undefined : undefined;
-      this._engine.stroke(p.x, p.y, normalizePointerPressure(e), layerCtx, e.timeStamp);
+      this._engine.stroke(p.x, p.y, normalizePointerPressure(e), layerCtx, e.timeStamp, { ...pointerTilt(e), twist: pointerTwist(e) });
+      this._startAirbrush();
       this.composite();
     }
   }
@@ -2934,8 +3101,17 @@ export class DrawingCanvas extends LitElement {
     if (activeTool === 'pencil' || activeTool === 'eraser') {
       const desc = this._brushDescriptor;
       const layerCtx = desc.ink.wetness > 0 ? this._getActiveLayerCtx() ?? undefined : undefined;
-      this._engine.stroke(p.x, p.y, normalizePointerPressure(e), layerCtx, e.timeStamp);
+      // A fast pen reports several samples per frame; feed the brush each one
+      // rather than letting the spline guess the curve between frames.
+      // Samples that don't move still count: their time lets the stabilizer
+      // catch up, and their pressure may be a lift.
+      for (const sample of coalescedSamples(e)) {
+        const sp = sample === e ? p : this._getDocPoint(sample);
+        this._engine.stroke(sp.x, sp.y, normalizePointerPressure(sample), layerCtx, sample.timeStamp, { ...pointerTilt(sample), twist: pointerTwist(sample) });
+      }
       this._lastPoint = p;
+      // A blur stopped the loop; a pen still moving brings it back.
+      this._startAirbrush();
       // The stroke stays in the engine's buffer until pointerup; the layer is unchanged.
       this.scheduleComposite(false);
     } else if (isShapeTool(activeTool)) {
@@ -3120,6 +3296,8 @@ export class DrawingCanvas extends LitElement {
     if (activeTool === 'pencil' || activeTool === 'eraser') {
       const layerCtx = this._getActiveLayerCtx();
       if (layerCtx) {
+        // Time owed since the last frame is still owed: density follows the clock, not the frames.
+        if (this._engine.airbrushActive) this._engine.tick(e.timeStamp);
         region = this._commitStroke(layerCtx);
       }
     }
@@ -3184,6 +3362,7 @@ export class DrawingCanvas extends LitElement {
     try { this.mainCanvas.releasePointerCapture(pointerId); } catch { /* not captured */ }
 
     // Cancel brush/shape strokes
+    this._stopAirbrush();
     this._engine.cancel();
     if (this._drawing) {
       this._drawing = false;
@@ -3659,7 +3838,7 @@ export class DrawingCanvas extends LitElement {
     const beforeLayers: LayerSnapshot[] = state.layers.map(l => {
       const ctx = l.canvas.getContext('2d')!;
       return {
-        id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, blendMode: l.blendMode,
+        id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, blendMode: l.blendMode, alphaLocked: l.alphaLocked === true,
         imageData: ctx.getImageData(0, 0, l.canvas.width, l.canvas.height),
       };
     });
@@ -3677,7 +3856,7 @@ export class DrawingCanvas extends LitElement {
     const afterLayers: LayerSnapshot[] = state.layers.map(l => {
       const ctx = l.canvas.getContext('2d')!;
       return {
-        id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, blendMode: l.blendMode,
+        id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, blendMode: l.blendMode, alphaLocked: l.alphaLocked === true,
         imageData: ctx.getImageData(0, 0, l.canvas.width, l.canvas.height),
       };
     });
@@ -3878,6 +4057,24 @@ export class DrawingCanvas extends LitElement {
   }
 
   // --- Public selection API (for keyboard shortcuts) ---
+
+  /**
+   * The pixels of the selection (the float) as shown, clipped to the document,
+   * for sampling a brush tip from them. Read only: nothing is committed or
+   * pushed to history. Null when there is no selection or nothing of it is on
+   * the document.
+   */
+  public getFloatImage(): ImageData | null {
+    if (!this._transformManager) return null;
+    const snapshot = this._clippedFloatSnapshot();
+    if (!snapshot) return null;
+    try {
+      return snapshot.canvas.getContext('2d')!.getImageData(0, 0, snapshot.w, snapshot.h);
+    } catch (err) {
+      console.error('Reading the selection failed', err);
+      return null;
+    }
+  }
 
   public copySelection() {
     if (!this._transformManager) return;
@@ -4402,7 +4599,9 @@ export class DrawingCanvas extends LitElement {
     this._resizeObserver?.disconnect();
     this._resizeObserver = null;
     this._unwatchDevicePixelRatio();
+    this._stopAirbrush();
     this._compositeScheduler.cancel();
+    this._releaseLayerStacks();
     // drawing-app flushes a pending viewport change from its own disconnect,
     // before deciding whether to save; by now it would only re-arm a save.
     this._viewportChangeScheduler.cancel();
