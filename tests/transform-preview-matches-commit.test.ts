@@ -57,6 +57,15 @@ describe('perspective preview and commit', () => {
     tm.dispose();
   });
 
+  it('reuses a reduced warp even when its size rounds down in document coordinates', () => {
+    const tm = makePerspectiveManager() as any;
+    vi.spyOn(tm, '_getSnapshotBounds').mockReturnValue({ x: 0, y: 0, w: 5001, h: 5001 });
+    // 64 / scale is 5000.999999999999, just as at the 4096² refinement budget.
+    const warp = tm._getWarp(null, 64 * 64);
+    expect(tm._getWarp(null, 64 * 64)).toBe(warp);
+    tm.dispose();
+  });
+
   it('keeps a draft within its pixel budget, whatever the shape of its bounds', () => {
     for (const [x, y] of [[20000, 15000], [9000, 3000], [5000, 4000], [4097, 4097]]) {
       const tm = makePerspectiveManager();

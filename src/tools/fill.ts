@@ -25,10 +25,7 @@ export function* planFill(ctx: CanvasRenderingContext2D, startX: number, startY:
   const { width, height } = ctx.canvas;
   const px = Math.floor(startX), py = Math.floor(startY);
   if (px < 0 || px >= width || py < 0 || py >= height) return null;
-  const fc = parseColor(fillColor);
-  // Encode the alpha mask in the same native byte order as the image words.
-  const alphaMask = keepAlpha ? new Uint32Array(new Uint8Array([0, 0, 0, 255]).buffer)[0] : 0;
-  const rgb = new Uint32Array(new Uint8ClampedArray([fc.r, fc.g, fc.b, keepAlpha ? 0 : fc.a]).buffer)[0];
+  const colors = fillColors(parseColor(fillColor), keepAlpha);
   // Try the neighbourhood first. Only a component touching an interior edge can escape it.
   let radius = 128;
   for (;;) {
@@ -44,7 +41,7 @@ export function* planFill(ctx: CanvasRenderingContext2D, startX: number, startY:
     }
     const words = new Uint32Array(before.data.buffer, before.data.byteOffset, w * h);
     const first = words[0];
-    const colorWord = (rgb | (first & alphaMask)) >>> 0;
+    const colorWord = colors[before.data[3]];
     let uniform = true;
     for (let offset = 0; uniform && offset < words.length; offset += CHUNK_PIXELS) {
       const end = Math.min(words.length, offset + CHUNK_PIXELS);
@@ -61,7 +58,7 @@ export function* planFill(ctx: CanvasRenderingContext2D, startX: number, startY:
         after.data.set(before.data.subarray(offset, offset + CHUNK_PIXELS * 4), offset);
         if (offset + CHUNK_PIXELS * 4 < before.data.length) yield;
       }
-      const filled = yield* fillRegion(after, px - x, py - y, rgb, alphaMask, tolerance);
+      const filled = yield* fillRegion(after, px - x, py - y, colors, tolerance);
       if (!filled) return null;
       region = filled.bounds;
       changed = filled.changed;
@@ -100,7 +97,7 @@ export function floodFill(ctx: CanvasRenderingContext2D, x: number, y: number, c
   return result?.bounds ?? null;
 }
 
-function* fillRegion(image: ImageData, sx: number, sy: number, rgb: number, alphaMask: number, tolerance: number) {
+function* fillRegion(image: ImageData, sx: number, sy: number, colors: Uint32Array, tolerance: number) {
   const { width, height, data } = image;
   const words = new Uint32Array(data.buffer, data.byteOffset, width * height);
   const targetIdx = (sy * width + sx) * 4;
@@ -112,7 +109,7 @@ function* fillRegion(image: ImageData, sx: number, sy: number, rgb: number, alph
   // Don't fill if target is the same color (only safe with zero tolerance;
   // with tolerance > 0, neighbors may differ and still need filling).
   const target = words[sy * width + sx];
-  if (tolerance === 0 && target === ((rgb | (target & alphaMask)) >>> 0)) return null;
+  if (tolerance === 0 && target === colors[ta]) return null;
 
   const visited = new Uint8Array(width * height);
   const mark = 1;
@@ -141,7 +138,7 @@ function* fillRegion(image: ImageData, sx: number, sy: number, rgb: number, alph
     // Fill the span
     for (let px = lx; px <= rx; px++) {
       const index = row + px;
-      const colorWord = (rgb | (words[index] & alphaMask)) >>> 0;
+      const colorWord = colors[data[index * 4 + 3]];
       if (words[index] !== colorWord) {
         words[index] = colorWord;
         if (px < left) left = px;
@@ -207,6 +204,28 @@ function colorMatch(
 }
 
 type RGBA = { r: number; g: number; b: number; a: number };
+
+// Index by original alpha. Canvas stores premultiplied colours, so a change
+// to RGB can disappear at low alpha and always disappears at zero. Round-trip
+// just the 256 possible outputs before planning a locked fill. This keeps
+// no-ops out of undo without reading the whole layer back after the write.
+function fillColors({ r, g, b, a }: RGBA, keepAlpha: boolean): Uint32Array {
+  if (!keepAlpha) {
+    const word = new Uint32Array(new Uint8ClampedArray([r, g, b, a]).buffer)[0];
+    return new Uint32Array(256).fill(word);
+  }
+  const ramp = new ImageData(256, 1);
+  for (let alpha = 1; alpha < 256; alpha++) {
+    ramp.data.set([r, g, b, alpha], alpha * 4);
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 1;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  ctx.putImageData(ramp, 0, 0);
+  const pixels = ctx.getImageData(0, 0, 256, 1).data;
+  return new Uint32Array(pixels.buffer, pixels.byteOffset, 256);
+}
 
 const colorCache = new Map<string, RGBA>();
 let parseCtx: CanvasRenderingContext2D | null = null;

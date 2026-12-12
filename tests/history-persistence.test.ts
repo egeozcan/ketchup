@@ -62,6 +62,36 @@ describe('incremental history persistence', () => {
     vi.restoreAllMocks();
   });
 
+  it('removes a first state record before freeing its blobs on history failure', async () => {
+    const { app, backend, project, save } = await setupApp();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(backend.history, 'replaceAll').mockRejectedValueOnce(new StorageQuotaError('full'));
+    const stateWrite = vi.spyOn(backend.state, 'save');
+    await save([patch(1)]);
+    expect((app as any)._saveFailed).toBe(true);
+    expect(await backend.state.get(project.id)).toBeNull();
+    expect(await blobExists(backend, stateWrite.mock.calls[0][0].layers[0].imageBlobRef)).toBe(false);
+  });
+
+  it('keeps the saved overlay readable if history and state rollback both fail', async () => {
+    const { app, backend, project, save } = await setupApp();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const canvas = (app as any).canvas;
+    canvas.getLayerRevision.mockReturnValue('v1');
+    await save([]);
+    const previous = await backend.state.get(project.id);
+    canvas.getLayerRevision.mockReturnValue('v2');
+    canvas.getEditsSince = () => [{ x: 1, y: 0, w: 1, h: 1 }];
+    const write = backend.state.save.bind(backend.state);
+    vi.spyOn(backend.state, 'save').mockImplementationOnce(write).mockRejectedValueOnce(new StorageQuotaError('rollback failed'));
+    vi.spyOn(backend.history, 'updateEntries').mockRejectedValueOnce(new StorageQuotaError('history failed'));
+    await save([patch(1)]);
+    expect((app as any)._saveFailed).toBe(true);
+    const layer = (await backend.state.get(project.id))!.layers[0];
+    expect(layer.imageBlobRef).toBe(previous!.layers[0].imageBlobRef);
+    expect(await blobExists(backend, layer.patches![0].blobRef)).toBe(true);
+  });
+
   it('reclaims committed batches when a later batch runs out of storage', async () => {
     const { app, backend, save, stored } = await setupApp();
     await save([]);

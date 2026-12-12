@@ -34,10 +34,12 @@ describe('IndexedDB upgrade to the current format', () => {
     for (const b of backends.splice(0)) await b.dispose();
   });
 
-  it('opens a v4 database with projects in it at the current version and loads them as they were', async () => {
-    const name = `upgrade-v4-${Math.random()}`;
-    // What an older build left: a v4 database holding a saved project.
-    const old = new IndexedDBBackend({ dbName: name, version: 4 });
+  it.each([4, 8])('opens a v%i database with projects in it and loads them at the current version', async version => {
+    const name = 'upgrade-v' + version + '-' + Math.random();
+    // Simulate the open call of the older build for the fixture only.
+    const open = indexedDB.open.bind(indexedDB);
+    vi.spyOn(indexedDB, 'open').mockImplementationOnce(db => open(db, version));
+    const old = new IndexedDBBackend({ dbName: name });
     backends.push(old);
     await old.init();
     const project = await old.projects.create({ name: 'Old', thumbnailRef: null });
@@ -48,9 +50,10 @@ describe('IndexedDB upgrade to the current format', () => {
     (oldApp as any)._contentVersion++;
     await (oldApp as any)._save(true);
     await old.dispose();
-    expect(await versionOf(name)).toBe(4);
+    expect(await versionOf(name)).toBe(version);
 
-    const current = new IndexedDBBackend({ dbName: name });
+    // An embedded host can still be supplying the previous version.
+    const current = new IndexedDBBackend({ dbName: name, version: 8 });
     backends.push(current);
     await current.init();
     expect(await versionOf(name)).toBe(9);

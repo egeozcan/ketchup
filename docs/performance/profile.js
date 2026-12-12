@@ -962,7 +962,7 @@ async (page) => {
         const layers = await Promise.all(a._state.layers.map(async l => {
           const pixels = l.canvas.getContext('2d').getImageData(0, 0, l.canvas.width, l.canvas.height);
           const digest = await crypto.subtle.digest('SHA-256', pixels.data);
-          return [l.id, l.name, l.visible, l.opacity, l.blendMode, [...new Uint8Array(digest)]];
+          return [l.id, l.name, l.visible, l.opacity, l.blendMode, !!l.alphaLocked, [...new Uint8Array(digest)]];
         }));
         return JSON.stringify([a._state.activeLayerId, layers]);
       });
@@ -1059,6 +1059,36 @@ async (page) => {
       await redo();
       check(await snapshot(), drawn, 'persisted sparse redo');
       sample('sparse/save-undo-redo', { parts: sparse + 1, passed: true });
+      await fixture(128, 128);
+      await tab.evaluate(() => {
+        const a = document.querySelector('drawing-app'), c = a.canvas;
+        const layer = a._state.layers[0], ctx = layer.canvas.getContext('2d');
+        ctx.clearRect(0, 0, 128, 128);
+        const faint = new ImageData(1, 1);
+        faint.data[3] = 1;
+        ctx.putImageData(faint, 10, 10);
+        c.ctx.setLayerAlphaLocked(layer.id, true);
+        c.setHistory([], -1);
+      });
+      await action('tool', 'fill');
+      await action('color', '#ff0000');
+      await action('save');
+      const faint = await snapshot();
+      const tinted = await press();
+      check(String(tinted.patch), '1,1', 'locked fill changes only the faint pixel');
+      const red = await snapshot();
+      if (red === faint) throw new Error('Locked fill missed the faint pixel');
+      await action('save');
+      await reload();
+      check(await snapshot(), red, 'locked overlay on reload');
+      await action('undo');
+      check(await snapshot(), faint, 'locked fill undo');
+      await action('color', '#010101');
+      await press();
+      check(await snapshot(), faint, 'locked fill rounds to the same colour');
+      await redo();
+      check(await snapshot(), red, 'invisible locked fill preserved redo');
+      sample('fill/locked-undo-redo', { passed: true });
       await fixture(512, 512);
       await action('tool', 'text');
       await tab.evaluate(() => {

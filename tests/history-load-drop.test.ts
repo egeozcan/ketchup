@@ -118,6 +118,16 @@ describe('loading history with damaged records', () => {
     expect((app as any)._historyNeedsRewrite).toBe(true);
   });
 
+  it('keeps redo that fits after skipping an oversized older undo', async () => {
+    const { app, backend, project, loaded, corrupt } = await savedApp();
+    const state = (await backend.state.get(project.id))!;
+    await backend.state.save({ ...state, historyIndex: 1 });
+    await corrupt(0, e => { e.before.width = e.after.width = 3; return e; });
+    vi.spyOn(await import('../src/utils/history-size.ts'), 'historyByteBudget').mockReturnValue(16);
+    await (app as any)._loadProject(project.id);
+    expect(loaded()).toEqual({ xs: [2, 3], index: 0 });
+  });
+
   it('drops a malformed redo entry and what follows it', async () => {
     const { app, backend, project, corrupt, loaded } = await savedApp();
     const state = (await backend.state.get(project.id))!;

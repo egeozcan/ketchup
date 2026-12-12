@@ -38,6 +38,13 @@ function isNoOpPatch(entry: Extract<HistoryEntry, { type: 'patch' }>): boolean {
   return entry.before.width === 1 && entry.before.height === 1 && !diffBounds(entry.before, entry.after);
 }
 
+function replayPatch(layers: readonly Layer[], entry: Extract<HistoryEntry, { type: 'patch' }>, side: 'before' | 'after') {
+  const layer = layers.find(l => l.id === entry.layerId);
+  if (!layer || (!entry.parts && isNoOpPatch(entry))) return;
+  const ctx = layer.canvas.getContext('2d')!;
+  for (const patch of [entry, ...(entry.parts ?? [])]) ctx.putImageData(patch[side], patch.x, patch.y);
+}
+
 /** Turn a project name into a safe download file name (without extension). */
 export function exportFileBaseName(projectName: string | undefined): string {
   const cleaned = (projectName ?? '')
@@ -1493,9 +1500,7 @@ export class DrawingCanvas extends LitElement {
     const state = this._ctx.value?.state;
     const layer = state?.layers.find(l => l.id === state.activeLayerId);
     if (!key || !layer) return null;
-    const merged = document.createElement('canvas');
-    merged.width = layer.canvas.width;
-    merged.height = layer.canvas.height;
+    const merged = createLayerCanvas(layer.canvas.width, layer.canvas.height);
     const mergedCtx = merged.getContext('2d')!;
     mergedCtx.drawImage(layer.canvas, 0, 0);
     // The very drawing commitTransform does, so the pixels are the same.
@@ -1711,11 +1716,7 @@ export class DrawingCanvas extends LitElement {
         break;
       }
       case 'patch': {
-        const layer = state.layers.find(l => l.id === entry.layerId);
-        if (layer && (entry.parts || !isNoOpPatch(entry))) {
-          const ctx = layer.canvas.getContext('2d')!;
-          for (const patch of [entry, ...(entry.parts ?? [])]) ctx.putImageData(patch.before, patch.x, patch.y);
-        }
+        replayPatch(state.layers, entry, 'before');
         break;
       }
       case 'add-layer': {
@@ -1832,11 +1833,7 @@ export class DrawingCanvas extends LitElement {
         break;
       }
       case 'patch': {
-        const layer = state.layers.find(l => l.id === entry.layerId);
-        if (layer && (entry.parts || !isNoOpPatch(entry))) {
-          const ctx = layer.canvas.getContext('2d')!;
-          for (const patch of [entry, ...(entry.parts ?? [])]) ctx.putImageData(patch.after, patch.x, patch.y);
-        }
+        replayPatch(state.layers, entry, 'after');
         break;
       }
       case 'add-layer': {
@@ -2013,9 +2010,7 @@ export class DrawingCanvas extends LitElement {
    */
   private _layerWithTransform(layer: Layer, activeLayerId: string | null): HTMLCanvasElement {
     if (!this._transformManager || layer.id !== activeLayerId) return layer.canvas;
-    const merged = document.createElement('canvas');
-    merged.width = layer.canvas.width;
-    merged.height = layer.canvas.height;
+    const merged = createLayerCanvas(layer.canvas.width, layer.canvas.height);
     const ctx = merged.getContext('2d')!;
     ctx.drawImage(layer.canvas, 0, 0);
     this._transformManager.renderTransformed(ctx, { x: 0, y: 0, w: merged.width, h: merged.height });

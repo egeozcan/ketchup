@@ -31,6 +31,8 @@ const WARP_GPU_DRAG_PIXELS = 2048 * 2048;
 const WARP_SNAPSHOT_PIXELS = 8192 * 8192;
 
 interface WarpCache {
+  /** Exact requested document bounds, before rounding to the scaled pixel grid. */
+  coverage: TransformRect;
   key: string; canvas: HTMLCanvasElement; x: number; y: number; w: number; h: number; scale: number;
 }
 
@@ -615,11 +617,13 @@ export class TransformManager {
       scale *= Math.sqrt(maxPixels / (sw * sh));
     }
     const key = dstCorners.map(c => `${c.x},${c.y}`).join(';');
+    const coverage = { x, y, w, h };
     for (const cache of [this._warpCache, this._draftWarpCache]) {
-      if (cache && cache.key === key && cache.scale >= scale && cache.x <= x && cache.y <= y
-        && cache.x + cache.w >= x + w && cache.y + cache.h >= y + h) {
-        return cache;
-      }
+      if (!cache || cache.key !== key || cache.scale < scale) continue;
+      // Dividing scaled dimensions back to document space can undershoot
+      // by a fraction of a pixel and restart a completed CPU refinement.
+      const area = cache.coverage;
+      if (area.x <= x && area.y <= y && area.x + area.w >= x + w && area.y + area.h >= y + h) return cache;
     }
     if (!clip && maxPixels === WARP_PREVIEW_PIXELS && sw * sh > this._cpuDraftPixels &&
         !canWarpOnGpu(this._sourceImageData)) {
@@ -646,7 +650,7 @@ export class TransformManager {
               tasks.port1.close();
               tasks.port2.close();
               this._refinement = null;
-              const finished = { key, canvas, scale, x: sx / scale, y: sy / scale, w: sw / scale, h: sh / scale };
+              const finished = { key, canvas, coverage, scale, x: sx / scale, y: sy / scale, w: sw / scale, h: sh / scale };
               if (this._draftWarpCache) this._draftWarpCache.canvas.width = this._draftWarpCache.canvas.height = 0;
               this._draftWarpCache = null;
               if (scale === 1) {
@@ -682,7 +686,7 @@ export class TransformManager {
         this._cpuDraftPixels = Math.max(64 * 64, Math.floor(sw * sh * 8 / elapsed));
       }
     }
-    const warp = { key, canvas, x: sx / scale, y: sy / scale, w: sw / scale, h: sh / scale, scale };
+    const warp = { key, canvas, coverage, x: sx / scale, y: sy / scale, w: sw / scale, h: sh / scale, scale };
     if (scale === 1) {
       this._warpCache = warp;
       // A draft (always of the whole float) is no longer needed once this

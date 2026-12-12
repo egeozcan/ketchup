@@ -2285,31 +2285,36 @@ export class DrawingApp extends LitElement {
           const writeState = async () => {
             if (this._projectLock !== lockAtSnapshot || this._trackingGeneration !== trackingGeneration) return false;
             if (!earlyWrite && this._locks && !(await this._holdsProjectLock(projectId))) return false;
-            // Save state + history atomically: if either fails, restore the
-            // previous state record (so the project doesn't point at deleted
-            // blob refs) and clean up the new blobs. Written together, so
-            // storage closing for an upgrade waits for both (`writeTogether`).
+            // State and history are separate writes. On history failure undo
+            // the state write before reclaiming its pixels. Storage closing
+            // for an upgrade waits for both (`writeTogether`).
             const backend = this._backend!;
             const writeBoth = async () => {
+              let stateWritten = false;
               try {
-                await this._backend!.state.save(stateRecord);
+                await backend.state.save(stateRecord);
+                stateWritten = true;
                 if (clearExistingHistory) {
-                  await this._backend!.history.replaceAll(projectId, serializedEntries);
+                  await backend.history.replaceAll(projectId, serializedEntries);
                 } else if (historyPlan.remove.length > 0 || serializedEntries.length > 0) {
                   // _planHistorySave only plans an incremental save when updateEntries exists.
-                  await this._backend!.history.updateEntries!(
+                  await backend.history.updateEntries!(
                     projectId,
                     historyPlan.remove.map(([, saved]) => saved.index),
                     serializedEntries,
                   );
                 }
               } catch (saveErr) {
-                // Restore the previous state record so the project isn't left
-                // pointing at blob refs we're about to delete.
-                if (oldState) {
-                  await this._backend!.state.save(oldState).catch((rollbackErr) => {
-                    console.error('Failed to rollback state after save failure:', rollbackErr);
-                  });
+                if (stateWritten) {
+                  try {
+                    if (oldState) await backend.state.save(oldState);
+                    else await backend.state.delete(projectId);
+                  } catch (rollbackErr) {
+                    // The new state may still be live. Leave the blobs for
+                    // reference-based garbage collection instead of deleting pixels.
+                    console.error('Failed to restore state after save failure:', rollbackErr);
+                    throw saveErr;
+                  }
                 }
                 blobs.deleteMany(pendingBlobRefs).catch(() => {});
                 throw saveErr;
@@ -2748,14 +2753,16 @@ export class DrawingApp extends LitElement {
       let bytes = 0;
       let keepFrom = storedIndex + 1;
       while (keepFrom > 0) {
-        bytes += serializedHistoryEntryBytes(allHistoryRecords[keepFrom - 1].entry);
-        if (bytes > budget && keepFrom < storedIndex + 1) break;
+        const size = serializedHistoryEntryBytes(allHistoryRecords[keepFrom - 1].entry);
+        if (bytes + size > budget && keepFrom < storedIndex + 1) break;
+        bytes += size;
         keepFrom--;
       }
       let keepTo = storedIndex + 1;
       while (keepTo < total) {
-        bytes += serializedHistoryEntryBytes(allHistoryRecords[keepTo].entry);
-        if (bytes > budget) break;
+        const size = serializedHistoryEntryBytes(allHistoryRecords[keepTo].entry);
+        if (bytes + size > budget) break;
+        bytes += size;
         keepTo++;
       }
       const candidates = allHistoryRecords.slice(keepFrom, keepTo);
