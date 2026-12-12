@@ -78,6 +78,11 @@ export function shouldUseMobileLayout(width: number, currentlyMobile: boolean): 
   return currentlyMobile ? width <= MOBILE_EXIT_WIDTH : width < MOBILE_ENTER_WIDTH;
 }
 
+/** Keep the same record identity and blob references on save and on reload. */
+function savedHistoryRecord(record: ProjectHistoryRecord) {
+  return { index: record.index, entryKey: record.entryKey, blobRefs: historyRecordBlobRefs(record) };
+}
+
 /** The blobs a stored history record points at; for a malformed one, every `blobRef` found in it. */
 function historyRecordBlobRefs(record: ProjectHistoryRecord): BlobRef[] {
   const refs = new Set<BlobRef>();
@@ -900,11 +905,7 @@ export class DrawingApp extends LitElement {
     this._trackedProjectId = projectId;
     if (plan.rewrite) this._savedHistory.clear();
     for (const [entry] of plan.remove) this._savedHistory.delete(entry);
-    plan.add.forEach((entry, i) => {
-      const refs = new Set<BlobRef>();
-      collectBlobRefsFromEntry(records[i].entry, refs);
-      this._savedHistory.set(entry, { index: records[i].index, entryKey: records[i].entryKey, blobRefs: [...refs] });
-    });
+    plan.add.forEach((entry, i) => this._savedHistory.set(entry, savedHistoryRecord(records[i])));
     this._nextHistoryRecordIndex = plan.firstIndex + plan.add.length;
     this._historyNeedsRewrite = false;
   }
@@ -920,11 +921,7 @@ export class DrawingApp extends LitElement {
   ) {
     this._trackedProjectId = projectId;
     this._trackingGeneration++;
-    this._savedHistory = new Map(history.map((entry, i) => {
-      const refs = new Set<BlobRef>();
-      collectBlobRefsFromEntry(records[i].entry, refs);
-      return [entry, { index: records[i].index, entryKey: records[i].entryKey, blobRefs: [...refs] }];
-    }));
+    this._savedHistory = new Map(history.map((entry, i) => [entry, savedHistoryRecord(records[i])]));
     // Stored entries the load left off the stack (over the memory budget, or
     // undecodable) are tracked under stand-in keys that are never on it, so
     // the next save deletes just them, as entries that left the stack,
@@ -934,8 +931,7 @@ export class DrawingApp extends LitElement {
     const indices = new Set(all.map(r => r.index));
     const distinct = indices.size === all.length && all.every(r => Number.isSafeInteger(r.index));
     for (const record of distinct ? dropped : []) {
-      this._savedHistory.set({ type: 'dropped' } as unknown as HistoryEntry,
-        { index: record.index, blobRefs: historyRecordBlobRefs(record) });
+      this._savedHistory.set({ type: 'dropped' } as unknown as HistoryEntry, savedHistoryRecord(record));
     }
     this._nextHistoryRecordIndex = all.reduce((next, r) => Math.max(next, Number.isSafeInteger(r.index) ? r.index + 1 : next), 0);
     this._historyNeedsRewrite = !distinct && dropped.length > 0;
