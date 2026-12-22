@@ -1,11 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  applyTransform, CopyRegions, DEFAULT_SLICES, NO_SYMMETRY, normalizeSymmetry, sameFootprint, moveSymmetry, symmetryTransforms,
+  applyTransform, CopyRegions, DEFAULT_SLICES, NO_SYMMETRY, normalizeSymmetry, sameFootprint, symmetryRays, symmetryTransforms,
   type SymmetryMode, type SymmetrySettings,
 } from '../src/engine/symmetry.ts';
 import { StampStrokeEngine } from '../src/engine/stamp-stroke.ts';
 import { SymmetryOverlay } from '../src/components/symmetry-overlay.ts';
 import { drawSymmetricShape, symmetricShapeRegion } from '../src/tools/symmetric-shapes.ts';
+import { fillPoints, planSymmetricFill } from '../src/tools/symmetric-fill.ts';
+import { restoreSymmetry, symmetryChange, transformSymmetry } from '../src/utils/document-symmetry.ts';
+import { transformPoint, transformedSize, type DocumentTransform } from '../src/utils/document-transform.ts';
 import { deserializeHistoryEntry, serializeHistoryEntry } from '../src/utils/storage-serialization.ts';
 import { makeBrush } from './helpers.ts';
 
@@ -35,32 +38,183 @@ describe('symmetry transforms', () => {
   });
 });
 
+describe('tilted lines', () => {
+  it('mirrors about the tilted line, exactly at the eighths of a turn', () => {
+    // At 45 degrees clockwise the upright line runs from bottom left to top right.
+    expect(copiesOf(sym('horizontal', { angle: 45, centre: { x: 50, y: 50 } }), 30, 20)).toEqual([[30, 20], [80, 70]]);
+    const [, m] = symmetryTransforms(sym('horizontal', { angle: 45 }), W, H);
+    for (const v of Object.values(m)) expect(Number.isInteger(v)).toBe(true);
+    // Left/right turned by a quarter is up/down.
+    expect(copiesOf(sym('horizontal', { angle: 90 }), 30, 20)).toEqual(copiesOf(sym('vertical'), 30, 20));
+    expect(copiesOf(sym('horizontal', { angle: -90 }), 30, 20)).toEqual(copiesOf(sym('vertical'), 30, 20));
+  });
+
+  it('leaves points on the guides where they are', () => {
+    for (const mode of ['horizontal', 'vertical', 'four', 'kaleidoscope'] as const) {
+      const s = sym(mode, { angle: 20, slices: 5, centre: { x: 60, y: 40 } });
+      const rays = symmetryRays(s);
+      for (const { angle } of rays) {
+        const p = { x: 60 + 30 * Math.cos(angle), y: 40 + 30 * Math.sin(angle) };
+        const onto = symmetryTransforms(s, W, H).slice(1).map(t => applyTransform(t, p.x, p.y));
+        expect(onto.some(q => Math.hypot(q.x - p.x, q.y - p.y) < 1e-6)).toBe(true);
+      }
+    }
+  });
+});
+
+describe('symmetry as the document changes', () => {
+  const same = (s: SymmetrySettings, w: number, h: number, x: number, y: number) =>
+    symmetryTransforms(s, w, h).map(t => applyTransform(t, x, y)).map(p => [p.x.toFixed(4), p.y.toFixed(4)].map(n => String(Number(n) + 0)).join()).sort();
+
+  it('keeps every copy on the drawing it belongs to through turns and flips', () => {
+    const changes: DocumentTransform[] = [
+      { type: 'rotate', clockwise: true }, { type: 'rotate', clockwise: false }, { type: 'flip', axis: 'horizontal' }, { type: 'flip', axis: 'vertical' },
+    ];
+    for (const change of changes) for (const mode of ['horizontal', 'vertical', 'four', 'kaleidoscope'] as const) {
+      for (const [slices, mirrorSlices] of [[5, true], [6, false], [8, true]] as const) for (const centre of [null, { x: 40, y: 70 }]) {
+        const s = sym(mode, { angle: 25, slices, mirrorSlices, centre });
+        const size = transformedSize(W, H, change);
+        const after = transformSymmetry(s, W, H, change);
+        const at = transformPoint({ x: 30, y: 20 }, W, H, change);
+        const moved = symmetryTransforms(s, W, H).map(t => transformPoint(applyTransform(t, 30, 20), W, H, change))
+          .map(p => [p.x.toFixed(4), p.y.toFixed(4)].map(n => String(Number(n) + 0)).join()).sort();
+        expect(same(after, size.width, size.height, at.x, at.y)).toEqual(moved);
+      }
+    }
+  });
+
+  it('turns Left/Right into Up/Down rather than leaning it, and a kaleidoscope as little as it can', () => {
+    const turned = (s: SymmetrySettings) => transformSymmetry(s, W, H, { type: 'rotate', clockwise: true });
+    expect(turned(sym('horizontal', { angle: 10 }))).toMatchObject({ mode: 'vertical', angle: 10 });
+    expect(turned(sym('four'))).toMatchObject({ mode: 'four', angle: 0 });
+    expect(turned(sym('kaleidoscope', { slices: 6 })).angle).toBe(0);
+    expect(turned(sym('kaleidoscope', { slices: 5 })).angle).toBe(-18);
+  });
+
+  const crop: DocumentTransform = { type: 'canvas', width: 100, height: 60, x: -40, y: -20, fill: 'transparent' };
+  const size = { width: W, height: H }, cropped = { width: 100, height: 60 };
+
+  it('moves a custom centre with a crop, and leaves the middle the middle', () => {
+    expect(transformSymmetry(sym('four', { centre: { x: 60, y: 50 } }), W, H, crop).centre).toEqual({ x: 20, y: 30 });
+    expect(transformSymmetry(sym('four', { centre: { x: 10, y: 50 } }), W, H, crop).centre).toEqual({ x: 0, y: 30 });
+    expect(transformSymmetry(sym('four'), W, H, crop).centre).toBeNull();
+  });
+
+  it('puts back a centre the crop cut off, unless it was moved since', () => {
+    const before = sym('four', { centre: { x: 10, y: 5 }, angle: 12 });
+    const after = transformSymmetry(before, W, H, crop);
+    expect(after.centre).toEqual({ x: 0, y: 0 });
+    const entry = { change: crop, symmetry: symmetryChange(before, after) };
+    expect(restoreSymmetry(after, entry, true, cropped, size)).toEqual(before);
+    expect(restoreSymmetry(before, entry, false, size, cropped)).toEqual(after);
+    // Moved, or turned, meanwhile: that follows the drawing, the rest is as recorded.
+    expect(restoreSymmetry({ ...after, centre: { x: 30, y: 10 } }, entry, true, cropped, size)).toMatchObject({ centre: { x: 70, y: 30 }, angle: 12 });
+    expect(restoreSymmetry({ ...after, angle: 40 }, entry, true, cropped, size)).toMatchObject({ centre: { x: 10, y: 5 }, angle: 40 });
+    // An entry stored without it.
+    expect(restoreSymmetry(after, { change: crop }, true, cropped, size).centre).toEqual({ x: 40, y: 20 });
+  });
+});
+
+/** A canvas context that holds real pixels, as far as the fill needs one. */
+function pixels(rows: string[], colors: Record<string, number[]>) {
+  const width = rows[0].length, height = rows.length;
+  const image = new ImageData(width, height);
+  rows.forEach((row, y) => [...row].forEach((c, x) => image.data.set(colors[c], (y * width + x) * 4)));
+  const ctx = {
+    canvas: { width, height },
+    getImageData(x: number, y: number, w: number, h: number) {
+      const out = new ImageData(w, h);
+      for (let r = 0; r < h; r++) out.data.set(image.data.subarray(((y + r) * width + x) * 4, ((y + r) * width + x + w) * 4), r * w * 4);
+      return out;
+    },
+  } as unknown as CanvasRenderingContext2D;
+  return { ctx, image, width };
+}
+
+describe('symmetric fill', () => {
+  const WHITE = [255, 255, 255, 255], BLACK = [0, 0, 0, 255];
+  const run = (ctx: CanvasRenderingContext2D, points: { x: number; y: number }[], color = '#ff0000') => {
+    const plan = planSymmetricFill(ctx, points, color);
+    let step = plan.next();
+    while (!step.done) step = plan.next();
+    return step.value;
+  };
+  const paint = (rows: string[], patches: ReturnType<typeof run>) => {
+    const out = rows.map(r => [...r]);
+    for (const p of patches) for (let y = 0; y < p.after.height; y++) for (let x = 0; x < p.after.width; x++) {
+      const i = (y * p.after.width + x) * 4;
+      if ([0, 1, 2, 3].some(q => p.after.data[i + q] !== p.before.data[i + q])) out[p.y + y][p.x + x] = '*';
+    }
+    return out.map(r => r.join(''));
+  };
+  beforeEach(() => {
+    // The mock canvas knows no colours: what parseColor reads back is the fill's red.
+    vi.spyOn(CanvasRenderingContext2D.prototype, 'getImageData').mockImplementation(() => {
+      const red = new ImageData(1, 1);
+      red.data.set([255, 0, 0, 255]);
+      return red;
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('finds each copy\'s pixel, on the document only', () => {
+    const at = (s: SymmetrySettings, x: number, y: number) => fillPoints(symmetryTransforms(s, W, H), x, y, W, H).map(p => [p.x, p.y]);
+    expect(at(sym('four'), 0, 0)).toEqual([[0, 0], [199, 0], [0, 99], [199, 99]]);
+    expect(at(sym('horizontal', { centre: { x: 20, y: 0 } }), 90, 10)).toEqual([[90, 10]]);
+    expect(at(sym('off'), 3, 4)).toEqual([[3, 4]]);
+  });
+
+  it('fills both wings as one edit', () => {
+    const rows = ['.......', '###.###', '#.#.#.#', '###.###', '.......'];
+    const { ctx } = pixels(rows, { '.': WHITE, '#': BLACK });
+    const patches = run(ctx, [{ x: 1, y: 2 }, { x: 5, y: 2 }]);
+    expect(patches).toHaveLength(2);
+    expect(paint(rows, patches)).toEqual(['.......', '###.###', '#*#.#*#', '###.###', '.......']);
+  });
+
+  it('fills a background once, though both points are in it', () => {
+    const { ctx } = pixels(['.....', '.###.', '.....'], { '.': WHITE, '#': BLACK });
+    const patches = run(ctx, [{ x: 0, y: 0 }, { x: 4, y: 0 }]);
+    expect(patches).toHaveLength(1);
+  });
+
+  it('doesn\'t run on into a neighbour of the fill\'s own colour', () => {
+    // 'r' is within tolerance of the red the first area becomes, and next to it.
+    const rows = ['..rr..', '..rr..'];
+    const { ctx } = pixels(rows, { '.': WHITE, r: [250, 10, 10, 255] });
+    expect(paint(rows, run(ctx, [{ x: 0, y: 0 }, { x: 5, y: 0 }, { x: 1, y: 1 }]))).toEqual(['**rr**', '**rr**']);
+  });
+
+  it('makes one patch of areas that wind around each other, and keeps what lies between', () => {
+    const rows = ['.....#', '.###.#', '.#a#.#', '.###.#', '.....#'];
+    const { ctx } = pixels(rows, { '.': WHITE, '#': BLACK, a: [0, 200, 0, 255] });
+    const patches = run(ctx, [{ x: 0, y: 0 }, { x: 2, y: 2 }]);
+    expect(patches).toHaveLength(1);
+    expect(paint(rows, patches)).toEqual(['*****#', '*###*#', '*#*#*#', '*###*#', '*****#']);
+  });
+});
+
 describe('stored symmetry', () => {
   it('is off for projects stored without it and for nonsense', () => {
     for (const stored of [undefined, null, 'four', 7, {}, { mode: 'spiral' }]) {
-      expect(normalizeSymmetry(stored, W, H)).toEqual({ mode: 'off', slices: DEFAULT_SLICES, mirrorSlices: true, centre: null });
+      expect(normalizeSymmetry(stored, W, H)).toEqual({ mode: 'off', slices: DEFAULT_SLICES, mirrorSlices: true, centre: null, angle: 0, guides: true });
     }
   });
 
   it('keeps valid settings and bounds the others', () => {
-    const s = { mode: 'kaleidoscope', slices: 9, mirrorSlices: false, centre: { x: 12, y: 34 } };
+    const s = { mode: 'kaleidoscope', slices: 9, mirrorSlices: false, centre: { x: 12, y: 34 }, angle: -30, guides: false };
     expect(normalizeSymmetry(s, W, H)).toEqual(s);
     expect(normalizeSymmetry({ ...s, slices: 99, centre: { x: -5, y: 1e9 } }, W, H)).toMatchObject({ slices: 16, centre: { x: 0, y: H } });
     expect(normalizeSymmetry({ ...s, slices: NaN, centre: { x: 'a', y: 3 } }, W, H)).toMatchObject({ slices: DEFAULT_SLICES, centre: null });
-  });
-
-  it('moves a custom centre with a crop, and leaves the middle the middle', () => {
-    const by = (dx: number, dy: number) => (p: { x: number; y: number }) => ({ x: p.x + dx, y: p.y + dy });
-    expect(moveSymmetry(sym('four', { centre: { x: 60, y: 50 } }), by(-40, -20), 100, 60).centre).toEqual({ x: 20, y: 30 });
-    expect(moveSymmetry(sym('four', { centre: { x: 10, y: 50 } }), by(-40, 0), 100, 60).centre).toEqual({ x: 0, y: 50 });
-    expect(moveSymmetry(sym('four'), by(-40, -20), 100, 60).centre).toBeNull();
+    expect([100, 270, -90, 90, NaN, '5'].map(angle => normalizeSymmetry({ angle }, W, H).angle)).toEqual([-80, -90, -90, 90, 0, 0]);
   });
 
   it('stores what a crop did, for undo after a reload', async () => {
     const change = { type: 'canvas', width: 4, height: 3, x: -2, y: -5, fill: 'transparent' };
-    const entry = { type: 'crop', beforeLayers: [], afterLayers: [], beforeWidth: 9, beforeHeight: 8, afterWidth: 4, afterHeight: 3, change } as any;
+    const symmetry = symmetryChange(sym('four', { centre: { x: 1, y: 2 } }), sym('four', { centre: { x: 0, y: 0 } }));
+    const entry = { type: 'crop', beforeLayers: [], afterLayers: [], beforeWidth: 9, beforeHeight: 8, afterWidth: 4, afterHeight: 3, change, symmetry } as any;
     const stored = await serializeHistoryEntry(entry, vi.fn() as any);
-    expect(await deserializeHistoryEntry(stored as any, vi.fn() as any)).toMatchObject({ change });
+    expect(await deserializeHistoryEntry(stored as any, vi.fn() as any)).toMatchObject({ change, symmetry });
   });
 });
 
@@ -120,6 +274,16 @@ describe('symmetric brush strokes', () => {
     const slanted = { size: 12, spacing: 0.3, pressureSize: false, tip: { shape: 'calligraphy', aspect: 4, angle: 30 } } as any;
     expect(dabsOf(sym('horizontal'), slanted, [[100, 50]]).dabs).toHaveLength(2);
     expect(sameFootprint('round', { a: 1, b: 0, c: 0, d: 1 }, { a: -1, b: 0, c: 0, d: 1 })).toBe(true);
+  });
+
+  it('mirrors a splatter\'s strewn dots on the line too', () => {
+    const splatter = { size: 30, spacing: 0.3, pressureSize: false, tip: { shape: 'splatter', aspect: 1, angle: 0, bristles: 12, spread: 0.8 } } as any;
+    expect(dabsOf(sym('horizontal'), splatter, [[100, 50]]).dabs).toHaveLength(2);
+  });
+
+  it('lays a dab on a tilted line once', () => {
+    const round = { size: 10, spacing: 0.3, pressureSize: false };
+    expect(dabsOf(sym('horizontal', { angle: 30 }), round, [[100 + 20 * Math.sin(Math.PI / 6), 50 - 20 * Math.cos(Math.PI / 6)]]).dabs).toHaveLength(1);
   });
 
   it('counts the copies in the stroke\'s bounds and redraws each one\'s own region', () => {
@@ -232,5 +396,53 @@ describe('the symmetry centre on the canvas', () => {
     o.pointerDown({ x: -50, y: 999 }, true);
     o.pointerUp();
     expect(host.setCentre).toHaveBeenLastCalledWith({ x: 0, y: H });
+  });
+
+  it('keeps the centre under the pointer through a pan and zoom mid-drag', () => {
+    const { o, host } = overlay(sym('four'));
+    let pan = 100;
+    host.view = () => ({ zoom: host.zoom, panX: pan, panY: 100, width: 600, height: 400, docWidth: W, docHeight: H });
+    o.startPlacing();
+    o.pointerDown({ x: 180, y: 160 }, false);
+    pan = 60; host.zoom = 4;
+    o.pointerMove({ x: 180, y: 160 });
+    expect(o.settings.centre).toEqual({ x: 30, y: 15 });
+  });
+
+  it('slides a tilted line across itself, from a handle at the line\'s end', () => {
+    const { o } = overlay(sym('horizontal', { angle: 45 }));
+    const [h] = o.handles();
+    // Up and to the right from the middle (300, 200) it leaves through the top at x = 400.
+    expect(h).toMatchObject({ axis: 'x', y: 86 });
+    expect(h.x).toBeCloseTo(400);
+    expect(o.cursorAt(h)).toBe('nwse-resize');
+    o.pointerDown(h, false);
+    o.pointerMove({ x: h.x + 40, y: h.y });
+    expect(o.settings.centre!.x).toBeCloseTo(110);
+    expect(o.settings.centre!.y).toBeCloseTo(60);
+  });
+
+  it('moves by arrow keys until confirmed, or not at all', () => {
+    const { o, host } = overlay(sym('four'));
+    o.startPlacing();
+    o.nudge(-10, 0); o.nudge(0, 1);
+    expect(o.settings.centre).toEqual({ x: 90, y: 51 });
+    expect(host.setCentre).not.toHaveBeenCalled();
+    o.confirm();
+    expect(host.setCentre).toHaveBeenLastCalledWith({ x: 90, y: 51 });
+    o.startPlacing();
+    o.nudge(5, 5);
+    o.cancel(true);
+    expect(o.settings.centre).toEqual({ x: 90, y: 51 });
+    expect(host.setCentre).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows hidden guides only while the centre is moved, and still marks the copies', () => {
+    const { o } = overlay(sym('four', { guides: false }));
+    expect(o.key).toBe('');
+    expect(o.handles()).toEqual([]);
+    expect(o.copiesOf({ x: 140, y: 120 })).toHaveLength(3);
+    o.startPlacing();
+    expect(o.key).not.toBe('');
   });
 });

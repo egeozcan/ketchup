@@ -10,7 +10,7 @@ import type { TipMask } from '../engine/tip-mask.js';
 import { hasTipMask } from '../engine/tip-images.js';
 import { getDefaultTipDescriptor } from '../engine/brush-capabilities.js';
 import { maskFromImageData, maskFromImageFile } from '../utils/tip-from-image.js';
-import type { DrawingState, HistoryEntry, Layer, LayerSnapshot, ToolType, Point } from '../types.js';
+import type { DrawingState, HistoryEntry, Layer, LayerSnapshot, ToolType } from '../types.js';
 import type { DrawingCanvas } from './drawing-canvas.js';
 import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageNotFoundError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
 import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, SerializedLayer, StampEntry } from '../storage/types.js';
@@ -27,7 +27,8 @@ import {
 import { toolForShortcut, CHILD_TOOL_SET } from './tool-icons.js';
 import { DEFAULT_STAMP_SIZE, normalizeStampSize } from '../tools/stamp-size.js';
 import { normalizeStabilizer } from '../engine/stabilizer.js';
-import { NO_SYMMETRY, normalizeSymmetry, moveSymmetry, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
+import { NO_SYMMETRY, normalizeSymmetry, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
+import { restoreSymmetry, symmetryChange, transformSymmetry, turnedMode } from '../utils/document-symmetry.js';
 import { SYMMETRY_SHORTCUT, usesSymmetry } from './symmetry-overlay.js';
 import './app-toolbar.js';
 import './tool-settings.js';
@@ -45,7 +46,7 @@ import type { ResizeImageDialog } from './resize-image-dialog.js';
 import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
 import { IMMEDIATE_TRANSFORMS, type ImageCommand } from './image-commands.js';
 import {
-  MAX_DOCUMENT_SIDE, canAllocateCanvas, documentSizeError, transformLayers, transformPoint, transformedSize, untransformPoint,
+  MAX_DOCUMENT_SIDE, canAllocateCanvas, documentSizeError, transformLayers, transformedSize,
   type DocumentTransform,
 } from '../utils/document-transform.js';
 import type { ConfirmDialog, ConfirmOptions } from './confirm-dialog.js';
@@ -2501,7 +2502,7 @@ export class DrawingApp extends LitElement {
   private _onCropCommit(e: CustomEvent) {
     const { width, height, change } = e.detail;
     const { documentWidth, documentHeight } = this._state;
-    this._applyDocumentDimensions(width, height, change && (p => transformPoint(p, documentWidth, documentHeight, change)));
+    this._applyDocumentDimensions(width, height, change && transformSymmetry(this._state.symmetry, documentWidth, documentHeight, change));
     // Force Lit re-render by creating new layers array reference
     // (layer.canvas was mutated in-place by drawing-canvas commitCrop)
     this._state = { ...this._state, layers: [...this._state.layers] };
@@ -2576,7 +2577,9 @@ export class DrawingApp extends LitElement {
       console.error('Could not change the image:', err);
       return tooLarge;
     }
-    this._applyDocumentDimensions(width, height, p => transformPoint(p, beforeWidth, beforeHeight, t));
+    const symmetry = this._state.symmetry;
+    this._applyDocumentDimensions(width, height, transformSymmetry(symmetry, beforeWidth, beforeHeight, t));
+    this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, t);
     this._state = { ...this._state, layers: layers.map((layer, i) => ({ ...layer, canvas: after[i].canvas })) };
     this.canvas.pushLayerOperation({
       type: 'crop',
@@ -2587,6 +2590,7 @@ export class DrawingApp extends LitElement {
       afterWidth: width,
       afterHeight: height,
       change: t,
+      symmetry: symmetryChange(symmetry, this._state.symmetry),
     });
     this._markDirty();
     if (width !== beforeWidth || height !== beforeHeight) void this._frameDocument();
@@ -2632,6 +2636,10 @@ export class DrawingApp extends LitElement {
     if (e.key === 'Escape' && this.canvas?.hasExternalFloat) {
       e.preventDefault();
       this.canvas.cancelExternalFloat();
+      return;
+    }
+    if (this.canvas?.onSymmetryCentreKey?.(e)) {
+      e.preventDefault();
       return;
     }
     // Transform mode shortcuts
@@ -3080,12 +3088,9 @@ export class DrawingApp extends LitElement {
   private _unsavableProjectId: string | null = null;
 
 
-  /** Set document dimensions without clearing history (used by crop commit/undo and whole-image changes); `move` takes a point of the old document to where its content went. */
-  private _applyDocumentDimensions(width: number, height: number, move: (p: Point) => Point = p => p) {
-    this._state = {
-      ...this._state, documentWidth: width, documentHeight: height,
-      symmetry: moveSymmetry(this._state.symmetry, move, width, height),
-    };
+  /** Set document dimensions without clearing history (used by crop commit/undo and whole-image changes); `symmetry` is as it lies on the document it becomes. */
+  private _applyDocumentDimensions(width: number, height: number, symmetry = this._state.symmetry) {
+    this._state = { ...this._state, documentWidth: width, documentHeight: height, symmetry };
   }
 
   /** The mode the symmetry shortcut turns back on. */
@@ -4210,9 +4215,9 @@ export class DrawingApp extends LitElement {
         const { documentWidth, documentHeight } = this._state;
         const resized = width !== documentWidth || height !== documentHeight;
         const change: DocumentTransform | undefined = detail.change;
-        this._applyDocumentDimensions(width, height, change && (p => detail.undone
-          ? untransformPoint(p, width, height, change)
-          : transformPoint(p, documentWidth, documentHeight, change)));
+        this._applyDocumentDimensions(width, height, restoreSymmetry(
+          this._state.symmetry, detail, detail.undone === true, { width: documentWidth, height: documentHeight }, { width, height }));
+        this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, change);
         this._state = { ...this._state, layers: newLayers };
         if (resized && !detail.keepView) void this._frameDocument();
         break;

@@ -89,9 +89,12 @@ export class AppToolbar extends LitElement {
       transition: all 0.15s ease;
     }
 
-    button:hover {
-      background: #444;
-      color: #fff;
+    /* A tap leaves its button hovered on a touch screen. */
+    @media (hover: hover) {
+      button:hover {
+        background: #444;
+        color: #fff;
+      }
     }
 
     button.active {
@@ -328,8 +331,10 @@ export class AppToolbar extends LitElement {
       transition: transform 0.15s ease, border-color 0.15s ease;
     }
 
-    .child-color-btn:hover {
-      transform: scale(1.15);
+    @media (hover: hover) {
+      .child-color-btn:hover {
+        transform: scale(1.15);
+      }
     }
 
     .child-color-btn.active {
@@ -366,9 +371,11 @@ export class AppToolbar extends LitElement {
       height: 22px;
     }
 
-    .child-tool-btn:hover {
-      background: #555;
-      color: #fff;
+    @media (hover: hover) {
+      .child-tool-btn:hover {
+        background: #555;
+        color: #fff;
+      }
     }
 
     .child-tool-btn.active {
@@ -398,9 +405,11 @@ export class AppToolbar extends LitElement {
       transition: all 0.15s ease;
     }
 
-    .child-size-btn:hover {
-      background: #555;
-      color: #fff;
+    @media (hover: hover) {
+      .child-size-btn:hover {
+        background: #555;
+        color: #fff;
+      }
     }
 
     .child-size-btn.active {
@@ -659,7 +668,7 @@ export class AppToolbar extends LitElement {
             title="Butterfly: draw both sides at once"
             aria-label="Butterfly mirror"
             aria-pressed=${butterfly ? 'true' : 'false'}
-            @click=${() => this.ctx.setSymmetry(butterfly ? { mode: 'off' } : { mode: 'horizontal', centre: null })}
+            @click=${() => this.ctx.setSymmetry(butterfly ? { mode: 'off' } : { mode: 'horizontal', centre: null, angle: 0 })}
           >${butterflyIcon}</button>
 
           <div class="child-sep"></div>

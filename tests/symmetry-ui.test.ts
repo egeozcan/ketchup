@@ -29,9 +29,9 @@ async function mount(Element: typeof ToolSettings | typeof AppToolbar, activeToo
 const tile = (root: ShadowRoot, mode: string) => root.querySelector<HTMLButtonElement>(`.symmetry-tile[data-mode=${mode}]`)!;
 
 describe('symmetry settings', () => {
-  it('has a button for the brush, eraser and shapes only', async () => {
-    for (const tool of ['pencil', 'eraser', 'star'] as const) expect((await mount(ToolSettings, tool)).trigger()).not.toBeNull();
-    for (const tool of ['fill', 'select', 'text', 'crop'] as const) expect((await mount(ToolSettings, tool)).trigger()).toBeNull();
+  it('has a button for the brush, eraser, shapes and fill only', async () => {
+    for (const tool of ['pencil', 'eraser', 'star', 'fill'] as const) expect((await mount(ToolSettings, tool)).trigger()).not.toBeNull();
+    for (const tool of ['stamp', 'select', 'text', 'crop'] as const) expect((await mount(ToolSettings, tool)).trigger()).toBeNull();
   });
 
   it('opens a group of labelled tiles that say which is on', async () => {
@@ -75,6 +75,27 @@ describe('symmetry settings', () => {
     expect(root.querySelector('#symmetry-panel')).toBeNull();
   });
 
+  it('tilts by a slider that catches at 45 degrees when dragged, not by key', async () => {
+    const { root, ctx, click, trigger } = await mount(ToolSettings, 'pencil', { mode: 'horizontal', angle: 10, guides: false });
+    await click(trigger()!);
+    const slider = root.querySelector<HTMLInputElement>('#symmetry-angle')!;
+    expect(slider.value).toBe('10');
+    const input = (value: string) => { slider.value = value; slider.dispatchEvent(new Event('input')); };
+    input('47');
+    expect(ctx.setSymmetry).toHaveBeenLastCalledWith({ angle: 47 });
+    slider.dispatchEvent(new Event('pointerdown'));
+    input('47');
+    expect(ctx.setSymmetry).toHaveBeenLastCalledWith({ angle: 45 });
+    await click(root.querySelector<HTMLButtonElement>('.symmetry-reset')!);
+    expect(ctx.setSymmetry).toHaveBeenLastCalledWith({ angle: 0 });
+    const guides = [...root.querySelectorAll('label')].find(l => l.textContent!.includes('Show guides'))!.querySelector('input')!;
+    expect(guides.checked).toBe(false);
+    guides.click();
+    expect(ctx.setSymmetry).toHaveBeenLastCalledWith({ guides: true });
+    // The button says symmetry is on all the same.
+    expect(trigger()!.classList.contains('on')).toBe(true);
+  });
+
   it('tolerates a context without the setting', async () => {
     const { el, ctx, root } = await mount(ToolSettings, 'pencil');
     delete (ctx.state as any).symmetry;
@@ -92,10 +113,19 @@ describe('symmetry on the phone and in Child Mode', () => {
     expect(tile(root, 'off').compareDocumentPosition(size) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it('shows the drawing with its lines beside the sliders, which cover the canvas', async () => {
+    const { root } = await mount(ToolSettings, 'pencil', { mode: 'kaleidoscope' }, { isMobile: true });
+    expect(root.querySelector('symmetry-preview')!.symmetry).toMatchObject({ mode: 'kaleidoscope' });
+    const desktop = await mount(ToolSettings, 'pencil', { mode: 'kaleidoscope' });
+    await desktop.click(desktop.trigger()!);
+    expect(desktop.root.querySelector('symmetry-preview')).toBeNull();
+  });
+
   it('marks the tool on the bar while its strokes are repeated', async () => {
     const badge = async (tool: ToolType, mode: SymmetrySettings['mode']) => (await mount(AppToolbar, tool, { mode }, { isMobile: true })).root.querySelector('.symmetry-badge');
     expect(await badge('pencil', 'off')).toBeNull();
-    expect(await badge('fill', 'four')).toBeNull();
+    expect(await badge('select', 'four')).toBeNull();
+    expect(await badge('fill', 'four')).not.toBeNull();
     const on = await badge('pencil', 'four');
     expect(on!.closest('button')!.getAttribute('aria-label')).toBe('Pencil, Four-way symmetry on');
   });
@@ -105,7 +135,7 @@ describe('symmetry on the phone and in Child Mode', () => {
     const b = off.root.querySelector<HTMLButtonElement>('button[aria-label="Butterfly mirror"]')!;
     expect(b.getAttribute('aria-pressed')).toBe('false');
     b.click();
-    expect(off.ctx.setSymmetry).toHaveBeenCalledWith({ mode: 'horizontal', centre: null });
+    expect(off.ctx.setSymmetry).toHaveBeenCalledWith({ mode: 'horizontal', centre: null, angle: 0 });
     const on = await mount(AppToolbar, 'pencil', { mode: 'horizontal' }, { isMobile: true, childMode: true });
     on.root.querySelector<HTMLButtonElement>('button[aria-label="Butterfly mirror"][aria-pressed=true]')!.click();
     expect(on.ctx.setSymmetry).toHaveBeenCalledWith({ mode: 'off' });

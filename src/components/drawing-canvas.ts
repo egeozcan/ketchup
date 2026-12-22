@@ -16,7 +16,7 @@ import { tintAlphaMask } from '../engine/canvas-pool.js';
 import { createThrottledScheduler } from '../utils/raf-throttle.js';
 import { normalizePointerPressure, pointerTilt, pointerTwist } from '../utils/pointer-pressure.js';
 import { getDefaultDescriptor } from '../engine/brush-presets.js';
-import { planFill } from '../tools/fill.js';
+import { fillPoints, planSymmetricFill } from '../tools/symmetric-fill.js';
 import { drawSelectionRect } from '../tools/select.js';
 import { drawCropOverlay, hitTestCropHandle, parseAspectRatio, constrainCropToRatio, type CropRect, type CropHandle } from '../tools/crop.js';
 import { drawText, measureTextBlock, buildFontString, LINE_HEIGHT } from '../tools/text.js';
@@ -29,6 +29,7 @@ import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, type Pix
 import { historyEntryBytes, historyByteBudget } from '../utils/history-size.js';
 import { focusEditor } from '../utils/focus-editor.js';
 import type { DocumentTransform } from '../utils/document-transform.js';
+import { symmetryChange, transformSymmetry } from '../utils/document-symmetry.js';
 import { exportFileBaseName } from '../utils/export-image.js';
 import { OPAQUE_VIEW, sizeViewCanvas, viewBackingSize, viewCanvasSize } from '../utils/view-canvas.js';
 import './resize-dialog.js';
@@ -326,7 +327,7 @@ export class DrawingCanvas extends LitElement {
   public getWidth() { return this._docWidth; }
   public getHeight() { return this._docHeight; }
   public invalidateSamplingBuffer() { this._samplingDirty = true; }
-  private _fill: { plan: ReturnType<typeof planFill>; ctx: CanvasRenderingContext2D; layerId: string } | null = null;
+  private _fill: { plan: ReturnType<typeof planSymmetricFill>; ctx: CanvasRenderingContext2D; layerId: string } | null = null;
   private _fillTimer?: ReturnType<typeof setTimeout>;
   get fillPending() { return this._fill !== null; }
 
@@ -340,10 +341,10 @@ export class DrawingCanvas extends LitElement {
         const step = job.plan.next();
         if (step.done) {
           this._fill = null;
-          const patch = step.value?.patch;
-          if (patch) {
-            job.ctx.putImageData(patch.after, patch.x, patch.y);
-            this._pushHistoryEntry({ type: 'patch', layerId: job.layerId, ...patch });
+          const [first, ...parts] = step.value;
+          if (first) {
+            for (const patch of step.value) job.ctx.putImageData(patch.after, patch.x, patch.y);
+            this._pushHistoryEntry({ type: 'patch', layerId: job.layerId, ...first, ...(parts.length ? { parts } : {}) });
             this.composite();
           } else {
             this.dispatchEvent(new Event('fill-pending-change', { bubbles: true, composed: true }));
@@ -926,6 +927,10 @@ export class DrawingCanvas extends LitElement {
   private _baseCache: HTMLCanvasElement | null = null;
   private _baseCacheKey = '';
 
+  private _symmetryTransforms(): SymmetryTransform[] {
+    return symmetryTransforms(this.ctx.state.symmetry ?? NO_SYMMETRY, this._docWidth, this._docHeight);
+  }
+
   /** Empties the preview canvas but for the symmetry guides, which lie under whatever is drawn on it next. */
   private _clearPreview() {
     const ctx = this.previewCanvas?.getContext('2d');
@@ -945,6 +950,26 @@ export class DrawingCanvas extends LitElement {
   /** The symmetry's centre goes where the next press on the canvas is let go (the settings panel's "Move centre"). */
   public placeSymmetryCentre() {
     this._symmetryOverlay.startPlacing();
+    // Its keys are heard there, and the button that asked is going away.
+    focusEditor(this);
+  }
+
+  /** A key while the centre is being placed: arrows move it, Enter keeps it. (Escape cancels, with clearSelection.) */
+  public onSymmetryCentreKey(e: KeyboardEvent): boolean {
+    const overlay = this._symmetryOverlay;
+    if (!overlay.placing || overlay.dragging || e.ctrlKey || e.metaKey || e.altKey) return false;
+    const from = e.composedPath()[0];
+    if (e.key === 'Enter') {
+      // On a button (the hint's own Cancel) it presses that.
+      if (from instanceof HTMLButtonElement) return false;
+      overlay.confirm();
+      return true;
+    }
+    const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (!step || from instanceof HTMLInputElement || from instanceof HTMLSelectElement) return false;
+    const by = e.shiftKey ? 10 : 1;
+    overlay.nudge(step[0] * by, step[1] * by);
+    return true;
   }
 
   /** Whether Escape has a move of the symmetry's centre to end. */
@@ -1852,6 +1877,8 @@ export class DrawingCanvas extends LitElement {
         break;
       }
       case 'crop': {
+        // Measured on the document as it was.
+        this._symmetryOverlay.cancel(true);
         this.dispatchEvent(new CustomEvent('layer-undo', {
           bubbles: true, composed: true,
           detail: {
@@ -1860,7 +1887,7 @@ export class DrawingCanvas extends LitElement {
             width: entry.beforeWidth,
             height: entry.beforeHeight,
             keepView: this._cropsInPlace.has(entry),
-            change: entry.change, undone: true,
+            change: entry.change, symmetry: entry.symmetry, undone: true,
           },
         }));
         break;
@@ -1971,6 +1998,8 @@ export class DrawingCanvas extends LitElement {
         break;
       }
       case 'crop': {
+        // Measured on the document as it was.
+        this._symmetryOverlay.cancel(true);
         this.dispatchEvent(new CustomEvent('layer-undo', {
           bubbles: true, composed: true,
           detail: {
@@ -1979,7 +2008,7 @@ export class DrawingCanvas extends LitElement {
             width: entry.afterWidth,
             height: entry.afterHeight,
             keepView: this._cropsInPlace.has(entry),
-            change: entry.change,
+            change: entry.change, symmetry: entry.symmetry,
           },
         }));
         break;
@@ -2645,17 +2674,7 @@ export class DrawingCanvas extends LitElement {
     // Where symmetry will repeat the stroke, a fainter ring each; a dot when
     // there are so many that large rings would hide the drawing.
     const copies = this._symmetryOverlay.copiesOf({ x: cx, y: cy });
-    const copyRadius = Math.max(1.5, copies.length > 7 ? Math.min(3, outerRadius) : outerRadius);
-    for (const p of copies) {
-      previewCtx.beginPath();
-      previewCtx.arc(p.x, p.y, copyRadius, 0, Math.PI * 2);
-      previewCtx.strokeStyle = 'rgba(0,0,0,0.3)';
-      previewCtx.lineWidth = 1.5;
-      previewCtx.stroke();
-      previewCtx.strokeStyle = 'rgba(255,255,255,0.45)';
-      previewCtx.lineWidth = 0.75;
-      previewCtx.stroke();
-    }
+    this._renderCopyRings(previewCtx, copies, Math.max(1.5, copies.length > 7 ? Math.min(3, outerRadius) : outerRadius));
 
     // Outer ring: black + white (inverted outline)
     previewCtx.beginPath();
@@ -2680,6 +2699,19 @@ export class DrawingCanvas extends LitElement {
       previewCtx.lineWidth = 0.75;
       previewCtx.stroke();
       previewCtx.setLineDash([]);
+    }
+  }
+
+  private _renderCopyRings(ctx: CanvasRenderingContext2D, copies: readonly Point[], radius: number) {
+    for (const p of copies) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(0,0,0,0.3)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = 0.75;
+      ctx.stroke();
     }
   }
 
@@ -2736,6 +2768,10 @@ export class DrawingCanvas extends LitElement {
       // The guides come and go with the shape tools too, under the shape being drawn.
       if (this._drawing && this._shapeEnd && isShapeTool(activeTool)) this._renderShapePreview(activeTool, this._shapeEnd);
       else this._clearPreview();
+      const at = { x: this._lastPointerScreenX, y: this._lastPointerScreenY };
+      if (activeTool === 'fill' && this._pointerOnCanvas && !this._symmetryOverlay.cursorAt(at)) {
+        this._renderCopyRings(previewCtx, this._symmetryOverlay.copiesOf(at), 4);
+      }
     }
   }
 
@@ -2961,7 +2997,8 @@ export class DrawingCanvas extends LitElement {
       if (fx >= 0 && fy >= 0 && fx < this._docWidth && fy < this._docHeight) {
         const layerCtx = this._getActiveLayerCtx();
         if (layerCtx) {
-          this._fill = { plan: planFill(layerCtx, fx, fy, this.ctx.state.strokeColor, undefined, this._activeLayer()?.alphaLocked === true),
+          const points = fillPoints(this._symmetryTransforms(), fx, fy, this._docWidth, this._docHeight);
+          this._fill = { plan: planSymmetricFill(layerCtx, points, this.ctx.state.strokeColor, undefined, this._activeLayer()?.alphaLocked === true),
             ctx: layerCtx, layerId: this.ctx.state.activeLayerId };
           this._advanceFill(false);
           if (this._fill) this.dispatchEvent(new Event('fill-pending-change', { bubbles: true, composed: true }));
@@ -3034,7 +3071,7 @@ export class DrawingCanvas extends LitElement {
     this._lastPoint = p;
     this._startPoint = p;
     this._shapeEnd = null;
-    this._strokeSymmetry = symmetryTransforms(this.ctx.state.symmetry ?? NO_SYMMETRY, this._docWidth, this._docHeight);
+    this._strokeSymmetry = this._symmetryTransforms();
 
     if (activeTool === 'pencil' || activeTool === 'eraser') {
       // Clear the brush cursor ring from the preview canvas before drawing starts
@@ -3210,7 +3247,7 @@ export class DrawingCanvas extends LitElement {
     }
 
     // Render brush cursor when hovering (not drawing)
-    if (!this._drawing && (activeTool === 'pencil' || activeTool === 'eraser')) {
+    if (!this._drawing && (activeTool === 'pencil' || activeTool === 'eraser' || activeTool === 'fill')) {
       this._renderPreview();
     }
     if (!this._drawing && usesSymmetry(activeTool)) {
@@ -3987,6 +4024,7 @@ export class DrawingCanvas extends LitElement {
       afterWidth: rect.w,
       afterHeight: rect.h,
       change,
+      ...(state.symmetry && { symmetry: symmetryChange(state.symmetry, transformSymmetry(state.symmetry, beforeWidth, beforeHeight, change)) }),
     };
     this._cropsInPlace.add(entry);
     this._pushHistoryEntry(entry);
@@ -5040,8 +5078,11 @@ export class DrawingCanvas extends LitElement {
       ` : ''}
       ${this._symmetryOverlay.placing ? html`
         <div class="crop-actions" role="group" aria-label="Move centre">
-          <span class="hint" role="status">Tap where the centre should go</span>
-          <button type="button" title="Keep the centre where it is (Esc)" @click=${() => this._symmetryOverlay.cancel(true)}>Cancel</button>
+          <span class="hint" role="status">${this._symmetryOverlay.nudged
+            ? `Centre at ${this._symmetryOverlay.nudged.x}, ${this._symmetryOverlay.nudged.y}`
+            : this.ctx.isMobile ? 'Tap where the centre should go' : 'Click where the centre should go, or use the arrow keys and Enter'}</span>
+          ${this._symmetryOverlay.nudged ? html`<button class="apply" type="button" title="Keep it here (Enter)" @click=${() => this._symmetryOverlay.confirm()}>Done</button>` : ''}
+          <button type="button" title="Leave the centre where it was (Esc)" @click=${() => this._symmetryOverlay.cancel(true)}>Cancel</button>
         </div>
       ` : ''}
       <resize-dialog></resize-dialog>

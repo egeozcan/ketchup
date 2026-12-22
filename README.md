@@ -7,7 +7,7 @@ On browsers that support Progressive Web Apps, use the browser's install action 
 
 ## Symmetry drawing
 
-With the brush, the eraser or a shape, open **Symmetry** in the top bar (on a phone, in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre. The guides are never part of the image. In Child Mode, the butterfly button mirrors left to right.
+With the brush, the eraser, a shape or the fill, open **Symmetry** in the top bar (on a phone, in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show guides* hides the lines while the mirroring carries on. The guides are never part of the image. A fill also fills each mirrored spot. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
 
 ## Changing the whole image
 

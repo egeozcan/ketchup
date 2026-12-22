@@ -271,6 +271,7 @@ export async function serializeHistoryEntry(
         beforeWidth: entry.beforeWidth, beforeHeight: entry.beforeHeight,
         afterWidth: entry.afterWidth, afterHeight: entry.afterHeight,
         ...(entry.change ? { change: entry.change } : {}),
+        ...(entry.symmetry ? { symmetry: entry.symmetry } : {}),
       };
     }
     case 'merge': {
@@ -330,6 +331,7 @@ export async function deserializeHistoryEntry(
         beforeWidth: entry.beforeWidth, beforeHeight: entry.beforeHeight,
         afterWidth: entry.afterWidth, afterHeight: entry.afterHeight,
         ...(entry.change ? { change: entry.change } : {}),
+        ...(entry.symmetry ? { symmetry: entry.symmetry } : {}),
       };
     }
     case 'merge': {

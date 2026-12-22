@@ -1,5 +1,6 @@
 import type { BlendMode, BrushDescriptor } from './engine/types.js';
 import type { DocumentTransform } from './utils/document-transform.js';
+import type { SymmetryChange } from './utils/document-symmetry.js';
 import type { SymmetrySettings } from './engine/symmetry.js';
 
 export const SHAPE_TOOLS = [
@@ -115,6 +116,8 @@ export type HistoryEntry =
       afterHeight: number;
       /** What was done to the document (a crop is a smaller canvas), so points on it can follow; absent in entries stored without it. */
       change?: DocumentTransform;
+      /** Where symmetry's lines were before and after, which undo and redo put back. */
+      symmetry?: SymmetryChange;
     }
   | {
       type: 'merge';
