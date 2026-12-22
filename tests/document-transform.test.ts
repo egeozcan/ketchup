@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_DOCUMENT_SIDE, allocateLayerCanvas, anchorOffset, canAllocateCanvas, documentSizeError, flipImageData,
-  placeImageData, rotateImageData, scaleImageDataPixelated, scaleSteps, sideError, type Anchor,
+  placeImageData, rotateImageData, scaleImageDataPixelated, scaleSteps, sideError, transformPoint, untransformPoint,
+  type Anchor, type DocumentTransform,
 } from '../src/utils/document-transform.ts';
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
@@ -188,6 +189,29 @@ describe('changing the whole document', () => {
     expect(app._state.layers.map((l: Layer) => read(l).data)).toEqual(three().map(l => read(l).data));
     restore(entry.afterLayers, 2, 3);
     expect(rows(read(app._state.layers[0]))).toEqual([[4, 1], [5, 2], [6, 3]]);
+  });
+
+  it.each<[string, DocumentTransform, { x: number; y: number }]>([
+    ['rotate right', { type: 'rotate', clockwise: true }, { x: 0.5, y: 1 }],
+    ['rotate left', { type: 'rotate', clockwise: false }, { x: 1.5, y: 2 }],
+    ['flip horizontally', { type: 'flip', axis: 'horizontal' }, { x: 2, y: 1.5 }],
+    ['flip vertically', { type: 'flip', axis: 'vertical' }, { x: 1, y: 0.5 }],
+    ['resize canvas', { type: 'canvas', width: 9, height: 9, x: 4, y: 2, fill: 'white' }, { x: 5, y: 3.5 }],
+    ['resize image', { type: 'scale', width: 6, height: 8, smooth: false }, { x: 2, y: 6 }],
+  ])('takes a moved symmetry centre along: %s, its undo and its redo', (_, change, moved) => {
+    const { app, entries } = appWith(three());
+    const centre = { x: 1, y: 1.5 };
+    app._state = { ...app._state, symmetry: { mode: 'four', slices: 6, mirrorSlices: true, centre } };
+    expect(app._transformDocument(change)).toBeNull();
+    expect(app._state.symmetry.centre).toEqual(moved);
+    const entry = entries[0] as Extract<HistoryEntry, { type: 'crop' }>;
+    const replay = (detail: object) => app._onLayerUndo(
+      new CustomEvent('layer-undo', { detail: { action: 'crop-restore', layers: [], change: entry.change, ...detail } }));
+    replay({ width: entry.beforeWidth, height: entry.beforeHeight, undone: true });
+    expect(app._state.symmetry.centre).toEqual(centre);
+    replay({ width: entry.afterWidth, height: entry.afterHeight });
+    expect(app._state.symmetry.centre).toEqual(moved);
+    expect(untransformPoint(transformPoint(centre, 3, 2, change), 3, 2, change)).toEqual(centre);
   });
 
   it('adds white to the bottom layer only', () => {

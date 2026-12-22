@@ -1,6 +1,7 @@
 import { createContext } from '@lit/context';
 import type { DrawingState, ToolType } from '../types.js';
 import type { ProjectMeta, BrushTipMeta } from '../storage/types.js';
+import type { SymmetrySettings } from '../engine/symmetry.js';
 import type { ConfirmOptions } from '../components/confirm-dialog.js';
 import type { ImageCommand } from '../components/image-commands.js';
 import type { BlendMode, BrushDescriptor, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from '../engine/types.js';
@@ -81,6 +82,9 @@ export interface DrawingContextValue {
   setLayerAlphaLocked: (id: string, locked: boolean) => void;
   setEyedropperSampleAll: (v: boolean) => void;
   setStabilizer: (percent: number) => void;
+  setSymmetry: (symmetry: Partial<SymmetrySettings>) => void;
+  /** Lets the next press on the canvas put the symmetry's centre where it lands. */
+  placeSymmetryCentre: () => void;
   /** Asks a yes/no question in the editor's own modal dialog (not `window.confirm`); resolves true to go ahead. */
   confirm: (options: ConfirmOptions) => Promise<boolean>;
   canUndo: boolean;

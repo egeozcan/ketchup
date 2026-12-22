@@ -2,11 +2,14 @@ import { LitElement, html, css } from 'lit';
 import { customElement, query, state } from 'lit/decorators.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
-import type { Point, HistoryEntry, Layer, LayerSnapshot } from '../types.js';
-import { drawShapePreview, isShapeTool, shapeBounds } from '../tools/shapes.js';
+import type { Point, HistoryEntry, Layer, LayerSnapshot, ShapeType } from '../types.js';
+import { isShapeTool } from '../tools/shapes.js';
 import { StampStrokeEngine } from '../engine/stamp-stroke.js';
 import { blendsInMemory, paintStroke } from '../engine/stroke-buffer-pool.js';
 import { stabilizerTimeConstant } from '../engine/stabilizer.js';
+import { symmetryTransforms, NO_SYMMETRY, type SymmetryTransform } from '../engine/symmetry.js';
+import { drawSymmetricShape, symmetricShapeRegion } from '../tools/symmetric-shapes.js';
+import { SymmetryOverlay, usesSymmetry } from './symmetry-overlay.js';
 import { blendModeToCompositeOp } from '../engine/types.js';
 import type { BrushDescriptor } from '../engine/types.js';
 import { tintAlphaMask } from '../engine/canvas-pool.js';
@@ -25,6 +28,7 @@ import { createLayerCanvas } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, type PixelRect } from '../utils/image-diff.js';
 import { historyEntryBytes, historyByteBudget } from '../utils/history-size.js';
 import { focusEditor } from '../utils/focus-editor.js';
+import type { DocumentTransform } from '../utils/document-transform.js';
 import { exportFileBaseName } from '../utils/export-image.js';
 import { OPAQUE_VIEW, sizeViewCanvas, viewBackingSize, viewCanvasSize } from '../utils/view-canvas.js';
 import './resize-dialog.js';
@@ -103,6 +107,15 @@ export class DrawingCanvas extends LitElement {
       background: rgba(30, 30, 30, 0.92);
       border: 1px solid #555;
       box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+    }
+
+    .crop-actions .hint {
+      display: flex;
+      align-items: center;
+      padding: 0 0.5rem;
+      color: #ddd;
+      font-size: 0.875rem;
+      white-space: nowrap;
     }
 
     .crop-actions button {
@@ -192,6 +205,26 @@ export class DrawingCanvas extends LitElement {
   private _systemClipboardWrite: Promise<boolean> | null = null;
 
   private _engine = new StampStrokeEngine();
+  /** The transforms the stroke or shape under way is laid under, as symmetry was when it began. */
+  private _strokeSymmetry: SymmetryTransform[] = [];
+  /** Where a shape being drawn has got to, to draw its preview again when the view moves. */
+  private _shapeEnd: Point | null = null;
+  private _symmetryOverlay = new SymmetryOverlay({
+    settings: () => this._ctx.value?.state?.symmetry,
+    view: () => ({
+      zoom: this._zoom, panX: this._panX, panY: this._panY, width: this._vw, height: this._vh,
+      docWidth: this._docWidth, docHeight: this._docHeight,
+    }),
+    available: () => {
+      const tool = this._ctx.value?.state?.activeTool;
+      return !!tool && usesSymmetry(tool) && !this._transformManager && !this._cropRect && !this._altSampling;
+    },
+    movable: () => !this.ctx.state.childMode,
+    setCentre: (centre) => this.ctx.setSymmetry?.({ centre }),
+    changed: () => { this._renderPreview(); this.requestUpdate(); },
+  });
+  /** The view the guides on the preview canvas were drawn for (SymmetryOverlay.key); '' when none are. */
+  private _guidesKey = '';
   private _tintPreviewCanvas: HTMLCanvasElement | null = null;
   /** Viewport-size scratch for compositing the active layer with its float merged in. */
   private _transformViewCanvas: HTMLCanvasElement | null = null;
@@ -515,9 +548,7 @@ export class DrawingCanvas extends LitElement {
 
       this._transformManager.dispose();
       this._transformManager = null;
-      this.previewCanvas.getContext('2d')!.clearRect(
-        0, 0, this.previewCanvas.width, this.previewCanvas.height,
-      );
+      this._clearPreview();
       this.composite();
       this.requestUpdate();
       this._dispatchTransformChange();
@@ -561,9 +592,7 @@ export class DrawingCanvas extends LitElement {
     this._floatCommitCache = null;
     this._beforeDrawCanvas = null;
     this._transformContentMode = 'lifted';
-    this.previewCanvas.getContext('2d')!.clearRect(
-      0, 0, this.previewCanvas.width, this.previewCanvas.height,
-    );
+    this._clearPreview();
     this.composite();
     this.requestUpdate();
     this._dispatchTransformChange();
@@ -661,6 +690,10 @@ export class DrawingCanvas extends LitElement {
         ? this._engine.getStrokePreview()
         : null;
       const b = preview?.bounds ?? null;
+      // A symmetric stroke's box is soon most of the document: only what each
+      // copy touched since the last frame is redone (everything else is still
+      // as it was tinted or merged then).
+      const regions = b && this._engine.takePreviewRegions();
 
       if (mergeTransform) {
         this._drawLayerWithTransformInView(displayCtx, layer, transform);
@@ -676,9 +709,14 @@ export class DrawingCanvas extends LitElement {
 
         if (canDrawDirect) {
           displayCtx.drawImage(layer.canvas, 0, 0);
-          const strokeSrc = preview.color === null
-            ? (preview.canvas as HTMLCanvasElement)
-            : this._tintStrokeRegion(preview.canvas as HTMLCanvasElement, b, preview.color);
+          let strokeSrc = preview.canvas as HTMLCanvasElement;
+          if (preview.color !== null) {
+            // The stroke's first frame tints it all, on a canvas made or emptied for it.
+            const stale = regions && this._strokeTintCanvas && !this._strokeTintNeedsClear ? regions : [b];
+            for (const r of stale) this._tintStrokeRegion(preview.canvas as HTMLCanvasElement, r, preview.color);
+            strokeSrc = this._strokeTintCanvas!;
+          }
+          if (regions) this._tintPreviewNeedsCopy = true;
           displayCtx.globalAlpha = preview.opacity;
           displayCtx.drawImage(strokeSrc, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
           displayCtx.globalAlpha = layer.opacity;
@@ -699,23 +737,23 @@ export class DrawingCanvas extends LitElement {
           // latest dabs touched is redone: the buffer is as the last frame saw
           // it everywhere else, and the copy already holds that frame's result.
           const delta = this._engine.takePreviewDelta();
-          let r: { x: number; y: number; w: number; h: number } | null = b;
-          if (this._tintPreviewNeedsCopy) {
+          let stale = regions ?? (blendsInMemory(preview) ? delta && [delta] : [b]) ?? [];
+          const fresh = this._tintPreviewNeedsCopy;
+          if (fresh) {
             tintCtx.clearRect(0, 0, this._docWidth, this._docHeight);
             tintCtx.drawImage(layer.canvas, 0, 0);
             this._tintPreviewNeedsCopy = false;
-          } else {
-            if (blendsInMemory(preview)) r = delta;
-            if (r) {
-              tintCtx.clearRect(r.x, r.y, r.w, r.h);
-              tintCtx.drawImage(layer.canvas, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
-            }
+            stale = [b];
           }
 
           // The same call commit makes, so the preview shows what commit writes:
           // erasing, the brush's mode and the layer's alpha lock all apply here.
           // (An eraser's coverage is used as is, never tinted.)
-          if (r) {
+          for (const r of stale) {
+            if (!fresh) {
+              tintCtx.clearRect(r.x, r.y, r.w, r.h);
+              tintCtx.drawImage(layer.canvas, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+            }
             const strokeSrc = preview.eraser || preview.color === null
               ? preview.canvas
               : this._tintStrokeRegion(preview.canvas as HTMLCanvasElement, r, preview.color);
@@ -765,6 +803,7 @@ export class DrawingCanvas extends LitElement {
 
     displayCtx.restore();
 
+    this._syncSymmetryGuides();
     this.dispatchEvent(new CustomEvent('composited', {
       bubbles: true, composed: true,
       detail: { contentChanged },
@@ -887,6 +926,32 @@ export class DrawingCanvas extends LitElement {
   private _baseCache: HTMLCanvasElement | null = null;
   private _baseCacheKey = '';
 
+  /** Empties the preview canvas but for the symmetry guides, which lie under whatever is drawn on it next. */
+  private _clearPreview() {
+    const ctx = this.previewCanvas?.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, this._vw, this._vh);
+    this._guidesKey = this._symmetryOverlay.key;
+    if (this._guidesKey) this._symmetryOverlay.draw(ctx);
+  }
+
+  /** Every pan, zoom and resize composites, so this keeps the guides on the document through them all. */
+  private _syncSymmetryGuides() {
+    // A float's own overlay replaced them.
+    if (this._transformManager) this._guidesKey = '';
+    else if (this._symmetryOverlay.key !== this._guidesKey) this._renderPreview();
+  }
+
+  /** The symmetry's centre goes where the next press on the canvas is let go (the settings panel's "Move centre"). */
+  public placeSymmetryCentre() {
+    this._symmetryOverlay.startPlacing();
+  }
+
+  /** Whether Escape has a move of the symmetry's centre to end. */
+  public get isMovingSymmetryCentre(): boolean {
+    return this._symmetryOverlay.placing || this._symmetryOverlay.dragging;
+  }
+
   private _drawCheckerboard(ctx: CanvasRenderingContext2D) {
     // Draw checkerboard within document bounds
     ctx.save();
@@ -995,6 +1060,8 @@ export class DrawingCanvas extends LitElement {
       }
     }
 
+    // Symmetry turned off, or the tool changed, while its centre was being placed.
+    if (this._symmetryOverlay.placing && !this._symmetryOverlay.visible) this._symmetryOverlay.cancel(true);
     this._renderPreview();
   }
 
@@ -1095,6 +1162,7 @@ export class DrawingCanvas extends LitElement {
   private _sizeViewCanvases(width: number, height: number, scale: number) {
     sizeViewCanvas(this.mainCanvas, width, height, scale, true);
     sizeViewCanvas(this.previewCanvas, width, height, scale);
+    this._guidesKey = '';
   }
 
   /** Center the document in the viewport */
@@ -1625,9 +1693,7 @@ export class DrawingCanvas extends LitElement {
       this._startPoint = null;
       const hadBeforeData = this._beforeDrawCanvas !== null;
       this._pushDrawHistory(false, region);
-      if (this.previewCanvas) {
-        this.previewCanvas.getContext('2d')!.clearRect(0, 0, this._vw, this._vh);
-      }
+      this._clearPreview();
       this.composite();
       if (!hadBeforeData) return;
     }
@@ -1672,9 +1738,7 @@ export class DrawingCanvas extends LitElement {
       this._startPoint = null;
       const hadBeforeData = this._beforeDrawCanvas !== null;
       this._pushDrawHistory(false, region);
-      if (this.previewCanvas) {
-        this.previewCanvas.getContext('2d')!.clearRect(0, 0, this._vw, this._vh);
-      }
+      this._clearPreview();
       this.composite();
       if (!hadBeforeData) return;
     }
@@ -1796,6 +1860,7 @@ export class DrawingCanvas extends LitElement {
             width: entry.beforeWidth,
             height: entry.beforeHeight,
             keepView: this._cropsInPlace.has(entry),
+            change: entry.change, undone: true,
           },
         }));
         break;
@@ -1914,6 +1979,7 @@ export class DrawingCanvas extends LitElement {
             width: entry.afterWidth,
             height: entry.afterHeight,
             keepView: this._cropsInPlace.has(entry),
+            change: entry.change,
           },
         }));
         break;
@@ -2442,6 +2508,7 @@ export class DrawingCanvas extends LitElement {
   private _renderEyedropperPreview(e: PointerEvent) {
     const previewCtx = this.previewCanvas.getContext('2d')!;
     previewCtx.clearRect(0, 0, this._vw, this._vh);
+    this._guidesKey = '';
 
     const docPoint = this._getDocPoint(e);
     const color = this._sampleColor(docPoint.x, docPoint.y);
@@ -2515,8 +2582,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _clearEyedropperPreview() {
-    const previewCtx = this.previewCanvas?.getContext('2d');
-    if (previewCtx) previewCtx.clearRect(0, 0, this._vw, this._vh);
+    this._clearPreview();
   }
 
   /** Blurs a focused form field elsewhere in the app, applying a value typed in it. */
@@ -2573,6 +2639,23 @@ export class DrawingCanvas extends LitElement {
     const cx = this._lastPointerScreenX;
     const cy = this._lastPointerScreenY;
     const outerRadius = (brushSize / 2) * this._zoom;
+
+    // Over a handle or while placing the centre, a press doesn't paint.
+    if (this._symmetryOverlay.cursorAt({ x: cx, y: cy })) return;
+    // Where symmetry will repeat the stroke, a fainter ring each; a dot when
+    // there are so many that large rings would hide the drawing.
+    const copies = this._symmetryOverlay.copiesOf({ x: cx, y: cy });
+    const copyRadius = Math.max(1.5, copies.length > 7 ? Math.min(3, outerRadius) : outerRadius);
+    for (const p of copies) {
+      previewCtx.beginPath();
+      previewCtx.arc(p.x, p.y, copyRadius, 0, Math.PI * 2);
+      previewCtx.strokeStyle = 'rgba(0,0,0,0.3)';
+      previewCtx.lineWidth = 1.5;
+      previewCtx.stroke();
+      previewCtx.strokeStyle = 'rgba(255,255,255,0.45)';
+      previewCtx.lineWidth = 0.75;
+      previewCtx.stroke();
+    }
 
     // Outer ring: black + white (inverted outline)
     previewCtx.beginPath();
@@ -2638,7 +2721,7 @@ export class DrawingCanvas extends LitElement {
     const { activeTool } = this.ctx.state;
 
     if (activeTool === 'pencil' || activeTool === 'eraser' || activeTool === 'eyedropper' || activeTool === 'stamp') {
-      previewCtx.clearRect(0, 0, this._vw, this._vh);
+      this._clearPreview();
 
       if (this._altSampling || activeTool === 'eyedropper') {
         return;
@@ -2649,7 +2732,29 @@ export class DrawingCanvas extends LitElement {
       } else if (!this._drawing) {
         this._renderBrushCursor();
       }
+    } else if (this._guidesKey || this._symmetryOverlay.visible) {
+      // The guides come and go with the shape tools too, under the shape being drawn.
+      if (this._drawing && this._shapeEnd && isShapeTool(activeTool)) this._renderShapePreview(activeTool, this._shapeEnd);
+      else this._clearPreview();
     }
+  }
+
+  private _renderShapePreview(tool: ShapeType, end: Point) {
+    this._shapeEnd = end;
+    this._clearPreview();
+    // Preview on overlay with pan transform
+    const previewCtx = this.previewCanvas.getContext('2d')!;
+    previewCtx.save();
+    previewCtx.translate(this._panX, this._panY);
+    previewCtx.scale(this._zoom, this._zoom);
+    this._drawShape(previewCtx, tool, end);
+    previewCtx.restore();
+  }
+
+  /** The shape under way, with its symmetry copies: the same call for the preview and the layer. */
+  private _drawShape(ctx: CanvasRenderingContext2D, tool: ShapeType, end: Point) {
+    const { strokeColor, fillColor, useFill } = this.ctx.state;
+    drawSymmetricShape(ctx, this._strokeSymmetry, tool, this._startPoint!, end, strokeColor, fillColor, useFill, this._brushDescriptor.size);
   }
 
   // --- Pointer events ---
@@ -2785,6 +2890,12 @@ export class DrawingCanvas extends LitElement {
       return;
     }
 
+    // The symmetry's centre: one of its handles, or "Move centre".
+    if (this._symmetryOverlay.pointerDown(this._clientToView(e.clientX, e.clientY), e.pointerType === 'touch')) {
+      this.mainCanvas.setPointerCapture(e.pointerId);
+      return;
+    }
+
     // Alt-hold eyedropper modifier for drawing tools
     if (e.altKey && (activeTool === 'pencil' || activeTool === 'eraser')) {
       this._altSampling = true;
@@ -2868,7 +2979,7 @@ export class DrawingCanvas extends LitElement {
       // Commit any active transform, then place a new stamp.
       if (this._transformManager) this.commitTransform();
       if (this.ctx.state.stampImage) {
-        this.previewCanvas.getContext('2d')!.clearRect(0, 0, this._vw, this._vh);
+        this._clearPreview();
         this._createStampAsTransform(
           this.ctx.state.stampImage,
           p.x,
@@ -2922,10 +3033,12 @@ export class DrawingCanvas extends LitElement {
     this._drawing = true;
     this._lastPoint = p;
     this._startPoint = p;
+    this._shapeEnd = null;
+    this._strokeSymmetry = symmetryTransforms(this.ctx.state.symmetry ?? NO_SYMMETRY, this._docWidth, this._docHeight);
 
     if (activeTool === 'pencil' || activeTool === 'eraser') {
       // Clear the brush cursor ring from the preview canvas before drawing starts
-      this.previewCanvas?.getContext('2d')?.clearRect(0, 0, this._vw, this._vh);
+      this._clearPreview();
       this._captureBeforeDraw();
       const desc = this._brushDescriptor;
       const color = this.ctx.state.strokeColor;
@@ -2934,6 +3047,7 @@ export class DrawingCanvas extends LitElement {
         stabilizerMs: stabilizerTimeConstant(this.ctx.state.stabilizer),
         secondaryColor: this.ctx.state.fillColor,
         alphaLocked: this._activeLayer()?.alphaLocked === true,
+        symmetry: this._strokeSymmetry,
         // Client (screen) pixels per document pixel, through a host's CSS zoom too.
         viewScale: this._zoom / this._clientScale(this._getCanvasRect()).x,
       });
@@ -2982,6 +3096,11 @@ export class DrawingCanvas extends LitElement {
     // A middle-button pan, also during a transform.
     if (this._panning) {
       this._updatePan(e);
+      return;
+    }
+
+    if (this._symmetryOverlay.dragging) {
+      this._symmetryOverlay.pointerMove(view);
       return;
     }
 
@@ -3094,6 +3213,9 @@ export class DrawingCanvas extends LitElement {
     if (!this._drawing && (activeTool === 'pencil' || activeTool === 'eraser')) {
       this._renderPreview();
     }
+    if (!this._drawing && usesSymmetry(activeTool)) {
+      this.mainCanvas.style.cursor = this._symmetryOverlay.cursorAt(view) ?? 'crosshair';
+    }
 
     if (!this._drawing || !this._lastPoint) return;
     const p = this._getDocPoint(e);
@@ -3115,23 +3237,7 @@ export class DrawingCanvas extends LitElement {
       // The stroke stays in the engine's buffer until pointerup; the layer is unchanged.
       this.scheduleComposite(false);
     } else if (isShapeTool(activeTool)) {
-      // Preview on overlay with pan transform
-      const previewCtx = this.previewCanvas.getContext('2d')!;
-      previewCtx.clearRect(0, 0, this._vw, this._vh);
-      previewCtx.save();
-      previewCtx.translate(this._panX, this._panY);
-      previewCtx.scale(this._zoom, this._zoom);
-      drawShapePreview(
-        previewCtx,
-        activeTool,
-        this._startPoint!,
-        p,
-        this.ctx.state.strokeColor,
-        this.ctx.state.fillColor,
-        this.ctx.state.useFill,
-        this._brushDescriptor.size,
-      );
-      previewCtx.restore();
+      this._renderShapePreview(activeTool, p);
     }
   }
 
@@ -3188,6 +3294,11 @@ export class DrawingCanvas extends LitElement {
     if (this._panning) {
       this._endPan();
       this._refreshTransformCursor(e);
+      return;
+    }
+
+    if (this._symmetryOverlay.dragging) {
+      this._symmetryOverlay.pointerUp();
       return;
     }
 
@@ -3275,21 +3386,10 @@ export class DrawingCanvas extends LitElement {
       // Commit shape to active layer
       const layerCtx = this._getActiveLayerCtx();
       if (layerCtx) {
-        region = shapeBounds(this._startPoint!, p, this._brushDescriptor.size);
-        drawShapePreview(
-          layerCtx,
-          activeTool,
-          this._startPoint!,
-          p,
-          this.ctx.state.strokeColor,
-          this.ctx.state.fillColor,
-          this.ctx.state.useFill,
-          this._brushDescriptor.size,
-        );
+        region = symmetricShapeRegion(this._strokeSymmetry, this._startPoint!, p, this._brushDescriptor.size, this._docWidth, this._docHeight);
+        this._drawShape(layerCtx, activeTool, p);
       }
-      // Clear preview
-      const previewCtx = this.previewCanvas.getContext('2d')!;
-      previewCtx.clearRect(0, 0, this._vw, this._vh);
+      this._clearPreview();
     }
 
     // Commit engine stroke buffer to layer before capturing history
@@ -3377,9 +3477,11 @@ export class DrawingCanvas extends LitElement {
         this._beforeDrawCanvas = null;
       }
       // Clear shape preview
-      this.previewCanvas.getContext('2d')!.clearRect(0, 0, this._vw, this._vh);
+      this._clearPreview();
       this.composite();
     }
+
+    this._symmetryOverlay.cancel();
 
     // Cancel panning
     if (this._panning) {
@@ -3418,7 +3520,7 @@ export class DrawingCanvas extends LitElement {
     // Cancel selection drawing (but keep existing float)
     if (this._selectionDrawing) {
       this._selectionDrawing = false;
-      this.previewCanvas.getContext('2d')!.clearRect(0, 0, this._vw, this._vh);
+      this._clearPreview();
     }
 
     // Cancel crop drag (keep existing rect, normalized so it stays committable;
@@ -3604,8 +3706,7 @@ export class DrawingCanvas extends LitElement {
       const selH = selBottom - selY;
 
       if (selW < 2 || selH < 2) {
-        const previewCtx = this.previewCanvas.getContext('2d')!;
-        previewCtx.clearRect(0, 0, this._vw, this._vh);
+        this._clearPreview();
         return;
       }
 
@@ -3616,8 +3717,7 @@ export class DrawingCanvas extends LitElement {
       const rw = Math.round(selRight) - rx;
       const rh = Math.round(selBottom) - ry;
       if (rw < 1 || rh < 1) {
-        const previewCtx = this.previewCanvas.getContext('2d')!;
-        previewCtx.clearRect(0, 0, this._vw, this._vh);
+        this._clearPreview();
         return;
       }
 
@@ -3869,9 +3969,12 @@ export class DrawingCanvas extends LitElement {
     });
 
     // Dispatch dimension change to drawing-app (also triggers layers array refresh)
+    const change: DocumentTransform = {
+      type: 'canvas', width: rect.w, height: rect.h, x: 0 - rect.x, y: 0 - rect.y, fill: 'transparent',
+    };
     this.dispatchEvent(new CustomEvent('crop-commit', {
       bubbles: true, composed: true,
-      detail: { width: rect.w, height: rect.h },
+      detail: { width: rect.w, height: rect.h, change },
     }));
 
     // Push crop history entry
@@ -3883,6 +3986,7 @@ export class DrawingCanvas extends LitElement {
       beforeHeight,
       afterWidth: rect.w,
       afterHeight: rect.h,
+      change,
     };
     this._cropsInPlace.add(entry);
     this._pushHistoryEntry(entry);
@@ -3931,9 +4035,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _clearCropPreview() {
-    if (this.previewCanvas) {
-      this.previewCanvas.getContext('2d')!.clearRect(0, 0, this._vw, this._vh);
-    }
+    this._clearPreview();
   }
 
   // --- Stamp as TransformManager ---
@@ -4380,7 +4482,7 @@ export class DrawingCanvas extends LitElement {
     this._transformContentMode = 'lifted';
     // Push history so the deletion is undoable.
     this._pushDrawHistory(true);
-    this.previewCanvas.getContext('2d')!.clearRect(0, 0, this._vw, this._vh);
+    this._clearPreview();
     this.composite();
     this.requestUpdate();
     this._dispatchTransformChange();
@@ -4389,6 +4491,7 @@ export class DrawingCanvas extends LitElement {
 
   public clearSelection({ keepCrop = false } = {}) {
     this.finishPendingFill();
+    this._symmetryOverlay.cancel(true);
     if (this._textEditing) {
       this._commitText();
     }
@@ -4411,9 +4514,7 @@ export class DrawingCanvas extends LitElement {
       this._pushDrawHistory(false, region);
       // Clear the preview canvas — shape tools draw live previews there
       // that would otherwise persist as ghost outlines.
-      if (this.previewCanvas) {
-        this.previewCanvas.getContext('2d')!.clearRect(0, 0, this._vw, this._vh);
-      }
+      this._clearPreview();
       this.composite();
     }
     if (this._moveTempCanvas) {
@@ -4426,9 +4527,7 @@ export class DrawingCanvas extends LitElement {
     if (this._selectionDrawing) {
       this._selectionDrawing = false;
       this._startPoint = null;
-      if (this.previewCanvas) {
-        this.previewCanvas.getContext('2d')!.clearRect(0, 0, this._vw, this._vh);
-      }
+      this._clearPreview();
     }
     if (this._transformManager) this.commitTransform();
   }
@@ -4449,9 +4548,7 @@ export class DrawingCanvas extends LitElement {
     this._transformContentMode = 'lifted';
     this._selectionDrawing = false;
     this._beforeDrawCanvas = null;
-    if (this.previewCanvas) {
-      this.previewCanvas.getContext('2d')!.clearRect(0, 0, this._vw, this._vh);
-    }
+    this._clearPreview();
     this._dispatchTransformChange();
 
     // Roll back the add-layer entry and any subsequent entries that target
@@ -4909,9 +5006,7 @@ export class DrawingCanvas extends LitElement {
       this._textAreaEl.blur();
     }
     this._dispatchPendingTextChange();
-    if (this.previewCanvas) {
-      this.previewCanvas.getContext('2d')!.clearRect(0, 0, this._vw, this._vh);
-    }
+    this._clearPreview();
   }
 
   override render() {
@@ -4941,6 +5036,12 @@ export class DrawingCanvas extends LitElement {
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
             Cancel
           </button>
+        </div>
+      ` : ''}
+      ${this._symmetryOverlay.placing ? html`
+        <div class="crop-actions" role="group" aria-label="Move centre">
+          <span class="hint" role="status">Tap where the centre should go</span>
+          <button type="button" title="Keep the centre where it is (Esc)" @click=${() => this._symmetryOverlay.cancel(true)}>Cancel</button>
         </div>
       ` : ''}
       <resize-dialog></resize-dialog>

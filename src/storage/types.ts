@@ -1,5 +1,6 @@
 // src/storage/types.ts
 import type { ToolType } from '../types.js';
+import type { DocumentTransform } from '../utils/document-transform.js';
 import type { TipMask } from '../engine/tip-mask.js';
 import type { PressureCurveName, BrushDescriptor, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture } from '../engine/types.js';
 
@@ -55,6 +56,8 @@ export interface ToolSettings {
   fontItalic?: boolean;
   eyedropperSampleAll?: boolean;
   stabilizer?: number;
+  /** A SymmetrySettings, read through normalizeSymmetry; absent in settings stored before symmetry existed: off. */
+  symmetry?: unknown;
   childMode?: boolean;
 }
 
@@ -96,6 +99,7 @@ export type SerializedHistoryEntry =
       beforeHeight: number;
       afterWidth: number;
       afterHeight: number;
+      change?: DocumentTransform;
     }
   | {
       type: 'merge';

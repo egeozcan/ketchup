@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 import { getDefaultDescriptor } from '../src/engine/brush-presets.ts';
+import { NO_SYMMETRY } from '../src/engine/symmetry.ts';
 import type { BrushDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, InkDescriptor, TipDescriptor } from '../src/engine/types.ts';
 import type { DrawingState, Layer } from '../src/types.ts';
 
@@ -110,6 +111,7 @@ export function makeState(
     fontItalic: overrides.fontItalic ?? false,
     eyedropperSampleAll: overrides.eyedropperSampleAll ?? true,
     stabilizer: overrides.stabilizer ?? 0,
+    symmetry: overrides.symmetry ?? { ...NO_SYMMETRY },
     childMode: overrides.childMode ?? false,
   };
 }

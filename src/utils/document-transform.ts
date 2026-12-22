@@ -6,6 +6,7 @@
 // back the very same image), and nothing goes through a canvas's
 // premultiplied alpha.
 
+import type { Point } from '../types.js';
 import { createLayerCanvas } from './canvas-helpers.js';
 
 /** Longest side of a document, in pixels. */
@@ -31,6 +32,28 @@ export function transformedSize(width: number, height: number, t: DocumentTransf
     case 'rotate': return { width: height, height: width };
     case 'flip': return { width, height };
     default: return { width: t.width, height: t.height };
+  }
+}
+
+/** Where a point of a width × height document (a corner of pixels, not a pixel) lands under `t`. */
+export function transformPoint({ x, y }: Point, width: number, height: number, t: DocumentTransform): Point {
+  switch (t.type) {
+    case 'rotate': return t.clockwise ? { x: height - y, y: x } : { x: y, y: width - x };
+    case 'flip': return t.axis === 'horizontal' ? { x: width - x, y } : { x, y: height - y };
+    case 'canvas': return { x: x + t.x, y: y + t.y };
+    case 'scale': return { x: (x * t.width) / width, y: (y * t.height) / height };
+    default: return { x, y }; // a stored entry of a kind this build doesn't know
+  }
+}
+
+/** The way back: which point of the width × height document `t` was applied to lands on this one. */
+export function untransformPoint({ x, y }: Point, width: number, height: number, t: DocumentTransform): Point {
+  switch (t.type) {
+    case 'rotate': return t.clockwise ? { x: y, y: height - x } : { x: width - y, y: x };
+    case 'flip': return transformPoint({ x, y }, width, height, t);
+    case 'canvas': return { x: x - t.x, y: y - t.y };
+    case 'scale': return { x: (x * width) / t.width, y: (y * height) / t.height };
+    default: return { x, y };
   }
 }
 
