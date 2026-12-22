@@ -9,7 +9,7 @@ import { describeSides, type ResizeCanvasDialog } from '../src/components/resize
 import type { NewProjectDialog } from '../src/components/new-project-dialog.ts';
 import { drawingContext, type DrawingContextValue } from '../src/contexts/drawing-context.ts';
 import { freeProjectName, screenSize } from '../src/components/document-presets.ts';
-import { makeCanvas, makeState, polyfillModalDialogs } from './helpers.ts';
+import { makeAppCanvasStub, makeCanvas, makeState, polyfillModalDialogs } from './helpers.ts';
 
 beforeAll(async () => {
   polyfillModalDialogs();
@@ -41,21 +41,25 @@ describe('image menu', () => {
     const trigger = root.querySelector<HTMLButtonElement>('.trigger')!;
     const items = () => [...root.querySelectorAll<HTMLButtonElement>('[role=menuitem]')];
     const settle = async () => { await el.updateComplete; await Promise.resolve(); };
-    return { el, root, trigger, items, settle, focused: () => root.activeElement?.textContent?.trim() };
+    return { el, root, trigger, items, settle, focused: () => root.activeElement?.querySelector('.label')?.textContent };
   }
 
   it('shows the size on a labelled button and lists what can be done to the whole image', async () => {
     const { root, trigger, items, settle } = await menu();
     expect(trigger.textContent).toContain('800 \u00d7 600');
-    expect(trigger.title).toBe('Image size, rotate and flip');
+    expect(trigger.querySelector('.word')!.textContent).toBe('Image');
+    expect(trigger.title).toBe('Image: resize, rotate or flip it (Shift+H flips it)');
+    expect(trigger.getAttribute('aria-label')).toBe('Image, 800 \u00d7 600: resize, rotate or flip it');
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     trigger.click();
     await settle();
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(root.querySelector('.heading')!.textContent).toBe('Whole image');
-    expect(items().map(i => i.textContent!.trim())).toEqual([
+    expect(items().map(i => i.querySelector('.label')!.textContent)).toEqual([
       'Resize image\u2026', 'Resize canvas\u2026', 'Rotate left', 'Rotate right', 'Flip horizontally', 'Flip vertically',
     ]);
+    expect(items().map(i => i.querySelector('kbd')?.textContent)).toEqual([undefined, undefined, 'Shift+L', 'Shift+R', 'Shift+H', 'Shift+V']);
+    expect(items()[4].getAttribute('aria-keyshortcuts')).toBe('Shift+H');
   });
 
   it('moves by arrow keys, Home, End and letters, and keeps these from the app', async () => {
@@ -72,6 +76,20 @@ describe('image menu', () => {
     press('ArrowUp'); expect(focused()).toBe('Flip vertically');
     press('Home'); press('f'); expect(focused()).toBe('Flip horizontally');
     expect(heard).not.toHaveBeenCalled();
+  });
+
+  it('runs the shortcuts it shows, once per press', async () => {
+    const imageCommand = vi.fn();
+    const { root, trigger, items, settle } = await menu({ imageCommand });
+    trigger.click();
+    await settle();
+    root.activeElement!.dispatchEvent(key('H', { shiftKey: true, repeat: true }));
+    expect(imageCommand).not.toHaveBeenCalled();
+    root.activeElement!.dispatchEvent(key('H', { shiftKey: true }));
+    await settle();
+    expect(imageCommand).toHaveBeenCalledExactlyOnceWith('flip-horizontal');
+    expect(items()).toEqual([]);
+    expect(root.activeElement).toBe(trigger);
   });
 
   it('closes on Escape without the app hearing it, and gives focus back to its button', async () => {
@@ -216,6 +234,14 @@ describe('Resize image dialog', () => {
     expect(said()).toBe(false);
   });
 
+  it('notes that a very large size is slow', async () => {
+    const d = await open();
+    await d.type('#width', '5000');
+    expect(d.text('.result')).not.toContain('slow');
+    await d.type('#width', '12000');
+    expect(d.text('.result')).toContain('Very large images can be slow to draw on and save.');
+  });
+
   it('says what is wrong as it is typed, and applies nothing until it is right', async () => {
     const apply = vi.fn(() => null);
     const d = await open(apply, 3);
@@ -310,11 +336,18 @@ describe('Resize canvas dialog', () => {
     expect(d.root.querySelector('.warning')).toBeNull();
     await d.type('#width', '1000');
     expect(d.text('.result')).toContain('Adds 100 px left and right.');
+    expect(d.text('.result')).not.toContain('slow');
     await d.type('#height', '501');
     expect(d.text('.warning')).toBe('Part of the drawing will be cut off: 49 px at the top, 50 px at the bottom.');
     d.chip('Square').click();
     await d.el.updateComplete;
     expect(d.text('.result')).toBe('800 \u00d7 800, was 800 \u00d7 600. Adds 100 px top and bottom.');
+    await d.type('#width', '40000000');
+    await d.type('#height', '');
+    expect(d.text('#size-error')).toMatch(/Width can be at most/);
+    await d.type('#width', '6001');
+    await d.type('#height', '4000');
+    expect(d.text('.result')).toContain('can be slow');
     await d.type('#height', '');
     expect(d.text('#size-error')).toMatch(/Enter a height/);
   });
@@ -363,6 +396,12 @@ describe('New project dialog', () => {
     expect(d.chip('This screen').classList.contains('active')).toBe(false);
     d.chip('1080 \u00d7 1920 (Portrait)').click();
     await d.press('.swap');
+    await d.type('#width', '8000');
+    await d.type('#height', '6000');
+    expect(d.text('.result')).toBe('Very large images can be slow to draw on and save.');
+    d.chip('1080 \u00d7 1920 (Portrait)').click();
+    await d.press('.swap');
+    expect(d.$('.result').hidden).toBe(true);
     // A name left empty is the suggested one.
     await d.type('.new-project-name-input', ' ');
     await d.press('.primary');
@@ -466,5 +505,51 @@ describe('the app\'s size dialogs', () => {
     expect(new Set(dismissed).size).toBe(3);
     expect(apply(scale)).toMatch(/changed/);
     expect(transform).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the whole-image shortcuts', () => {
+  async function appOf() {
+    const { DrawingApp } = await import('../src/components/drawing-app.ts');
+    const app = new DrawingApp() as any;
+    const canvas = makeAppCanvasStub();
+    Object.defineProperty(app, 'canvas', { value: canvas });
+    app._state = makeState({ activeTool: 'pencil' });
+    const run = vi.spyOn(app, '_imageCommand').mockImplementation(() => {});
+    const press = (k: string, more: KeyboardEventInit = {}) => {
+      const e = key(k, { shiftKey: true, ...more });
+      app._onKeyDown(e);
+      return e.defaultPrevented;
+    };
+    return { app, canvas, run, press };
+  }
+
+  it('turn and flip the image, whatever the tool, and leave the tool alone', async () => {
+    const { app, run, press } = await appOf();
+    for (const k of ['L', 'R', 'H', 'V']) expect(press(k)).toBe(true);
+    // With Caps Lock on, Shift gives small letters.
+    press('h');
+    expect(run.mock.calls.map(c => c[0])).toEqual(['rotate-left', 'rotate-right', 'flip-horizontal', 'flip-vertical', 'flip-horizontal']);
+    expect(app._state.activeTool).toBe('pencil');
+  });
+
+  it('do nothing held down, with other keys, mid-gesture, while typing, read-only or in Child Mode', async () => {
+    const { app, canvas, run, press } = await appOf();
+    press('H', { repeat: true });
+    press('H', { ctrlKey: true });
+    press('H', { metaKey: true });
+    press('H', { altKey: true });
+    canvas.isGestureActive.mockReturnValue(true);
+    press('H');
+    canvas.isGestureActive.mockReturnValue(false);
+    (canvas as any).focusText = () => true;
+    press('H');
+    (canvas as any).focusText = () => false;
+    app._readOnly = true;
+    press('H');
+    app._readOnly = false;
+    app._state = { ...app._state, childMode: true };
+    press('H');
+    expect(run).not.toHaveBeenCalled();
   });
 });

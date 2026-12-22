@@ -33,6 +33,7 @@ import type { DocumentTransform } from '../utils/document-transform.js';
 import { symmetryChange, transformSymmetry } from '../utils/document-symmetry.js';
 import { exportFileBaseName } from '../utils/export-image.js';
 import { OPAQUE_VIEW, sizeViewCanvas, viewBackingSize, viewCanvasSize } from '../utils/view-canvas.js';
+import { MAX_ZOOM, fitZoom, minZoom } from '../utils/zoom.js';
 import './resize-dialog.js';
 import type { ResizeDialog } from './resize-dialog.js';
 
@@ -181,8 +182,6 @@ export class DrawingCanvas extends LitElement {
 
   // --- Zoom state ---
   private _zoom = 1;
-  private static readonly MIN_ZOOM = 0.1;
-  private static readonly MAX_ZOOM = 10;
   private static readonly ZOOM_STEP = 1.1;
 
   // --- Multi-touch state ---
@@ -1102,7 +1101,7 @@ export class DrawingCanvas extends LitElement {
     this._sizeViewCanvases(vw, vh, view?.scale ?? DrawingCanvas._devicePixelRatio());
 
     // Center document in viewport, shrinking it to fit small screens
-    this._zoom = Math.max(DrawingCanvas.MIN_ZOOM, Math.min(this._zoom, this._fitZoom()));
+    this._zoom = Math.max(this._minZoom, Math.min(this._zoom, this._fitZoom()));
     this._panX = Math.round((vw - this._docWidth * this._zoom) / 2);
     this._panY = Math.round((vh - this._docHeight * this._zoom) / 2);
 
@@ -2275,9 +2274,9 @@ export class DrawingCanvas extends LitElement {
       // Clamp delta to avoid huge jumps from mouse wheel acceleration.
       const delta = Math.max(-5, Math.min(5, -e.deltaY * 0.01));
       const newZoom = Math.min(
-        DrawingCanvas.MAX_ZOOM,
+        MAX_ZOOM,
         Math.max(
-          DrawingCanvas.MIN_ZOOM,
+          this._minZoom,
           this._zoom * (1 + delta),
         ),
       );
@@ -2370,14 +2369,15 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _fitZoom(): number {
-    return Math.min(
-      this._vw / this._docWidth,
-      this._vh / this._docHeight,
-    ) * 0.9;
+    return fitZoom(this._vw, this._vh, this._docWidth, this._docHeight);
+  }
+
+  private get _minZoom(): number {
+    return minZoom(this._vw, this._vh, this._docWidth, this._docHeight);
   }
 
   private _setCenteredZoom(zoom: number) {
-    this._zoom = Math.min(DrawingCanvas.MAX_ZOOM, Math.max(DrawingCanvas.MIN_ZOOM, zoom));
+    this._zoom = Math.min(MAX_ZOOM, Math.max(this._minZoom, zoom));
     this._panX = Math.round((this._vw - this._docWidth * this._zoom) / 2);
     this._panY = Math.round((this._vh - this._docHeight * this._zoom) / 2);
     this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
@@ -2457,7 +2457,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   public setViewport(zoom: number, panX: number, panY: number) {
-    this._zoom = Math.min(DrawingCanvas.MAX_ZOOM, Math.max(DrawingCanvas.MIN_ZOOM, zoom));
+    this._zoom = Math.min(MAX_ZOOM, Math.max(this._minZoom, zoom));
     this._panX = panX;
     this._panY = panY;
     this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
@@ -2468,7 +2468,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _zoomToCenter(newZoom: number) {
-    const clamped = Math.min(DrawingCanvas.MAX_ZOOM, Math.max(DrawingCanvas.MIN_ZOOM, newZoom));
+    const clamped = Math.min(MAX_ZOOM, Math.max(this._minZoom, newZoom));
     if (clamped === this._zoom) return;
 
     const cx = this._vw / 2;
@@ -3687,8 +3687,8 @@ export class DrawingCanvas extends LitElement {
       const docY = (viewportY - this._panY) / this._zoom;
 
       const newZoom = Math.min(
-        DrawingCanvas.MAX_ZOOM,
-        Math.max(DrawingCanvas.MIN_ZOOM, this._zoom * scale),
+        MAX_ZOOM,
+        Math.max(this._minZoom, this._zoom * scale),
       );
 
       this._panX = viewportX - docX * newZoom;

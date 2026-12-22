@@ -369,6 +369,17 @@ export class ToolSettings extends LitElement {
       background: #555;
     }
 
+    .project-name,
+    .brush-dropdown-btn .name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .brush-dropdown-btn .name {
+      max-width: 8rem;
+    }
+
     .dropdown-arrow {
       font-size: 0.625rem;
       opacity: 0.7;
@@ -1119,7 +1130,7 @@ export class ToolSettings extends LitElement {
     }
 
     /* Narrower desktop windows: keep the bar on one row. */
-    @media (max-width: 1400px) {
+    @media (max-width: 1500px) {
       :host(:not([mobile])) {
         column-gap: 0.75rem;
       }
@@ -1133,13 +1144,43 @@ export class ToolSettings extends LitElement {
       }
     }
 
-    @media (max-width: 1240px) {
+    @media (max-width: 1400px) {
       :host(:not([mobile])) .brush-trigger-label {
         display: none;
       }
+    }
 
+    @media (max-width: 1240px) {
       :host(:not([mobile])) .transform-input {
         width: 3rem;
+      }
+    }
+
+    @media (max-width: 1120px) {
+      :host(:not([mobile])) .project-name-btn {
+        max-width: 7.5rem;
+      }
+    }
+
+    @media (max-width: 1180px) {
+      :host(:not([mobile])) .brush-dropdown-btn img {
+        width: 40px;
+      }
+
+      :host(:not([mobile])) .brush-dropdown-btn .chevron {
+        display: none;
+      }
+
+      :host(:not([mobile])) .shape-picker {
+        gap: 0.125rem;
+      }
+
+      :host(:not([mobile])) .shape-option {
+        width: 1.75rem;
+      }
+
+      :host(:not([mobile])) .section > input[type="range"] {
+        width: 3.5rem;
       }
     }
 
@@ -2634,8 +2675,8 @@ export class ToolSettings extends LitElement {
         ${!this.ctx.embedded ? html`
         <div class="section project-section">
           <div class="project-dropdown-wrap">
-            <button class="project-name-btn" @click=${this._toggleProjectDropdown}>
-              ${this.ctx.currentProject?.name ?? 'Untitled'}
+            <button class="project-name-btn" title=${this.ctx.currentProject?.name ?? 'Untitled'} @click=${this._toggleProjectDropdown}>
+              <span class="project-name">${this.ctx.currentProject?.name ?? 'Untitled'}</span>
               <span class="dropdown-arrow">&#9662;</span>
             </button>
             ${this._projectDropdownOpen ? html`
@@ -2769,7 +2810,7 @@ export class ToolSettings extends LitElement {
               <img src=${presetModified
                 ? this._generateCustomPreview(brush, activeTool === 'eraser')
                 : this._generatePreview(activePreset, activeTool === 'eraser')} alt="" />
-              <span>${knownPreset || !presetModified ? activePreset.name : 'Custom'}${presetModified ? ' *' : ''}</span>
+              <span class="name">${knownPreset || !presetModified ? activePreset.name : 'Custom'}${presetModified ? ' *' : ''}</span>
               <span class="chevron">&#9660;</span>
             </button>
             ${this._brushDropdownOpen ? html`

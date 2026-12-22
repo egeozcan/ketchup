@@ -45,7 +45,7 @@ import type { NewProjectDialog } from './new-project-dialog.js';
 import { freeProjectName, screenSize } from './document-presets.js';
 import type { ResizeImageDialog } from './resize-image-dialog.js';
 import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
-import { IMMEDIATE_TRANSFORMS, type ImageCommand } from './image-commands.js';
+import { IMMEDIATE_TRANSFORMS, imageCommandForKey, type ImageCommand } from './image-commands.js';
 import {
   MAX_DOCUMENT_SIDE, canAllocateCanvas, documentSizeError, transformLayers, transformedSize,
   type DocumentTransform,
@@ -2813,6 +2813,11 @@ export class DrawingApp extends LitElement {
       if (!usesSymmetry(this._state.activeTool) || e.repeat || this.canvas?.isGestureActive?.()) return;
       e.preventDefault();
       this._toggleSymmetry();
+    } else if (imageCommandForKey(e)) {
+      // As the image menu, which Child Mode doesn't have; once per press.
+      if (this._state.childMode || e.repeat || this.canvas?.isGestureActive?.()) return;
+      e.preventDefault();
+      this._imageCommand(imageCommandForKey(e)!);
     } else if (!ctrl && !e.altKey && !e.shiftKey && key.length === 1) {
       const tool = toolForShortcut(key);
       if (tool && tool !== this._state.activeTool) {

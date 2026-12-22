@@ -270,6 +270,12 @@ export function sideError(name: 'Width' | 'Height', value: string, max = MAX_DOC
   return null;
 }
 
+/** Said of a size past which drawing and saving slow down noticeably on ordinary devices (24 megapixels, a large photo). */
+export const LARGE_DOCUMENT_NOTE = 'Very large images can be slow to draw on and save.';
+export function isLargeDocument(width: number, height: number): boolean {
+  return width * height > 24_000_000;
+}
+
 /** Why a document can't grow to this size with this many layers, or null. (One that is this large already may shrink or turn.) */
 export function documentSizeError(
   width: number, height: number, layers: number, current: { width: number; height: number },

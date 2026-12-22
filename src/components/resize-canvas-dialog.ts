@@ -5,7 +5,7 @@ import { EditorDialog } from './editor-dialog.js';
 import type { DocumentInfo } from './resize-image-dialog.js';
 import type { DocumentSize } from './document-presets.js';
 import {
-  MAX_DOCUMENT_SIDE, anchorOffset, documentSizeError, parseSide, sideError,
+  LARGE_DOCUMENT_NOTE, MAX_DOCUMENT_SIDE, anchorOffset, documentSizeError, isLargeDocument, parseSide, sideError,
   type Anchor, type DocumentTransform,
 } from '../utils/document-transform.js';
 
@@ -436,6 +436,7 @@ export class ResizeCanvasDialog extends EditorDialog {
         <p class="result">
           <strong>${width} \u00d7 ${height}</strong>${width === info.width && height === info.height
             ? ', the same as now' : html`, was ${info.width} \u00d7 ${info.height}`}${added ? html`. Adds ${added}.` : ''}
+          ${isLargeDocument(width, height) ? html`<br />${LARGE_DOCUMENT_NOTE}` : ''}
         </p>
         ${cut ? html`<p class="warning">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3L2 20h20z"/><path d="M12 10v4M12 17v.01"/></svg>

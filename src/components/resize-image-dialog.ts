@@ -2,7 +2,9 @@ import { html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import { EditorDialog } from './editor-dialog.js';
-import { MAX_DOCUMENT_SIDE, documentSizeError, parseSide, sideError } from '../utils/document-transform.js';
+import {
+  LARGE_DOCUMENT_NOTE, MAX_DOCUMENT_SIDE, documentSizeError, isLargeDocument, parseSide, sideError,
+} from '../utils/document-transform.js';
 
 export interface ImageScale { width: number; height: number; smooth: boolean }
 
@@ -172,6 +174,7 @@ export class ResizeImageDialog extends EditorDialog {
           : html`<strong>${w} \u00d7 ${h}</strong>, was ${width} \u00d7 ${height}
             (${percent(percentX) === percent(percentY) ? percent(percentX) : `${percent(percentX)} wide, ${percent(percentY)} high`})`}
         ${!error && (w > width || h > height) ? html`<br />Enlarging gives more pixels, but doesn't add detail.` : ''}
+        ${!error && isLargeDocument(w, h) ? html`<br />${LARGE_DOCUMENT_NOTE}` : ''}
       </p>
     `, 'Resize');
   }
