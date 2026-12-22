@@ -75,40 +75,60 @@ export function exportFileName(typed: string, format: ExportFormat): string {
   return `${exportFileBaseName(withoutExtension(typed))}.${EXPORT_FORMATS[format].extension}`;
 }
 
-/** The project a file name was typed for. Renamed, it is another as far as that name goes. */
 export interface ExportProject {
   id: string;
   name: string;
 }
 
-/** Of this tab, reloads included: project id to its name then and the file name typed. */
-const NAMES_KEY = 'ketchup-export-names';
+/** What was set by hand for one project, whose next export starts from it. No other's does. */
+export interface ExportChoices {
+  /** As typed, without extension; none is the project's name. */
+  fileName?: string;
+  /** A typed size: the side it was typed for, and what that made of the document. */
+  size?: { side: 'width' | 'height'; width: number; height: number };
+  /** The bottom layer left out for a transparent background (its id), or null for one kept. */
+  leftOut?: string | null;
+  /** White made see-through, or kept. */
+  clearWhite?: boolean;
+}
 
-function loadExportNames(): Record<string, unknown> {
+/** Of this tab, reloads included: by project id, the choices and the project's name then. */
+const CHOICES_KEY = 'ketchup-export-projects';
+
+function loadAllChoices(): Record<string, unknown> {
   try {
-    const parsed: unknown = JSON.parse(sessionStorage.getItem(NAMES_KEY) ?? '{}');
+    const parsed: unknown = JSON.parse(sessionStorage.getItem(CHOICES_KEY) ?? '{}');
     if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
   } catch { /* blocked storage or a damaged entry */ }
   return {};
 }
 
-/** The file name (without extension) to offer: the one last typed for this project, or else the project's. */
-export function loadExportName(project: ExportProject | null): string {
-  const names = loadExportNames();
-  const entry = project && Object.hasOwn(names, project.id) ? names[project.id] : null;
-  if (Array.isArray(entry) && entry[0] === project!.name && typeof entry[1] === 'string') return exportFileBaseName(entry[1]);
-  return exportFileBaseName(project?.name);
+/** What was chosen for this project before; without a file name if the project was renamed since. */
+export function loadExportChoices(project: ExportProject | null): ExportChoices {
+  const all = loadAllChoices();
+  const stored = project && Object.hasOwn(all, project.id) ? all[project.id] : null;
+  if (!stored || typeof stored !== 'object') return {};
+  const { projectName, fileName, size, leftOut, clearWhite } = stored as Record<string, unknown>;
+  const choices: ExportChoices = {};
+  if (projectName === project!.name && typeof fileName === 'string') choices.fileName = exportFileBaseName(fileName);
+  const { side, width, height } = (size ?? {}) as Record<string, unknown>;
+  if ((side === 'width' || side === 'height') && typeof width === 'number' && typeof height === 'number') choices.size = { side, width, height };
+  if (leftOut === null || typeof leftOut === 'string') choices.leftOut = leftOut;
+  if (typeof clearWhite === 'boolean') choices.clearWhite = clearWhite;
+  return choices;
 }
 
-/** Remembers the file name typed for a project; none, or the project's own, isn't one. */
-export function saveExportName({ id, name }: ExportProject, typed: string) {
-  const names = loadExportNames();
-  const fileName = withoutExtension(typed).trim();
-  if (fileName && exportFileBaseName(fileName) !== exportFileBaseName(name)) names[id] = [name, exportFileBaseName(fileName)];
-  else delete names[id];
+/** Remembers them. A file name that is the project's own, or none, isn't a choice. */
+export function saveExportChoices({ id, name }: ExportProject, { fileName, ...others }: ExportChoices) {
+  const all = loadAllChoices();
+  const typed = withoutExtension(fileName ?? '').trim();
+  all[id] = {
+    ...others,
+    ...(typed && exportFileBaseName(typed) !== exportFileBaseName(name) ? { projectName: name, fileName: exportFileBaseName(typed) } : {}),
+  };
   try {
-    sessionStorage.setItem(NAMES_KEY, JSON.stringify(names));
-  } catch { /* blocked or full storage: next time offers the project's name */ }
+    sessionStorage.setItem(CHOICES_KEY, JSON.stringify(all));
+  } catch { /* blocked or full storage: next time starts from the defaults */ }
 }
 
 /** e.g. "840 KB": what a file manager would show. */
@@ -233,6 +253,45 @@ export function drawScaled<C extends AnyCanvas>(
   return out;
 }
 
+/**
+ * Takes white out of straight-alpha RGBA pixels: each becomes as see-through
+ * as it can be while still looking the same on white, its colour un-mixed
+ * from the white (so no pale fringe is left around ink). An opaque pixel
+ * comes back exactly when laid on white, a translucent one to within
+ * rounding. Colours without any white in them stay as they are.
+ *
+ * Also the worker's by its source text: it may use nothing from this module.
+ */
+export function unblendWhite(data: Uint8ClampedArray) {
+  for (let i = 0; i < data.length; i += 4) {
+    const alpha = data[i + 3];
+    const ink = 255 - Math.min(data[i], data[i + 1], data[i + 2]);
+    if (alpha === 0 || ink === 255) continue;
+    // Rounded up: the colour that makes up for it is then never below 0.
+    const left = Math.ceil(alpha * ink / 255);
+    for (let c = i; c < i + 3; c++) data[c] = left ? 255 - (255 - data[c]) * alpha / left : 0;
+    data[i + 3] = left;
+  }
+}
+
+/**
+ * `unblend` (that is `unblendWhite`) over a canvas, in place, a strip at a
+ * time: a whole large image read back would double its memory. It yields
+ * between strips, for the main thread to do something else.
+ *
+ * Also the worker's by its source text, as above.
+ */
+export function* clearWhite(canvas: AnyCanvas, unblend: (data: Uint8ClampedArray) => void): Generator<void> {
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+  const rows = Math.max(1, Math.floor(2 ** 20 / canvas.width));
+  for (let y = 0; y < canvas.height; y += rows) {
+    const strip = ctx.getImageData(0, y, canvas.width, Math.min(rows, canvas.height - y));
+    unblend(strip.data);
+    ctx.putImageData(strip, 0, y);
+    yield;
+  }
+}
+
 export function createCanvas(width: number, height: number): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -252,6 +311,12 @@ export interface EncodeOptions {
   quality: number;
   /** For what scaling leaves see-through at the edges; `null` keeps transparency. */
   background: string | null;
+  /**
+   * Make white see-through (`unblendWhite`), once scaled over the background,
+   * which is then white: laid on white, the result is the very image exported
+   * without this.
+   */
+  clearWhite?: boolean;
 }
 
 export interface EncodeJob {
@@ -262,11 +327,14 @@ export interface EncodeJob {
 
 const EXPORT_WORKER_SOURCE = () => `
 const drawScaled = ${drawScaled.toString()};
+const unblendWhite = ${unblendWhite.toString()};
+const clearWhite = ${clearWhite.toString()};
 self.onmessage = async (e) => {
-  const { bitmap, width, height, background, type, quality } = e.data;
+  const { bitmap, width, height, background, white, type, quality } = e.data;
   try {
     const canvas = drawScaled(bitmap, width, height, background, (w, h) => new OffscreenCanvas(w, h));
     bitmap.close();
+    if (white) for (const _ of clearWhite(canvas, unblendWhite));
     self.postMessage({ blob: await canvas.convertToBlob({ type, quality }) });
   } catch (err) {
     self.postMessage({ error: String(err) });
@@ -307,7 +375,8 @@ export function encodeImage(source: HTMLCanvasElement, options: EncodeOptions): 
         };
         own.onerror = () => reject(new Error('Export worker failed'));
         own.postMessage({
-          bitmap, width: options.width, height: options.height, background: options.background, type: mime, quality: options.quality / 100,
+          bitmap, width: options.width, height: options.height, background: options.background, white: options.clearWhite,
+          type: mime, quality: options.quality / 100,
         }, [bitmap]);
       });
     } finally {
@@ -315,14 +384,22 @@ export function encodeImage(source: HTMLCanvasElement, options: EncodeOptions): 
     }
   };
 
-  const onMainThread = () => new Promise<Blob>((resolve, reject) => {
+  const onMainThread = async (): Promise<Blob | null> => {
     const canvas = drawScaled(source, options.width, options.height, options.background, createCanvas);
-    canvas.toBlob((blob) => {
+    try {
+      if (options.clearWhite) {
+        for (const _ of clearWhite(canvas, unblendWhite)) {
+          await new Promise(resolve => setTimeout(resolve));
+          if (cancelled) return null;
+        }
+      }
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, mime, options.quality / 100));
+      if (!right(blob)) throw new Error(`Could not encode the image as ${mime}`);
+      return blob;
+    } finally {
       canvas.width = canvas.height = 0;
-      if (right(blob)) resolve(blob);
-      else reject(new Error(`Could not encode the image as ${mime}`));
-    }, mime, options.quality / 100);
-  });
+    }
+  };
 
   const blob = new Promise<Blob>((resolve, reject) => {
     abort = reject;
@@ -348,6 +425,12 @@ export function encodeImage(source: HTMLCanvasElement, options: EncodeOptions): 
 export const SUMMARY_SIDE = 1024;
 /** Alpha from here on counts as opaque: nobody sees the rest, and reducing a picture can round it off. */
 const OPAQUE_ALPHA = 250;
+/** A pixel whose every channel is from here on counts as white. */
+const WHITE = 250;
+/** How much of a picture's edge has to be white for it to be a drawing on white paper (ink may run off it). */
+const PAPER_EDGE = 0.9;
+/** How much of a picture is white if making that see-through is worth offering. */
+export const WORTHWHILE_WHITE = 0.05;
 
 export interface PixelSummary {
   /** No pixel is see-through at all. */
@@ -356,17 +439,30 @@ export interface PixelSummary {
   blank: boolean;
   /** One colour throughout. */
   plain: boolean;
+  /** Share of the pixels that are opaque white, 0 to 1. */
+  white: number;
+  /** The edge is white (nearly) all around, as paper is. */
+  whiteEdge: boolean;
 }
 
 export function summarizePixels(canvas: HTMLCanvasElement): PixelSummary {
-  const { data } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+  const { width, height } = canvas;
+  const { data } = canvas.getContext('2d')!.getImageData(0, 0, width, height);
   const pixels = new Uint32Array(data.buffer, data.byteOffset, data.length / 4);
   let opaque = true, blank = true, plain = true;
-  for (let i = 0; i < pixels.length && (opaque || blank || plain); i++) {
+  let white = 0, edge = 0, whiteEdge = 0;
+  for (let i = 0; i < pixels.length; i++) {
     const alpha = data[i * 4 + 3];
     if (alpha < OPAQUE_ALPHA) opaque = false;
     if (alpha !== 0) blank = false;
     if (pixels[i] !== pixels[0]) plain = false;
+    const isWhite = alpha >= OPAQUE_ALPHA && data[i * 4] >= WHITE && data[i * 4 + 1] >= WHITE && data[i * 4 + 2] >= WHITE;
+    if (isWhite) white++;
+    const x = i % width;
+    if (x === 0 || x === width - 1 || i < width || i >= pixels.length - width) {
+      edge++;
+      if (isWhite) whiteEdge++;
+    }
   }
-  return { opaque, blank, plain };
+  return { opaque, blank, plain, white: white / pixels.length, whiteEdge: whiteEdge >= edge * PAPER_EDGE };
 }

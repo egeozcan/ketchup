@@ -4,10 +4,11 @@ import { live } from 'lit/directives/live.js';
 import { deepActiveElement, returnFocus } from '../utils/focus-editor.js';
 import { MAX_DOCUMENT_SIDE, parseSide, sideError } from '../utils/document-transform.js';
 import {
-  EXPORT_FORMATS, EXPORT_SCALES, MIN_EXPORT_QUALITY, SUMMARY_SIDE,
-  createCanvas, drawScaled, encodeImage, exportFileName, exportSizeProblem, formatFileSize,
-  loadExportName, loadExportSettings, saveExportName, saveExportSettings, scaledSize, summarizePixels, supportedExportFormats,
-  type EncodeJob, type ExportFormat, type ExportProject, type ExportScale, type ExportSettings,
+  EXPORT_FORMATS, EXPORT_SCALES, MIN_EXPORT_QUALITY, SUMMARY_SIDE, WORTHWHILE_WHITE,
+  clearWhite, createCanvas, drawScaled, encodeImage, exportFileBaseName, exportFileName, exportSizeProblem, formatFileSize,
+  loadExportChoices, loadExportSettings, saveExportChoices, saveExportSettings, scaledSize, summarizePixels, supportedExportFormats,
+  unblendWhite,
+  type EncodeJob, type ExportChoices, type ExportFormat, type ExportProject, type ExportScale, type ExportSettings, type PixelSummary,
 } from '../utils/export-image.js';
 
 /** The document an export is of. It is read when a setting needs it, and never changed. */
@@ -41,20 +42,23 @@ const REVOKE_DELAY_MS = 60_000;
 /** Largest encoded image decoded again to show in the preview what its compression does. */
 const MAX_PREVIEW_DECODE_PIXELS = 4096 * 4096;
 
+/** Of a drawing that couldn't be looked at. */
+const NOTHING_KNOWN: PixelSummary = { opaque: true, blank: false, plain: false, white: 1, whiteEdge: false };
+
 /** A typed size: the text of one side, which the other follows. */
 interface CustomSize {
   side: 'width' | 'height';
   text: string;
 }
 
-/** Where a see-through background would show nothing, and what could be done about it. */
-interface Coverage {
-  /** The bottom layer fills the whole picture. */
+/** What could be made see-through in a drawing, besides what is. */
+interface Ways {
+  /** The bottom layer, if it alone fills the whole picture. */
   cover: { id: string; name: string } | null;
-  /** Without it, something is left to export. */
+  /** Without it, something is left, and some of it see-through. */
   canLeaveOut: boolean;
-  /** Without it, the picture is still filled. */
-  restOpaque: boolean;
+  /** There is white enough to make see-through. */
+  canClearWhite: boolean;
 }
 
 /**
@@ -533,10 +537,13 @@ export class ExportDialog extends LitElement {
   @state() private _name = '';
   /** Whether the layer that would hide a transparent background is skipped. */
   @state() private _leaveOut = false;
-  @state() private _coverage: Coverage | null = null;
-  /** The drawing as shown has see-through areas (the editor's checkerboard shows). */
-  @state() private _seeThrough = false;
-  /** A size typed instead of one of the scales; for this export only. */
+  /** Whether white is made see-through. */
+  @state() private _clearWhite = false;
+  /** Looked into once per opening, when first needed. */
+  @state() private _ways: Ways | null = null;
+  /** The drawing as shown, without a background. */
+  @state() private _whole: PixelSummary = NOTHING_KNOWN;
+  /** A size typed instead of one of the scales. */
   @state() private _custom: CustomSize | null = null;
   /** Encoded size of the image as set, null until known. */
   @state() private _fileSize: number | null = null;
@@ -548,8 +555,8 @@ export class ExportDialog extends LitElement {
   private _formats: ExportFormat[] = ['png'];
   /** The document flattened as set, kept while the settings that change it don't. */
   private _flat: { key: string; canvas: HTMLCanvasElement } | null = null;
-  /** The transparency question was looked into for this document (once, when first asked). */
-  private _coverageKnown = false;
+  /** What was set by hand for this project, now or in an export before. */
+  private _choices: ExportChoices = {};
   /** The encoding of the image as set, under way or done; a change of settings ends it. */
   private _job: EncodeJob | null = null;
   private _encodeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -569,13 +576,19 @@ export class ExportDialog extends LitElement {
     this._settings = loadExportSettings();
     this._formats = supportedExportFormats();
     if (!this._formats.includes(this._settings.format)) this._settings.format = 'png';
-    this._name = loadExportName(source.project);
-    this._custom = null;
+    this._choices = loadExportChoices(source.project);
+    this._name = this._choices.fileName ?? exportFileBaseName(source.project?.name);
+    this._restoreCustom();
     try {
-      this._seeThrough = !this._summarize([]).opaque;
+      this._whole = this._summarize([]);
+      if (!this._seeThrough && (this._settings.transparent || this._whole.white < WORTHWHILE_WHITE)) {
+        this._examineWays();
+        // Transparent, as last time, would do nothing for this drawing by itself.
+        if (!this._leaveOut && !this._clearWhite && !this._cannot) this._settings.transparent = false;
+      }
     } catch {
       // Rendering it for the preview fails too, and says so.
-      this._seeThrough = false;
+      this._whole = NOTHING_KNOWN;
     }
     void this.updateComplete.then(() => {
       const dialog = this._dialog;
@@ -609,9 +622,8 @@ export class ExportDialog extends LitElement {
     if (this._copiedTimer !== null) clearTimeout(this._copiedTimer);
     this._copiedTimer = null;
     this._setFlat(null);
-    this._coverage = null;
-    this._coverageKnown = false;
-    this._leaveOut = false;
+    this._ways = null;
+    this._leaveOut = this._clearWhite = false;
     this._previewBlob = null;
     this._error = '';
     this._busy = null;
@@ -640,7 +652,17 @@ export class ExportDialog extends LitElement {
    * (either way) doesn't touch the next one drawn on paper.
    */
   private get _transparent(): boolean {
-    return this._settings[this._seeThrough ? 'keepSeeThrough' : 'transparent'] && this._settings.format !== 'jpeg';
+    return this._settings[this._seeThrough ? 'keepSeeThrough' : 'transparent'] && this._settings.format !== 'jpeg' && !this._cannot;
+  }
+
+  /** The drawing as shown has see-through areas (the editor's checkerboard shows). */
+  private get _seeThrough(): boolean {
+    return !this._whole.opaque;
+  }
+
+  /** No way to a transparent background: painted all over, and not on white. */
+  private get _cannot(): boolean {
+    return !this._seeThrough && this._ways !== null && !this._ways.canLeaveOut && !this._ways.canClearWhite;
   }
 
   private _sizeAt(scale: number) {
@@ -668,6 +690,18 @@ export class ExportDialog extends LitElement {
     return { ...size, [side]: n };
   }
 
+  /** A size typed for this project before, unless it is too large by now or the document has another shape. */
+  private _restoreCustom() {
+    this._custom = null;
+    const { size } = this._choices;
+    if (!size) return;
+    this._custom = { side: size.side, text: String(size[size.side]) };
+    const now = this._customProblem ? null : this._customSize;
+    if (now?.width === size.width && now.height === size.height) return;
+    this._custom = null;
+    this._settings.scale = 1;
+  }
+
   /** What is wrong with the size typed, or null (also when none is). */
   private get _customProblem(): string | null {
     if (!this._custom) return null;
@@ -683,6 +717,10 @@ export class ExportDialog extends LitElement {
   private get _size(): { width: number; height: number } | null {
     if (!this._custom) return this._sizeAt(this._scale);
     return this._customProblem ? null : this._customSize;
+  }
+
+  private get _clearsWhite(): boolean {
+    return this._transparent && this._clearWhite;
   }
 
   private get _background(): string | null {
@@ -708,29 +746,43 @@ export class ExportDialog extends LitElement {
   }
 
   private _flattened(): HTMLCanvasElement {
-    const left = this._transparent && this._leaveOut && this._coverage?.cover ? [this._coverage.cover.id] : [];
+    const left = this._transparent && this._leaveOut ? [this._ways!.cover!.id] : [];
     const key = JSON.stringify([this._background, left]);
     if (this._flat?.key !== key) this._setFlat({ key, canvas: this._render(this._background, left) });
     return this._flat!.canvas;
   }
 
   /**
-   * Finds out why a drawing without see-through areas has none: a new
-   * project's first layer is itself opaque white. If only paper is in the way
-   * (one plain colour) it is left out from the start, else that is offered.
+   * Finds out what would make this drawing's background see-through, and
+   * which of it to start with. One without see-through areas has paper in the
+   * way: a new project's first layer is itself opaque white. As a layer of
+   * nothing but paper it is left out; with the drawing on it, its white is
+   * made see-through. In one that has see-through areas, white that remains
+   * may be meant, so that is only offered.
    */
-  private _examineCoverage() {
-    if (this._coverageKnown || this._seeThrough) return;
-    this._coverageKnown = true;
-    const [bottom, ...others] = this._source!.layers;
-    const base = this._summarize(others.map(l => l.id));
-    if (!base.opaque) {
-      this._coverage = { cover: null, canLeaveOut: false, restOpaque: true };
-      return;
+  private _examineWays() {
+    if (this._ways) return;
+    const { leftOut, clearWhite } = this._choices;
+    const ways: Ways = { cover: null, canLeaveOut: false, canClearWhite: this._whole.white >= WORTHWHILE_WHITE };
+    let white = !this._seeThrough && this._whole.whiteEdge;
+    this._leaveOut = false;
+    if (!this._seeThrough) {
+      const [bottom, ...others] = this._source!.layers;
+      const base = this._summarize(others.map(l => l.id));
+      if (base.opaque) {
+        ways.cover = bottom;
+        const rest = this._summarize([bottom.id]);
+        ways.canLeaveOut = !rest.blank && !rest.opaque;
+        if (ways.canLeaveOut && base.plain) {
+          this._leaveOut = true;
+          ways.canClearWhite = rest.white >= WORTHWHILE_WHITE;
+          white = false;
+        }
+        if (ways.canLeaveOut && leftOut !== undefined && (leftOut === null || leftOut === bottom.id)) this._leaveOut = leftOut !== null;
+      }
     }
-    const rest = this._summarize([bottom.id]);
-    this._coverage = { cover: bottom, canLeaveOut: !rest.blank, restOpaque: rest.opaque };
-    this._leaveOut = !rest.blank && base.plain;
+    this._clearWhite = ways.canClearWhite && (clearWhite ?? white);
+    this._ways = ways;
   }
 
   // ── Encoding and preview ──────────────────────────────────────────
@@ -747,7 +799,7 @@ export class ExportDialog extends LitElement {
     this._copied = false;
     this._previewBlob = null;
     try {
-      if (this._transparent) this._examineCoverage();
+      if (this._transparent) this._examineWays();
       this._flattened();
     } catch (err) {
       this._failed(err);
@@ -769,7 +821,8 @@ export class ExportDialog extends LitElement {
 
   private _startJob(format: ExportFormat): EncodeJob {
     return encodeImage(this._flattened(), {
-      ...this._size!, format, quality: this._settings.quality, background: this._background,
+      ...this._size!, format, quality: this._settings.quality, clearWhite: this._clearsWhite,
+      background: this._clearsWhite ? '#ffffff' : this._background,
     });
   }
 
@@ -814,8 +867,9 @@ export class ExportDialog extends LitElement {
     const fit = Math.min(room.width / flat.width, room.height / flat.height);
     const css = scaledSize(flat.width, flat.height, fit);
     const size = scaledSize(css.width, css.height, window.devicePixelRatio || 1);
-    const paint = (image: HTMLCanvasElement | ImageBitmap) => {
-      const scaled = drawScaled(image, size.width, size.height, null, createCanvas);
+    const paint = (image: HTMLCanvasElement | ImageBitmap, white = false) => {
+      const scaled = drawScaled(image, size.width, size.height, white ? '#ffffff' : null, createCanvas);
+      if (white) for (const _ of clearWhite(scaled, unblendWhite));
       canvas.width = size.width;
       canvas.height = size.height;
       canvas.style.width = `${css.width}px`;
@@ -826,7 +880,7 @@ export class ExportDialog extends LitElement {
     const blob = this._previewBlob;
     const exported = this._size;
     if (!blob || !exported || exported.width * exported.height > MAX_PREVIEW_DECODE_PIXELS) {
-      paint(flat);
+      paint(flat, this._clearsWhite);
       return;
     }
     createImageBitmap(blob).then((bitmap) => {
@@ -875,10 +929,15 @@ export class ExportDialog extends LitElement {
     }
   }
 
+  private _chosen(): ExportChoices {
+    const size = this._custom ? { side: this._custom.side, ...this._customSize! } : undefined;
+    return { ...this._choices, fileName: this._name, size };
+  }
+
   /** What was exported is what the next export starts from. */
-  private _remember(project: ExportProject | null, name = this._name) {
+  private _remember(project: ExportProject | null, choices = this._chosen()) {
     saveExportSettings(this._settings);
-    if (project) saveExportName(project, name);
+    if (project) saveExportChoices(project, choices);
   }
 
   private _download() {
@@ -899,7 +958,7 @@ export class ExportDialog extends LitElement {
   private _share() {
     return this._withImage('share', async (file) => {
       const source = this._source!;
-      const name = this._name;
+      const choices = this._chosen();
       try {
         await navigator.share({ files: [file] });
       } catch (err) {
@@ -911,7 +970,7 @@ export class ExportDialog extends LitElement {
           : "Couldn't share the image. Download it instead.";
         return;
       }
-      this._remember(source.project, name);
+      this._remember(source.project, choices);
       if (this._source === source) this._close();
     });
   }
@@ -977,9 +1036,7 @@ export class ExportDialog extends LitElement {
   /** Asks for a size to be typed, starting from the scale chosen. (Choosing a scale again ends that.) */
   private async _typeCustom() {
     this._custom = { side: 'width', text: String(this._sizeAt(this._scale).width) };
-    // Not remembered: a width meant for this drawing would surprise on the
-    // next. That starts from its own size.
-    this._set({ scale: 1 });
+    this._changed();
     await this.updateComplete;
     const width = this._dialog?.querySelector<HTMLInputElement>('#width');
     width?.focus();
@@ -1178,7 +1235,7 @@ export class ExportDialog extends LitElement {
 
   private _renderTransparency() {
     const jpeg = this._settings.format === 'jpeg';
-    const coverage = this._transparent ? this._coverage : null;
+    const ways = this._transparent ? this._ways : null;
     return html`
       <div class="transparency">
         <label class="check">
@@ -1186,7 +1243,7 @@ export class ExportDialog extends LitElement {
             type="checkbox"
             name="transparent"
             .checked=${this._transparent}
-            ?disabled=${jpeg}
+            ?disabled=${jpeg || this._cannot}
             @change=${(e: Event) => {
               const box = e.target as HTMLInputElement;
               this._set({ [this._seeThrough ? 'keepSeeThrough' : 'transparent']: box.checked });
@@ -1197,26 +1254,41 @@ export class ExportDialog extends LitElement {
           <span>Transparent background</span>
         </label>
         ${jpeg ? html`<p class="hint">JPG can't be transparent${this._seeThrough ? ': see-through areas will be filled with white' : ''}. Choose PNG${this._formats.includes('webp') ? ' or WebP' : ''} ${this._seeThrough ? 'to keep them' : 'for that'}.</p>` : ''}
+        ${!jpeg && this._cannot ? html`<p class="hint">Nothing can be made see-through: the whole picture is painted, and not on white. Draw on a layer above the background to leave it out.</p>` : ''}
         ${!jpeg && this._seeThrough && !this._transparent ? html`<p class="hint">See-through areas will be filled with white.</p>` : ''}
-        ${coverage?.cover && coverage.canLeaveOut ? html`
+        ${ways?.canLeaveOut ? html`
           <label class="check nested">
             <input
               type="checkbox"
               name="leave-out"
               .checked=${this._leaveOut}
-              @change=${(e: Event) => { this._leaveOut = (e.target as HTMLInputElement).checked; this._changed(); }}
+              @change=${(e: Event) => {
+                this._leaveOut = (e.target as HTMLInputElement).checked;
+                this._choices.leftOut = this._leaveOut ? ways.cover!.id : null;
+                this._changed();
+              }}
             />
-            <span>Leave out “${coverage.cover.name}”</span>
+            <span>Leave out “${ways.cover!.name}”</span>
           </label>
-          <p class="hint nested">${this._leaveOut && coverage.restOpaque
-            ? 'The other layers fill the whole picture too, so nothing is see-through.'
-            : this._leaveOut
-              ? 'It fills the whole picture and would hide the transparency. It stays in your drawing.'
-              : 'It fills the whole picture, so nothing is see-through.'}</p>
-        ` : coverage ? html`
-          <p class="hint">${coverage.cover
-            ? html`Nothing is see-through: “${coverage.cover.name}” fills the whole picture, and ${this._source!.layers.length > 1 ? 'the others are empty' : 'no other layer is shown'}. To get a transparent background, draw on a layer above it.`
-            : 'Nothing is see-through: the layers fill the whole picture.'}</p>
+          ${this._leaveOut ? html`<p class="hint nested">It fills the whole picture and would hide the transparency. It stays in your drawing.</p>` : ''}
+        ` : ''}
+        ${ways?.canClearWhite ? html`
+          <label class="check nested">
+            <input
+              type="checkbox"
+              name="clear-white"
+              .checked=${this._clearWhite}
+              @change=${(e: Event) => {
+                this._clearWhite = this._choices.clearWhite = (e.target as HTMLInputElement).checked;
+                this._changed();
+              }}
+            />
+            <span>Make white see-through</span>
+          </label>
+          ${this._clearWhite ? html`<p class="hint nested">White inside the drawing goes too, and pale colours turn partly see-through.</p>` : ''}
+        ` : ''}
+        ${ways && !this._seeThrough && !this._leaveOut && !this._clearWhite ? html`
+          <p class="hint nested">Nothing is see-through yet: ${ways.cover ? html`“${ways.cover.name}” fills` : 'the layers fill'} the whole picture.</p>
         ` : ''}
       </div>
     `;
