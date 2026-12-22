@@ -20,6 +20,23 @@ export function focusEditor(from: Node): boolean {
   return false;
 }
 
+/** The focused element, looking into shadow roots. */
+export function deepActiveElement(): HTMLElement | null {
+  let el = document.activeElement;
+  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+  return el instanceof HTMLElement ? el : null;
+}
+
+/**
+ * Focus after a dialog of the editor's closed (`from` is in it): back where
+ * it was, or, if that went away (a menu closed), to the editor, whose
+ * shortcuts would otherwise not hear the keyboard.
+ */
+export function returnFocus(from: Node, back: HTMLElement | null) {
+  if (back?.isConnected) back.focus({ preventScroll: true });
+  if (!back?.isConnected || deepActiveElement() !== back) focusEditor(from);
+}
+
 /** The editor (`drawing-app`) a node is part of, through the shadow trees it sits in. */
 export function editorOf(node: Node): HTMLElement | null {
   for (let root = node.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {

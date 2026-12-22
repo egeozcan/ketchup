@@ -103,8 +103,9 @@ describe('embedded host API', () => {
     expect(stub.clearSelection).toHaveBeenCalled();
   });
 
-  it('downloads on Save when standalone', () => {
+  it('downloads on Save when standalone in Child Mode (the export dialog opens otherwise)', () => {
     const { app, stub } = appWithHistory(false);
+    (app as any)._state = { ...(app as any)._state, childMode: true };
     const requests: Event[] = [];
     app.addEventListener('save-request', (e) => requests.push(e));
 

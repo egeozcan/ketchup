@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DrawingCanvas, exportFileBaseName } from '../src/components/drawing-canvas.ts';
+import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
+import { exportFileBaseName } from '../src/utils/export-image.ts';
 import { attachCanvasElements, makeLayer, makeState } from './helpers.ts';
 
 function setupCanvas(docWidth: number, docHeight: number, viewWidth: number, viewHeight: number) {

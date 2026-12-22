@@ -17,7 +17,7 @@ export interface DrawingContextValue {
   redo: () => void;
   /** Clears the active layer, or with `allLayers` every layer (one undo step; only Layer 1 remains, white). */
   clearCanvas: (allLayers?: boolean) => void;
-  /** Save: downloads a PNG standalone, asks the host (`save-request`) when embedded. */
+  /** Save: opens the export dialog standalone (in Child Mode, downloads a PNG), asks the host (`save-request`) when embedded. */
   saveCanvas: () => void;
   /** A host page owns the document; project management is its business. See `DrawingApp.embedded`. */
   embedded: boolean;

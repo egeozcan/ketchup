@@ -36,6 +36,8 @@ import './layers-panel.js';
 import './navigator-panel.js';
 import './confirm-dialog.js';
 import type { ConfirmDialog, ConfirmOptions } from './confirm-dialog.js';
+import './export-dialog.js';
+import type { ExportDialog } from './export-dialog.js';
 
 /** A document state as the undo stack describes it; see `DrawingApp._savedDocument`. */
 interface DocumentMark {
@@ -486,6 +488,7 @@ export class DrawingApp extends LitElement {
 
   @query('drawing-canvas') canvas!: DrawingCanvas;
   @query('confirm-dialog') private _confirmDialog!: ConfirmDialog | null;
+  @query('export-dialog') private _exportDialog!: ExportDialog | null;
 
   /** Asks the user in the editor's own dialog; false if it can't be shown (storage not ready). */
   private _confirm(options: ConfirmOptions): Promise<boolean> {
@@ -496,6 +499,7 @@ export class DrawingApp extends LitElement {
   private _dismissDialogs() {
     this.canvas?.dismissResizeDialog();
     this._confirmDialog?.dismiss();
+    this._exportDialog?.dismiss();
   }
 
   private _provider!: ContextProvider<typeof drawingContext>;
@@ -3538,6 +3542,8 @@ export class DrawingApp extends LitElement {
     // a hand-over or a document being replaced (its answer would land after).
     if ((changed.has('_readOnly') || changed.has('_handingOver') || changed.has('_replacing'))
       && (this._readOnly || this._handingOver || this._replacing)) this._confirmDialog?.dismiss();
+    // Nor is a document exported that is on its way out (a switch included).
+    if (this._readOnly || this._handingOver || this._switching || this._replacing) this._exportDialog?.dismiss();
   }
 
   override willUpdate() {
@@ -3707,6 +3713,7 @@ export class DrawingApp extends LitElement {
   private _markSaved() {
     // A question about the document that was open no longer applies.
     this._confirmDialog?.dismiss();
+    this._exportDialog?.dismiss();
     this._documentGeneration++;
     this._savedDocument = this._markDocument();
     this._exportedDocument = null;
@@ -3738,17 +3745,29 @@ export class DrawingApp extends LitElement {
     }));
   }
 
-  /** Save, as the host sees it: embedded, the host is asked; standalone, a PNG downloads. */
+  /** Save, as the host sees it: embedded, the host is asked; standalone, the export dialog opens (in Child Mode, a PNG downloads). */
   private _requestSave() {
     if (!this.embedded) {
-      // Text still being typed is on screen; the PNG has it too.
+      // Text still being typed is on screen; the image has it too.
       this.canvas?.commitPendingText();
-      this.canvas?.saveCanvas();
+      if (this._state.childMode) this.canvas?.saveCanvas();
+      else this._showExportDialog();
       return;
     }
     // Commit a floating selection so the host exports what the reader sees.
     this.canvas?.clearSelection({ keepCrop: true });
     this.dispatchEvent(new CustomEvent('save-request', { bubbles: true, composed: true }));
+  }
+
+  /** Offers the document as it is now for export. It only reads it: a float or a crop being set up stays. */
+  private _showExportDialog() {
+    this._exportDialog?.show({
+      name: this._currentProject?.name,
+      width: this._state.documentWidth,
+      height: this._state.documentHeight,
+      layers: this._state.layers.filter(l => l.visible).map(({ id, name }) => ({ id, name })),
+      render: (background, leaveOut) => this.canvas.renderFlattened(background, leaveOut),
+    });
   }
 
   /**
@@ -4437,7 +4456,7 @@ export class DrawingApp extends LitElement {
     if (this._hasUnsavedWork() || this._savePromise || this._stranded || this._claiming || this._keeping
       || this._handingOver || this._projectLoads > 0 || (this._dirty && !this._storageClosed) || this._brushOps.size > 0
       // A crop being set up, a selection being dragged, a dropped image's resize dialog.
-      || this.canvas?.hasInteractionInProgress?.()) return;
+      || this.canvas?.hasInteractionInProgress?.() || this._exportDialog?.open) return;
     this._reload();
   }
 
@@ -4586,6 +4605,7 @@ export class DrawingApp extends LitElement {
       ${this._isMobile && !this._state.childMode && !this._readOnly && !this._switching
         ? html`<layers-panel @commit-opacity=${this._onCommitOpacity}></layers-panel>` : ''}
       <confirm-dialog></confirm-dialog>
+      <export-dialog></export-dialog>
     </div>`;
   }
 }
