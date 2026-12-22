@@ -3,7 +3,7 @@ import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import { EditorDialog } from './editor-dialog.js';
 import { documentPresets, type DocumentSize } from './document-presets.js';
-import { sideError } from '../utils/document-transform.js';
+import { LARGE_DOCUMENT_NOTE, isLargeDocument, sideError } from '../utils/document-transform.js';
 
 /** Longest side offered for a new, blank project. */
 const MAX_NEW_PROJECT_SIDE = 8192;
@@ -65,6 +65,7 @@ export class NewProjectDialog extends EditorDialog {
   override render() {
     const errors = this._errors;
     const error = errors.width ?? errors.height;
+    const large = !error && isLargeDocument(Number(this._width), Number(this._height));
     const field = (side: 'width' | 'height', label: string, value: string, set: (v: string) => void) => html`
       <label>
         <span class="field-label">${label}</span>
@@ -102,6 +103,7 @@ export class NewProjectDialog extends EditorDialog {
           <span class="unit">pixels</span>
         </div>
         <p id="size-error" class="error" role="alert" ?hidden=${!error}>${error}</p>
+        <p class="result" role="status" style="margin-top:0.375rem" ?hidden=${!large}>${large ? LARGE_DOCUMENT_NOTE : ''}</p>
       </div>
     `, 'Create');
   }

@@ -1,8 +1,8 @@
-import { LitElement, html, css } from 'lit';
+import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext } from '../contexts/drawing-context.js';
-import { IMAGE_COMMANDS, type ImageCommand } from './image-commands.js';
+import { IMAGE_COMMANDS, imageCommandForKey, type ImageCommand } from './image-commands.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
 
 /** The desktop bar's document size, a button that opens what can be done to the whole image. */
@@ -41,9 +41,29 @@ export class ImageMenu extends LitElement {
       outline: 2px solid #5b8cf7;
       outline-offset: 1px;
     }
+    .trigger svg {
+      flex: none;
+    }
+    .word + .size {
+      color: #aaa;
+    }
+    /* Where the bar is full, the picture says it alone, so that the bar stays on one row. */
+    @media (max-width: 1080px) {
+      .word {
+        display: none;
+      }
+      .word + .size {
+        color: inherit;
+      }
+    }
     .chevron {
       font-size: 0.625rem;
       color: #888;
+    }
+    @media (max-width: 1180px) {
+      .chevron {
+        display: none;
+      }
     }
     .menu {
       position: absolute;
@@ -92,6 +112,15 @@ export class ImageMenu extends LitElement {
     .item svg {
       flex: none;
       color: #aaa;
+    }
+    .item .label {
+      flex: 1;
+    }
+    .item kbd {
+      margin-left: 1rem;
+      color: #999;
+      font: inherit;
+      font-size: 0.75rem;
     }
     .item:hover,
     .item:focus {
@@ -176,6 +205,14 @@ export class ImageMenu extends LitElement {
       return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    // The shortcuts it shows work in it too.
+    const command = imageCommandForKey(e);
+    if (command) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) this._run(command, true);
+      return;
+    }
     const items = this._items;
     const at = items.indexOf(this.shadowRoot!.activeElement as HTMLButtonElement);
     let to: number | null = null;
@@ -199,39 +236,41 @@ export class ImageMenu extends LitElement {
     items[to]?.focus();
   }
 
-  private _choose(e: MouseEvent, id: ImageCommand) {
+  private _run(id: ImageCommand, byKey: boolean) {
     this._hide();
     // By key, back to the button, to go on from there; by mouse, to the
     // editor. (A dialog takes focus next, and gives it to the editor.)
-    if (e.detail === 0 || !focusEditor(this)) this._trigger?.focus();
+    if (byKey || !focusEditor(this)) this._trigger?.focus();
     this._ctx.value?.imageCommand?.(id);
   }
 
   override render() {
     const ctx = this._ctx.value;
     if (!ctx) return html``;
+    const size = `${ctx.state.documentWidth} \u00d7 ${ctx.state.documentHeight}`;
     return html`
       <button
         class="trigger ${this._open ? 'open' : ''}"
-        title="Image size, rotate and flip"
-        aria-label="Image size, rotate and flip"
-        aria-describedby="size"
+        title="Image: resize, rotate or flip it (Shift+H flips it)"
+        aria-label=${`Image, ${size}: resize, rotate or flip it`}
         aria-haspopup="menu"
         aria-expanded=${this._open ? 'true' : 'false'}
         ?disabled=${ctx.imageEditable === false}
         @click=${() => { if (this._open) this._hide(); else this._show(); }}
         @keydown=${this._onTriggerKeydown}
       >
-        <span id="size">${ctx.state.documentWidth} \u00d7 ${ctx.state.documentHeight}</span>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 18l5-4 3 2.5 4-4.5 5 5"/></svg>
+        <span class="word">Image</span>
+        <span class="size">${size}</span>
         <span class="chevron" aria-hidden="true">&#9660;</span>
       </button>
       ${this._open ? html`
         <div class="menu" role="menu" aria-label="Whole image" @keydown=${this._onMenuKeydown}>
           <div class="heading" aria-hidden="true">Whole image</div>
-          ${IMAGE_COMMANDS.map(({ id, label, icon }) => html`
+          ${IMAGE_COMMANDS.map(({ id, label, shortcut, icon }) => html`
             ${id === 'rotate-left' || id === 'flip-horizontal' ? html`<div class="divider" role="separator"></div>` : ''}
-            <button class="item" role="menuitem" tabindex="-1" @click=${(e: MouseEvent) => this._choose(e, id)}
-            >${icon}${label}</button>
+            <button class="item" role="menuitem" tabindex="-1" aria-keyshortcuts=${shortcut ?? nothing} @click=${(e: MouseEvent) => this._run(id, e.detail === 0)}
+            >${icon}<span class="label">${label}</span>${shortcut ? html`<kbd aria-hidden="true">${shortcut}</kbd>` : ''}</button>
           `)}
         </div>
       ` : ''}

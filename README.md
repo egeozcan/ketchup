@@ -11,7 +11,7 @@ With the brush, the eraser, a shape or the fill, open **Symmetry** in the top ba
 
 ## Changing the whole image
 
-Click the size in the top bar (on a phone: More, then "Whole image") to resize the image, resize the canvas around it, or rotate and flip it. *Resize image* stretches or shrinks the drawing, smoothly or pixel by pixel. *Resize canvas* adds or trims space around it, with a preview; the arrows between width and height turn the size on its side. Each applies to every layer and is one undo step.
+Click **Image** (the picture and the size) in the top bar (on a phone: More, then "Whole image") to resize the image, resize the canvas around it, or rotate and flip it. *Resize image* stretches or shrinks the drawing, smoothly or pixel by pixel. *Resize canvas* adds or trims space around it, with a preview; the arrows between width and height turn the size on its side. Each applies to every layer and is one undo step. `Shift+H` flips the image left to right, handy for checking a drawing, `Shift+V` flips it upside down, and `Shift+L` and `Shift+R` turn it left and right.
 
 A new project can be any size, too: "This screen", which is where a phone starts, makes one that fills the space you have to draw in.
 

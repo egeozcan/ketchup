@@ -5,11 +5,10 @@ import { ContextConsumer } from '@lit/context';
 import { drawingContext, viewportContext, type DrawingContextValue, type ViewportValue } from '../contexts/drawing-context.js';
 import { blendModeToCompositeOp } from '../engine/types.js';
 import { focusEditor } from '../utils/focus-editor.js';
+import { MAX_ZOOM, minZoom } from '../utils/zoom.js';
 
 @customElement('navigator-panel')
 export class NavigatorPanel extends LitElement {
-  private static readonly MIN_ZOOM = 0.1;
-  private static readonly MAX_ZOOM = 10;
   private static readonly ZOOM_STEP = 1.1;
   private static readonly SLIDER_MAX = 1000;
 
@@ -449,22 +448,33 @@ export class NavigatorPanel extends LitElement {
 
   // --- Zoom helpers ---
 
+  /** As low as the canvas goes, which for a very large document is below 10%. */
+  private get _minZoom(): number {
+    const { documentWidth, documentHeight } = this.ctx.state;
+    return minZoom(this._viewport.viewportWidth, this._viewport.viewportHeight, documentWidth, documentHeight);
+  }
+
   /** Convert zoom level to slider position [0, SLIDER_MAX] using logarithmic mapping */
   private _zoomToSlider(zoom: number): number {
-    const { MIN_ZOOM, MAX_ZOOM, SLIDER_MAX } = NavigatorPanel;
-    const t = Math.log(zoom / MIN_ZOOM) / Math.log(MAX_ZOOM / MIN_ZOOM);
-    return Math.round(t * SLIDER_MAX);
+    const min = this._minZoom;
+    const t = Math.log(zoom / min) / Math.log(MAX_ZOOM / min);
+    return Math.round(t * NavigatorPanel.SLIDER_MAX);
   }
 
   /** Convert slider position [0, SLIDER_MAX] to zoom level using logarithmic mapping */
   private _sliderToZoom(value: number): number {
-    const { MIN_ZOOM, MAX_ZOOM, SLIDER_MAX } = NavigatorPanel;
-    const t = value / SLIDER_MAX;
-    return MIN_ZOOM * Math.pow(MAX_ZOOM / MIN_ZOOM, t);
+    const min = this._minZoom;
+    const t = value / NavigatorPanel.SLIDER_MAX;
+    return min * Math.pow(MAX_ZOOM / min, t);
+  }
+
+  /** The zoom as a percentage, to a tenth where a whole one would be coarse. */
+  private _percent(zoom: number): string {
+    return String(zoom < 0.0995 ? Math.round(zoom * 1000) / 10 : Math.round(zoom * 100));
   }
 
   private _dispatchZoom(zoom: number) {
-    const clamped = Math.min(NavigatorPanel.MAX_ZOOM, Math.max(NavigatorPanel.MIN_ZOOM, zoom));
+    const clamped = Math.min(MAX_ZOOM, Math.max(this._minZoom, zoom));
     this.dispatchEvent(new CustomEvent('navigator-zoom', {
       bubbles: true, composed: true,
       detail: { zoom: clamped },
@@ -491,7 +501,7 @@ export class NavigatorPanel extends LitElement {
 
   private _onZoomInputFocus = (e: FocusEvent) => {
     this._editingZoom = true;
-    this._zoomInputValue = Math.round(this._viewport.zoom * 100).toString();
+    this._zoomInputValue = this._percent(this._viewport.zoom);
     const input = e.target as HTMLInputElement;
     requestAnimationFrame(() => {
       // Not if Enter or Escape already ended the edit (or focus moved on).
@@ -543,10 +553,9 @@ export class NavigatorPanel extends LitElement {
 
     const zoom = this._viewport.zoom;
     const sliderValue = this._zoomToSlider(zoom);
-    const zoomPercent = Math.round(zoom * 100);
     const displayValue = this._editingZoom
       ? this._zoomInputValue
-      : `${zoomPercent}%`;
+      : `${this._percent(zoom)}%`;
 
     return html`
       <div class="section">

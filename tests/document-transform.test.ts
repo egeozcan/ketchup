@@ -7,6 +7,7 @@ import {
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import type { HistoryEntry, Layer } from '../src/types.ts';
+import { minZoom } from '../src/utils/zoom.ts';
 import { deserializeHistoryEntry, serializeHistoryEntry } from '../src/utils/storage-serialization.ts';
 import { attachCanvasElements, makeAppCanvasStub, makeLayer, makeState } from './helpers.ts';
 
@@ -290,6 +291,16 @@ describe('the crop tool', () => {
   });
 });
 
+describe('minZoom', () => {
+  it('is 10%, or as low as showing the whole document takes', () => {
+    expect(minZoom(1000, 800, 800, 600)).toBe(0.1);
+    expect(minZoom(1000, 800, 8000, 100)).toBe(0.1);
+    expect(minZoom(1000, 800, 10000, 9000)).toBeCloseTo(0.08);
+    // A view not laid out yet.
+    expect(minZoom(0, 0, 800, 600)).toBe(0.1);
+  });
+});
+
 describe('DrawingCanvas.frameDocument', () => {
   function framed(zoom: number, docW: number, docH: number) {
     const canvas = new DrawingCanvas() as any;
@@ -312,5 +323,7 @@ describe('DrawingCanvas.frameDocument', () => {
     // Pixel art stays enlarged.
     expect(framed(8, 64, 32).zoom).toBe(8);
     expect(framed(8, 180, 180).zoom).toBeCloseTo(5);
+    // Below the usual lowest zoom of 10%, where the whole of it takes that.
+    expect(framed(1, 16000, 9000).zoom).toBeCloseTo(0.05625);
   });
 });

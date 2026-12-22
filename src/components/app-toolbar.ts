@@ -921,8 +921,8 @@ export class AppToolbar extends LitElement {
         <div class="popover-divider"></div>
         <span class="popover-label" id="image-label">Whole image \u00b7 ${this.ctx.state.documentWidth} \u00d7 ${this.ctx.state.documentHeight}</span>
         <div class="image-commands" role="group" aria-labelledby="image-label">
-          ${IMAGE_COMMANDS.map(({ id, label, icon }) => html`
-            <button class="menu-btn" @click=${() => { this._closePopover(); this.ctx.imageCommand(id); }}>${icon} ${label}</button>
+          ${IMAGE_COMMANDS.map(({ id, label, shortcut, icon }) => html`
+            <button class="menu-btn" title=${shortcut ? `${label} (${shortcut})` : label} @click=${() => { this._closePopover(); this.ctx.imageCommand(id); }}>${icon} ${label}</button>
           `)}
         </div>
         <div class="popover-divider"></div>

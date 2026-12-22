@@ -283,8 +283,8 @@ export const symmetryStyles = css`
     cursor: pointer;
   }
 
-  /* Room for the button, label and all, on one row of a 1024px window. */
-  @media (max-width: 1180px) {
+  /* Room for the button, label and all, on one row (see the narrower steps in tool-settings). */
+  @media (max-width: 1320px) {
     :host(:not([mobile])) {
       column-gap: 0.5rem;
     }
