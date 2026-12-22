@@ -1,8 +1,10 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, query, state } from 'lit/decorators.js';
+import { live } from 'lit/directives/live.js';
 import { deepActiveElement, returnFocus } from '../utils/focus-editor.js';
+import { MAX_DOCUMENT_SIDE, parseSide, sideError } from '../utils/document-transform.js';
 import {
-  EXPORT_FORMATS, EXPORT_SCALES, MIN_EXPORT_QUALITY,
+  EXPORT_FORMATS, EXPORT_SCALES, MIN_EXPORT_QUALITY, SUMMARY_SIDE,
   createCanvas, drawScaled, encodeImage, exportFileBaseName, exportFileName, exportSizeProblem, formatFileSize,
   loadExportSettings, saveExportSettings, scaledSize, summarizePixels, supportedExportFormats,
   type EncodeJob, type ExportFormat, type ExportScale, type ExportSettings,
@@ -16,8 +18,8 @@ export interface ExportSource {
   height: number;
   /** The visible layers, bottom first. */
   layers: readonly { id: string; name: string }[];
-  /** Flattens them onto a new canvas at document size, but for the ones in `leaveOut`. */
-  render: (background: string | null, leaveOut: ReadonlySet<string>) => HTMLCanvasElement;
+  /** Flattens them onto a new canvas at document size (or reduced to `maxSide`), but for the ones in `leaveOut`. */
+  render: (background: string | null, leaveOut: ReadonlySet<string>, maxSide?: number) => HTMLCanvasElement;
 }
 
 const FORMAT_LABELS: Record<ExportFormat, { name: string; hint: string }> = {
@@ -36,6 +38,12 @@ const COPIED_MS = 2500;
 const REVOKE_DELAY_MS = 60_000;
 /** Largest encoded image decoded again to show in the preview what its compression does. */
 const MAX_PREVIEW_DECODE_PIXELS = 4096 * 4096;
+
+/** A typed size: the text of one side, which the other follows. */
+interface CustomSize {
+  side: 'width' | 'height';
+  text: string;
+}
 
 /** Where a see-through background would show nothing, and what could be done about it. */
 interface Coverage {
@@ -190,6 +198,66 @@ export class ExportDialog extends LitElement {
     .name span {
       padding: 0 10px 0 2px;
       color: #999;
+    }
+    .size-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+    }
+    .size-head button {
+      min-height: 0;
+      margin: -6px -8px 0;
+      padding: 6px 8px;
+      border: none;
+      background: none;
+      color: #8bbcf0;
+      text-decoration: underline;
+      text-decoration-color: transparent;
+      text-underline-offset: 3px;
+    }
+    .size-head button:hover {
+      background: none;
+      text-decoration-color: currentColor;
+    }
+    .custom {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+      color: #bbb;
+    }
+    .custom label {
+      display: flex;
+      flex: 1;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      font-size: 13px;
+    }
+    .custom input {
+      flex: 1;
+      width: 0;
+      min-width: 0;
+      height: var(--control-height);
+      box-sizing: border-box;
+      padding: 0 8px;
+      border: 1px solid #555;
+      border-radius: 4px;
+      background: #1e1e1e;
+      color: #e0e0e0;
+      font: inherit;
+      font-size: 14px;
+      font-variant-numeric: tabular-nums;
+    }
+    .custom input:focus-visible {
+      outline: 2px solid #8bbcf0;
+      outline-offset: 1px;
+    }
+    .custom input[aria-invalid="true"] {
+      border-color: #ff8a8a;
+    }
+    .hint.bad {
+      color: #ff9d9d;
     }
     .choices {
       display: grid;
@@ -374,6 +442,10 @@ export class ExportDialog extends LitElement {
       dialog {
         --control-height: 44px;
       }
+      .size-head button {
+        margin: -14px -8px -4px;
+        padding: 15px 8px 13px;
+      }
     }
 
     /* ── Phone: a sheet from the bottom ──────── */
@@ -397,8 +469,12 @@ export class ExportDialog extends LitElement {
         padding: 10px max(16px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
       }
       /* Smaller text makes iOS zoom the page in on focus. */
-      .name input {
+      .name input, .custom input {
         font-size: 16px;
+      }
+      .size-head button {
+        margin: -14px -8px -4px;
+        padding: 15px 8px 13px;
       }
       button {
         font-size: 14px;
@@ -456,6 +532,10 @@ export class ExportDialog extends LitElement {
   /** Whether the layer that would hide a transparent background is skipped. */
   @state() private _leaveOut = false;
   @state() private _coverage: Coverage | null = null;
+  /** The drawing as shown has see-through areas (the editor's checkerboard shows). */
+  @state() private _seeThrough = false;
+  /** A size typed instead of one of the scales; for this export only. */
+  @state() private _custom: CustomSize | null = null;
   /** Encoded size of the image as set, null until known. */
   @state() private _fileSize: number | null = null;
   @state() private _error = '';
@@ -488,6 +568,13 @@ export class ExportDialog extends LitElement {
     this._formats = supportedExportFormats();
     if (!this._formats.includes(this._settings.format)) this._settings.format = 'png';
     this._name = exportFileBaseName(source.name);
+    this._custom = null;
+    try {
+      this._seeThrough = !this._summarize([]).opaque;
+    } catch {
+      // Rendering it for the preview fails too, and says so.
+      this._seeThrough = false;
+    }
     void this.updateComplete.then(() => {
       const dialog = this._dialog;
       if (!dialog || this._source !== source) return;
@@ -544,9 +631,14 @@ export class ExportDialog extends LitElement {
 
   // ── What is exported ──────────────────────────────────────────────
 
-  /** Transparent as exported: JPG has none, whatever is remembered for the others. */
+  /**
+   * Transparent as exported: JPG has none, whatever is remembered for the
+   * others. What is remembered is so for each kind of drawing apart: one
+   * whose see-through areas show keeps them until told not to, and saying so
+   * (either way) doesn't touch the next one drawn on paper.
+   */
   private get _transparent(): boolean {
-    return this._settings.transparent && this._settings.format !== 'jpeg';
+    return this._settings[this._seeThrough ? 'keepSeeThrough' : 'transparent'] && this._settings.format !== 'jpeg';
   }
 
   private _sizeAt(scale: number) {
@@ -564,6 +656,33 @@ export class ExportDialog extends LitElement {
     return allowed.at(-1) ?? 0.5;
   }
 
+  /** The size typed, its other side following in proportion; null where it isn't one. */
+  private get _customSize(): { width: number; height: number } | null {
+    const { side, text } = this._custom!;
+    const n = parseSide(text);
+    if (!n) return null;
+    const { width, height } = this._source!;
+    const size = scaledSize(width, height, n / (side === 'width' ? width : height));
+    return { ...size, [side]: n };
+  }
+
+  /** What is wrong with the size typed, or null (also when none is). */
+  private get _customProblem(): string | null {
+    if (!this._custom) return null;
+    const { side, text } = this._custom;
+    const wrong = sideError(side === 'width' ? 'Width' : 'Height', text);
+    if (wrong) return wrong;
+    const { width, height } = this._customSize!;
+    const problem = exportSizeProblem(width, height, this._settings.format);
+    return problem && `${width} × ${height} can't be made: ${problem}.`;
+  }
+
+  /** Pixels of the exported image, null while the size typed can't be used. */
+  private get _size(): { width: number; height: number } | null {
+    if (!this._custom) return this._sizeAt(this._scale);
+    return this._customProblem ? null : this._customSize;
+  }
+
   private get _background(): string | null {
     return this._transparent ? null : '#ffffff';
   }
@@ -578,6 +697,14 @@ export class ExportDialog extends LitElement {
     return this._source!.render(background, new Set(leaveOut));
   }
 
+  /** Looks at the drawing without a background, on a copy small enough to be quick for any document. */
+  private _summarize(leaveOut: string[]) {
+    const canvas = this._source!.render(null, new Set(leaveOut), SUMMARY_SIDE);
+    const summary = summarizePixels(canvas);
+    canvas.width = canvas.height = 0;
+    return summary;
+  }
+
   private _flattened(): HTMLCanvasElement {
     const left = this._transparent && this._leaveOut && this._coverage?.cover ? [this._coverage.cover.id] : [];
     const key = JSON.stringify([this._background, left]);
@@ -586,28 +713,20 @@ export class ExportDialog extends LitElement {
   }
 
   /**
-   * Finds out whether a transparent background would show at all: a new
+   * Finds out why a drawing without see-through areas has none: a new
    * project's first layer is itself opaque white. If only paper is in the way
    * (one plain colour) it is left out from the start, else that is offered.
    */
   private _examineCoverage() {
-    if (this._coverageKnown) return;
+    if (this._coverageKnown || this._seeThrough) return;
     this._coverageKnown = true;
-    const { layers } = this._source!;
-    const summary = (leaveOut: string[]) => {
-      const canvas = this._render(null, leaveOut);
-      const result = summarizePixels(canvas);
-      canvas.width = canvas.height = 0;
-      return result;
-    };
-    if (layers.length === 0 || !summary([]).opaque) return;
-    const [bottom, ...others] = layers;
-    const base = summary(others.map(l => l.id));
+    const [bottom, ...others] = this._source!.layers;
+    const base = this._summarize(others.map(l => l.id));
     if (!base.opaque) {
       this._coverage = { cover: null, canLeaveOut: false, restOpaque: true };
       return;
     }
-    const rest = summary([bottom.id]);
+    const rest = this._summarize([bottom.id]);
     this._coverage = { cover: bottom, canLeaveOut: !rest.blank, restOpaque: rest.opaque };
     this._leaveOut = !rest.blank && base.plain;
   }
@@ -635,7 +754,7 @@ export class ExportDialog extends LitElement {
     void this.updateComplete.then(() => {
       if (this._source) this._drawPreview();
     });
-    this._encodeTimer = setTimeout(() => this._encode(), atOnce ? 0 : ENCODE_DELAY_MS);
+    if (this._size) this._encodeTimer = setTimeout(() => this._encode(), atOnce ? 0 : ENCODE_DELAY_MS);
   }
 
   private _stopEncoding() {
@@ -648,7 +767,7 @@ export class ExportDialog extends LitElement {
 
   private _startJob(format: ExportFormat): EncodeJob {
     return encodeImage(this._flattened(), {
-      ...this._sizeAt(this._scale), format, quality: this._settings.quality, background: this._background,
+      ...this._size!, format, quality: this._settings.quality, background: this._background,
     });
   }
 
@@ -703,8 +822,8 @@ export class ExportDialog extends LitElement {
       scaled.width = scaled.height = 0;
     };
     const blob = this._previewBlob;
-    const exported = this._sizeAt(this._scale);
-    if (!blob || exported.width * exported.height > MAX_PREVIEW_DECODE_PIXELS) {
+    const exported = this._size;
+    if (!blob || !exported || exported.width * exported.height > MAX_PREVIEW_DECODE_PIXELS) {
       paint(flat);
       return;
     }
@@ -729,10 +848,17 @@ export class ExportDialog extends LitElement {
   // (While one runs its button only reads as disabled: a disabled one would
   // lose the keyboard.)
 
+  /** Whether there is a size to export at; otherwise the field that is wrong takes the keyboard. */
+  private _sized(): boolean {
+    if (this._size) return true;
+    this._dialog?.querySelector<HTMLInputElement>(`#${this._custom!.side}`)?.focus();
+    return false;
+  }
+
   /** Runs an action on the image as set, unless the dialog closes or the settings change under it. */
   private async _withImage(action: 'download' | 'share', use: (file: File) => void | Promise<void>) {
     const source = this._source;
-    if (!source || this._busy) return;
+    if (!source || this._busy || !this._sized()) return;
     this._error = '';
     this._busy = action;
     try {
@@ -796,7 +922,7 @@ export class ExportDialog extends LitElement {
 
   private async _copy() {
     const source = this._source;
-    if (!source || this._busy) return;
+    if (!source || this._busy || !this._sized()) return;
     this._error = '';
     if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
       this._error = "This browser can't copy images. Download it instead.";
@@ -841,12 +967,33 @@ export class ExportDialog extends LitElement {
 
   // ── Input ─────────────────────────────────────────────────────────
 
+  /** Asks for a size to be typed, starting from the scale chosen. (Choosing a scale again ends that.) */
+  private async _typeCustom() {
+    this._custom = { side: 'width', text: String(this._sizeAt(this._scale).width) };
+    // Not remembered: a width meant for this drawing would surprise on the
+    // next. That starts from its own size.
+    this._set({ scale: 1 });
+    await this.updateComplete;
+    const width = this._dialog?.querySelector<HTMLInputElement>('#width');
+    width?.focus();
+    width?.select();
+  }
+
+  private _typeSize(side: 'width' | 'height', text: string) {
+    this._custom = { side, text };
+    this._changed();
+  }
+
   /** Keys typed here are the dialog's own, not the app's shortcuts; Enter exports from any field. */
   private _onKeyDown(e: KeyboardEvent) {
     e.stopPropagation();
-    if (e.key !== 'Enter' || e.isComposing || e.target instanceof HTMLButtonElement) return;
+    if (e.key !== 'Enter') return;
+    // Still held from the button that opened it, say: it presses nothing here.
+    if (e.repeat) { e.preventDefault(); return; }
+    // Enter ends an IME's composition; Safari sends it after that, as key 229.
+    if (e.isComposing || e.keyCode === 229 || e.target instanceof HTMLButtonElement) return;
     e.preventDefault();
-    if (e.repeat) return;
+    if (!this._sized()) return;
     // The fields are disabled while it works.
     this._dialog?.querySelector<HTMLButtonElement>('button.primary')?.focus();
     void this._download();
@@ -878,8 +1025,7 @@ export class ExportDialog extends LitElement {
 
   private _renderContent() {
     const { format, quality } = this._settings;
-    const scale = this._scale;
-    const size = this._sizeAt(scale);
+    const size = this._size;
     const busy = this._busy !== null;
     return html`
       <h2 id="title">Export image</h2>
@@ -887,8 +1033,8 @@ export class ExportDialog extends LitElement {
         <div class="preview-side">
           <div class="preview"><canvas role="img" aria-label="Preview of the exported image"></canvas></div>
           <p class="facts">
-            <span>${size.width} × ${size.height} px</span>
-            <span class="file-size" title="File size">${this._fileSize === null ? (this._error ? '' : '…') : formatFileSize(this._fileSize)}</span>
+            <span>${size ? `${size.width} × ${size.height} px` : ''}</span>
+            <span class="file-size" title="File size">${this._fileSize === null ? (this._error || !size ? '' : '…') : formatFileSize(this._fileSize)}</span>
           </p>
         </div>
         <fieldset class="settings" ?disabled=${busy} aria-label="Export settings">
@@ -934,7 +1080,7 @@ export class ExportDialog extends LitElement {
               <output for="quality">${quality}</output>
             </div>
           `}
-          ${this._renderSizes(scale)}
+          ${this._renderSizes()}
           ${this._renderTransparency()}
         </fieldset>
       </div>
@@ -953,12 +1099,18 @@ export class ExportDialog extends LitElement {
     `;
   }
 
-  private _renderSizes(scale: ExportScale) {
+  private _renderSizes() {
+    const scale = this._custom ? null : this._scale;
+    const size = this._size;
+    const problem = this._customProblem;
     const problems = EXPORT_SCALES.map(s => this._problemAt(s));
     const refused = EXPORT_SCALES.filter((_, i) => problems[i]);
     return html`
-      <fieldset>
-        <legend>Size</legend>
+      <div role="group" aria-labelledby="size-label">
+        <div class="size-head">
+          <span class="label" id="size-label">Size</span>
+          ${this._custom ? '' : html`<button type="button" class="custom-size" @click=${() => this._typeCustom()}>Custom size…</button>`}
+        </div>
         <div class="choices">
           ${EXPORT_SCALES.map((s, i) => {
             const { width, height } = this._sizeAt(s);
@@ -968,9 +1120,9 @@ export class ExportDialog extends LitElement {
                   type="radio"
                   name="scale"
                   value=${s}
-                  .checked=${s === scale}
+                  .checked=${live(s === scale)}
                   ?disabled=${problems[i] !== null}
-                  @change=${() => this._set({ scale: s })}
+                  @change=${() => { this._custom = null; this._set({ scale: s }); }}
                 />
                 <strong>${SCALE_LABELS[s]}</strong>
                 <small>${width} × ${height}</small>
@@ -978,11 +1130,42 @@ export class ExportDialog extends LitElement {
             `;
           })}
         </div>
-        ${scale > 1 ? html`<p class="hint">Enlarging gives more pixels, but doesn't add detail.</p>` : ''}
-        ${refused.length ? html`
+        ${this._custom ? html`
+          <div class="custom">
+            ${this._renderSide('width', 'Width')}
+            <span aria-hidden="true">×</span>
+            ${this._renderSide('height', 'Height')}
+            <span>px</span>
+          </div>
+          <p class="hint bad" id="size-problem" role="alert" ?hidden=${!problem}>${problem}</p>
+        ` : ''}
+        ${size && size.width > this._source!.width ? html`<p class="hint">Enlarging gives more pixels, but doesn't add detail.</p>` : ''}
+        ${refused.length && !this._custom ? html`
           <p class="hint">${refused.map(s => SCALE_LABELS[s]).join(', ').replace(/, (?=[^,]*$)/, ' and ')} ${refused.length > 1 ? "aren't" : "isn't"} available: ${problems.find(p => p)}.</p>
         ` : ''}
-      </fieldset>
+      </div>
+    `;
+  }
+
+  private _renderSide(side: 'width' | 'height', label: string) {
+    const { side: typed, text } = this._custom!;
+    const size = this._customSize;
+    return html`
+      <label>
+        ${label}
+        <input
+          id=${side}
+          type="number"
+          inputmode="numeric"
+          min="1"
+          max=${MAX_DOCUMENT_SIDE}
+          step="1"
+          aria-describedby="size-problem"
+          aria-invalid=${this._customProblem !== null && (side === typed || size !== null)}
+          .value=${live(side === typed ? text : size ? String(size[side]) : '')}
+          @input=${(e: Event) => this._typeSize(side, (e.target as HTMLInputElement).value)}
+        />
+      </label>
     `;
   }
 
@@ -999,14 +1182,15 @@ export class ExportDialog extends LitElement {
             ?disabled=${jpeg}
             @change=${(e: Event) => {
               const box = e.target as HTMLInputElement;
-              this._set({ transparent: box.checked });
+              this._set({ [this._seeThrough ? 'keepSeeThrough' : 'transparent']: box.checked });
               // What it brings up below may be past the end of a phone's sheet.
               void this.updateComplete.then(() => box.closest('.transparency')?.scrollIntoView?.({ block: 'nearest' }));
             }}
           />
           <span>Transparent background</span>
         </label>
-        ${jpeg ? html`<p class="hint">JPG can't be transparent. Choose PNG${this._formats.includes('webp') ? ' or WebP' : ''} for that.</p>` : ''}
+        ${jpeg ? html`<p class="hint">JPG can't be transparent${this._seeThrough ? ': see-through areas will be filled with white' : ''}. Choose PNG${this._formats.includes('webp') ? ' or WebP' : ''} ${this._seeThrough ? 'to keep them' : 'for that'}.</p>` : ''}
+        ${!jpeg && this._seeThrough && !this._transparent ? html`<p class="hint">See-through areas will be filled with white.</p>` : ''}
         ${coverage?.cover && coverage.canLeaveOut ? html`
           <label class="check nested">
             <input

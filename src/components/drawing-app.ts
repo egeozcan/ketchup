@@ -2680,6 +2680,9 @@ export class DrawingApp extends LitElement {
     } else if (ctrl && (key === 'y' || (key === 'z' && e.shiftKey))) {
       e.preventDefault();
       this.canvas?.redo();
+    } else if (ctrl && e.shiftKey && !e.altKey && key === 'e' && !this.embedded && !this._state.childMode) {
+      e.preventDefault();
+      if (!e.repeat) this._requestSave();
     } else if (ctrl && key === 'c') {
       e.preventDefault();
       this.canvas?.copySelection();
@@ -3921,7 +3924,9 @@ export class DrawingApp extends LitElement {
   /** Save, as the host sees it: embedded, the host is asked; standalone, the export dialog opens (in Child Mode, a PNG downloads). */
   private _requestSave() {
     if (!this.embedded) {
-      // Text still being typed is on screen; the image has it too.
+      // Text still being typed is on screen, and so is a stroke another
+      // finger or the pen is drawing; the image has them too.
+      this.canvas?.finishStroke();
       this.canvas?.commitPendingText();
       if (this._state.childMode) this.canvas?.saveCanvas();
       else this._showExportDialog();
@@ -3939,7 +3944,7 @@ export class DrawingApp extends LitElement {
       width: this._state.documentWidth,
       height: this._state.documentHeight,
       layers: this._state.layers.filter(l => l.visible).map(({ id, name }) => ({ id, name })),
-      render: (background, leaveOut) => this.canvas.renderFlattened(background, leaveOut),
+      render: (background, leaveOut, maxSide) => this.canvas.renderFlattened(background, leaveOut, maxSide),
     });
   }
 

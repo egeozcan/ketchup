@@ -2081,17 +2081,21 @@ export class DrawingCanvas extends LitElement {
    * Flattens every visible layer (plus any active transform at its layer's
    * z-position) onto a new canvas at document size, without the checkerboard.
    * `background` fills the canvas first; `null` keeps transparency. Layers
-   * whose ids are in `leaveOut` are skipped, as hidden ones are.
+   * whose ids are in `leaveOut` are skipped, as hidden ones are. With
+   * `maxSide`, a larger document comes out reduced to that, for a quick look.
    */
-  public renderFlattened(background: string | null = '#ffffff', leaveOut?: ReadonlySet<string>): HTMLCanvasElement {
+  public renderFlattened(background: string | null = '#ffffff', leaveOut?: ReadonlySet<string>, maxSide = Infinity): HTMLCanvasElement {
     this.finishPendingFill();
     const exportCanvas = document.createElement('canvas');
-    exportCanvas.width = this._docWidth;
-    exportCanvas.height = this._docHeight;
+    const reduce = Math.min(1, maxSide / Math.max(this._docWidth, this._docHeight));
+    const width = exportCanvas.width = Math.max(1, Math.round(this._docWidth * reduce));
+    const height = exportCanvas.height = Math.max(1, Math.round(this._docHeight * reduce));
     const exportCtx = exportCanvas.getContext('2d')!;
+    // Averages the pixels it reduces, so a thin gap isn't skipped.
+    if (reduce < 1) exportCtx.imageSmoothingQuality = 'medium';
     if (background) {
       exportCtx.fillStyle = background;
-      exportCtx.fillRect(0, 0, this._docWidth, this._docHeight);
+      exportCtx.fillRect(0, 0, width, height);
     }
     const state = this._ctx.value?.state;
     const layers = state?.layers ?? [];
@@ -2101,7 +2105,9 @@ export class DrawingCanvas extends LitElement {
       exportCtx.globalAlpha = layer.opacity;
       exportCtx.globalCompositeOperation = blendModeToCompositeOp(layer.blendMode);
       // Includes active transform content at its z-position
-      exportCtx.drawImage(this._layerWithTransform(layer, activeLayerId), 0, 0);
+      const content = this._layerWithTransform(layer, activeLayerId);
+      if (reduce < 1) exportCtx.drawImage(content, 0, 0, width, height);
+      else exportCtx.drawImage(content, 0, 0);
       exportCtx.globalCompositeOperation = 'source-over';
       exportCtx.globalAlpha = 1.0;
     }
@@ -4001,6 +4007,22 @@ export class DrawingCanvas extends LitElement {
     this._palmPointers.clear();
     this._pendingTap = null;
     this._pinching = false;
+  }
+
+  /**
+   * Finishes a stroke, a shape or a layer move still under way as if it had
+   * been let go of where it is, so that what reads the layers next has it. A
+   * float stays, and so does a drag of one.
+   */
+  public finishStroke() {
+    if (!this._drawing && !this._moveTempCanvas) return;
+    const [held] = this._pointers;
+    if (!held) return;
+    const [pointerId, { x, y, type }] = held;
+    try { this.mainCanvas.releasePointerCapture(pointerId); } catch { /* not captured */ }
+    this._onPointerUp(releasedAt({
+      pointerId, pointerType: type, isPrimary: true, timeStamp: performance.now(), preventDefault() {},
+    } as unknown as PointerEvent, x, y));
   }
 
   /** Cancel the active crop, clearing the overlay. */

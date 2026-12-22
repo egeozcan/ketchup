@@ -23,10 +23,13 @@ export interface ExportSettings {
   /** Percent, for the lossy formats. */
   quality: number;
   scale: ExportScale;
+  /** A transparent background for a drawing without see-through areas (its paper is left out). */
   transparent: boolean;
+  /** Keep the see-through areas of a drawing that has some, rather than fill them with white. */
+  keepSeeThrough: boolean;
 }
 
-const DEFAULT_SETTINGS: ExportSettings = { format: 'png', quality: 90, scale: 1, transparent: false };
+const DEFAULT_SETTINGS: ExportSettings = { format: 'png', quality: 90, scale: 1, transparent: false, keepSeeThrough: true };
 const SETTINGS_KEY = 'ketchup-export';
 
 /** The settings of the last export; whatever is missing or not one of the choices is the default's. */
@@ -36,19 +39,20 @@ export function loadExportSettings(): ExportSettings {
     const parsed: unknown = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}');
     if (parsed && typeof parsed === 'object') stored = parsed;
   } catch { /* blocked storage or a damaged entry */ }
-  const { format, quality, scale, transparent } = stored;
+  const { format, quality, scale, transparent, keepSeeThrough } = stored;
   return {
     format: typeof format === 'string' && Object.hasOwn(EXPORT_FORMATS, format) ? format as ExportFormat : DEFAULT_SETTINGS.format,
     quality: Number.isInteger(quality) && quality as number >= MIN_EXPORT_QUALITY && quality as number <= 100
       ? quality as number : DEFAULT_SETTINGS.quality,
     scale: EXPORT_SCALES.find(s => s === scale) ?? DEFAULT_SETTINGS.scale,
     transparent: transparent === true,
+    keepSeeThrough: keepSeeThrough !== false,
   };
 }
 
-export function saveExportSettings({ format, quality, scale, transparent }: ExportSettings) {
+export function saveExportSettings({ format, quality, scale, transparent, keepSeeThrough }: ExportSettings) {
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ format, quality, scale, transparent }));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ format, quality, scale, transparent, keepSeeThrough }));
   } catch { /* blocked or full storage: next time starts from the defaults */ }
 }
 
@@ -299,6 +303,11 @@ export function encodeImage(source: HTMLCanvasElement, options: EncodeOptions): 
 // Transparency
 // ---------------------------------------------------------------------------
 
+/** Longest side of the copies `summarizePixels` is given: enough to tell, and quick for any document. */
+export const SUMMARY_SIDE = 1024;
+/** Alpha from here on counts as opaque: nobody sees the rest, and reducing a picture can round it off. */
+const OPAQUE_ALPHA = 250;
+
 export interface PixelSummary {
   /** No pixel is see-through at all. */
   opaque: boolean;
@@ -308,24 +317,15 @@ export interface PixelSummary {
   plain: boolean;
 }
 
-/** Reads a canvas a strip at a time, until all three answers are known (soon, for most drawings). */
 export function summarizePixels(canvas: HTMLCanvasElement): PixelSummary {
-  const { width, height } = canvas;
-  const ctx = canvas.getContext('2d')!;
+  const { data } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+  const pixels = new Uint32Array(data.buffer, data.byteOffset, data.length / 4);
   let opaque = true, blank = true, plain = true;
-  let first: number | null = null;
-  const rows = Math.max(1, Math.floor((1 << 20) / width));
-  for (let y = 0; y < height && (opaque || blank || plain); y += rows) {
-    const { data } = ctx.getImageData(0, y, width, Math.min(rows, height - y));
-    const pixels = new Uint32Array(data.buffer, data.byteOffset, data.length / 4);
-    first ??= pixels[0];
-    for (let i = 0; i < pixels.length; i++) {
-      const alpha = data[i * 4 + 3];
-      if (alpha !== 255) opaque = false;
-      if (alpha !== 0) blank = false;
-      if (pixels[i] !== first) plain = false;
-      if (!opaque && !blank && !plain) break;
-    }
+  for (let i = 0; i < pixels.length && (opaque || blank || plain); i++) {
+    const alpha = data[i * 4 + 3];
+    if (alpha < OPAQUE_ALPHA) opaque = false;
+    if (alpha !== 0) blank = false;
+    if (pixels[i] !== pixels[0]) plain = false;
   }
   return { opaque, blank, plain };
 }
