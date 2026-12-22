@@ -1118,7 +1118,7 @@ export class ToolSettings extends LitElement {
     }
 
     /* Narrower desktop windows: keep the bar on one row. */
-    @media (max-width: 1180px) {
+    @media (max-width: 1400px) {
       :host(:not([mobile])) {
         column-gap: 0.75rem;
       }
@@ -1130,7 +1130,9 @@ export class ToolSettings extends LitElement {
       :host(:not([mobile])) .brush-panel input[type="range"] {
         width: 100%;
       }
+    }
 
+    @media (max-width: 1240px) {
       :host(:not([mobile])) .brush-trigger-label {
         display: none;
       }

@@ -1,5 +1,6 @@
 import type { BlendMode, BrushDescriptor } from './engine/types.js';
 import type { DocumentTransform } from './utils/document-transform.js';
+import type { SymmetryChange } from './utils/document-symmetry.js';
 import type { SymmetrySettings } from './engine/symmetry.js';
 
 export const SHAPE_TOOLS = [
@@ -117,6 +118,8 @@ export type HistoryEntry =
       change?: DocumentTransform;
       /** Made by the crop tool, which leaves the view where it is, as do its undo and redo; other changes of size bring the whole document into view. */
       keepView?: boolean;
+      /** Where symmetry's lines were before and after, which undo and redo put back. */
+      symmetry?: SymmetryChange;
     }
   | {
       type: 'merge';

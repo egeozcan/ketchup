@@ -23,9 +23,13 @@ export interface SymmetrySettings {
   mirrorSlices: boolean;
   /** Where the mirror lines meet, in document pixels; null is the document's middle, whatever its size. */
   centre: { x: number; y: number } | null;
+  /** Degrees the lines are turned clockwise about the centre, -90 to 90 (a line is the same every half turn). */
+  angle: number;
+  /** Whether the lines show; what is drawn doesn't depend on it. */
+  guides: boolean;
 }
 
-export const NO_SYMMETRY: Readonly<SymmetrySettings> = { mode: 'off', slices: DEFAULT_SLICES, mirrorSlices: true, centre: null };
+export const NO_SYMMETRY: Readonly<SymmetrySettings> = { mode: 'off', slices: DEFAULT_SLICES, mirrorSlices: true, centre: null, angle: 0, guides: true };
 
 /** x' = a·x + c·y + e, y' = b·x + d·y + f, as a canvas transform; always a turn or a mirror image, never a scale. */
 export interface SymmetryTransform { a: number; b: number; c: number; d: number; e: number; f: number }
@@ -53,15 +57,34 @@ export function normalizeSymmetry(stored: unknown, docWidth: number, docHeight: 
     slices: Number.isFinite(slices) ? Math.max(MIN_SLICES, Math.min(MAX_SLICES, slices)) : DEFAULT_SLICES,
     mirrorSlices: s.mirrorSlices !== false,
     centre: clampCentre(s.centre, docWidth, docHeight),
+    angle: normalizeAngle(s.angle),
+    guides: s.guides !== false,
   };
 }
 
-/** Settings for a document whose content went where `move` says and is now docWidth × docHeight. The middle stays the middle. */
-export function moveSymmetry(
-  s: SymmetrySettings, move: (p: { x: number; y: number }) => { x: number; y: number }, docWidth: number, docHeight: number,
-): SymmetrySettings {
-  if (!s?.centre) return s;
-  return { ...s, centre: clampCentre(move(s.centre), docWidth, docHeight) };
+/** The same lines within -90 to 90 degrees; 0 for anything that isn't an angle. */
+export function normalizeAngle(angle: unknown): number {
+  if (typeof angle !== 'number' || !Number.isFinite(angle)) return 0;
+  return (Math.abs(angle) <= 90 ? angle : angle - Math.round(angle / 180) * 180) || 0;
+}
+
+/**
+ * Settings for a document turned by 90 degrees, either way. Left/right
+ * mirroring has become up/down, so the mode says so and the angle stays; four
+ * lines are the same four; a kaleidoscope takes the smallest angle that gives
+ * its new lines.
+ */
+export function turnQuarter(s: SymmetrySettings): SymmetrySettings {
+  switch (s.mode) {
+    case 'horizontal': return { ...s, mode: 'vertical' };
+    case 'vertical': return { ...s, mode: 'horizontal' };
+    case 'kaleidoscope': {
+      const every = (s.mirrorSlices ? 180 : 360) / s.slices;
+      const angle = s.angle + 90;
+      return { ...s, angle: angle - Math.round(angle / every) * every || 0 };
+    }
+    default: return s;
+  }
 }
 
 /** The centre in document pixels. */
@@ -73,6 +96,13 @@ export function symmetryCentre(s: SymmetrySettings, docWidth: number, docHeight:
 function exact(v: number): number {
   const r = Math.round(v);
   return Math.abs(v - r) < 1e-12 ? r + 0 : v;
+}
+
+/** A turn by `degrees`, clockwise as the document is seen. */
+export function turn(degrees: number): Linear {
+  const t = (degrees * Math.PI) / 180;
+  const cos = exact(Math.cos(t)), sin = exact(Math.sin(t));
+  return { a: cos, b: sin, c: 0 - sin, d: cos };
 }
 
 function about(centre: { x: number; y: number }, m: Linear): SymmetryTransform {
@@ -87,21 +117,21 @@ const HALF_TURN: Linear = { a: -1, b: 0, c: 0, d: -1 };
 /**
  * The transforms a stroke is laid under, itself (the identity) first. A
  * kaleidoscope's mirror images are of the left/right flip, so one of its
- * mirror lines always stands upright.
+ * mirror lines stands upright, or as far off it as `angle` says. (A mirror
+ * image about a line turned by an angle is the upright one turned by twice it.)
  */
 export function symmetryTransforms(s: SymmetrySettings, docWidth: number, docHeight: number): SymmetryTransform[] {
   let linear: Linear[];
+  const twice = 2 * (s.angle || 0);
+  const flipX = multiply(turn(twice), FLIP_X), flipY = multiply(turn(twice), FLIP_Y);
   switch (s.mode) {
-    case 'horizontal': linear = [IDENTITY, FLIP_X]; break;
-    case 'vertical': linear = [IDENTITY, FLIP_Y]; break;
-    case 'four': linear = [IDENTITY, FLIP_X, FLIP_Y, HALF_TURN]; break;
+    case 'horizontal': linear = [IDENTITY, flipX]; break;
+    case 'vertical': linear = [IDENTITY, flipY]; break;
+    case 'four': linear = [IDENTITY, flipX, flipY, HALF_TURN]; break;
     case 'kaleidoscope': {
-      linear = Array.from({ length: s.slices }, (_, i) => {
-        const t = (i * 2 * Math.PI) / s.slices;
-        const cos = exact(Math.cos(t)), sin = exact(Math.sin(t));
-        return { a: cos, b: sin, c: -sin, d: cos };
-      });
-      if (s.mirrorSlices) linear.push(...linear.map(m => multiply(m, FLIP_X)));
+      const slice = 360 / s.slices;
+      linear = Array.from({ length: s.slices }, (_, i) => turn(i * slice));
+      if (s.mirrorSlices) linear.push(...linear.map((_, i) => multiply(turn(i * slice + twice), FLIP_X)));
       break;
     }
     default: linear = [IDENTITY];
@@ -112,11 +142,12 @@ export function symmetryTransforms(s: SymmetrySettings, docWidth: number, docHei
 
 /** Directions (radians) of the guide lines from the centre outward; `strong` ones divide the slices, the rest are the mirror inside each. */
 export function symmetryRays(s: SymmetrySettings): { angle: number; strong: boolean }[] {
-  const up = -Math.PI / 2;
+  const right = ((s.angle || 0) * Math.PI) / 180, up = right - Math.PI / 2;
+  const both = (angle: number) => [{ angle, strong: true }, { angle: angle + Math.PI, strong: true }];
   switch (s.mode) {
-    case 'horizontal': return [up, -up].map(angle => ({ angle, strong: true }));
-    case 'vertical': return [0, Math.PI].map(angle => ({ angle, strong: true }));
-    case 'four': return [up, 0, -up, Math.PI].map(angle => ({ angle, strong: true }));
+    case 'horizontal': return both(up);
+    case 'vertical': return both(right);
+    case 'four': return [...both(up), ...both(right)];
     case 'kaleidoscope': {
       const n = s.mirrorSlices ? s.slices * 2 : s.slices;
       return Array.from({ length: n }, (_, i) => ({ angle: up + (i * 2 * Math.PI) / n, strong: !s.mirrorSlices || i % 2 === 0 }));
@@ -139,7 +170,12 @@ export function multiply(m: Linear, n: Linear): Linear {
   };
 }
 
-/** The ways each tip's footprint maps onto itself in its own frame; round-looking tips are handled apart, an image has none. */
+/**
+ * The ways each tip's footprint maps onto itself in its own frame; the round
+ * one is handled apart, and an image or a splatter's strewn dots have none. (A
+ * fan's bristles are a pixel or so off their mirror image, too little to see,
+ * while the seam of laying them twice shows.)
+ */
 const FOOTPRINT_SYMMETRIES: Partial<Record<TipShape, readonly Linear[]>> = {
   flat: [IDENTITY, FLIP_X, FLIP_Y, HALF_TURN],
   calligraphy: [IDENTITY, FLIP_X, FLIP_Y, HALF_TURN],
@@ -156,7 +192,7 @@ const SAME_SHAPE = 0.02;
  */
 export function sameFootprint(shape: TipShape, m: Linear, n: Linear): boolean {
   const close = (p: number, q: number) => Math.abs(p - q) < SAME_SHAPE;
-  if (shape === 'round' || shape === 'splatter') {
+  if (shape === 'round') {
     // A disc stays a disc however it is turned; what a lean or squash made of it is an ellipse, m·mᵀ.
     return close(m.a * m.a + m.c * m.c, n.a * n.a + n.c * n.c)
       && close(m.a * m.b + m.c * m.d, n.a * n.b + n.c * n.d)

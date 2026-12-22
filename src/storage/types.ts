@@ -1,6 +1,7 @@
 // src/storage/types.ts
 import type { ToolType } from '../types.js';
 import type { DocumentTransform } from '../utils/document-transform.js';
+import type { SymmetryChange } from '../utils/document-symmetry.js';
 import type { TipMask } from '../engine/tip-mask.js';
 import type { PressureCurveName, BrushDescriptor, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture } from '../engine/types.js';
 
@@ -101,6 +102,7 @@ export type SerializedHistoryEntry =
       afterHeight: number;
       change?: DocumentTransform;
       keepView?: boolean;
+      symmetry?: SymmetryChange;
     }
   | {
       type: 'merge';

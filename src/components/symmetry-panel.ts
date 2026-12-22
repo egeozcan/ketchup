@@ -1,7 +1,9 @@
 import { html, css, svg, nothing, type TemplateResult } from 'lit';
+import { live } from 'lit/directives/live.js';
 import type { DrawingContextValue } from '../contexts/drawing-context.js';
 import { NO_SYMMETRY, SYMMETRY_MODES, MIN_SLICES, MAX_SLICES, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
 import { SYMMETRY_SHORTCUT, usesSymmetry } from './symmetry-overlay.js';
+import './symmetry-preview.js';
 
 const icon = (body: ReturnType<typeof svg>) => svg`
   <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
@@ -15,6 +17,8 @@ export const symmetryIcons: Record<SymmetryMode, ReturnType<typeof svg>> = {
   four: icon(svg`${axis('M12 2v20')}${axis('M2 12h20')}<path d="M8.5 3v5.5H3z" fill="currentColor"/><path d="M15.5 3v5.5H21z"/><path d="M8.5 21v-5.5H3z"/><path d="M15.5 21v-5.5H21z" fill="currentColor"/>`),
   kaleidoscope: icon(svg`${[0, 60, 120, 180, 240, 300].map(a => svg`<ellipse cx="12" cy="6" rx="2.6" ry="4" stroke-width="1.75" transform=${`rotate(${a} 12 12)`}/>`)}`),
 };
+
+const resetIcon = icon(svg`<path d="M4 4v5h5"/><path d="M4.5 9A8 8 0 1 1 4 13"/>`);
 
 /** The mirror toggle of the children's bar. */
 export const butterflyIcon = icon(svg`<path d="M12 7v12"/><path d="M12 7c-.5-2-1.5-3.5-3-4M12 7c.5-2 1.5-3.5 3-4"/><path d="M12 12C10 7 6 5 3.5 6.5 1.5 8 3 13 7 13.5 4.5 14.5 4.5 19 7 19.5c2.5.5 4.5-3 5-6"/><path d="M12 12c2-5 6-7 8.5-5.5C22.5 8 21 13 17 13.5c2.5 1 2.5 5.5 0 6-2.5.5-4.5-3-5-6"/>`);
@@ -51,6 +55,15 @@ export function symmetryTitle(s: SymmetrySettings): string {
   return s.mode === 'off' ? `Symmetry (${key} turns it on)` : `Symmetry: ${symmetryLabels[s.mode]} (${key} turns it off)`;
 }
 
+/** How near (degrees) a dragged angle jumps to one of the eighths of a turn. */
+const ANGLE_SNAP = 3;
+
+/** The slider's angle: dragged, it catches at every 45 degrees; the arrow keys reach every degree. */
+function angleFrom(input: HTMLInputElement): number {
+  const angle = Number(input.value), eighth = Math.round(angle / 45) * 45;
+  return input.dataset.dragged !== undefined && Math.abs(angle - eighth) <= ANGLE_SNAP ? eighth : angle;
+}
+
 /** The symmetry settings, for the desktop panel and the phone's tool sheet. `onPlace` runs as "Move centre" hands over to the canvas. */
 export function renderSymmetryControls(ctx: DrawingContextValue, onPlace: () => void): TemplateResult {
   const s = symmetryOf(ctx);
@@ -70,16 +83,34 @@ export function renderSymmetryControls(ctx: DrawingContextValue, onPlace: () => 
         </button>
       `)}
     </div>
-    ${s.mode === 'kaleidoscope' ? html`
-      <div class="symmetry-row">
-        <label for="symmetry-slices">Slices</label>
-        <input id="symmetry-slices" type="range" min=${MIN_SLICES} max=${MAX_SLICES} step="1" .value=${String(s.slices)}
-          @input=${(e: Event) => ctx.setSymmetry({ slices: Number((e.target as HTMLInputElement).value) })} />
-        <span class="size-value">${s.slices}</span>
-      </div>
-    ` : nothing}
     ${s.mode !== 'off' ? html`
-      <div class="symmetry-row">
+      <div class="symmetry-adjust">
+        ${ctx.isMobile ? html`<symmetry-preview .layers=${ctx.state.layers} .symmetry=${s}
+          .docWidth=${ctx.state.documentWidth} .docHeight=${ctx.state.documentHeight}></symmetry-preview>` : nothing}
+        <div class="symmetry-sliders">
+          ${s.mode === 'kaleidoscope' ? html`
+            <div class="symmetry-row">
+              <label for="symmetry-slices">Slices</label>
+              <input id="symmetry-slices" type="range" min=${MIN_SLICES} max=${MAX_SLICES} step="1" .value=${String(s.slices)}
+                @input=${(e: Event) => ctx.setSymmetry({ slices: Number((e.target as HTMLInputElement).value) })} />
+              <span class="size-value">${s.slices}</span>
+            </div>
+          ` : nothing}
+          <div class="symmetry-row">
+            <label for="symmetry-angle">Angle</label>
+            <input id="symmetry-angle" type="range" min="-90" max="90" step="1" .value=${live(String(Math.round(s.angle || 0)))}
+              title="Tilts the mirror lines"
+              aria-valuetext=${`${Math.round(s.angle || 0)} degrees`}
+              @pointerdown=${(e: Event) => { (e.target as HTMLElement).dataset.dragged = ''; }}
+              @keydown=${(e: Event) => { delete (e.target as HTMLElement).dataset.dragged; }}
+              @input=${(e: Event) => ctx.setSymmetry({ angle: angleFrom(e.target as HTMLInputElement) })} />
+            <span class="size-value">${Math.round(s.angle || 0)}\u00b0</span>
+            <button class="symmetry-reset" title="Straight again (0\u00b0)" aria-label="Reset angle"
+              ?disabled=${!s.angle} @click=${() => ctx.setSymmetry({ angle: 0 })}>${resetIcon}</button>
+          </div>
+        </div>
+      </div>
+      <div class="symmetry-row symmetry-checks">
         ${s.mode === 'kaleidoscope' ? html`
           <label class="checkbox-label symmetry-check" title="Each slice also holds its own mirror image, as in a real kaleidoscope">
             <input type="checkbox" .checked=${s.mirrorSlices}
@@ -87,7 +118,14 @@ export function renderSymmetryControls(ctx: DrawingContextValue, onPlace: () => 
             Mirror slices
           </label>
         ` : nothing}
-        <button class="symmetry-btn" title="Then click or tap the drawing where the centre should be" @click=${() => { onPlace(); ctx.placeSymmetryCentre(); }}>Move centre</button>
+        <label class="checkbox-label symmetry-check" title="The lines on the drawing (they are never exported)">
+          <input type="checkbox" .checked=${s.guides !== false}
+            @change=${(e: Event) => ctx.setSymmetry({ guides: (e.target as HTMLInputElement).checked })} />
+          Show guides
+        </label>
+      </div>
+      <div class="symmetry-row">
+        <button class="symmetry-btn" title="Then click or tap the drawing where the centre should be, or use the arrow keys" @click=${() => { onPlace(); ctx.placeSymmetryCentre(); }}>Move centre</button>
         ${s.centre ? html`<button class="symmetry-btn" title="Back to the middle of the drawing" @click=${() => ctx.setSymmetry({ centre: null })}>Reset centre</button>` : nothing}
       </div>
     ` : nothing}
@@ -148,10 +186,13 @@ export const symmetryStyles = css`
     cursor: pointer;
   }
 
-  .symmetry-tile:hover,
-  .symmetry-btn:hover {
-    background: #555;
-    color: #fff;
+  @media (hover: hover) {
+    .symmetry-tile:hover,
+    .symmetry-btn:hover,
+    .symmetry-reset:hover:enabled {
+      background: #555;
+      color: #fff;
+    }
   }
 
   .symmetry-tile.active {
@@ -161,6 +202,7 @@ export const symmetryStyles = css`
   }
 
   .symmetry-tile:focus-visible,
+  .symmetry-reset:focus-visible,
   .symmetry-btn:focus-visible {
     outline: 2px solid #9dbbff;
     outline-offset: 1px;
@@ -178,8 +220,56 @@ export const symmetryStyles = css`
     min-width: 0;
   }
 
-  .symmetry-check {
-    margin-right: auto;
+  .symmetry-adjust {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    width: 100%;
+  }
+
+  .symmetry-sliders {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+
+  .symmetry-sliders .symmetry-row {
+    flex-wrap: nowrap;
+  }
+
+  .symmetry-sliders label {
+    min-width: 2.5rem;
+  }
+
+  .symmetry-checks {
+    column-gap: 1.25rem;
+  }
+
+  .symmetry-reset {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    padding: 0;
+    border: none;
+    border-radius: 0.375rem;
+    background: none;
+    color: #ccc;
+    cursor: pointer;
+  }
+
+  .symmetry-reset svg {
+    width: 1rem;
+    height: 1rem;
+  }
+
+  .symmetry-reset:disabled {
+    opacity: 0.3;
+    cursor: default;
   }
 
   .symmetry-btn {
@@ -194,7 +284,7 @@ export const symmetryStyles = css`
   }
 
   /* Room for the button, label and all, on one row of a 1024px window. */
-  @media (max-width: 1100px) {
+  @media (max-width: 1180px) {
     :host(:not([mobile])) {
       column-gap: 0.5rem;
     }
@@ -211,6 +301,12 @@ export const symmetryStyles = css`
     :host(:not([mobile])) .shape-label {
       display: none;
     }
+  }
+
+  :host([mobile]) .symmetry-reset {
+    width: 2.75rem;
+    height: 2.75rem;
+    margin: -0.375rem 0;
   }
 
   :host([mobile]) .symmetry-btn,
