@@ -324,6 +324,12 @@ export class DrawingApp extends LitElement {
     }
 
 
+    /* The tools are along the bottom there, and a notice must not keep them from being pressed. */
+    :host([mobile]) .notices {
+      top: 12px;
+      bottom: auto;
+    }
+
     :host([mobile]) .main-area {
       flex-direction: column;
     }

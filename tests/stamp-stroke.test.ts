@@ -220,7 +220,7 @@ describe('dab spacing', () => {
         }
       }
     }
-  });
+  }, 20_000); // about a second alone, but over 5 on a busy machine
 
   it('lays a taper about as densely however often the pen reported it', () => {
     const taperDabs = (step: number) => {
