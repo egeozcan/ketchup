@@ -7,6 +7,7 @@ import { drawingContext, type DrawingContextValue } from '../contexts/drawing-co
 import type { Layer } from '../types.js';
 import { BLEND_MODE_LABELS } from '../engine/types.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
+import { markDismissingPress } from '../utils/dismissing-press.js';
 
 @customElement('layers-panel')
 export class LayersPanel extends LitElement {
@@ -569,6 +570,10 @@ export class LayersPanel extends LitElement {
     this._dropdownOpen = false;
   };
 
+  private _onDocPointerDown = (e: PointerEvent) => {
+    if ((this._contextMenuOpen || this._dropdownOpen) && !e.composedPath().includes(this)) markDismissingPress(e);
+  };
+
   private _onDocKeyDown = (e: KeyboardEvent) => {
     // A layer name being edited takes its own Escape.
     if (e.key !== 'Escape' || this._editingLayerId || !keyIsForEditorOf(this, e)) return;
@@ -593,6 +598,7 @@ export class LayersPanel extends LitElement {
     (this.getRootNode() as ShadowRoot | Document).addEventListener('composited', this._onComposited);
     window.addEventListener('resize', this._onResize);
     document.addEventListener('click', this._onDocClick);
+    document.addEventListener('pointerdown', this._onDocPointerDown, true);
     document.addEventListener('keydown', this._onDocKeyDown, true);
   }
 
@@ -602,6 +608,7 @@ export class LayersPanel extends LitElement {
     this._thumbnailScheduler.cancel();
     window.removeEventListener('resize', this._onResize);
     document.removeEventListener('click', this._onDocClick);
+    document.removeEventListener('pointerdown', this._onDocPointerDown, true);
     document.removeEventListener('keydown', this._onDocKeyDown, true);
   }
 

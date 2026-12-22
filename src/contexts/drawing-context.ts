@@ -83,6 +83,8 @@ export interface DrawingContextValue {
   setEyedropperSampleAll: (v: boolean) => void;
   setStabilizer: (percent: number) => void;
   setSymmetry: (symmetry: Partial<SymmetrySettings>) => void;
+  /** Off, or on again with the mode it last had; `first` is what to turn on when it had none since the editor opened. */
+  toggleSymmetry: (first?: Partial<SymmetrySettings>) => void;
   /** Lets the next press on the canvas put the symmetry's centre where it lands. */
   placeSymmetryCentre: () => void;
   /** Asks a yes/no question in the editor's own modal dialog (not `window.confirm`); resolves true to go ahead. */

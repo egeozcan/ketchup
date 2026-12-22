@@ -5,6 +5,7 @@ import { AppToolbar } from '../src/components/app-toolbar.ts';
 import { drawingContext, type DrawingContextValue } from '../src/contexts/drawing-context.ts';
 import { NO_SYMMETRY, type SymmetrySettings } from '../src/engine/symmetry.ts';
 import type { ToolType } from '../src/types.ts';
+import { DrawingApp } from '../src/components/drawing-app.ts';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import { makeLayer, makeState } from './helpers.ts';
 
@@ -15,7 +16,7 @@ async function mount(Element: typeof ToolSettings | typeof AppToolbar, activeToo
   const ctx = {
     state: makeState({ activeTool, childMode, symmetry: { ...NO_SYMMETRY, ...symmetry } }),
     isMobile, projectList: [], saving: false,
-    setSymmetry: vi.fn(), placeSymmetryCentre: vi.fn(), setTool: vi.fn(),
+    setSymmetry: vi.fn(), toggleSymmetry: vi.fn(), placeSymmetryCentre: vi.fn(), setTool: vi.fn(),
   } as unknown as DrawingContextValue;
   new ContextProvider(host, { context: drawingContext, initialValue: ctx });
   const el = new Element();
@@ -136,10 +137,24 @@ describe('symmetry on the phone and in Child Mode', () => {
     const b = off.root.querySelector<HTMLButtonElement>('button[aria-label="Butterfly mirror"]')!;
     expect(b.getAttribute('aria-pressed')).toBe('false');
     b.click();
-    expect(off.ctx.setSymmetry).toHaveBeenCalledWith({ mode: 'horizontal', centre: null, angle: 0 });
+    expect(off.ctx.toggleSymmetry).toHaveBeenCalledWith({ mode: 'horizontal', centre: null, angle: 0 });
     const on = await mount(AppToolbar, 'pencil', { mode: 'horizontal' }, { isMobile: true, childMode: true });
     on.root.querySelector<HTMLButtonElement>('button[aria-label="Butterfly mirror"][aria-pressed=true]')!.click();
-    expect(on.ctx.setSymmetry).toHaveBeenCalledWith({ mode: 'off' });
+    expect(on.ctx.toggleSymmetry).toHaveBeenCalled();
+  });
+
+  it('turns back on what was turned off, a kaleidoscope included', () => {
+    const app = new DrawingApp() as any;
+    app._markDirty = vi.fn();
+    const first = { mode: 'horizontal', centre: null, angle: 0 };
+    app._toggleSymmetry(first);
+    expect(app._state.symmetry.mode).toBe('horizontal');
+    app._setSymmetry({ mode: 'kaleidoscope', slices: 8, angle: 15, centre: { x: 30, y: 40 } });
+    const chosen = app._state.symmetry;
+    app._toggleSymmetry(first);
+    expect(app._state.symmetry.mode).toBe('off');
+    app._toggleSymmetry(first);
+    expect(app._state.symmetry).toEqual(chosen);
   });
 });
 

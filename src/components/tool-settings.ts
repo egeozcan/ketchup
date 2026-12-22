@@ -21,6 +21,7 @@ import { toolIcons, toolLabels, toolShortcuts } from './tool-icons.js';
 import { usesSymmetry } from './symmetry-overlay.js';
 import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
+import { markDismissingPress } from '../utils/dismissing-press.js';
 import './image-menu.js';
 
 /** How the brush preview's imagined pen leans: toward the viewer, across the mostly level stroke, so tilt shows. */
@@ -1240,6 +1241,7 @@ export class ToolSettings extends LitElement {
     super.connectedCallback();
     // Stamps loaded on first willUpdate when projectId is available
     document.addEventListener('keydown', this._onDropdownEscape, true);
+    document.addEventListener('pointerdown', this._onDropdownOutsidePointer, true);
   }
 
   override willUpdate() {
@@ -1270,6 +1272,7 @@ export class ToolSettings extends LitElement {
   override disconnectedCallback() {
     super.disconnectedCallback();
     document.removeEventListener('keydown', this._onDropdownEscape, true);
+    document.removeEventListener('pointerdown', this._onDropdownOutsidePointer, true);
     this._closeDropdown();
     document.removeEventListener('click', this._onBrushDropdownOutsideClick);
     this._closePanel();
@@ -1486,6 +1489,13 @@ export class ToolSettings extends LitElement {
     const input = e.target as HTMLInputElement;
     focusEditor(this);
     if (this.shadowRoot?.activeElement === input) input.blur();
+  };
+
+  /** The dropdowns close at the click this press ends in. */
+  private _onDropdownOutsidePointer = (e: PointerEvent) => {
+    const open = this._projectDropdownOpen ? '.project-dropdown-wrap' : this._brushDropdownOpen ? '.brush-dropdown-wrap' : null;
+    const wrap = open && this.shadowRoot?.querySelector(open);
+    if (wrap && !e.composedPath().includes(wrap)) markDismissingPress(e);
   };
 
   /** Escape closes an open dropdown, and only that (the app would also cancel a float). */
@@ -1792,7 +1802,9 @@ export class ToolSettings extends LitElement {
 
   private _onPanelOutsidePointer = (e: PointerEvent) => {
     const wrap = this._openPanelWrap();
-    if (wrap && !e.composedPath().includes(wrap)) this._closePanel();
+    if (!wrap || e.composedPath().includes(wrap)) return;
+    markDismissingPress(e);
+    this._closePanel();
   };
 
   /**

@@ -16,7 +16,7 @@ import { tintAlphaMask } from '../engine/canvas-pool.js';
 import { createThrottledScheduler } from '../utils/raf-throttle.js';
 import { normalizePointerPressure, pointerTilt, pointerTwist } from '../utils/pointer-pressure.js';
 import { getDefaultDescriptor } from '../engine/brush-presets.js';
-import { fillPoints, planSymmetricFill } from '../tools/symmetric-fill.js';
+import { planSymmetricFill } from '../tools/symmetric-fill.js';
 import { drawSelectionRect } from '../tools/select.js';
 import { drawCropOverlay, hitTestCropHandle, parseAspectRatio, constrainCropToRatio, type CropRect, type CropHandle } from '../tools/crop.js';
 import { drawText, measureTextBlock, buildFontString, LINE_HEIGHT } from '../tools/text.js';
@@ -28,6 +28,7 @@ import { createLayerCanvas } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, type PixelRect } from '../utils/image-diff.js';
 import { historyEntryBytes, historyByteBudget } from '../utils/history-size.js';
 import { focusEditor } from '../utils/focus-editor.js';
+import { takeDismissingPress } from '../utils/dismissing-press.js';
 import type { DocumentTransform } from '../utils/document-transform.js';
 import { symmetryChange, transformSymmetry } from '../utils/document-symmetry.js';
 import { exportFileBaseName } from '../utils/export-image.js';
@@ -263,6 +264,8 @@ export class DrawingCanvas extends LitElement {
    * pinch, which must leave nothing behind.
    */
   private _pendingTap: { pointerId: number; down: PointerEvent } | null = null;
+  /** A press that closed a popover, with its moves so far: nothing unless it turns into a drag, which then starts from it. */
+  private _dismissingPress: { down: PointerEvent; moves: PointerEvent[] } | null = null;
   /** The held tap is being carried out now, after its finger lifted. */
   private _replayingTap = false;
 
@@ -2824,6 +2827,7 @@ export class DrawingCanvas extends LitElement {
           this._palmPointers.add(id);
         }
         this._pendingTap = null;
+        this._dismissingPress = null;
         this._pinching = false;
       }
       // A primary pointer means no other of its kind is down: any still
@@ -2880,6 +2884,15 @@ export class DrawingCanvas extends LitElement {
       // Not a gesture we track (e.g. right-click, whose pointerup a context
       // menu can swallow); don't leave it counted as a pointer down.
       this._pointers.delete(e.pointerId);
+      return;
+    }
+
+    // The press that closes a popover would paint where it lands. (A float's ✓/✗ is meant all the same.)
+    if (!this._replayingTap && takeDismissingPress(e) && !this._transformManager?.hitTestButton(this._getDocPoint(e))) {
+      this._dismissingPress = { down: e, moves: [] };
+      this.mainCanvas.setPointerCapture(e.pointerId);
+      // Text being typed keeps its field, as below.
+      if (this.ctx.state.activeTool === 'text') e.preventDefault();
       return;
     }
 
@@ -3006,8 +3019,7 @@ export class DrawingCanvas extends LitElement {
       if (fx >= 0 && fy >= 0 && fx < this._docWidth && fy < this._docHeight) {
         const layerCtx = this._getActiveLayerCtx();
         if (layerCtx) {
-          const points = fillPoints(this._symmetryTransforms(), fx, fy, this._docWidth, this._docHeight);
-          this._fill = { plan: planSymmetricFill(layerCtx, points, this.ctx.state.strokeColor, undefined, this._activeLayer()?.alphaLocked === true),
+          this._fill = { plan: planSymmetricFill(layerCtx, fx, fy, this._symmetryTransforms(), this.ctx.state.strokeColor, undefined, this._activeLayer()?.alphaLocked === true),
             ctx: layerCtx, layerId: this.ctx.state.activeLayerId };
           this._advanceFill(false);
           if (this._fill) this.dispatchEvent(new Event('fill-pending-change', { bubbles: true, composed: true }));
@@ -3130,6 +3142,18 @@ export class DrawingCanvas extends LitElement {
     const view = this._clientToView(e.clientX, e.clientY);
     this._lastPointerScreenX = view.x;
     this._lastPointerScreenY = view.y;
+
+    const held = this._dismissingPress;
+    if (held && held.down.pointerId === e.pointerId) {
+      held.moves.push(e);
+      // A finger or pen tap drifts more than a click.
+      if (Math.hypot(e.clientX - held.down.clientX, e.clientY - held.down.clientY) > (e.pointerType === 'mouse' ? 4 : 10)) {
+        this._dismissingPress = null;
+        this._onPointerDown(held.down);
+        for (const move of held.moves) this._onPointerMove(move);
+      }
+      return;
+    }
 
     // Handle pinch/pan gesture
     if (this._pinching) {
@@ -3313,6 +3337,12 @@ export class DrawingCanvas extends LitElement {
 
     if (!this._ctx.value) return;
 
+    if (this._dismissingPress?.down.pointerId === e.pointerId) {
+      this._dismissingPress = null;
+      this._renderPreview();
+      return;
+    }
+
     const tap = this._pendingTap;
     if (tap && tap.pointerId === e.pointerId) {
       this._pendingTap = null;
@@ -3488,6 +3518,7 @@ export class DrawingCanvas extends LitElement {
     if (this._palmPointers.delete(e.pointerId)) return;
     this._pointers.delete(e.pointerId);
     if (this._pendingTap?.pointerId === e.pointerId) this._pendingTap = null;
+    if (this._dismissingPress?.down.pointerId === e.pointerId) this._dismissingPress = null;
     if (this._pinching) {
       if (this._pointers.size < 2) {
         this._pinching = false;
@@ -3595,6 +3626,7 @@ export class DrawingCanvas extends LitElement {
   private _enterPinchMode(e: PointerEvent) {
     // A held tap becomes the pinch's first finger: nothing to carry out.
     this._pendingTap = null;
+    this._dismissingPress = null;
     // Undo whatever the first finger had started.
     for (const [id] of this._pointers) {
       if (id !== e.pointerId) {
@@ -4047,6 +4079,7 @@ export class DrawingCanvas extends LitElement {
     this._pointers.clear();
     this._palmPointers.clear();
     this._pendingTap = null;
+    this._dismissingPress = null;
     this._pinching = false;
   }
 
