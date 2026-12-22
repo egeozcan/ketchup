@@ -2640,8 +2640,13 @@ export class DrawingApp extends LitElement {
         const own = path.slice(0, Math.max(0, path.indexOf(this)));
         // Not from a dialog of the editor's, nor as a child's one-key download.
         if (this._state.childMode || own.some(node => node instanceof HTMLDialogElement && node.open)) return;
-        // A value typed in a panel applies first, so that the image has it.
-        if (own[0] instanceof HTMLInputElement && this._isTextEntryTarget(e)) this.focus({ preventScroll: true });
+        // A value typed in a panel applies first, so that the image has it;
+        // the canvas knows it once both have updated.
+        if (own[0] instanceof HTMLInputElement && this._isTextEntryTarget(e)) {
+          this.focus({ preventScroll: true });
+          void this._requestSaveOnceUpdated();
+          return;
+        }
       }
       this._requestSave();
       return;
@@ -2870,7 +2875,7 @@ export class DrawingApp extends LitElement {
       symmetry: { ...NO_SYMMETRY },
       childMode: false,
     };
-    this._lastSymmetryMode = null;
+    this._lastSymmetryMode = this._symmetryBeforeChild = null;
     // Child mode, which kept the compact layout at any width, is off now.
     if (this._layoutWidth > 0) this._updateMobileLayout(this._layoutWidth);
     await this.updateComplete;
@@ -3057,7 +3062,7 @@ export class DrawingApp extends LitElement {
         symmetry: normalizeSymmetry(ts.symmetry, record.canvasWidth, record.canvasHeight),
         childMode: ts.childMode ?? false,
       };
-      this._lastSymmetryMode = null;
+      this._lastSymmetryMode = this._symmetryBeforeChild = null;
       // The layout the view is restored into: the size observer may not have
       // reported yet, and a phone restored in the desktop layout gets reset.
       // Its content width, as the observer reports it (not the safe-area padding).
@@ -3132,12 +3137,27 @@ export class DrawingApp extends LitElement {
     this._state = { ...this._state, documentWidth: width, documentHeight: height, symmetry };
   }
 
-  /** The mode the shortcut and the children's butterfly turn back on; null before it was ever on. */
+  /** The mode the shortcut turns back on; null before it was ever on. */
   private _lastSymmetryMode: SymmetryMode | null = null;
+  /** Symmetry as it was before Child Mode, whose butterfly is always the plain one; null outside it. */
+  private _symmetryBeforeChild: { settings: SymmetrySettings; last: SymmetryMode | null } | null = null;
 
-  private _toggleSymmetry(first: Partial<SymmetrySettings> = { mode: 'horizontal' }) {
+  private _toggleSymmetry() {
     if (this._state.symmetry.mode !== 'off') this._setSymmetry({ mode: 'off' });
-    else this._setSymmetry(this._lastSymmetryMode ? { mode: this._lastSymmetryMode } : first);
+    else this._setSymmetry(this._state.childMode ? { ...NO_SYMMETRY, mode: 'horizontal' } : { mode: this._lastSymmetryMode ?? 'horizontal' });
+  }
+
+  /** Child Mode has a butterfly down the middle, or nothing, and gives back what was set up before it. */
+  private _symmetryForChildMode(on: boolean) {
+    const before = this._symmetryBeforeChild;
+    if (on) {
+      this._symmetryBeforeChild = { settings: this._state.symmetry, last: this._lastSymmetryMode };
+      this._setSymmetry({ ...NO_SYMMETRY, mode: this._state.symmetry.mode === 'off' ? 'off' : 'horizontal' });
+    } else if (before) {
+      this._symmetryBeforeChild = null;
+      this._setSymmetry(before.settings);
+      this._lastSymmetryMode = before.last;
+    }
   }
 
   private _setSymmetry(symmetry: Partial<SymmetrySettings>) {
@@ -3597,7 +3617,7 @@ export class DrawingApp extends LitElement {
         this._markDirty('setting');
       },
       setSymmetry: (symmetry: Partial<SymmetrySettings>) => this._setSymmetry(symmetry),
-      toggleSymmetry: (first?: Partial<SymmetrySettings>) => this._toggleSymmetry(first),
+      toggleSymmetry: () => this._toggleSymmetry(),
       placeSymmetryCentre: () => this.canvas?.placeSymmetryCentre(),
       confirm: (options: ConfirmOptions) => this._confirm(options),
       canUndo: this._canUndo,
@@ -3719,6 +3739,7 @@ export class DrawingApp extends LitElement {
       getTransformValues: () => this.canvas?.getTransformValues() ?? null,
       setTransformValue: (key: string, value: number | boolean) => this.canvas?.setTransformValue(key, value),
       setChildMode: (on: boolean) => {
+        if (on !== this._state.childMode) this._symmetryForChildMode(on);
         this._state = { ...this._state, childMode: on };
         // Leaving it on a wide screen: the full layout again.
         if (!on && this._layoutWidth > 0) this._updateMobileLayout(this._layoutWidth);
@@ -3960,6 +3981,12 @@ export class DrawingApp extends LitElement {
     }));
   }
 
+  private async _requestSaveOnceUpdated() {
+    await this.updateComplete;
+    await this.canvas?.updateComplete;
+    if (this.isConnected && !this._readOnly && !this._switching && !this._replacing) this._requestSave();
+  }
+
   /** Save, as the host sees it: embedded, the host is asked; standalone, the export dialog opens (in Child Mode, a PNG downloads). */
   private _requestSave() {
     if (!this.embedded) {
@@ -3976,6 +4003,19 @@ export class DrawingApp extends LitElement {
     this.dispatchEvent(new CustomEvent('save-request', { bubbles: true, composed: true }));
   }
 
+  /** A notice that needs no answer, gone by itself; it doesn't take the place of one that may matter more. */
+  private _showPassingNotice(text: string) {
+    if (this._notice && this._notice !== this._passingNotice) return;
+    clearTimeout(this._passingNoticeTimer);
+    this._notice = this._passingNotice = text;
+    this._passingNoticeTimer = window.setTimeout(() => {
+      if (this._notice === text) this._notice = '';
+    }, 6000);
+  }
+
+  private _passingNotice = '';
+  private _passingNoticeTimer = 0;
+
   /** Offers the document as it is now for export. It only reads it: a float or a crop being set up stays. */
   private _showExportDialog() {
     this._exportDialog?.show({
@@ -3984,6 +4024,7 @@ export class DrawingApp extends LitElement {
       height: this._state.documentHeight,
       layers: this._state.layers.filter(l => l.visible).map(({ id, name }) => ({ id, name })),
       render: (background, leaveOut, maxSide) => this.canvas.renderFlattened(background, leaveOut, maxSide),
+      downloaded: name => this._showPassingNotice(`Exported \u201c${name}\u201d. Look in your downloads.`),
     });
   }
 
@@ -4270,6 +4311,13 @@ export class DrawingApp extends LitElement {
         this._applyDocumentDimensions(width, height, restoreSymmetry(
           this._state.symmetry, detail, detail.undone === true, { width: documentWidth, height: documentHeight }, { width, height }));
         if (this._lastSymmetryMode) this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, change);
+        if (this._symmetryBeforeChild) {
+          const { settings, last } = this._symmetryBeforeChild;
+          this._symmetryBeforeChild = {
+            settings: restoreSymmetry(settings, detail, detail.undone === true, { width: documentWidth, height: documentHeight }, { width, height }),
+            last: last && turnedMode(last, change),
+          };
+        }
         this._state = { ...this._state, layers: newLayers };
         if (resized && !detail.keepView) void this._frameDocument();
         break;

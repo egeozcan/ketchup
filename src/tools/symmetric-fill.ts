@@ -33,9 +33,16 @@ export function* planSymmetricFill(
   color: string, tolerance?: number, keepAlpha = false,
 ): Generator<void, FillPatch[]> {
   const { width, height } = ctx.canvas;
-  const tapped = yield* planFill(ctx, x, y, color, tolerance, keepAlpha);
-  if (!tapped) return [];
-  let patches: FillPatch[] = tapped.patch ? [tapped.patch] : [];
+  /** One area and its edit, apart: up to 31 areas are kept until the end, so without what finding them took. */
+  const find = function* (px: number, py: number): Generator<void, { area: Area; patch: FillPatch | null } | null> {
+    const result = yield* planFill(ctx, px, py, color, tolerance, keepAlpha);
+    return result && { area: yield* compact(result), patch: result.patch };
+  };
+  const first = yield* find(x, y);
+  if (!first) return [];
+  const tapped = first.area;
+  let patches: FillPatch[] = first.patch ? [first.patch] : [];
+  first.patch = null;
   if (transforms.length < 2) return patches;
   let held = patches.reduce(pixelsOf, 0);
   // Every area found so far; kinds of copies often fall in the same one, a background above all.
@@ -51,9 +58,9 @@ export function* planSymmetricFill(
       if (ax < 0 || ay < 0 || ax >= width || ay >= height) return false;
       let hit = found.find(f => f.area.contains(ax, ay));
       if (!hit) {
-        const result = yield* planFill(ctx, ax, ay, color, tolerance, keepAlpha);
-        if (!result) return false;
-        hit = { area: result, patch: result.patch, filled: false };
+        const other = yield* find(ax, ay);
+        if (!other) return false;
+        hit = { ...other, filled: false };
         found.push(hit);
       }
       if (hit.filled) return true;
@@ -62,6 +69,8 @@ export function* planSymmetricFill(
       const patch = hit.patch;
       if (yield* counterparts(tapped, hit.area, t, width, height)) {
         hit.filled = true;
+        // Only `patches` holds it now, and lets go of it when it is merged.
+        hit.patch = null;
         if (patch) {
           patches.push(patch);
           held = pixelsOf(held, patch);
@@ -81,6 +90,27 @@ export function* planSymmetricFill(
     }
   }
   return yield* separate(ctx, patches);
+}
+
+/** The same area with a bit for each pixel of its bounds instead of a byte for each of the region searched. */
+function* compact({ bounds, count, contains, mask }: FillResult): Generator<void, Area> {
+  if (!mask) return { bounds, count, contains };
+  const { x, y, w, h } = bounds;
+  const bits = new Uint8Array(Math.ceil((w * h) / 8));
+  const rows = Math.max(1, Math.floor(CHUNK_PIXELS / w));
+  for (let row = 0; row < h; row++) {
+    const from = (y - mask.y + row) * mask.w + x - mask.x;
+    for (let col = 0, i = row * w; col < w; col++, i++) if (mask.data[from + col] !== 0) bits[i >> 3] |= 1 << (i & 7);
+    if ((row + 1) % rows === 0) yield;
+  }
+  return {
+    bounds, count,
+    contains: (cx, cy) => {
+      if (cx < x || cy < y || cx >= x + w || cy >= y + h) return false;
+      const i = (cy - y) * w + cx - x;
+      return (bits[i >> 3] & (1 << (i & 7))) !== 0;
+    },
+  };
 }
 
 const pixelsOf = (n: number, p: FillPatch) => n + p.before.width * p.before.height;

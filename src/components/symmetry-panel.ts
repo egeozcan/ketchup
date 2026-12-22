@@ -11,7 +11,7 @@ const axis = (d: string) => svg`<path d=${d} stroke-width="1.5" stroke-dasharray
 
 /** What each mode does to one mark, drawn small. */
 export const symmetryIcons: Record<SymmetryMode, ReturnType<typeof svg>> = {
-  off: icon(svg`<path d="M6 19C5 10 10 5 18 5c0 8-4 13-12 14z"/><path d="M6 19l6-7"/>`),
+  off: icon(svg`<circle cx="12" cy="12" r="8"/><path d="M6.5 17.5l11-11"/>`),
   horizontal: icon(svg`${axis('M12 2v20')}<path d="M8.5 5v14H2.5z"/><path d="M15.5 5v14h6z" fill="currentColor"/>`),
   vertical: icon(svg`${axis('M2 12h20')}<path d="M5 8.5h14V2.5z"/><path d="M5 15.5h14v6z" fill="currentColor"/>`),
   four: icon(svg`${axis('M12 2v20')}${axis('M2 12h20')}<path d="M8.5 3v5.5H3z" fill="currentColor"/><path d="M15.5 3v5.5H21z"/><path d="M8.5 21v-5.5H3z"/><path d="M15.5 21v-5.5H21z" fill="currentColor"/>`),

@@ -20,6 +20,8 @@ export interface ExportSource {
   layers: readonly { id: string; name: string }[];
   /** Flattens them onto a new canvas at document size (or reduced to `maxSide`), but for the ones in `leaveOut`. */
   render: (background: string | null, leaveOut: ReadonlySet<string>, maxSide?: number) => HTMLCanvasElement;
+  /** Told the file's name once it has been handed to the browser, as the dialog closes. */
+  downloaded?: (fileName: string) => void;
 }
 
 const FORMAT_LABELS: Record<ExportFormat, { name: string; hint: string }> = {
@@ -887,8 +889,10 @@ export class ExportDialog extends LitElement {
       link.href = url;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), REVOKE_DELAY_MS);
-      this._remember(this._source!.project);
+      const source = this._source!;
+      this._remember(source.project);
       this._close();
+      source.downloaded?.(file.name);
     });
   }
 

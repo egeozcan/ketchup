@@ -49,7 +49,11 @@ describe('keyboard in panels', () => {
     expect(zooms.map(z => Math.round(z * 1000))).toEqual([75, 75]);
     documentWidth = documentHeight = 800;
     panel._commitZoomInput();
-    expect(zooms[2]).toBe(0.1);
+    // A view already below what the smaller document allows stays: 2% must not zoom in to 10%.
+    expect(zooms[2]).toBe(0.075);
+    panel._viewport.zoom = 1;
+    panel._commitZoomInput();
+    expect(zooms[3]).toBe(0.1);
     expect(panel._zoomToSlider(1)).toBe(500);
   });
 

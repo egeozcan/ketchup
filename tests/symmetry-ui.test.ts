@@ -137,7 +137,7 @@ describe('symmetry on the phone and in Child Mode', () => {
     const b = off.root.querySelector<HTMLButtonElement>('button[aria-label="Butterfly mirror"]')!;
     expect(b.getAttribute('aria-pressed')).toBe('false');
     b.click();
-    expect(off.ctx.toggleSymmetry).toHaveBeenCalledWith({ mode: 'horizontal', centre: null, angle: 0 });
+    expect(off.ctx.toggleSymmetry).toHaveBeenCalled();
     const on = await mount(AppToolbar, 'pencil', { mode: 'horizontal' }, { isMobile: true, childMode: true });
     on.root.querySelector<HTMLButtonElement>('button[aria-label="Butterfly mirror"][aria-pressed=true]')!.click();
     expect(on.ctx.toggleSymmetry).toHaveBeenCalled();
@@ -146,15 +146,51 @@ describe('symmetry on the phone and in Child Mode', () => {
   it('turns back on what was turned off, a kaleidoscope included', () => {
     const app = new DrawingApp() as any;
     app._markDirty = vi.fn();
-    const first = { mode: 'horizontal', centre: null, angle: 0 };
-    app._toggleSymmetry(first);
+    app._toggleSymmetry();
     expect(app._state.symmetry.mode).toBe('horizontal');
     app._setSymmetry({ mode: 'kaleidoscope', slices: 8, angle: 15, centre: { x: 30, y: 40 } });
     const chosen = app._state.symmetry;
-    app._toggleSymmetry(first);
+    app._toggleSymmetry();
     expect(app._state.symmetry.mode).toBe('off');
-    app._toggleSymmetry(first);
+    app._toggleSymmetry();
     expect(app._state.symmetry).toEqual(chosen);
+  });
+
+  it('is the plain butterfly in Child Mode whatever was set up, which comes back after', () => {
+    const app = new DrawingApp() as any;
+    app._markDirty = vi.fn();
+    app._setSymmetry({ mode: 'kaleidoscope', slices: 8, angle: 15, centre: { x: 30, y: 40 } });
+    const chosen = app._state.symmetry, plain = { ...NO_SYMMETRY, mode: 'horizontal' };
+    const childMode = (on: boolean) => app._buildContextValue().setChildMode(on);
+    childMode(true);
+    expect(app._state.symmetry).toEqual(plain);
+    app._toggleSymmetry();
+    app._toggleSymmetry();
+    expect(app._state.symmetry).toEqual(plain);
+    childMode(false);
+    expect(app._state.symmetry).toEqual(chosen);
+    // Off stays off, and Y still knows the kaleidoscope.
+    app._toggleSymmetry();
+    childMode(true);
+    expect(app._state.symmetry.mode).toBe('off');
+    app._toggleSymmetry();
+    childMode(false);
+    expect(app._state.symmetry.mode).toBe('off');
+    app._toggleSymmetry();
+    expect(app._state.symmetry).toEqual(chosen);
+  });
+
+  it('keeps the panel open when its own words are pressed', async () => {
+    const { root, el, click, trigger } = await mount(ToolSettings, 'pencil', { mode: 'kaleidoscope' });
+    await click(trigger()!);
+    const panel = root.querySelector<HTMLElement>('#symmetry-panel')!;
+    // What a press on text focuses is the nearest thing that can be: the panel, not the app around it.
+    expect(panel.tabIndex).toBe(-1);
+    expect(panel.hasAttribute('tabindex')).toBe(true);
+    root.querySelector<HTMLElement>('.symmetry-tile')!.focus();
+    panel.focus();
+    await el.updateComplete;
+    expect(root.querySelector('#symmetry-panel')).not.toBeNull();
   });
 });
 

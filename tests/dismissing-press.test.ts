@@ -117,4 +117,28 @@ describe('the press that closes a popover', () => {
     e.send('pointermove', 160, 100, 'touch');
     expect(e.started).not.toHaveBeenCalled();
   });
+
+  it('forgets it when the canvas leaves the page or a stroke is asked to finish', async () => {
+    const e = await editor('pencil');
+    const hover = () => {
+      const move = new MouseEvent('pointermove', { clientX: 90, clientY: 90, buttons: 0, bubbles: true });
+      for (const [k, value] of Object.entries({ pointerId: 1, pointerType: 'mouse', pressure: 0 })) Object.defineProperty(move, k, { value });
+      e.canvas.mainCanvas.dispatchEvent(move);
+    };
+    OPEN['the symmetry panel'](e);
+    e.send('pointerdown', 40, 40);
+    const host = e.canvas.parentElement!;
+    e.canvas.remove();
+    host.append(e.canvas);
+    hover();
+    expect(e.started).not.toHaveBeenCalled();
+
+    OPEN['the symmetry panel'](e);
+    e.send('pointerdown', 40, 40);
+    e.canvas.finishStroke();
+    e.send('pointermove', 90, 90);
+    expect(e.started).not.toHaveBeenCalled();
+    e.send('pointerup', 90, 90);
+    expect(e.history()).toBe(0);
+  });
 });

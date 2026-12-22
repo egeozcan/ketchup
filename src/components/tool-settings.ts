@@ -985,6 +985,7 @@ export class ToolSettings extends LitElement {
     }
 
     .settings-panel {
+      outline: none;
       position: absolute;
       top: 100%;
       left: 0;
@@ -1862,7 +1863,11 @@ export class ToolSettings extends LitElement {
     if (focusInside) wrap!.querySelector<HTMLButtonElement>('.panel-trigger')?.focus();
   };
 
-  /** Tabbing out of a panel closes it. Native pickers blur with no target. */
+  /**
+   * Tabbing out of a panel closes it. Native pickers blur with no target. (A
+   * press on a panel's text or label focuses the panel itself, hence its
+   * tabindex; it would focus drawing-app, which is out of the panel.)
+   */
   private _onPanelFocusOut = (e: FocusEvent) => {
     const next = e.relatedTarget as Node | null;
     if (!next) return;
@@ -1933,7 +1938,7 @@ export class ToolSettings extends LitElement {
           <span class="chevron">&#9660;</span>
         </button>
         ${open ? html`
-          <div id="symmetry-panel" class="settings-panel symmetry-panel" role="dialog" aria-label="Symmetry">
+          <div id="symmetry-panel" class="settings-panel symmetry-panel" role="dialog" tabindex="-1" aria-label="Symmetry">
             <div class="panel-heading">Symmetry</div>
             ${renderSymmetryControls(this.ctx, () => this._closePanel())}
           </div>
@@ -2761,7 +2766,7 @@ export class ToolSettings extends LitElement {
             <span class="chevron">&#9660;</span>
           </button>
           ${this._openPanel === 'color' ? html`
-            <div id="color-panel" class="settings-panel color-panel" role="dialog" aria-label="Color">
+            <div id="color-panel" class="settings-panel color-panel" role="dialog" tabindex="-1" aria-label="Color">
               <div class="panel-heading">Color</div>
               ${this._renderColorControls(strokeColor)}
             </div>
@@ -2847,7 +2852,7 @@ export class ToolSettings extends LitElement {
               <span class="chevron">&#9660;</span>
             </button>
             ${this._openPanel === 'brush' ? html`
-              <div id="brush-panel" class="settings-panel brush-panel" role="dialog" aria-label="Brush settings">
+              <div id="brush-panel" class="settings-panel brush-panel" role="dialog" tabindex="-1" aria-label="Brush settings">
                 ${this._renderBrushDetails()}
               </div>
             ` : nothing}

@@ -94,7 +94,8 @@ async function open(src: ExportSource = source()) {
 
 describe('export-dialog', () => {
   it('opens on the plain PNG with Download focused, and downloads it under the project name', async () => {
-    const { dialog, $, el, src, size } = await open();
+    const downloaded = vi.fn();
+    const { dialog, $, el, src, size } = await open(source({ downloaded }));
     expect(el.open).toBe(true);
     expect(dialog.shadowRoot!.activeElement).toBe($('button.primary'));
     expect(src.render).toHaveBeenLastCalledWith('#ffffff', new Set());
@@ -108,6 +109,7 @@ describe('export-dialog', () => {
     $('button.primary').click();
     await settle();
     expect(downloads).toEqual([{ name: 'My sketch.png', href: 'blob:x' }]);
+    expect(downloaded).toHaveBeenCalledWith('My sketch.png');
     // The image already encoded for its size is the one written.
     expect(jobs).toHaveLength(1);
     expect(dialog.open).toBe(false);
@@ -599,6 +601,25 @@ describe('the app and the export dialog', () => {
       expect(dialog.show).toHaveBeenCalledTimes(3);
       expect(press(el, { repeat: true })).toBe(true);
       expect(dialog.show).toHaveBeenCalledTimes(3);
+    });
+
+    it('lets a value typed in a panel reach the canvas first', async () => {
+      const { el, stub, dialog, inside } = listening();
+      let canvasKnows!: () => void;
+      Object.assign(stub, { updateComplete: new Promise<void>(done => { canvasKnows = done; }) });
+      Object.defineProperties(el, { updateComplete: { value: Promise.resolve() }, isConnected: { value: true } });
+      const field = inside(document.createElement('input'));
+      field.type = 'number';
+      expect(press(field)).toBe(true);
+      await new Promise(done => setTimeout(done));
+      expect(dialog.show).not.toHaveBeenCalled();
+      canvasKnows();
+      await vi.waitFor(() => expect(dialog.show).toHaveBeenCalledTimes(1));
+      // Not once the tab has gone read-only meanwhile.
+      press(field);
+      el._readOnly = true;
+      await new Promise(done => setTimeout(done));
+      expect(dialog.show).toHaveBeenCalledTimes(1);
     });
 
     it('goes by the letter, or the key where the layout has no Latin ones', () => {

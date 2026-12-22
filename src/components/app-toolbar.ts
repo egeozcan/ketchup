@@ -763,7 +763,7 @@ export class AppToolbar extends LitElement {
             title="Butterfly: draw both sides at once"
             aria-label="Butterfly mirror"
             aria-pressed=${butterfly ? 'true' : 'false'}
-            @click=${() => this.ctx.toggleSymmetry({ mode: 'horizontal', centre: null, angle: 0 })}
+            @click=${() => this.ctx.toggleSymmetry()}
           >${butterflyIcon}</button>
 
           <div class="child-sep"></div>

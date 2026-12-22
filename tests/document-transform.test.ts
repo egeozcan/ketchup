@@ -299,6 +299,23 @@ describe('minZoom', () => {
     // A view not laid out yet.
     expect(minZoom(0, 0, 800, 600)).toBe(0.1);
   });
+
+  it('never makes zooming out zoom in, in a view that was already lower', () => {
+    const canvas = new DrawingCanvas() as any;
+    attachCanvasElements(canvas, 1000, 800);
+    Object.defineProperty(canvas, '_ctx', { value: { value: { state: makeState({ documentWidth: 8192, documentHeight: 8192 }) } } });
+    Object.defineProperties(canvas, { _vw: { value: 1000 }, _vh: { value: 800 } });
+    Object.assign(canvas, { _zoom: 0.05, composite() {}, scheduleComposite() {} });
+    canvas.zoomOut();
+    expect(canvas.getViewport().zoom).toBe(0.05);
+    canvas.zoomIn();
+    expect(canvas.getViewport().zoom).toBeGreaterThan(0.05);
+    // A stored view lower than is allowed here keeps its middle.
+    canvas._zoom = 1;
+    canvas.setViewport(0.05, 500 - 4096 * 0.05, 400 - 4096 * 0.05);
+    const { zoom, panX, panY } = canvas.getViewport();
+    expect([(500 - panX) / zoom, (400 - panY) / zoom].map(Math.round)).toEqual([4096, 4096]);
+  });
 });
 
 describe('DrawingCanvas.frameDocument', () => {

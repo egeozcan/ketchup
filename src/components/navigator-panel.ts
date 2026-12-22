@@ -474,7 +474,8 @@ export class NavigatorPanel extends LitElement {
   }
 
   private _dispatchZoom(zoom: number) {
-    const clamped = Math.min(MAX_ZOOM, Math.max(this._minZoom, zoom));
+    // As the canvas does: a view already lower isn't zoomed in by zooming out.
+    const clamped = Math.min(MAX_ZOOM, Math.max(Math.min(this._minZoom, this._viewport.zoom), zoom));
     this.dispatchEvent(new CustomEvent('navigator-zoom', {
       bubbles: true, composed: true,
       detail: { zoom: clamped },

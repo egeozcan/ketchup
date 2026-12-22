@@ -2372,8 +2372,9 @@ export class DrawingCanvas extends LitElement {
     return fitZoom(this._vw, this._vh, this._docWidth, this._docHeight);
   }
 
+  /** The view may already be lower (the window grew, the document was cropped): zooming out then stops there, not further in. */
   private get _minZoom(): number {
-    return minZoom(this._vw, this._vh, this._docWidth, this._docHeight);
+    return Math.min(this._zoom, minZoom(this._vw, this._vh, this._docWidth, this._docHeight));
   }
 
   private _setCenteredZoom(zoom: number) {
@@ -2458,6 +2459,12 @@ export class DrawingCanvas extends LitElement {
 
   public setViewport(zoom: number, panX: number, panY: number) {
     this._zoom = Math.min(MAX_ZOOM, Math.max(this._minZoom, zoom));
+    // A zoom not allowed here keeps what was in the middle there.
+    const scale = this._zoom / zoom;
+    if (scale !== 1 && Number.isFinite(scale)) {
+      panX = this._vw / 2 - (this._vw / 2 - panX) * scale;
+      panY = this._vh / 2 - (this._vh / 2 - panY) * scale;
+    }
     this._panX = panX;
     this._panY = panY;
     this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
@@ -3145,6 +3152,11 @@ export class DrawingCanvas extends LitElement {
 
     const held = this._dismissingPress;
     if (held && held.down.pointerId === e.pointerId) {
+      // Its release went unseen (the canvas was out of the page): it is over.
+      if (!tracked) {
+        this._dismissingPress = null;
+        return;
+      }
       held.moves.push(e);
       // A finger or pen tap drifts more than a click.
       if (Math.hypot(e.clientX - held.down.clientX, e.clientY - held.down.clientY) > (e.pointerType === 'mouse' ? 4 : 10)) {
@@ -4089,6 +4101,8 @@ export class DrawingCanvas extends LitElement {
    * float stays, and so does a drag of one.
    */
   public finishStroke() {
+    // A press that has only closed a popover so far doesn't start one either.
+    this._dismissingPress = null;
     if (!this._drawing && !this._moveTempCanvas) return;
     const [held] = this._pointers;
     if (!held) return;
@@ -4812,6 +4826,8 @@ export class DrawingCanvas extends LitElement {
       this._transformViewCanvas = null;
     }
     this._pointers.clear();
+    this._pendingTap = null;
+    this._dismissingPress = null;
     this._pinching = false;
     this._panning = false;
     this._panPointerId = -1;

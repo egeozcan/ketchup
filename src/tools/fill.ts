@@ -6,6 +6,8 @@ export interface FillResult {
   count: number;
   /** Whether a document pixel is in the filled area, already of the colour or not. */
   contains: (x: number, y: number) => boolean;
+  /** What `contains` reads, a byte for each pixel of a rectangle; null when the area is the whole of it. */
+  mask: { x: number; y: number; w: number; data: Uint8Array } | null;
   patch: { x: number; y: number; before: ImageData; after: ImageData } | null;
 }
 
@@ -84,18 +86,19 @@ export function* planFill(ctx: CanvasRenderingContext2D, startX: number, startY:
     const bounds = { ...region, x: x + region.x, y: y + region.y };
     const contains = (cx: number, cy: number) => cx >= x && cy >= y && cx < x + w && cy < y + h
       && (!visited || visited[(cy - y) * w + cx - x] !== 0);
+    const mask = visited && { x, y, w, data: visited };
     if (!after) {
-      if (first === colorWord) return { bounds, count, contains, patch: null };
+      if (first === colorWord) return { bounds, count, contains, mask, patch: null };
       const painted = new ImageData(w, h);
       const out = new Uint32Array(painted.data.buffer);
       for (let i = 0; i < out.length; i += CHUNK_PIXELS) {
         out.fill(colorWord, i, i + CHUNK_PIXELS);
         if (i + CHUNK_PIXELS < out.length) yield;
       }
-      return { bounds, count, contains, patch: { x, y, before, after: painted } };
+      return { bounds, count, contains, mask, patch: { x, y, before, after: painted } };
     }
-    if (!changed) return { bounds, count, contains, patch: null };
-    return { bounds, count, contains, patch: {
+    if (!changed) return { bounds, count, contains, mask, patch: null };
+    return { bounds, count, contains, mask, patch: {
       x: x + changed.x, y: y + changed.y,
       before: yield* cropRegion(before, changed), after: yield* cropRegion(after, changed),
     } };
