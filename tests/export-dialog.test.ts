@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { ExportDialog, type ExportSource } from '../src/components/export-dialog.ts';
 import { AppToolbar } from '../src/components/app-toolbar.ts';
 import { DrawingApp } from '../src/components/drawing-app.ts';
-import { encodeImage, summarizePixels } from '../src/utils/export-image.ts';
+import { encodeImage, summarizePixels, type PixelSummary } from '../src/utils/export-image.ts';
 import { makeAppCanvasStub, makeCanvas } from './helpers.ts';
 
 // The encoder and the pixels it is asked about are the test's: jsdom has neither.
@@ -28,6 +28,11 @@ beforeAll(() => {
   }
 });
 
+/** A picture as summarizePixels sees it: painted all over and not on white, but for what is given. */
+const look = (seen: Partial<PixelSummary> = {}): PixelSummary => ({ opaque: true, blank: false, plain: false, white: 0, whiteEdge: false, ...seen });
+/** Ink on white paper. */
+const DRAWN = look({ white: 0.9, whiteEdge: true });
+
 interface Job { options: any; cancel: ReturnType<typeof vi.fn>; done: (size?: number) => void; fail: () => void }
 let jobs: Job[] = [];
 let downloads: { name: string; href: string }[] = [];
@@ -47,7 +52,7 @@ beforeEach(() => {
     jobs.push({ options, cancel, done, fail });
     return { blob, cancel };
   });
-  vi.mocked(summarizePixels).mockReturnValue({ opaque: true, blank: false, plain: false });
+  vi.mocked(summarizePixels).mockReturnValue(DRAWN);
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() }));
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
     downloads.push({ name: this.download, href: this.href });
@@ -100,7 +105,7 @@ describe('export-dialog', () => {
     expect(dialog.shadowRoot!.activeElement).toBe($('button.primary'));
     expect(src.render).toHaveBeenLastCalledWith('#ffffff', new Set());
     expect(jobs).toHaveLength(1);
-    expect(jobs[0].options).toEqual({ width: 800, height: 600, format: 'png', quality: 90, background: '#ffffff' });
+    expect(jobs[0].options).toEqual({ width: 800, height: 600, format: 'png', quality: 90, background: '#ffffff', clearWhite: false });
     expect($('#quality')).toBeNull();
     expect(size()).toBe('…');
     jobs[0].done(84_000);
@@ -175,7 +180,7 @@ describe('export-dialog', () => {
     expect(d.$<HTMLInputElement>('[name=scale]:checked').value).toBe('2');
     expect(d.$<HTMLInputElement>('[name=transparent]').checked).toBe(true);
     expect(d.$<HTMLInputElement>('#name').value).toBe('other');
-    expect(jobs.at(-1)!.options).toMatchObject({ width: 1600, height: 1200, format: 'webp', background: null });
+    expect(jobs.at(-1)!.options).toMatchObject({ width: 1600, height: 1200, format: 'webp', clearWhite: true });
     await d.pick('[name=format][value=png]');
     d.$('button.cancel').click();
 
@@ -184,7 +189,6 @@ describe('export-dialog', () => {
   });
 
   it('puts JPG on white and says why it cannot be transparent, keeping the choice for the others', async () => {
-    vi.mocked(summarizePixels).mockReturnValue({ opaque: true, blank: true, plain: false });
     const { $, src, pick, dialog } = await open();
     await pick('[name=transparent]');
     expect(src.render).toHaveBeenLastCalledWith(null, new Set());
@@ -199,11 +203,9 @@ describe('export-dialog', () => {
   });
 
   /** What the canvases rendered without the given layers look like. */
-  function pixels(byLeftOut: Record<string, { opaque?: boolean; blank?: boolean; plain?: boolean }>) {
+  function pixels(byLeftOut: Record<string, Partial<PixelSummary>>) {
     const canvases = new Map<HTMLCanvasElement, string>();
-    vi.mocked(summarizePixels).mockImplementation((canvas) => ({
-      opaque: false, blank: false, plain: false, ...byLeftOut[canvases.get(canvas)!],
-    }));
+    vi.mocked(summarizePixels).mockImplementation(canvas => look({ opaque: false, ...byLeftOut[canvases.get(canvas)!] }));
     return source({
       render: vi.fn((_background: string | null, leaveOut: ReadonlySet<string>) => {
         const canvas = makeCanvas(800, 600);
@@ -214,36 +216,127 @@ describe('export-dialog', () => {
   }
 
   it('leaves out a plain paper layer from a transparent export, saying so, and puts it back when asked', async () => {
-    const src = pixels({ '': { opaque: true }, l2: { opaque: true, plain: true }, l1: {} });
+    const src = pixels({ '': DRAWN, l2: { ...DRAWN, plain: true }, l1: {} });
     const { $, pick } = await open(src);
     expect($('[name=leave-out]')).toBeNull();
     await pick('[name=transparent]');
+    // No white is left to speak of.
+    expect($('[name=clear-white]')).toBeNull();
     expect($<HTMLInputElement>('[name=leave-out]').checked).toBe(true);
     expect($('[name=leave-out]').parentElement!.textContent).toContain('Leave out “Layer 1”');
     expect(src.render).toHaveBeenLastCalledWith(null, new Set(['l1']));
     await pick('[name=leave-out]');
     expect(src.render).toHaveBeenLastCalledWith(null, new Set());
+    expect($('.transparency').textContent).toContain('Nothing is see-through yet: “Layer 1” fills the whole picture.');
   });
 
-  it('only offers to leave out an opaque layer that was drawn on', async () => {
-    const src = pixels({ '': { opaque: true }, l2: { opaque: true }, l1: {} });
-    const { $, pick } = await open(src);
-    await pick('[name=transparent]');
-    expect($<HTMLInputElement>('[name=leave-out]').checked).toBe(false);
+  describe('Make white see-through', () => {
+    const box = ($: Awaited<ReturnType<typeof open>>['$']) => $<HTMLInputElement>('[name=clear-white]');
+    const last = () => jobs.at(-1)!.options.clearWhite;
+
+    it('is the way for a drawing on its paper, saying what goes with it', async () => {
+      const src = pixels({ '': DRAWN, l2: DRAWN, l1: { blank: true } });
+      const { $, pick } = await open(src);
+      await pick('[name=transparent]');
+      expect($('[name=leave-out]')).toBeNull();
+      expect(box($).checked).toBe(true);
+      expect($('.transparency').textContent).toContain('White inside the drawing goes too, and pale colours turn partly see-through.');
+      await settle(220);
+      expect(jobs.at(-1)!.options).toMatchObject({ background: '#ffffff', clearWhite: true });
+      expect(src.render).toHaveBeenLastCalledWith(null, new Set());
+      const renders = vi.mocked(src.render).mock.calls.length;
+      await pick('[name=clear-white]');
+      expect($('.transparency').textContent).toContain('Nothing is see-through yet: “Layer 1” fills the whole picture.');
+      await settle(220);
+      expect(last()).toBe(false);
+      // The picture itself is the same.
+      expect(src.render).toHaveBeenCalledTimes(renders);
+      await pick('[name=clear-white]');
+      // On white after all.
+      await pick('[name=transparent]');
+      await settle(220);
+      expect(jobs.at(-1)!.options).toMatchObject({ background: '#ffffff', clearWhite: false });
+    });
+
+    it('starts unticked where the edge is not paper', async () => {
+      const { $, pick } = await open(pixels({ '': { opaque: true, white: 0.3 }, l2: { opaque: true, white: 0.3 }, l1: { blank: true } }));
+      await pick('[name=transparent]');
+      expect(box($).checked).toBe(false);
+    });
+
+    it('comes first for a drawn-on layer that could also be left out', async () => {
+      const { $, pick } = await open(pixels({ '': DRAWN, l2: DRAWN, l1: {} }));
+      await pick('[name=transparent]');
+      expect($<HTMLInputElement>('[name=leave-out]').checked).toBe(false);
+      expect(box($).checked).toBe(true);
+    });
+
+    it('is only offered for white that remains without the paper', async () => {
+      const { $, pick } = await open(pixels({ '': DRAWN, l2: { ...DRAWN, plain: true }, l1: { white: 0.2 } }));
+      await pick('[name=transparent]');
+      expect($<HTMLInputElement>('[name=leave-out]').checked).toBe(true);
+      expect(box($).checked).toBe(false);
+    });
+
+    it('is only offered where a drawing on white has see-through areas already', async () => {
+      const { $ } = await open(pixels({ '': { ...DRAWN, opaque: false } }));
+      expect($<HTMLInputElement>('[name=transparent]').checked).toBe(true);
+      expect(box($).checked).toBe(false);
+      expect(last()).toBe(false);
+    });
+
+    it('goes for a layer over the paper that fills the picture too, where leaving out does nothing', async () => {
+      const { $, pick } = await open(pixels({ '': DRAWN, l2: { ...DRAWN, plain: true }, l1: DRAWN }));
+      await pick('[name=transparent]');
+      expect($('[name=leave-out]')).toBeNull();
+      expect(box($).checked).toBe(true);
+    });
+
+    it('as chosen by hand is kept for that project only', async () => {
+      const src = () => pixels({ '': DRAWN, l2: DRAWN, l1: {} });
+      let d = await open(src());
+      await d.pick('[name=transparent]');
+      await d.pick('[name=clear-white]');
+      await d.pick('[name=leave-out]');
+      d.$('button.primary').click();
+      jobs.at(-1)!.done();
+      await settle();
+      d = await open(src());
+      expect(box(d.$).checked).toBe(false);
+      expect(d.$<HTMLInputElement>('[name=leave-out]').checked).toBe(true);
+      d = await open({ ...src(), project: { id: 'p2', name: 'Other' } });
+      expect(box(d.$).checked).toBe(true);
+      expect(d.$<HTMLInputElement>('[name=leave-out]').checked).toBe(false);
+    });
   });
 
-  it('explains instead when leaving the layer out would leave nothing', async () => {
-    const src = pixels({ '': { opaque: true }, l2: { opaque: true, plain: true }, l1: { blank: true } });
-    const { $, pick, dialog } = await open(src);
+  it('cannot be transparent where it is painted all over and not on white, and says so', async () => {
+    localStorage.setItem('ketchup-export', '{"transparent":true}');
+    const painted = () => pixels({ '': look(), l2: look(), l1: { blank: true } });
+    const { $, src } = await open(painted());
+    const box = $<HTMLInputElement>('[name=transparent]');
+    expect([box.checked, box.disabled]).toEqual([false, true]);
+    expect($('.transparency').textContent).toContain('Nothing can be made see-through: the whole picture is painted, and not on white.');
+    expect(src.render).toHaveBeenLastCalledWith('#ffffff', new Set());
+    // What is remembered for other drawings stays.
+    jobs[0].done();
+    $('button.primary').click();
+    await settle();
+    expect((await open()).$<HTMLInputElement>('[name=transparent]').checked).toBe(true);
+  });
+
+  it('does not start ticked, as last time, where that alone would do nothing', async () => {
+    localStorage.setItem('ketchup-export', '{"transparent":true}');
+    const { $, pick } = await open(pixels({ '': look({ white: 0.3 }), l2: look({ white: 0.3 }), l1: { blank: true } }));
+    const box = $<HTMLInputElement>('[name=transparent]');
+    expect([box.checked, box.disabled]).toEqual([false, false]);
     await pick('[name=transparent]');
-    expect($('[name=leave-out]')).toBeNull();
-    expect(dialog.shadowRoot!.textContent).toContain('Nothing is see-through: “Layer 1” fills the whole picture');
-    expect(src.render).toHaveBeenLastCalledWith(null, new Set());
+    expect($('[name=clear-white]')).not.toBeNull();
   });
 
   describe('of a drawing with see-through areas', () => {
     beforeEach(() => {
-      vi.mocked(summarizePixels).mockReturnValue({ opaque: false, blank: false, plain: false });
+      vi.mocked(summarizePixels).mockReturnValue(look({ opaque: false }));
     });
 
     it('keeps them unless told not to, saying when they are filled', async () => {
@@ -267,7 +360,7 @@ describe('export-dialog', () => {
         jobs.at(-1)!.done();
         await settle();
       };
-      const see = (opaque: boolean) => vi.mocked(summarizePixels).mockReturnValue({ opaque, blank: false, plain: false });
+      const see = (opaque: boolean) => vi.mocked(summarizePixels).mockReturnValue(opaque ? DRAWN : look({ opaque }));
       const ticked = (d: Awaited<ReturnType<typeof open>>) => d.$<HTMLInputElement>('[name=transparent]').checked;
       // Exported transparent by itself: an opaque drawing after it isn't.
       await exported(await open());
@@ -295,7 +388,7 @@ describe('export-dialog', () => {
       await d.dialog.updateComplete;
     };
 
-    it('takes either side, the other following, and is not remembered', async () => {
+    it('takes either side, the other following', async () => {
       let d = await open();
       await d.pick('[name=scale][value="2"]');
       d.$('button.custom-size').click();
@@ -313,9 +406,37 @@ describe('export-dialog', () => {
       jobs.at(-1)!.done();
       await settle();
       expect(downloads).toHaveLength(1);
+    });
+
+    it('is offered again for that project, unless the document has another shape or it no longer fits', async () => {
+      const exported = async (d: Awaited<ReturnType<typeof open>>) => {
+        d.$('button.primary').click();
+        jobs.at(-1)!.done();
+        await settle();
+      };
+      const chosen = (d: Awaited<ReturnType<typeof open>>) => d.$<HTMLInputElement>('#height')?.value ?? `${d.$<HTMLInputElement>('[name=scale]:checked').value}x`;
+      let d = await open();
+      await d.pick('[name=scale][value="2"]');
+      d.$('button.custom-size').click();
+      await settle();
+      await type(d, '#height', '1001');
+      await exported(d);
       d = await open();
-      expect(d.$('#width')).toBeNull();
-      expect(d.$<HTMLInputElement>('[name=scale]:checked').value).toBe('1');
+      expect([d.$<HTMLInputElement>('#width').value, chosen(d)]).toEqual(['1335', '1001']);
+      expect(jobs.at(-1)!.options).toMatchObject({ width: 1335, height: 1001 });
+      // Renamed, or with its image resized, it is the same drawing.
+      expect(chosen(await open(source({ project: { id: 'p1', name: 'Renamed' }, width: 1600, height: 1200 })))).toBe('1001');
+      expect(chosen(await open(source({ width: 600, height: 800 })))).toBe('1x');
+      // Another project has the scale chosen last.
+      expect(chosen(await open(source({ project: { id: 'p2', name: 'My sketch' } })))).toBe('2x');
+      sessionStorage.setItem('ketchup-export-projects', '{"p1":{"size":{"side":"width","width":40000,"height":30000}}}');
+      expect(chosen(await open())).toBe('1x');
+      // A scale chosen instead ends it.
+      sessionStorage.setItem('ketchup-export-projects', '{"p1":{"size":{"side":"width","width":400,"height":300}}}');
+      d = await open();
+      await d.pick('[name=scale][value="3"]');
+      await exported(d);
+      expect(chosen(await open())).toBe('3x');
     });
 
     it('says what is wrong with it and exports nothing until it is right', async () => {
@@ -505,7 +626,7 @@ describe('the file name typed', () => {
     for (const name of ['', 'My sketch']) {
       await download('my pic');
       await download(name);
-      expect(sessionStorage.getItem('ketchup-export-names')).toBe('{}');
+      expect(sessionStorage.getItem('ketchup-export-projects')).toBe('{"p1":{}}');
       expect(await nameFor({ id: 'p1', name: 'My sketch' })).toBe('My sketch');
     }
   });
@@ -515,8 +636,8 @@ describe('the file name typed', () => {
     type($<HTMLInputElement>('#name'), 'my pic');
     dialog.dismiss();
     expect(await nameFor({ id: 'p1', name: 'My sketch' })).toBe('My sketch');
-    for (const stored of ['{', 'null', '{"p1":"x"}', '{"p1":["My sketch",3]}']) {
-      sessionStorage.setItem('ketchup-export-names', stored);
+    for (const stored of ['{', 'null', '{"p1":"x"}', '{"p1":{"projectName":"My sketch","fileName":3,"size":7,"leftOut":1,"clearWhite":"no"}}']) {
+      sessionStorage.setItem('ketchup-export-projects', stored);
       expect(await nameFor({ id: 'p1', name: 'My sketch' }), stored).toBe('My sketch');
     }
   });
