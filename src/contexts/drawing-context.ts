@@ -2,6 +2,7 @@ import { createContext } from '@lit/context';
 import type { DrawingState, ToolType } from '../types.js';
 import type { ProjectMeta, BrushTipMeta } from '../storage/types.js';
 import type { ConfirmOptions } from '../components/confirm-dialog.js';
+import type { ImageCommand } from '../components/image-commands.js';
 import type { BlendMode, BrushDescriptor, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from '../engine/types.js';
 
 export interface DrawingContextValue {
@@ -17,6 +18,10 @@ export interface DrawingContextValue {
   redo: () => void;
   /** Clears the active layer, or with `allLayers` every layer (one undo step; only Layer 1 remains, white). */
   clearCanvas: (allLayers?: boolean) => void;
+  /** Turns or flips the whole document (one undo step), or opens the dialog that asks for its new size. */
+  imageCommand: (command: ImageCommand) => void;
+  /** False while the document can't be changed here (read-only, or another being opened). */
+  imageEditable: boolean;
   /** Save: downloads a PNG standalone, asks the host (`save-request`) when embedded. */
   saveCanvas: () => void;
   /** A host page owns the document; project management is its business. See `DrawingApp.embedded`. */
@@ -87,6 +92,8 @@ export interface DrawingContextValue {
   isMobile: boolean;
   switchProject: (id: string) => void;
   createProject: (name: string, width: number, height: number) => void;
+  /** Asks for a new project's name and size, then creates it. */
+  openNewProject: () => void;
   deleteProject: (id: string) => void;
   renameProject: (id: string, name: string) => void;
   /** True when the TransformManager is active */

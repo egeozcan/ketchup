@@ -179,6 +179,7 @@ export function makeAppCanvasStub(overrides: Record<string, unknown> = {}) {
     centerDocument: vi.fn(),
     restoreViewport: vi.fn(),
     resetView: vi.fn(),
+    frameDocument: vi.fn(),
     composite: vi.fn(),
     pushLayerOperation: vi.fn(),
     isTransformActive: vi.fn(() => false),
@@ -241,4 +242,20 @@ export function makeTransformManagerStub(overrides: Record<string, unknown> = {}
     getCursor: vi.fn(() => 'move'),
     ...overrides,
   };
+}
+
+/** jsdom has no modal dialogs: enough of one for the tests (close fires later, as in browsers). */
+export function polyfillModalDialogs() {
+  const proto = HTMLDialogElement.prototype as any;
+  if (!Object.getOwnPropertyDescriptor(proto, 'open')) {
+    Object.defineProperty(proto, 'open', { get() { return this.hasAttribute('open'); }, configurable: true });
+  }
+  if (!proto.showModal) {
+    proto.showModal = function () { this.setAttribute('open', ''); };
+    proto.close = function () {
+      if (!this.open) return;
+      this.removeAttribute('open');
+      setTimeout(() => this.dispatchEvent(new Event('close')), 0);
+    };
+  }
 }

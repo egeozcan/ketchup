@@ -1803,6 +1803,7 @@ export class DrawingCanvas extends LitElement {
             layers: entry.beforeLayers,
             width: entry.beforeWidth,
             height: entry.beforeHeight,
+            keepView: this._cropsInPlace.has(entry),
           },
         }));
         break;
@@ -1920,6 +1921,7 @@ export class DrawingCanvas extends LitElement {
             layers: entry.afterLayers,
             width: entry.afterWidth,
             height: entry.afterHeight,
+            keepView: this._cropsInPlace.has(entry),
           },
         }));
         break;
@@ -2253,6 +2255,16 @@ export class DrawingCanvas extends LitElement {
   public resetView() {
     if (!this.mainCanvas) return;
     this._setCenteredZoom(Math.min(1, this._fitZoom()));
+  }
+
+  /**
+   * Shows the whole of a document whose size just changed, centred: at the
+   * zoom it had, unless that no longer fits it or shows it smaller than needed.
+   */
+  public frameDocument() {
+    if (!this.mainCanvas) return;
+    const fit = this._fitZoom();
+    this._setCenteredZoom(Math.min(fit, Math.max(this._zoom, Math.min(1, fit))));
   }
 
   public zoomToFit() {
@@ -3808,6 +3820,13 @@ export class DrawingCanvas extends LitElement {
     previewCtx.restore();
   }
 
+  /**
+   * Crops made here: they left the view where it was, and so do their undo and
+   * redo. Other changes of the document's size (also kept as 'crop' entries)
+   * bring the whole document into view each time.
+   */
+  private _cropsInPlace = new WeakSet<HistoryEntry>();
+
   /** Commit the active crop: trim all layers, push history, dispatch dimension change. */
   public commitCrop() {
     this.finishPendingFill();
@@ -3863,7 +3882,7 @@ export class DrawingCanvas extends LitElement {
     }));
 
     // Push crop history entry
-    this._pushHistoryEntry({
+    const entry: HistoryEntry = {
       type: 'crop',
       beforeLayers,
       afterLayers,
@@ -3871,7 +3890,9 @@ export class DrawingCanvas extends LitElement {
       beforeHeight,
       afterWidth: rect.w,
       afterHeight: rect.h,
-    });
+    };
+    this._cropsInPlace.add(entry);
+    this._pushHistoryEntry(entry);
 
     // Clear crop state and recomposite
     this._cropRect = null;

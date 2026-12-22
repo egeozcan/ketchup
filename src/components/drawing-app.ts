@@ -35,6 +35,16 @@ import './drawing-canvas.js';
 import './layers-panel.js';
 import './navigator-panel.js';
 import './confirm-dialog.js';
+import './new-project-dialog.js';
+import './resize-image-dialog.js';
+import './resize-canvas-dialog.js';
+import type { NewProjectDialog } from './new-project-dialog.js';
+import type { ResizeImageDialog } from './resize-image-dialog.js';
+import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
+import { IMMEDIATE_TRANSFORMS, type ImageCommand } from './image-commands.js';
+import {
+  MAX_DOCUMENT_SIDE, canAllocateCanvas, documentSizeError, transformLayers, transformedSize, type DocumentTransform,
+} from '../utils/document-transform.js';
 import type { ConfirmDialog, ConfirmOptions } from './confirm-dialog.js';
 
 /** A document state as the undo stack describes it; see `DrawingApp._savedDocument`. */
@@ -57,12 +67,19 @@ interface SavedLayerBlob {
 const MOBILE_ENTER_WIDTH = 768;
 const MOBILE_EXIT_WIDTH = 800;
 
-const MAX_DOCUMENT_DIMENSION = 16384;
+const MAX_DOCUMENT_DIMENSION = MAX_DOCUMENT_SIDE;
 
 function checkDocumentSize(width: number, height: number) {
   if (!(width > 0 && height > 0 && width <= MAX_DOCUMENT_DIMENSION && height <= MAX_DOCUMENT_DIMENSION)) {
     throw new RangeError(`Document size ${width}\u00d7${height} is outside 1\u2013${MAX_DOCUMENT_DIMENSION} pixels`);
   }
+}
+
+/** Whether a drawing reaches a corner of its document in full, as one with a background does. */
+function hasOpaqueCorner(image: HTMLCanvasElement): boolean {
+  const { width: w, height: h } = image;
+  const ctx = image.getContext('2d')!;
+  return [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]].some(([x, y]) => ctx.getImageData(x, y, 1, 1).data[3] > 250);
 }
 
 /** Tools that leave an active float as it is when chosen. */
@@ -486,6 +503,9 @@ export class DrawingApp extends LitElement {
 
   @query('drawing-canvas') canvas!: DrawingCanvas;
   @query('confirm-dialog') private _confirmDialog!: ConfirmDialog | null;
+  @query('new-project-dialog') private _newProjectDialog!: NewProjectDialog | null;
+  @query('resize-image-dialog') private _resizeImageDialog!: ResizeImageDialog | null;
+  @query('resize-canvas-dialog') private _resizeCanvasDialog!: ResizeCanvasDialog | null;
 
   /** Asks the user in the editor's own dialog; false if it can't be shown (storage not ready). */
   private _confirm(options: ConfirmOptions): Promise<boolean> {
@@ -496,6 +516,14 @@ export class DrawingApp extends LitElement {
   private _dismissDialogs() {
     this.canvas?.dismissResizeDialog();
     this._confirmDialog?.dismiss();
+    this._dismissForms();
+  }
+
+  /** Closes the size and new-project dialogs: what they were filled in for is going away. */
+  private _dismissForms() {
+    this._newProjectDialog?.dismiss();
+    this._resizeImageDialog?.dismiss();
+    this._resizeCanvasDialog?.dismiss();
   }
 
   private _provider!: ContextProvider<typeof drawingContext>;
@@ -2470,6 +2498,101 @@ export class DrawingApp extends LitElement {
     this._markDirty();
   }
 
+  /** Whether the document may be changed now: not read-only, handed over, or about to be another. */
+  private get _imageEditable(): boolean {
+    return !(this._readOnly || this._handingOver || this._switching || this._replacing);
+  }
+
+  private _imageCommand(command: ImageCommand) {
+    if (!this._imageEditable || !this.canvas) return;
+    const transform = IMMEDIATE_TRANSFORMS[command];
+    if (transform) {
+      const problem = this._transformDocument(transform);
+      if (problem) this._notice = problem;
+      return;
+    }
+    const { documentWidth: width, documentHeight: height, layers } = this._state;
+    const info = { width, height, layers: layers.length };
+    const apply = (t: DocumentTransform) => this._transformDocument(t);
+    if (command === 'resize-image') {
+      this._resizeImageDialog?.show(info, scale => apply({ type: 'scale', ...scale }));
+      return;
+    }
+    const thumbnail = this._documentThumbnail();
+    this._resizeCanvasDialog?.show({
+      ...info,
+      thumbnail,
+      bottomOpacity: layers[0].visible ? layers[0].opacity : 0,
+      fill: hasOpaqueCorner(thumbnail) ? 'white' : 'transparent',
+    }, apply);
+  }
+
+  /** The drawing as it looks, work in progress included, small and without a background. */
+  private _documentThumbnail(): HTMLCanvasElement {
+    const full = this.canvas.renderFlattened(null);
+    const scale = Math.min(1, 512 / Math.max(full.width, full.height));
+    const small = document.createElement('canvas');
+    small.width = Math.max(1, Math.round(full.width * scale));
+    small.height = Math.max(1, Math.round(full.height * scale));
+    const ctx = small.getContext('2d')!;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(full, 0, 0, small.width, small.height);
+    full.width = full.height = 0;
+    return small;
+  }
+
+  /**
+   * Turns, flips or resizes the whole document, hidden and locked layers
+   * included, as one undo step (a 'crop' entry, which holds every layer
+   * before and after with both sizes). Work in progress is committed first.
+   * Returns why it couldn't be done, with the document as it was, or null.
+   */
+  private _transformDocument(t: DocumentTransform): string | null {
+    if (!this._imageEditable || !this.canvas) return 'This image can\u2019t be changed here right now.';
+    const { documentWidth: beforeWidth, documentHeight: beforeHeight } = this._state;
+    const { width, height } = transformedSize(beforeWidth, beforeHeight, t);
+    const problem = documentSizeError(width, height, this._state.layers.length, { width: beforeWidth, height: beforeHeight });
+    if (problem) return problem;
+    const tooLarge = `This browser can\u2019t make an image of ${width} \u00d7 ${height} pixels with these layers. Nothing was changed.`;
+    // Asked before anything is committed; what fits one layer may still fail for all, below.
+    if (!canAllocateCanvas(width, height)) return tooLarge;
+    this.canvas.clearSelection();
+    const layers = this._state.layers;
+    let beforeLayers: LayerSnapshot[], after: ReturnType<typeof transformLayers>;
+    try {
+      beforeLayers = this._snapshotAllLayers();
+      after = transformLayers(layers, beforeLayers.map(l => l.imageData), t);
+    } catch (err) {
+      console.error('Could not change the image:', err);
+      return tooLarge;
+    }
+    this._state = {
+      ...this._state,
+      documentWidth: width,
+      documentHeight: height,
+      layers: layers.map((layer, i) => ({ ...layer, canvas: after[i].canvas })),
+    };
+    this.canvas.pushLayerOperation({
+      type: 'crop',
+      beforeLayers,
+      afterLayers: beforeLayers.map((l, i) => ({ ...l, imageData: after[i].imageData })),
+      beforeWidth,
+      beforeHeight,
+      afterWidth: width,
+      afterHeight: height,
+    });
+    this._markDirty();
+    if (width !== beforeWidth || height !== beforeHeight) void this._frameDocument();
+    return null;
+  }
+
+  /** Brings the whole document into view once the canvas has its new size from the context. */
+  private async _frameDocument() {
+    await this.updateComplete;
+    await this.canvas?.updateComplete;
+    this.canvas?.frameDocument();
+  }
+
   private _onKeyDown = (e: KeyboardEvent) => {
     // Embedded, Ctrl/Cmd+S saves from anywhere, text fields included, rather
     // than falling through to the browser's "Save page as" (which it never
@@ -3029,6 +3152,8 @@ export class DrawingApp extends LitElement {
         });
         this._markDirty();
       },
+      imageCommand: (command: ImageCommand) => this._imageCommand(command),
+      imageEditable: this._imageEditable,
       saveCanvas: () => this._requestSave(),
       embedded: this.embedded,
       // Layer operations
@@ -3446,6 +3571,9 @@ export class DrawingApp extends LitElement {
           .catch(err => console.error('Create project failed:', err))
           .finally(() => this._endSwitch(request));
       },
+      openNewProject: () => {
+        this._newProjectDialog?.show((name, width, height) => this._buildContextValue().createProject(name, width, height));
+      },
       deleteProject: (id: string) => {
         const deletingCurrent = id === this._currentProject?.id;
         const request = deletingCurrent ? ++this._switchRequest : this._switchRequest;
@@ -3532,12 +3660,18 @@ export class DrawingApp extends LitElement {
     if ((changed.has('_readOnly') || changed.has('_switching'))
       && ((this._readOnly && !this._handingOver) || this._switching)) {
       if (this._readOnly && !this._handingOver) this._dismissDialogs();
-      else this.canvas?.dismissResizeDialog();
+      else {
+        this.canvas?.dismissResizeDialog();
+        this._dismissForms();
+      }
     }
     // A yes/no question is never left answerable over a read-only editor,
     // a hand-over or a document being replaced (its answer would land after).
     if ((changed.has('_readOnly') || changed.has('_handingOver') || changed.has('_replacing'))
-      && (this._readOnly || this._handingOver || this._replacing)) this._confirmDialog?.dismiss();
+      && (this._readOnly || this._handingOver || this._replacing)) {
+      this._confirmDialog?.dismiss();
+      this._dismissForms();
+    }
   }
 
   override willUpdate() {
@@ -4028,8 +4162,10 @@ export class DrawingApp extends LitElement {
           canvas.getContext('2d')!.putImageData(snap.imageData, 0, 0);
           return { ...layer, canvas, visible: snap.visible, opacity: snap.opacity, blendMode: snap.blendMode ?? ('normal' as BlendMode), alphaLocked: snap.alphaLocked === true, name: snap.name };
         });
+        const resized = width !== this._state.documentWidth || height !== this._state.documentHeight;
         this._applyDocumentDimensions(width, height);
         this._state = { ...this._state, layers: newLayers };
+        if (resized && !detail.keepView) void this._frameDocument();
         break;
       }
       case 'stack-replace': {
@@ -4436,6 +4572,7 @@ export class DrawingApp extends LitElement {
     if (!this._updateReady && !this._storageClosed) return;
     if (this._hasUnsavedWork() || this._savePromise || this._stranded || this._claiming || this._keeping
       || this._handingOver || this._projectLoads > 0 || (this._dirty && !this._storageClosed) || this._brushOps.size > 0
+      || this._newProjectDialog?.open || this._resizeImageDialog?.open || this._resizeCanvasDialog?.open
       // A crop being set up, a selection being dragged, a dropped image's resize dialog.
       || this.canvas?.hasInteractionInProgress?.()) return;
     this._reload();
@@ -4586,6 +4723,9 @@ export class DrawingApp extends LitElement {
       ${this._isMobile && !this._state.childMode && !this._readOnly && !this._switching
         ? html`<layers-panel @commit-opacity=${this._onCommitOpacity}></layers-panel>` : ''}
       <confirm-dialog></confirm-dialog>
+      <new-project-dialog></new-project-dialog>
+      <resize-image-dialog></resize-image-dialog>
+      <resize-canvas-dialog></resize-canvas-dialog>
     </div>`;
   }
 }

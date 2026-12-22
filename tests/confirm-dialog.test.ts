@@ -3,23 +3,9 @@ import { ConfirmDialog } from '../src/components/confirm-dialog.ts';
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { AppToolbar } from '../src/components/app-toolbar.ts';
 import { keyIsForEditorOf } from '../src/utils/focus-editor.ts';
-import { makeAppCanvasStub } from './helpers.ts';
+import { makeAppCanvasStub, polyfillModalDialogs } from './helpers.ts';
 
-/** jsdom has no modal dialogs: enough of one for the tests (close fires later, as in browsers). */
-beforeAll(() => {
-  const proto = HTMLDialogElement.prototype as any;
-  if (!Object.getOwnPropertyDescriptor(proto, 'open')) {
-    Object.defineProperty(proto, 'open', { get() { return this.hasAttribute('open'); }, configurable: true });
-  }
-  if (!proto.showModal) {
-    proto.showModal = function () { this.setAttribute('open', ''); };
-    proto.close = function () {
-      if (!this.open) return;
-      this.removeAttribute('open');
-      setTimeout(() => this.dispatchEvent(new Event('close')), 0);
-    };
-  }
-});
+beforeAll(polyfillModalDialogs);
 
 afterEach(() => {
   vi.restoreAllMocks();

@@ -1,0 +1,362 @@
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ContextProvider } from '@lit/context';
+import '../src/components/image-menu.ts';
+import { ToolSettings } from '../src/components/tool-settings.ts';
+import { AppToolbar } from '../src/components/app-toolbar.ts';
+import type { ImageMenu } from '../src/components/image-menu.ts';
+import type { ResizeImageDialog } from '../src/components/resize-image-dialog.ts';
+import { describeSides, type ResizeCanvasDialog } from '../src/components/resize-canvas-dialog.ts';
+import type { NewProjectDialog } from '../src/components/new-project-dialog.ts';
+import { drawingContext, type DrawingContextValue } from '../src/contexts/drawing-context.ts';
+import { makeCanvas, makeState, polyfillModalDialogs } from './helpers.ts';
+
+beforeAll(async () => {
+  polyfillModalDialogs();
+  await import('../src/components/resize-image-dialog.ts');
+  await import('../src/components/new-project-dialog.ts');
+});
+afterEach(() => document.body.replaceChildren());
+
+async function inContext<T extends HTMLElement & { updateComplete: Promise<boolean> }>(el: T, overrides: Partial<DrawingContextValue> = {}) {
+  const host = document.createElement('div');
+  new ContextProvider(host, {
+    context: drawingContext,
+    initialValue: {
+      state: makeState({ activeTool: 'pencil', documentWidth: 800, documentHeight: 600, layersPanelOpen: false }),
+      isMobile: false, projectList: [], imageCommand: vi.fn(), openNewProject: vi.fn(), ...overrides,
+    } as DrawingContextValue,
+  });
+  host.append(el);
+  document.body.append(host);
+  await el.updateComplete;
+  return el;
+}
+const key = (k: string, more: KeyboardEventInit = {}) => new KeyboardEvent('keydown', { key: k, bubbles: true, composed: true, cancelable: true, ...more });
+
+describe('image menu', () => {
+  async function menu(overrides: Partial<DrawingContextValue> = {}) {
+    const el = await inContext(document.createElement('image-menu') as ImageMenu, overrides);
+    const root = el.shadowRoot!;
+    const trigger = root.querySelector<HTMLButtonElement>('.trigger')!;
+    const items = () => [...root.querySelectorAll<HTMLButtonElement>('[role=menuitem]')];
+    const settle = async () => { await el.updateComplete; await Promise.resolve(); };
+    return { el, root, trigger, items, settle, focused: () => root.activeElement?.textContent?.trim() };
+  }
+
+  it('shows the size on a labelled button and lists what can be done to the whole image', async () => {
+    const { root, trigger, items, settle } = await menu();
+    expect(trigger.textContent).toContain('800 \u00d7 600');
+    expect(trigger.title).toBe('Image size, rotate and flip');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    trigger.click();
+    await settle();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(root.querySelector('.heading')!.textContent).toBe('Whole image');
+    expect(items().map(i => i.textContent!.trim())).toEqual([
+      'Resize image\u2026', 'Resize canvas\u2026', 'Rotate left', 'Rotate right', 'Flip horizontally', 'Flip vertically',
+    ]);
+  });
+
+  it('moves by arrow keys, Home, End and letters, and keeps these from the app', async () => {
+    const { el, root, trigger, settle, focused } = await menu();
+    const heard = vi.fn();
+    el.parentElement!.addEventListener('keydown', heard);
+    trigger.dispatchEvent(key('ArrowDown'));
+    await settle();
+    expect(focused()).toBe('Resize image\u2026');
+    const press = (k: string) => root.activeElement!.dispatchEvent(key(k));
+    press('ArrowDown'); expect(focused()).toBe('Resize canvas\u2026');
+    press('End'); expect(focused()).toBe('Flip vertically');
+    press('ArrowDown'); expect(focused()).toBe('Resize image\u2026');
+    press('ArrowUp'); expect(focused()).toBe('Flip vertically');
+    press('Home'); press('f'); expect(focused()).toBe('Flip horizontally');
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  it('closes on Escape without the app hearing it, and gives focus back to its button', async () => {
+    const { el, root, trigger, items, settle } = await menu();
+    trigger.click();
+    await settle();
+    const heard = vi.fn();
+    el.parentElement!.addEventListener('keydown', heard);
+    const escape = key('Escape');
+    root.activeElement!.dispatchEvent(escape);
+    await settle();
+    expect(items()).toEqual([]);
+    expect(escape.defaultPrevented).toBe(true);
+    expect(heard).not.toHaveBeenCalled();
+    expect(root.activeElement).toBe(trigger);
+  });
+
+  it('closes on a press elsewhere, runs what is chosen, and is off while the image cannot be changed', async () => {
+    const imageCommand = vi.fn();
+    const { trigger, items, settle } = await menu({ imageCommand });
+    trigger.click();
+    await settle();
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }));
+    await settle();
+    expect(items()).toEqual([]);
+    trigger.click();
+    await settle();
+    items()[3].click();
+    await settle();
+    expect(imageCommand).toHaveBeenCalledExactlyOnceWith('rotate-right');
+    expect(items()).toEqual([]);
+    expect((await menu({ imageEditable: false })).trigger.disabled).toBe(true);
+  });
+
+  it('is in the desktop bar for every tool, the select tool with and without a transform, and embedded', async () => {
+    const values = { x: 0, y: 0, width: 1, height: 1, rotation: 0, skewX: 0, skewY: 0, flipH: false, flipV: false };
+    for (const overrides of [
+      { state: makeState({ activeTool: 'pencil' }) },
+      { state: makeState({ activeTool: 'select' }) },
+      { state: makeState({ activeTool: 'select' }), transformActive: true, getTransformValues: () => values },
+      { state: makeState({ activeTool: 'eraser' }), embedded: true },
+    ]) {
+      const settings = await inContext(new ToolSettings(), overrides);
+      expect(settings.shadowRoot!.querySelectorAll('image-menu')).toHaveLength(1);
+    }
+    const phone = await inContext(new ToolSettings(), { state: makeState({ activeTool: 'select' }), isMobile: true });
+    expect(phone.shadowRoot!.querySelector('image-menu')).toBeNull();
+  });
+
+  it('has its commands, and New Project asking for name and size, in the phone\'s More menu', async () => {
+    const imageCommand = vi.fn(), openNewProject = vi.fn();
+    const toolbar = await inContext(new AppToolbar(), { isMobile: true, imageCommand, openNewProject });
+    const more = async (label: string) => {
+      toolbar.shadowRoot!.querySelector<HTMLButtonElement>('button[title="More"]')!.click();
+      await toolbar.updateComplete;
+      const popover = toolbar.shadowRoot!.querySelector('.popover')!;
+      expect([...popover.querySelectorAll('.popover-label')].map(l => l.textContent)).toContain('Whole image');
+      [...popover.querySelectorAll('button')].find(b => b.textContent!.trim() === label)!.click();
+      await toolbar.updateComplete;
+      expect(toolbar.shadowRoot!.querySelector('.popover')).toBeNull();
+    };
+    await more('Resize canvas\u2026');
+    await more('Flip vertically');
+    expect(imageCommand.mock.calls).toEqual([['resize-canvas'], ['flip-vertical']]);
+    await more('New Project');
+    expect(openNewProject).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** A dialog on the page, and what the tests do with it. */
+async function dialogOf<T extends HTMLElement & { updateComplete: Promise<boolean> }>(tag: string, open: (d: T) => void) {
+  const el = document.createElement(tag) as T;
+  document.body.append(el);
+  open(el);
+  await el.updateComplete;
+  await Promise.resolve();
+  const root = el.shadowRoot!;
+  const $ = <E extends HTMLElement = HTMLElement>(s: string) => root.querySelector<E>(s)!;
+  return {
+    el, root, $,
+    type: async (id: string, value: string) => {
+      const input = $<HTMLInputElement>(id);
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await el.updateComplete;
+    },
+    press: async (s: string) => { $(s).click(); await el.updateComplete; },
+    enter: async (s: string, more = {}) => { $(s).dispatchEvent(key('Enter', more)); await el.updateComplete; },
+    text: (s: string) => $(s).textContent!.replace(/\s+/g, ' ').trim(),
+    chip: (label: string) => [...root.querySelectorAll<HTMLButtonElement>('.chip')].find(b => b.textContent!.trim() === label)!,
+    shown: () => $<HTMLDialogElement>('dialog').hasAttribute('open'),
+  };
+}
+
+describe('Resize image dialog', () => {
+  const open = (apply = vi.fn(() => null as string | null), layers = 1) => dialogOf<ResizeImageDialog>('resize-image-dialog',
+    d => d.show({ width: 800, height: 600, layers }, apply));
+
+  it('keeps proportions unless told not to, and says what will come of it', async () => {
+    const apply = vi.fn(() => null);
+    const d = await open(apply);
+    expect(d.text('.subtitle')).toBe('Stretches or shrinks the drawing');
+    expect(d.root.activeElement).toBe(d.$('#width'));
+    await d.type('#width', '400');
+    expect(d.$<HTMLInputElement>('#height').value).toBe('300');
+    expect(d.text('.result')).toBe('400 \u00d7 300, was 800 \u00d7 600 (50%)');
+    const keep = d.$<HTMLInputElement>('.keep input');
+    keep.checked = false;
+    keep.dispatchEvent(new Event('change'));
+    await d.type('#height', '600');
+    expect(d.$<HTMLInputElement>('#width').value).toBe('400');
+    expect(d.text('.result')).toContain('50% wide, 100% high');
+    await d.enter('#height');
+    expect(apply).toHaveBeenCalledExactlyOnceWith({ width: 400, height: 600, smooth: true });
+    expect(d.shown()).toBe(false);
+  });
+
+  it('has 50% and 200%, of the present size, and pixelated scaling', async () => {
+    const apply = vi.fn(() => null);
+    const d = await open(apply);
+    d.chip('200%').click();
+    d.chip('50%').click();
+    d.chip('200%').click();
+    d.root.querySelectorAll<HTMLInputElement>('input[type=radio]')[1].click();
+    await d.press('.primary');
+    expect(apply).toHaveBeenCalledExactlyOnceWith({ width: 1600, height: 1200, smooth: false });
+    // Not offered where it would be too large.
+    const big = await dialogOf<ResizeImageDialog>('resize-image-dialog', el => el.show({ width: 9000, height: 9000, layers: 1 }, apply));
+    expect(big.chip('200%').disabled).toBe(true);
+    expect(big.chip('50%').disabled).toBe(false);
+  });
+
+  it('says what is wrong as it is typed, and applies nothing until it is right', async () => {
+    const apply = vi.fn(() => null);
+    const d = await open(apply, 3);
+    for (const [value, message] of [['', /Enter a width/], ['0', /at least 1/], ['1.5', /whole number/], ['20000', /at most 16384/], ['16000', /3 layers/]] as const) {
+      await d.type('#width', value);
+      expect(d.text('#size-error')).toMatch(message);
+      expect(d.$('#width').getAttribute('aria-invalid')).toBe('true');
+      await d.press('.primary');
+    }
+    expect(apply).not.toHaveBeenCalled();
+    expect(d.shown()).toBe(true);
+    expect(d.root.activeElement).toBe(d.$('#width'));
+  });
+
+  it('stays open with the reason when it cannot be done, and does nothing for the size it has', async () => {
+    const apply = vi.fn(() => 'No room.');
+    const d = await open(apply);
+    await d.press('.primary');
+    expect(apply).not.toHaveBeenCalled();
+    expect(d.shown()).toBe(false);
+    d.el.show({ width: 800, height: 600, layers: 1 }, apply);
+    await d.el.updateComplete;
+    await d.type('#width', '900');
+    await d.press('.primary');
+    expect(d.shown()).toBe(true);
+    expect(d.root.textContent).toContain('No room.');
+  });
+
+  it('keeps its keys from the app, ignores a held Enter, and closes on Escape, Cancel or dismissal', async () => {
+    const apply = vi.fn(() => null);
+    const d = await open(apply);
+    const heard = vi.fn();
+    document.body.addEventListener('keydown', heard);
+    await d.type('#width', '900');
+    await d.enter('#width', { repeat: true });
+    await d.enter('.cancel');
+    d.$('#width').dispatchEvent(key('b'));
+    expect(heard).not.toHaveBeenCalled();
+    document.body.removeEventListener('keydown', heard);
+    expect(apply).not.toHaveBeenCalled();
+    const cancel = new Event('cancel', { cancelable: true });
+    d.$('dialog').dispatchEvent(cancel);
+    expect(cancel.defaultPrevented).toBe(true);
+    expect(d.el.open).toBe(false);
+    d.el.show({ width: 1, height: 1, layers: 1 }, apply);
+    await d.el.updateComplete;
+    expect(d.shown()).toBe(true);
+    d.el.dismiss();
+    expect(d.shown()).toBe(false);
+  });
+});
+
+describe('Resize canvas dialog', () => {
+  const open = (apply = vi.fn(() => null as string | null), more = {}) => dialogOf<ResizeCanvasDialog>('resize-canvas-dialog', d => d.show({
+    width: 800, height: 600, layers: 1, thumbnail: makeCanvas(80, 60), bottomOpacity: 1, fill: 'white' as const, ...more,
+  }, apply));
+
+  it('places the drawing by a 3 by 3 radio group, centred to begin with', async () => {
+    const apply = vi.fn(() => null);
+    const d = await open(apply);
+    expect(d.text('.subtitle')).toBe('Adds or trims space around it; the drawing stays the same size');
+    const radios = () => [...d.root.querySelectorAll<HTMLElement>('[role=radiogroup] [role=radio]')];
+    expect(radios()).toHaveLength(9);
+    const chosen = () => radios().filter(r => r.getAttribute('aria-checked') === 'true').map(r => r.getAttribute('aria-label'));
+    expect(chosen()).toEqual(['Center']);
+    expect(radios().map(r => r.tabIndex).filter(t => t === 0)).toHaveLength(1);
+    const arrow = async (k: string) => {
+      d.$('[role=radio][aria-checked=true]').dispatchEvent(key(k));
+      await d.el.updateComplete;
+      await Promise.resolve();
+    };
+    await arrow('ArrowRight');
+    await arrow('ArrowRight');
+    await arrow('ArrowDown');
+    expect(chosen()).toEqual(['Bottom right']);
+    expect(d.root.activeElement!.getAttribute('aria-label')).toBe('Bottom right');
+    await d.type('#width', '1000');
+    // Enter on a radio applies the dialog.
+    await d.enter('[role=radio][aria-checked=true]');
+    expect(apply).toHaveBeenCalledExactlyOnceWith({ type: 'canvas', width: 1000, height: 600, x: 200, y: 0, fill: 'white' });
+  });
+
+  it('says what is added and warns of what is cut off', async () => {
+    const d = await open();
+    expect(d.root.querySelector('.warning')).toBeNull();
+    await d.type('#width', '1000');
+    expect(d.text('.result')).toContain('Adds 100 px left and right.');
+    await d.type('#height', '501');
+    expect(d.text('.warning')).toBe('Part of the drawing will be cut off: 49 px at the top, 50 px at the bottom.');
+    d.chip('Square').click();
+    await d.el.updateComplete;
+    expect(d.text('.result')).toBe('800 \u00d7 800, was 800 \u00d7 600. Adds 100 px top and bottom.');
+    await d.type('#height', '');
+    expect(d.text('#size-error')).toMatch(/Enter a height/);
+  });
+
+  it('fills added space as chosen, and says when a hidden bottom layer hides the white', async () => {
+    const apply = vi.fn(() => null);
+    const d = await open(apply, { bottomOpacity: 0 });
+    await d.type('#width', '900');
+    expect(d.text('.hint')).toContain('hidden');
+    d.root.querySelectorAll<HTMLInputElement>('input[type=radio]')[1].click();
+    await d.el.updateComplete;
+    expect(d.root.querySelector('.hint')).toBeNull();
+    await d.press('.primary');
+    expect(apply).toHaveBeenCalledWith(expect.objectContaining({ fill: 'transparent', x: 50 }));
+  });
+
+  it('puts amounts in words', () => {
+    const none = { left: 0, right: 0, top: 0, bottom: 0 };
+    expect(describeSides(none)).toBe('');
+    expect(describeSides({ left: 5, right: 5, top: 5, bottom: 5 })).toBe('5 px on every side');
+    expect(describeSides({ ...none, left: 4, right: 5, bottom: 1 })).toBe('4 px on the left, 5 px on the right, 1 px at the bottom');
+  });
+});
+
+describe('New project dialog', () => {
+  it('asks for a name and a size, with presets, and creates on Enter without the app hearing it', async () => {
+    const create = vi.fn();
+    const d = await dialogOf<NewProjectDialog>('new-project-dialog', el => el.show(create));
+    expect(d.root.activeElement).toBe(d.$('.new-project-name-input'));
+    expect(d.chip('800 \u00d7 600').classList.contains('active')).toBe(true);
+    const heard = vi.fn();
+    document.body.addEventListener('keydown', heard);
+    await d.type('.new-project-name-input', ' Poster ');
+    await d.type('#width', '9000');
+    await d.enter('.new-project-name-input');
+    expect(create).not.toHaveBeenCalled();
+    expect(d.text('#size-error')).toBe('Width can be at most 8192 pixels.');
+    d.chip('1280 \u00d7 720 (HD)').click();
+    await d.el.updateComplete;
+    await d.enter('.new-project-name-input');
+    expect(create).toHaveBeenCalledExactlyOnceWith('Poster', 1280, 720);
+    expect(heard).not.toHaveBeenCalled();
+    document.body.removeEventListener('keydown', heard);
+    expect(d.shown()).toBe(false);
+    d.el.show(create);
+    await d.el.updateComplete;
+    expect(d.$<HTMLInputElement>('.new-project-name-input').value).toBe('Untitled');
+  });
+});
+
+describe('the app\'s size dialogs', () => {
+  it('close as the tab goes read-only, switches project or replaces the document', async () => {
+    const { DrawingApp } = await import('../src/components/drawing-app.ts');
+    for (const flag of ['_readOnly', '_switching', '_replacing', '_handingOver']) {
+      const app = new DrawingApp() as any;
+      const dismissed: string[] = [];
+      for (const name of ['_newProjectDialog', '_resizeImageDialog', '_resizeCanvasDialog']) {
+        Object.defineProperty(app, name, { value: { dismiss: () => dismissed.push(name) } });
+      }
+      app[flag] = true;
+      app.updated(new Map([[flag, false]]));
+      expect(new Set(dismissed).size, flag).toBe(3);
+    }
+  });
+});

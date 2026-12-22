@@ -55,21 +55,6 @@ describe('ToolSettings keyboard handling', () => {
     expect((event.preventDefault as any)).toHaveBeenCalled();
     expect((settings as any)._renamingProjectId).toBeNull();
   });
-
-  it('stops propagation in new project dialog and confirms on Enter', () => {
-    const settings = new ToolSettings();
-    const confirmSpy = vi.fn();
-    (settings as any)._confirmNewProject = confirmSpy;
-    const event = {
-      key: 'Enter',
-      stopPropagation: vi.fn(),
-    } as unknown as KeyboardEvent;
-
-    (settings as any)._onNewProjectKeydown(event);
-
-    expect((event.stopPropagation as any)).toHaveBeenCalledTimes(1);
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
-  });
 });
 
 describe('ToolSettings brush controls', () => {

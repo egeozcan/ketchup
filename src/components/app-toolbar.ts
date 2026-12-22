@@ -5,6 +5,7 @@ import { drawingContext, type DrawingContextValue } from '../contexts/drawing-co
 import type { ToolType } from '../types.js';
 import { toolIcons, toolLabels, toolShortcuts, actionIcons, CHILD_TOOLS, shapesIcon } from './tool-icons.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
+import { IMAGE_COMMANDS } from './image-commands.js';
 import './tool-settings.js';
 import { keyIsForEditorOf } from '../utils/focus-editor.js';
 
@@ -215,6 +216,17 @@ export class AppToolbar extends LitElement {
       text-transform: uppercase;
       letter-spacing: 0.05em;
       padding: 0 4px;
+    }
+
+    .popover .image-commands {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 2px;
+    }
+
+    .popover .image-commands button.menu-btn {
+      min-height: 44px;
+      white-space: nowrap;
     }
 
     .popover .project-list {
@@ -756,6 +768,13 @@ export class AppToolbar extends LitElement {
           if (groupIndex !== -1) this._onMobileToolTap(toolGroups[groupIndex], groupIndex);
         }}>Tool settings</button>
         <div class="popover-divider"></div>
+        <span class="popover-label" id="image-label">Whole image</span>
+        <div class="image-commands" role="group" aria-labelledby="image-label">
+          ${IMAGE_COMMANDS.map(({ id, label, icon }) => html`
+            <button class="menu-btn" @click=${() => { this._closePopover(); this.ctx.imageCommand(id); }}>${icon} ${label}</button>
+          `)}
+        </div>
+        <div class="popover-divider"></div>
         ${!this.ctx.embedded ? html`
         <span class="popover-label">Projects</span>
         <div class="project-list">
@@ -769,7 +788,7 @@ export class AppToolbar extends LitElement {
             </button>
           `)}
         </div>
-        <button class="menu-btn" @click=${() => { this.ctx.createProject('Untitled', 800, 600); this._closePopover(); }}>
+        <button class="menu-btn" @click=${() => { this._closePopover(); this.ctx.openNewProject(); }}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           New Project
         </button>
