@@ -89,6 +89,12 @@ function hasOpaqueCorner(image: HTMLCanvasElement): boolean {
   return [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]].some(([x, y]) => ctx.getImageData(x, y, 1, 1).data[3] > 250);
 }
 
+/** Ctrl/Cmd+S, by the letter, or by the key where the layout types no Latin letters. */
+function isSaveKey(e: KeyboardEvent): boolean {
+  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return false;
+  return /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() === 's' : e.code === 'KeyS';
+}
+
 /** Tools that leave an active float as it is when chosen. */
 function keepsFloat(tool: ToolType): boolean {
   return tool === 'select' || tool === 'hand';
@@ -2612,17 +2618,32 @@ export class DrawingApp extends LitElement {
     this.canvas?.frameDocument();
   }
 
+  /** Keeps Ctrl/Cmd+S from the browser wherever in the editor it is pressed, dialogs and fields that keep their keys too. */
+  private _onKeyDownCapture = (e: KeyboardEvent) => {
+    if (isSaveKey(e)) e.preventDefault();
+  };
+
   private _onKeyDown = (e: KeyboardEvent) => {
-    // Embedded, Ctrl/Cmd+S saves from anywhere, text fields included, rather
-    // than falling through to the browser's "Save page as" (which it never
-    // does, even while the key is otherwise ignored below).
-    const saveKey = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key.toLowerCase() === 's' || e.code === 'KeyS') && this.embedded;
+    // Ctrl/Cmd+S saves (standalone, it exports: the drawing saves itself)
+    // from anywhere, text fields included, rather than falling through to the
+    // browser's "Save page as" (which it never does, even while the key is
+    // otherwise ignored below).
+    const saveKey = isSaveKey(e);
     if (saveKey) e.preventDefault();
     // Shown here while another tab edits it: no edits by key either.
     if (this._readOnly || this._switching || this._replacing) return;
     if (saveKey) {
       // A held key repeats; one press is one save.
-      if (!e.repeat) this._requestSave();
+      if (e.repeat) return;
+      if (!this.embedded) {
+        const path = e.composedPath();
+        const own = path.slice(0, Math.max(0, path.indexOf(this)));
+        // Not from a dialog of the editor's, nor as a child's one-key download.
+        if (this._state.childMode || own.some(node => node instanceof HTMLDialogElement && node.open)) return;
+        // A value typed in a panel applies first, so that the image has it.
+        if (own[0] instanceof HTMLInputElement && this._isTextEntryTarget(e)) this.focus({ preventScroll: true });
+      }
+      this._requestSave();
       return;
     }
     if (this._isTextEntryTarget(e)) {
@@ -3945,7 +3966,7 @@ export class DrawingApp extends LitElement {
   /** Offers the document as it is now for export. It only reads it: a float or a crop being set up stays. */
   private _showExportDialog() {
     this._exportDialog?.show({
-      name: this._currentProject?.name,
+      project: this._currentProject && { id: this._currentProject.id, name: this._currentProject.name },
       width: this._state.documentWidth,
       height: this._state.documentHeight,
       layers: this._state.layers.filter(l => l.visible).map(({ id, name }) => ({ id, name })),
@@ -4326,6 +4347,7 @@ export class DrawingApp extends LitElement {
       }
     });
     this._mobileObserver.observe(this);
+    this.addEventListener('keydown', this._onKeyDownCapture, true);
     this.addEventListener('keydown', this._onKeyDown);
     document.addEventListener('focusin', this._onDocumentFocusIn);
     document.addEventListener('keydown', this._onStrayKeyDown);
@@ -4361,6 +4383,8 @@ export class DrawingApp extends LitElement {
     // Focus fell to the page, or to what holds the editor (a host's dialog,
     // or a host component whose shadow tree it is in).
     if (!(e.target instanceof Node) || !containsAcrossShadows(e.target, this)) return;
+    // Standalone, not the browser's either while a dialog has the editor inert.
+    if (!this.embedded && isSaveKey(e)) e.preventDefault();
     // Take the keyboard back, so later keys come straight here; an editor
     // that can't take it (hidden, inert, no tabindex) leaves keys alone.
     this.focus({ preventScroll: true });
@@ -4455,6 +4479,7 @@ export class DrawingApp extends LitElement {
     this.canvas?.clearSelection({ keepCrop: true });
     this._mobileObserver?.disconnect();
     this._mobileObserver = null;
+    this.removeEventListener('keydown', this._onKeyDownCapture, true);
     this.removeEventListener('keydown', this._onKeyDown);
     document.removeEventListener('focusin', this._onDocumentFocusIn);
     document.removeEventListener('keydown', this._onStrayKeyDown);

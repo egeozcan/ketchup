@@ -5,15 +5,15 @@ import { deepActiveElement, returnFocus } from '../utils/focus-editor.js';
 import { MAX_DOCUMENT_SIDE, parseSide, sideError } from '../utils/document-transform.js';
 import {
   EXPORT_FORMATS, EXPORT_SCALES, MIN_EXPORT_QUALITY, SUMMARY_SIDE,
-  createCanvas, drawScaled, encodeImage, exportFileBaseName, exportFileName, exportSizeProblem, formatFileSize,
-  loadExportSettings, saveExportSettings, scaledSize, summarizePixels, supportedExportFormats,
-  type EncodeJob, type ExportFormat, type ExportScale, type ExportSettings,
+  createCanvas, drawScaled, encodeImage, exportFileName, exportSizeProblem, formatFileSize,
+  loadExportName, loadExportSettings, saveExportName, saveExportSettings, scaledSize, summarizePixels, supportedExportFormats,
+  type EncodeJob, type ExportFormat, type ExportProject, type ExportScale, type ExportSettings,
 } from '../utils/export-image.js';
 
 /** The document an export is of. It is read when a setting needs it, and never changed. */
 export interface ExportSource {
-  /** The project's name, which the file name starts from. */
-  name?: string;
+  /** The project, whose name the file name starts from until another is typed. */
+  project: ExportProject | null;
   width: number;
   height: number;
   /** The visible layers, bottom first. */
@@ -567,7 +567,7 @@ export class ExportDialog extends LitElement {
     this._settings = loadExportSettings();
     this._formats = supportedExportFormats();
     if (!this._formats.includes(this._settings.format)) this._settings.format = 'png';
-    this._name = exportFileBaseName(source.name);
+    this._name = loadExportName(source.project);
     this._custom = null;
     try {
       this._seeThrough = !this._summarize([]).opaque;
@@ -873,8 +873,10 @@ export class ExportDialog extends LitElement {
     }
   }
 
-  private _remember() {
+  /** What was exported is what the next export starts from. */
+  private _remember(project: ExportProject | null, name = this._name) {
     saveExportSettings(this._settings);
+    if (project) saveExportName(project, name);
   }
 
   private _download() {
@@ -885,26 +887,27 @@ export class ExportDialog extends LitElement {
       link.href = url;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), REVOKE_DELAY_MS);
-      this._remember();
+      this._remember(this._source!.project);
       this._close();
     });
   }
 
   private _share() {
     return this._withImage('share', async (file) => {
-      const source = this._source;
+      const source = this._source!;
+      const name = this._name;
       try {
         await navigator.share({ files: [file] });
       } catch (err) {
-        const name = (err as { name?: string } | null)?.name;
-        if (this._source !== source || name === 'AbortError') return;
+        const reason = (err as { name?: string } | null)?.name;
+        if (this._source !== source || reason === 'AbortError') return;
         // The tap that asked was too long ago once a large image was ready.
-        this._error = name === 'NotAllowedError'
+        this._error = reason === 'NotAllowedError'
           ? 'The image is ready now. Press Share again.'
           : "Couldn't share the image. Download it instead.";
         return;
       }
-      this._remember();
+      this._remember(source.project, name);
       if (this._source === source) this._close();
     });
   }
@@ -947,7 +950,7 @@ export class ExportDialog extends LitElement {
       }
       await navigator.clipboard.write([item]);
       if (this._source !== source) return;
-      this._remember();
+      this._remember(source.project);
       this._copied = true;
       if (this._copiedTimer !== null) clearTimeout(this._copiedTimer);
       this._copiedTimer = setTimeout(() => { this._copied = false; }, COPIED_MS);

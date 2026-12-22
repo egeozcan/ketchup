@@ -36,6 +36,7 @@ beforeEach(() => {
   jobs = [];
   downloads = [];
   localStorage.clear();
+  sessionStorage.clear();
   vi.mocked(encodeImage).mockImplementation((_source, options) => {
     let done!: Job['done'], fail!: Job['fail'];
     const blob = new Promise<Blob>((resolve, reject) => {
@@ -64,7 +65,7 @@ const settle = (ms = 0) => new Promise(r => setTimeout(r, ms));
 
 function source(overrides: Partial<ExportSource> = {}) {
   return {
-    name: 'My sketch',
+    project: { id: 'p1', name: 'My sketch' },
     width: 800,
     height: 600,
     layers: [{ id: 'l1', name: 'Layer 1' }, { id: 'l2', name: 'Layer 2' }],
@@ -155,7 +156,7 @@ describe('export-dialog', () => {
     expect(size()).toBe('5 KB');
   });
 
-  it('remembers the settings of the last export, but not of a cancelled one, nor the name', async () => {
+  it('remembers the settings of the last export, but not of a cancelled one', async () => {
     let d = await open();
     await d.pick('[name=format][value=webp]');
     await d.pick('[name=scale][value="2"]');
@@ -171,7 +172,7 @@ describe('export-dialog', () => {
     expect(d.$<HTMLInputElement>('[name=format]:checked').value).toBe('webp');
     expect(d.$<HTMLInputElement>('[name=scale]:checked').value).toBe('2');
     expect(d.$<HTMLInputElement>('[name=transparent]').checked).toBe(true);
-    expect(d.$<HTMLInputElement>('#name').value).toBe('My sketch');
+    expect(d.$<HTMLInputElement>('#name').value).toBe('other');
     expect(jobs.at(-1)!.options).toMatchObject({ width: 1600, height: 1200, format: 'webp', background: null });
     await d.pick('[name=format][value=png]');
     d.$('button.cancel').click();
@@ -475,6 +476,50 @@ describe('export-dialog', () => {
   });
 });
 
+describe('the file name typed', () => {
+  const type = (input: HTMLInputElement, value: string) => {
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+  };
+  const nameFor = async (project: ExportSource['project']) => (await open(source({ project }))).$<HTMLInputElement>('#name').value;
+  const download = async (name: string, project = { id: 'p1', name: 'My sketch' }) => {
+    const { $ } = await open(source({ project }));
+    type($<HTMLInputElement>('#name'), name);
+    jobs.at(-1)!.done();
+    $('button.primary').click();
+    await settle();
+  };
+
+  it('is offered again for that project only, until the project is renamed', async () => {
+    await download('my pic.png');
+    expect(downloads.at(-1)!.name).toBe('my pic.png');
+    expect(await nameFor({ id: 'p1', name: 'My sketch' })).toBe('my pic');
+    expect(await nameFor({ id: 'p2', name: 'My sketch' })).toBe('My sketch');
+    expect(await nameFor({ id: 'p1', name: 'Renamed' })).toBe('Renamed');
+    expect(await nameFor(null)).toBe('drawing');
+  });
+
+  it('is forgotten when cleared or put back to the project\'s', async () => {
+    for (const name of ['', 'My sketch']) {
+      await download('my pic');
+      await download(name);
+      expect(sessionStorage.getItem('ketchup-export-names')).toBe('{}');
+      expect(await nameFor({ id: 'p1', name: 'My sketch' })).toBe('My sketch');
+    }
+  });
+
+  it('is not kept from an export that was cancelled, nor read from a damaged entry', async () => {
+    const { dialog, $ } = await open();
+    type($<HTMLInputElement>('#name'), 'my pic');
+    dialog.dismiss();
+    expect(await nameFor({ id: 'p1', name: 'My sketch' })).toBe('My sketch');
+    for (const stored of ['{', 'null', '{"p1":"x"}', '{"p1":["My sketch",3]}']) {
+      sessionStorage.setItem('ketchup-export-names', stored);
+      expect(await nameFor({ id: 'p1', name: 'My sketch' }), stored).toBe('My sketch');
+    }
+  });
+});
+
 describe('the app and the export dialog', () => {
   function app() {
     const el = new DrawingApp();
@@ -526,6 +571,66 @@ describe('the app and the export dialog', () => {
     expect(press(el)).toBe(false);
     expect(dialog.show).toHaveBeenCalledTimes(2);
     expect(el._state.activeTool).toBe('pencil');
+  });
+
+  describe('Ctrl/Cmd+S', () => {
+    const press = (target: EventTarget, init: KeyboardEventInit = {}) => {
+      const e = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, composed: true, cancelable: true, ...init });
+      target.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    /** With the app's own listeners, but not started: no storage, nothing rendered. */
+    function listening() {
+      const made = app();
+      made.el.addEventListener('keydown', made.el._onKeyDownCapture, true);
+      made.el.addEventListener('keydown', made.el._onKeyDown);
+      const inside = <T extends HTMLElement>(node: T): T => {
+        (made.el.shadowRoot ?? made.el.attachShadow({ mode: 'open' })).append(node);
+        return node;
+      };
+      return { ...made, inside };
+    }
+
+    it('opens it, from a text field too, once for a held key', () => {
+      const { el, dialog, inside } = listening();
+      expect(press(el)).toBe(true);
+      expect(press(el, { ctrlKey: false, metaKey: true, key: 'S' })).toBe(true);
+      expect(press(inside(document.createElement('textarea')))).toBe(true);
+      expect(dialog.show).toHaveBeenCalledTimes(3);
+      expect(press(el, { repeat: true })).toBe(true);
+      expect(dialog.show).toHaveBeenCalledTimes(3);
+    });
+
+    it('goes by the letter, or the key where the layout has no Latin ones', () => {
+      const { el, dialog } = listening();
+      expect(press(el, { key: '\u044b', code: 'KeyS' })).toBe(true);
+      expect(dialog.show).toHaveBeenCalledTimes(1);
+      // Dvorak's O, and other shortcuts.
+      expect(press(el, { key: 'o', code: 'KeyS' })).toBe(false);
+      expect(press(el, { shiftKey: true, key: 'S' })).toBe(false);
+      expect(dialog.show).toHaveBeenCalledTimes(1);
+    });
+
+    it('only keeps it from the browser in Child Mode, while keys are ignored and in dialogs', () => {
+      const { el, stub, dialog, inside } = listening();
+      el._state = { ...el._state, childMode: true };
+      expect(press(el)).toBe(true);
+      el._state = { ...el._state, childMode: false };
+      for (const flag of ['_readOnly', '_switching', '_replacing']) {
+        el[flag] = true;
+        expect(press(el), flag).toBe(true);
+        el[flag] = false;
+      }
+      const question = inside(document.createElement('dialog'));
+      question.showModal();
+      expect(press(question.appendChild(document.createElement('button')))).toBe(true);
+      // One that keeps its keys, as this dialog, forms and questions do.
+      const keeps = inside(document.createElement('div'));
+      keeps.addEventListener('keydown', e => e.stopPropagation());
+      expect(press(keeps)).toBe(true);
+      expect(dialog.show).not.toHaveBeenCalled();
+      expect(stub.saveCanvas).not.toHaveBeenCalled();
+    });
   });
 
   it('downloads at once in Child Mode', () => {

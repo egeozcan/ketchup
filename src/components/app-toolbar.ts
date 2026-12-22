@@ -679,7 +679,7 @@ export class AppToolbar extends LitElement {
           ${actionIcons.redo}
         </button>
         <button
-          title=${this.ctx.embedded ? this._saveLabel : `${this._saveLabel} (${modKey}Shift+E)`}
+          title=${this.ctx.embedded ? this._saveLabel : `${this._saveLabel} (${modKey}S)`}
           aria-label=${this._saveLabel}
           @click=${() => this.ctx.saveCanvas()}
         >

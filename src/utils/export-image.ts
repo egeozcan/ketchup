@@ -65,9 +65,50 @@ export function exportFileBaseName(projectName: string | undefined): string {
   return cleaned || 'drawing';
 }
 
-/** The file name for what was typed, whose own image extension (if any) gives way to the format's. */
+/** What was typed as a file name, without an image extension of its own: the format's takes its place. */
+function withoutExtension(typed: string): string {
+  return typed.replace(/\.(png|jpe?g|webp)\s*$/i, '');
+}
+
+/** The file name for what was typed. */
 export function exportFileName(typed: string, format: ExportFormat): string {
-  return `${exportFileBaseName(typed.replace(/\.(png|jpe?g|webp)\s*$/i, ''))}.${EXPORT_FORMATS[format].extension}`;
+  return `${exportFileBaseName(withoutExtension(typed))}.${EXPORT_FORMATS[format].extension}`;
+}
+
+/** The project a file name was typed for. Renamed, it is another as far as that name goes. */
+export interface ExportProject {
+  id: string;
+  name: string;
+}
+
+/** Of this tab, reloads included: project id to its name then and the file name typed. */
+const NAMES_KEY = 'ketchup-export-names';
+
+function loadExportNames(): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(sessionStorage.getItem(NAMES_KEY) ?? '{}');
+    if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+  } catch { /* blocked storage or a damaged entry */ }
+  return {};
+}
+
+/** The file name (without extension) to offer: the one last typed for this project, or else the project's. */
+export function loadExportName(project: ExportProject | null): string {
+  const names = loadExportNames();
+  const entry = project && Object.hasOwn(names, project.id) ? names[project.id] : null;
+  if (Array.isArray(entry) && entry[0] === project!.name && typeof entry[1] === 'string') return exportFileBaseName(entry[1]);
+  return exportFileBaseName(project?.name);
+}
+
+/** Remembers the file name typed for a project; none, or the project's own, isn't one. */
+export function saveExportName({ id, name }: ExportProject, typed: string) {
+  const names = loadExportNames();
+  const fileName = withoutExtension(typed).trim();
+  if (fileName && exportFileBaseName(fileName) !== exportFileBaseName(name)) names[id] = [name, exportFileBaseName(fileName)];
+  else delete names[id];
+  try {
+    sessionStorage.setItem(NAMES_KEY, JSON.stringify(names));
+  } catch { /* blocked or full storage: next time offers the project's name */ }
 }
 
 /** e.g. "840 KB": what a file manager would show. */

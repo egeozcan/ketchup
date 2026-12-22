@@ -17,7 +17,7 @@ A new project can be any size, too: "This screen", which is where a phone starts
 
 ## Exporting
 
-The download button (on a phone, More, then "Export…"; Ctrl/Cmd+Shift+E on a keyboard) opens a dialog with a preview. Choose PNG, JPG or WebP (where the browser can write it), a size from 0.5x to 3x or a width or height of your own, and a transparent background, then download the image, copy it, or share it on touch devices that support that. The settings of the last export are remembered, so pressing Enter exports the same way again (a typed size is for one export only). A drawing with see-through areas keeps them unless you untick "Transparent background"; otherwise, and in a JPG, they are filled with white. In Child Mode the button downloads a PNG straight away.
+The download button (on a phone, More, then "Export…"; Ctrl/Cmd+S or Ctrl/Cmd+Shift+E on a keyboard; the drawing itself is saved as you go) opens a dialog with a preview. Choose PNG, JPG or WebP (where the browser can write it), a size from 0.5x to 3x or a width or height of your own, and a transparent background, then download the image, copy it, or share it on touch devices that support that. The settings of the last export are remembered, so pressing Enter exports the same way again (a typed size is for one export only). A file name you typed is offered again for that project until you rename the project or close the tab. A drawing with see-through areas keeps them unless you untick "Transparent background"; otherwise, and in a JPG, they are filled with white. In Child Mode the button downloads a PNG straight away.
 
 ## Embedding
 
