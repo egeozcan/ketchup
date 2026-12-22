@@ -34,6 +34,10 @@ export class ResizeImageDialog extends EditorDialog {
       font-size: 0.8125rem;
       cursor: pointer;
     }
+    /* Room for the word on enlarging, so that the dialog keeps its place as it comes and goes. */
+    .result {
+      min-height: 2.8em;
+    }
     @media (max-width: 800px), (max-height: 500px), (pointer: coarse) {
       .keep {
         min-height: 2.75rem;
@@ -167,6 +171,7 @@ export class ResizeImageDialog extends EditorDialog {
           : w === width && h === height ? html`<strong>${w} \u00d7 ${h}</strong>, the same as now`
           : html`<strong>${w} \u00d7 ${h}</strong>, was ${width} \u00d7 ${height}
             (${percent(percentX) === percent(percentY) ? percent(percentX) : `${percent(percentX)} wide, ${percent(percentY)} high`})`}
+        ${!error && (w > width || h > height) ? html`<br />Enlarging gives more pixels, but doesn't add detail.` : ''}
       </p>
     `, 'Resize');
   }

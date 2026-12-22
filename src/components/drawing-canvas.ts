@@ -1859,7 +1859,7 @@ export class DrawingCanvas extends LitElement {
             layers: entry.beforeLayers,
             width: entry.beforeWidth,
             height: entry.beforeHeight,
-            keepView: this._cropsInPlace.has(entry),
+            keepView: entry.keepView === true,
             change: entry.change, undone: true,
           },
         }));
@@ -1978,7 +1978,7 @@ export class DrawingCanvas extends LitElement {
             layers: entry.afterLayers,
             width: entry.afterWidth,
             height: entry.afterHeight,
-            keepView: this._cropsInPlace.has(entry),
+            keepView: entry.keepView === true,
             change: entry.change,
           },
         }));
@@ -3913,13 +3913,6 @@ export class DrawingCanvas extends LitElement {
     previewCtx.restore();
   }
 
-  /**
-   * Crops made here: they left the view where it was, and so do their undo and
-   * redo. Other changes of the document's size (also kept as 'crop' entries)
-   * bring the whole document into view each time.
-   */
-  private _cropsInPlace = new WeakSet<HistoryEntry>();
-
   /** Commit the active crop: trim all layers, push history, dispatch dimension change. */
   public commitCrop() {
     this.finishPendingFill();
@@ -3987,8 +3980,8 @@ export class DrawingCanvas extends LitElement {
       afterWidth: rect.w,
       afterHeight: rect.h,
       change,
+      keepView: true,
     };
-    this._cropsInPlace.add(entry);
     this._pushHistoryEntry(entry);
 
     // Clear crop state and recomposite

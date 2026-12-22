@@ -100,6 +100,7 @@ export type SerializedHistoryEntry =
       afterWidth: number;
       afterHeight: number;
       change?: DocumentTransform;
+      keepView?: boolean;
     }
   | {
       type: 'merge';

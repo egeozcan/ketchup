@@ -142,6 +142,24 @@ export abstract class EditorDialog extends LitElement {
       line-height: 2.125rem;
       color: #888;
     }
+    .swap {
+      flex: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 2.125rem;
+      height: 2.125rem;
+      padding: 0;
+      border: none;
+      border-radius: 6px;
+      background: none;
+      color: #aaa;
+      cursor: pointer;
+    }
+    .swap:hover {
+      background: #3a3a3a;
+      color: #eee;
+    }
     .error {
       margin: 0.375rem 0 0;
       color: #ff9d9d;
@@ -239,6 +257,13 @@ export abstract class EditorDialog extends LitElement {
       .size-row .times,
       .size-row .unit {
         line-height: 2.75rem;
+      }
+      .chip {
+        min-width: 2.75rem;
+      }
+      .swap {
+        width: 2.75rem;
+        height: 2.75rem;
       }
       /* Below 16px, iOS zooms the page to a focused field. */
       input[type='text'],
@@ -359,14 +384,24 @@ export abstract class EditorDialog extends LitElement {
   private _onKeydown = (e: KeyboardEvent) => {
     // Typed here, a key is no shortcut of the app's or its host's.
     e.stopPropagation();
-    // Not a key still held from the menu that opened it, nor one ending an IME composition.
-    if (e.key !== 'Enter' || e.repeat || e.isComposing) return;
+    if (e.key !== 'Enter') return;
+    // A held key (from the menu that opened it, say) presses nothing, a focused button included.
+    if (e.repeat) e.preventDefault();
+    // Nor does one that ends an IME composition; Safari sends that one after the composition, as key 229.
+    if (e.repeat || e.isComposing || e.keyCode === 229) return;
     const target = e.composedPath()[0];
     // A button does its own thing; a radio's is done by selecting it.
     if (target instanceof HTMLButtonElement && target.getAttribute('role') !== 'radio') return;
     e.preventDefault();
     this._apply();
   };
+
+  /** Between a width and a height field: turns the size on its side. */
+  protected _renderSwap(swap: () => void) {
+    return html`<button type="button" class="swap" aria-label="Swap width and height" title="Swap width and height" @click=${swap}>
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4L3 8l4 4M3 8h18M17 12l4 4-4 4M21 16H3"/></svg>
+    </button>`;
+  }
 
   /** The dialog around `body`; `apply` labels the button that goes ahead. */
   protected _renderDialog(title: string, subtitle: string | null, body: TemplateResult, apply: string) {

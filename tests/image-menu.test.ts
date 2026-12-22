@@ -8,6 +8,7 @@ import type { ResizeImageDialog } from '../src/components/resize-image-dialog.ts
 import { describeSides, type ResizeCanvasDialog } from '../src/components/resize-canvas-dialog.ts';
 import type { NewProjectDialog } from '../src/components/new-project-dialog.ts';
 import { drawingContext, type DrawingContextValue } from '../src/contexts/drawing-context.ts';
+import { freeProjectName, screenSize } from '../src/components/document-presets.ts';
 import { makeCanvas, makeState, polyfillModalDialogs } from './helpers.ts';
 
 beforeAll(async () => {
@@ -127,7 +128,7 @@ describe('image menu', () => {
       toolbar.shadowRoot!.querySelector<HTMLButtonElement>('button[title="More"]')!.click();
       await toolbar.updateComplete;
       const popover = toolbar.shadowRoot!.querySelector('.popover')!;
-      expect([...popover.querySelectorAll('.popover-label')].map(l => l.textContent)).toContain('Whole image');
+      expect([...popover.querySelectorAll('.popover-label')].map(l => l.textContent)).toContain('Whole image \u00b7 800 \u00d7 600');
       [...popover.querySelectorAll('button')].find(b => b.textContent!.trim() === label)!.click();
       await toolbar.updateComplete;
       expect(toolbar.shadowRoot!.querySelector('.popover')).toBeNull();
@@ -203,6 +204,18 @@ describe('Resize image dialog', () => {
     expect(big.chip('50%').disabled).toBe(false);
   });
 
+  it('says that enlarging adds no detail, only when it enlarges', async () => {
+    const d = await open();
+    const said = () => d.text('.result').includes("Enlarging gives more pixels, but doesn't add detail.");
+    expect(said()).toBe(false);
+    d.chip('200%').click();
+    await d.el.updateComplete;
+    expect(said()).toBe(true);
+    d.chip('50%').click();
+    await d.el.updateComplete;
+    expect(said()).toBe(false);
+  });
+
   it('says what is wrong as it is typed, and applies nothing until it is right', async () => {
     const apply = vi.fn(() => null);
     const d = await open(apply, 3);
@@ -238,6 +251,13 @@ describe('Resize image dialog', () => {
     document.body.addEventListener('keydown', heard);
     await d.type('#width', '900');
     await d.enter('#width', { repeat: true });
+    // One that ends an IME composition: during it, or right after (Safari).
+    await d.enter('#width', { isComposing: true });
+    await d.enter('#width', { keyCode: 229 });
+    // Held on a button, it would click it again and again.
+    const held = (s: string, more: KeyboardEventInit) => { const e = key('Enter', more); d.$(s).dispatchEvent(e); return e.defaultPrevented; };
+    expect(held('.primary', { repeat: true })).toBe(true);
+    expect(held('.primary', {})).toBe(false);
     await d.enter('.cancel');
     d.$('#width').dispatchEvent(key('b'));
     expect(heard).not.toHaveBeenCalled();
@@ -257,7 +277,7 @@ describe('Resize image dialog', () => {
 
 describe('Resize canvas dialog', () => {
   const open = (apply = vi.fn(() => null as string | null), more = {}) => dialogOf<ResizeCanvasDialog>('resize-canvas-dialog', d => d.show({
-    width: 800, height: 600, layers: 1, thumbnail: makeCanvas(80, 60), bottomOpacity: 1, fill: 'white' as const, ...more,
+    width: 800, height: 600, layers: 1, thumbnail: makeCanvas(80, 60), bottomOpacity: 1, fill: 'white' as const, screen: { width: 1170, height: 1995 }, ...more,
   }, apply));
 
   it('places the drawing by a 3 by 3 radio group, centred to begin with', async () => {
@@ -299,6 +319,18 @@ describe('Resize canvas dialog', () => {
     expect(d.text('#size-error')).toMatch(/Enter a height/);
   });
 
+  it('has this screen among its sizes, and turns the size on its side', async () => {
+    const apply = vi.fn(() => null);
+    const d = await open(apply);
+    d.chip('This screen').click();
+    await d.el.updateComplete;
+    expect(d.chip('This screen').classList.contains('active')).toBe(true);
+    await d.press('.swap');
+    expect(d.$('.swap').getAttribute('aria-label')).toBe('Swap width and height');
+    await d.press('.primary');
+    expect(apply).toHaveBeenCalledWith(expect.objectContaining({ width: 1995, height: 1170 }));
+  });
+
   it('fills added space as chosen, and says when a hidden bottom layer hides the white', async () => {
     const apply = vi.fn(() => null);
     const d = await open(apply, { bottomOpacity: 0 });
@@ -320,9 +352,55 @@ describe('Resize canvas dialog', () => {
 });
 
 describe('New project dialog', () => {
+  const defaults = { name: 'Untitled 2', screen: { width: 1170, height: 1995 }, startWithScreen: false };
+
+  it('starts with this screen on a phone, and turns the size on its side', async () => {
+    const create = vi.fn();
+    const d = await dialogOf<NewProjectDialog>('new-project-dialog', el => el.show({ ...defaults, startWithScreen: true }, create));
+    expect(d.chip('This screen').classList.contains('active')).toBe(true);
+    expect(d.$<HTMLInputElement>('#height').value).toBe('1995');
+    await d.press('.swap');
+    expect(d.chip('This screen').classList.contains('active')).toBe(false);
+    d.chip('1080 \u00d7 1920 (Portrait)').click();
+    await d.press('.swap');
+    // A name left empty is the suggested one.
+    await d.type('.new-project-name-input', ' ');
+    await d.press('.primary');
+    expect(create).toHaveBeenCalledExactlyOnceWith('Untitled 2', 1920, 1080);
+  });
+
+  it('selects the suggested name as a press focuses it, not a name typed', async () => {
+    const d = await dialogOf<NewProjectDialog>('new-project-dialog', el => el.show(defaults, vi.fn()));
+    const name = d.$<HTMLInputElement>('.new-project-name-input');
+    expect([name.selectionStart, name.selectionEnd]).toEqual([0, 10]);
+    const press = () => {
+      name.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      name.focus();
+      name.setSelectionRange(3, 3);
+      name.click();
+      return [name.selectionStart, name.selectionEnd];
+    };
+    expect(press()).toEqual([3, 3]);
+    d.$('#width').focus();
+    expect(press()).toEqual([0, 10]);
+    await d.type('.new-project-name-input', 'Poster');
+    d.$('#width').focus();
+    expect(press()).toEqual([3, 3]);
+  });
+
+  it('suggests the first name free, and a size that fills the screen without being huge', () => {
+    expect(freeProjectName([])).toBe('Untitled');
+    expect(freeProjectName(['Untitled', 'Cat', 'untitled 2 ', 'Untitled 4'])).toBe('Untitled 3');
+    expect(freeProjectName(['Untitled 2'])).toBe('Untitled');
+    expect(screenSize({ width: 390, height: 665 }, 3)).toEqual({ width: 1170, height: 1995 });
+    expect(screenSize({ width: 3000, height: 1500 }, 2)).toEqual({ width: 2560, height: 1280 });
+    expect(screenSize({ width: 1000.4, height: 700 }, 1)).toEqual({ width: 1000, height: 700 });
+    expect(screenSize(null)).toEqual({ width: 800, height: 600 });
+  });
+
   it('asks for a name and a size, with presets, and creates on Enter without the app hearing it', async () => {
     const create = vi.fn();
-    const d = await dialogOf<NewProjectDialog>('new-project-dialog', el => el.show(create));
+    const d = await dialogOf<NewProjectDialog>('new-project-dialog', el => el.show(defaults, create));
     expect(d.root.activeElement).toBe(d.$('.new-project-name-input'));
     expect(d.chip('800 \u00d7 600').classList.contains('active')).toBe(true);
     const heard = vi.fn();
@@ -339,9 +417,9 @@ describe('New project dialog', () => {
     expect(heard).not.toHaveBeenCalled();
     document.body.removeEventListener('keydown', heard);
     expect(d.shown()).toBe(false);
-    d.el.show(create);
+    d.el.show(defaults, create);
     await d.el.updateComplete;
-    expect(d.$<HTMLInputElement>('.new-project-name-input').value).toBe('Untitled');
+    expect(d.$<HTMLInputElement>('.new-project-name-input').value).toBe('Untitled 2');
   });
 });
 
@@ -358,5 +436,35 @@ describe('the app\'s size dialogs', () => {
       app.updated(new Map([[flag, false]]));
       expect(new Set(dismissed).size, flag).toBe(3);
     }
+  });
+
+  it('close as another document opens, and change nothing but the one they were opened for', async () => {
+    const { DrawingApp } = await import('../src/components/drawing-app.ts');
+    const app = new DrawingApp() as any;
+    const dismissed: string[] = [];
+    let apply!: (scale: object) => string | null;
+    const dialog = (name: string) => ({ dismiss: () => dismissed.push(name), show: (_: unknown, a: typeof apply) => { apply = a; } });
+    for (const name of ['_newProjectDialog', '_resizeImageDialog', '_resizeCanvasDialog']) {
+      Object.defineProperty(app, name, { value: dialog(name) });
+    }
+    Object.defineProperty(app, 'canvas', { value: { getHistoryTrimmedCount: () => 0, isTransformActive: () => false, hasPendingText: () => false } });
+    app._historyTop = () => null;
+    app._state = makeState({ documentWidth: 800, documentHeight: 600 });
+    const transform = vi.spyOn(app, '_transformDocument').mockReturnValue(null);
+    const scale = { width: 400, height: 300, smooth: true };
+    const open = () => app._imageCommand('resize-image');
+    open();
+    expect(apply(scale)).toBeNull();
+    expect(transform).toHaveBeenCalledTimes(1);
+    app._currentProject = { id: 'other' };
+    expect(apply(scale)).toMatch(/changed/);
+    open();
+    app._state = { ...app._state, documentWidth: 900 };
+    expect(apply(scale)).toMatch(/changed/);
+    open();
+    app._markSaved();
+    expect(new Set(dismissed).size).toBe(3);
+    expect(apply(scale)).toMatch(/changed/);
+    expect(transform).toHaveBeenCalledTimes(1);
   });
 });

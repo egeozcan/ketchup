@@ -115,6 +115,8 @@ export type HistoryEntry =
       afterHeight: number;
       /** What was done to the document (a crop is a smaller canvas), so points on it can follow; absent in entries stored without it. */
       change?: DocumentTransform;
+      /** Made by the crop tool, which leaves the view where it is, as do its undo and redo; other changes of size bring the whole document into view. */
+      keepView?: boolean;
     }
   | {
       type: 'merge';

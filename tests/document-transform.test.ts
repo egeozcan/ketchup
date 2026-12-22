@@ -7,7 +7,8 @@ import {
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import type { HistoryEntry, Layer } from '../src/types.ts';
-import { attachCanvasElements, makeAppCanvasStub, makeState } from './helpers.ts';
+import { deserializeHistoryEntry, serializeHistoryEntry } from '../src/utils/storage-serialization.ts';
+import { attachCanvasElements, makeAppCanvasStub, makeLayer, makeState } from './helpers.ts';
 
 /** An image whose every pixel is its own number (as a 32-bit value, alpha included). */
 function numbered(width: number, height: number, from = 1): ImageData {
@@ -260,6 +261,32 @@ describe('changing the whole document', () => {
     expect(frame).not.toHaveBeenCalled();
     undo(false);
     expect(frame).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the crop tool', () => {
+  it('leaves the view where it is on undo and redo, also of a crop stored and loaded again', async () => {
+    const layer = makeLayer(100, 80);
+    const canvas = new DrawingCanvas() as any;
+    canvas._ctx = { value: { state: makeState({ layers: [layer], activeLayerId: layer.id, documentWidth: 100, documentHeight: 80 }) } };
+    attachCanvasElements(canvas, 100, 80);
+    canvas.composite = canvas.requestUpdate = vi.fn();
+    canvas._cropRect = { x: 10, y: 10, w: 50, h: 40 };
+    canvas.commitCrop();
+    const [entry] = canvas.getHistory();
+    expect(entry).toMatchObject({ type: 'crop', keepView: true });
+
+    const bare = { ...entry, beforeLayers: [], afterLayers: [] };
+    const stored = await serializeHistoryEntry(bare, vi.fn() as any);
+    const loaded = await deserializeHistoryEntry(stored as any, vi.fn() as any);
+    const { keepView: _, ...resize } = bare;
+    expect(await serializeHistoryEntry(resize, vi.fn() as any)).not.toHaveProperty('keepView');
+
+    canvas.setHistory([loaded, resize], 1);
+    const kept: unknown[] = [];
+    canvas.addEventListener('layer-undo', (e: CustomEvent) => kept.push(e.detail.keepView));
+    canvas.undo(); canvas.undo(); canvas.redo(); canvas.redo();
+    expect(kept).toEqual([false, true, true, false]);
   });
 });
 

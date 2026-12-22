@@ -815,7 +815,7 @@ export class AppToolbar extends LitElement {
           if (groupIndex !== -1) this._onMobileToolTap(toolGroups[groupIndex], groupIndex);
         }}>Tool settings</button>
         <div class="popover-divider"></div>
-        <span class="popover-label" id="image-label">Whole image</span>
+        <span class="popover-label" id="image-label">Whole image \u00b7 ${this.ctx.state.documentWidth} \u00d7 ${this.ctx.state.documentHeight}</span>
         <div class="image-commands" role="group" aria-labelledby="image-label">
           ${IMAGE_COMMANDS.map(({ id, label, icon }) => html`
             <button class="menu-btn" @click=${() => { this._closePopover(); this.ctx.imageCommand(id); }}>${icon} ${label}</button>

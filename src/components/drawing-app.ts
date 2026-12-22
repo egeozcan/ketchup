@@ -41,6 +41,7 @@ import './new-project-dialog.js';
 import './resize-image-dialog.js';
 import './resize-canvas-dialog.js';
 import type { NewProjectDialog } from './new-project-dialog.js';
+import { freeProjectName, screenSize } from './document-presets.js';
 import type { ResizeImageDialog } from './resize-image-dialog.js';
 import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
 import { IMMEDIATE_TRANSFORMS, type ImageCommand } from './image-commands.js';
@@ -2523,7 +2524,13 @@ export class DrawingApp extends LitElement {
     }
     const { documentWidth: width, documentHeight: height, layers } = this._state;
     const info = { width, height, layers: layers.length };
-    const apply = (t: DocumentTransform) => this._transformDocument(t);
+    // The sizes and the preview are those of the document it was opened for.
+    const generation = this._documentGeneration, project = this._currentProject?.id;
+    const apply = (t: DocumentTransform) =>
+      generation === this._documentGeneration && project === this._currentProject?.id
+        && width === this._state.documentWidth && height === this._state.documentHeight
+        ? this._transformDocument(t)
+        : 'The image changed since this was opened. Close it and open it again.';
     if (command === 'resize-image') {
       this._resizeImageDialog?.show(info, scale => apply({ type: 'scale', ...scale }));
       return;
@@ -2534,6 +2541,7 @@ export class DrawingApp extends LitElement {
       thumbnail,
       bottomOpacity: layers[0].visible ? layers[0].opacity : 0,
       fill: hasOpaqueCorner(thumbnail) ? 'white' : 'transparent',
+      screen: screenSize(this.canvas.getViewportSize()),
     }, apply);
   }
 
@@ -3602,7 +3610,11 @@ export class DrawingApp extends LitElement {
           .finally(() => this._endSwitch(request));
       },
       openNewProject: () => {
-        this._newProjectDialog?.show((name, width, height) => this._buildContextValue().createProject(name, width, height));
+        this._newProjectDialog?.show({
+          name: freeProjectName(this._projectList.map(p => p.name)),
+          screen: screenSize(this.canvas?.getViewportSize()),
+          startWithScreen: this._isMobile,
+        }, (name, width, height) => this._buildContextValue().createProject(name, width, height));
       },
       deleteProject: (id: string) => {
         const deletingCurrent = id === this._currentProject?.id;
@@ -3874,6 +3886,7 @@ export class DrawingApp extends LitElement {
     // A question about the document that was open no longer applies.
     this._confirmDialog?.dismiss();
     this._exportDialog?.dismiss();
+    this._dismissForms();
     this._documentGeneration++;
     this._savedDocument = this._markDocument();
     this._exportedDocument = null;

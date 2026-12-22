@@ -3,6 +3,7 @@ import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import { EditorDialog } from './editor-dialog.js';
 import type { DocumentInfo } from './resize-image-dialog.js';
+import type { DocumentSize } from './document-presets.js';
 import {
   MAX_DOCUMENT_SIDE, anchorOffset, documentSizeError, parseSide, sideError,
   type Anchor, type DocumentTransform,
@@ -17,6 +18,8 @@ export interface CanvasDocumentInfo extends DocumentInfo {
   bottomOpacity: number;
   /** What added space is filled with unless the user says otherwise. */
   fill: 'white' | 'transparent';
+  /** What "This screen" offers. */
+  screen: DocumentSize;
 }
 
 const ANCHOR_NAMES = [
@@ -29,8 +32,8 @@ const PRESETS = [
   { label: '1024 \u00d7 768', width: 1024, height: 768 },
   { label: '1280 \u00d7 720', width: 1280, height: 720 },
   { label: '1920 \u00d7 1080', width: 1920, height: 1080 },
-  { label: 'A4 portrait', width: 794, height: 1123 },
-  { label: 'A4 landscape', width: 1123, height: 794 },
+  { label: '1080 \u00d7 1920', width: 1080, height: 1920 },
+  { label: 'A4', width: 794, height: 1123 },
 ];
 
 interface Sides { left: number; right: number; top: number; bottom: number }
@@ -359,6 +362,7 @@ export class ResizeCanvasDialog extends EditorDialog {
     const w = Number(this._width), h = Number(this._height);
     const square = Math.max(info.width, info.height);
     const presets = [
+      { label: 'This screen', ...info.screen },
       ...(info.width !== info.height ? [{ label: 'Square', width: square, height: square }] : []),
       ...PRESETS,
     ];
@@ -384,7 +388,10 @@ export class ResizeCanvasDialog extends EditorDialog {
         <div class="size">
           <div class="size-row">
             ${field('width', 'Width', this._width, !!(errors.width || errors.both))}
-            <span class="times" aria-hidden="true">\u00d7</span>
+            ${this._renderSwap(() => {
+              this._failure = null;
+              [this._width, this._height] = [this._height, this._width];
+            })}
             ${field('height', 'Height', this._height, !!(errors.height || errors.both))}
             <span class="unit">pixels</span>
           </div>

@@ -2,11 +2,20 @@ import { html } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import { EditorDialog } from './editor-dialog.js';
-import { documentPresets } from './document-presets.js';
+import { documentPresets, type DocumentSize } from './document-presets.js';
 import { sideError } from '../utils/document-transform.js';
 
 /** Longest side offered for a new, blank project. */
 const MAX_NEW_PROJECT_SIDE = 8192;
+
+export interface NewProjectDefaults {
+  /** A name no project has yet. */
+  name: string;
+  /** What "This screen" offers. */
+  screen: DocumentSize;
+  /** Whether that is the size to begin with (on a phone), rather than the first preset. */
+  startWithScreen: boolean;
+}
 
 /** Asks for a new project's name and size (from the desktop's project list and the phone's More menu). */
 @customElement('new-project-dialog')
@@ -15,17 +24,25 @@ export class NewProjectDialog extends EditorDialog {
 
   protected override readonly _firstField = '.new-project-name-input';
 
-  @state() private _name = 'Untitled';
-  @state() private _width = '800';
-  @state() private _height = '600';
+  @state() private _name = '';
+  @state() private _width = '';
+  @state() private _height = '';
+  private _defaults: NewProjectDefaults | null = null;
+  /** The press under way is what brings the focus to the name. */
+  private _focusingName = false;
   private _onCreate: (name: string, width: number, height: number) => void = () => {};
 
-  show(create: (name: string, width: number, height: number) => void) {
+  show(defaults: NewProjectDefaults, create: (name: string, width: number, height: number) => void) {
     this._onCreate = create;
-    this._name = 'Untitled';
-    this._width = '800';
-    this._height = '600';
+    this._defaults = defaults;
+    this._name = defaults.name;
+    this._setSize(defaults.startWithScreen ? defaults.screen : documentPresets[0]);
     this._show();
+  }
+
+  private _setSize({ width, height }: DocumentSize) {
+    this._width = String(width);
+    this._height = String(height);
   }
 
   private get _errors() {
@@ -42,7 +59,7 @@ export class NewProjectDialog extends EditorDialog {
       return;
     }
     this._close();
-    this._onCreate(this._name.trim() || 'Untitled', Number(this._width), Number(this._height));
+    this._onCreate(this._name.trim() || this._defaults?.name || 'Untitled', Number(this._width), Number(this._height));
   }
 
   override render() {
@@ -59,15 +76,20 @@ export class NewProjectDialog extends EditorDialog {
       <label>
         <span class="field-label">Name</span>
         <input class="new-project-name-input" type="text" autocomplete="off" .value=${live(this._name)}
+          @pointerdown=${(e: Event) => { this._focusingName = this.shadowRoot?.activeElement !== e.target; }}
+          @click=${(e: Event) => {
+            // The suggested name is there to be typed over (a press would put the caret in it).
+            if (this._focusingName && this._name === this._defaults?.name) (e.target as HTMLInputElement).select();
+          }}
           @input=${(e: Event) => { this._name = (e.target as HTMLInputElement).value; }} />
       </label>
       <div role="group" aria-labelledby="size-label">
         <span id="size-label" class="group-label">Canvas size</span>
         <div class="chips">
-          ${documentPresets.map(p => html`
-            <button type="button"
+          ${[...(this._defaults ? [{ label: 'This screen', ...this._defaults.screen }] : []), ...documentPresets].map(p => html`
+            <button type="button" title=${`${p.width} \u00d7 ${p.height}`}
               class="chip dialog-preset-btn ${String(p.width) === this._width && String(p.height) === this._height ? 'active' : ''}"
-              @click=${() => { this._width = String(p.width); this._height = String(p.height); }}
+              @click=${() => this._setSize(p)}
             >${p.label}</button>
           `)}
         </div>
@@ -75,7 +97,7 @@ export class NewProjectDialog extends EditorDialog {
       <div>
         <div class="size-row">
           ${field('width', 'Width', this._width, v => { this._width = v; })}
-          <span class="times" aria-hidden="true">\u00d7</span>
+          ${this._renderSwap(() => { [this._width, this._height] = [this._height, this._width]; })}
           ${field('height', 'Height', this._height, v => { this._height = v; })}
           <span class="unit">pixels</span>
         </div>
