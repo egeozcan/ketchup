@@ -1227,8 +1227,11 @@ export class DrawingCanvas extends LitElement {
       return;
     }
 
-    // Child Mode has no way to move the view, so it always shows the whole document.
-    if (this._ctx.value?.state.childMode) {
+    // In Child Mode, which has no navigator to find the way back, a view that
+    // showed the whole document still does. One pinched in stays where it is,
+    // and nothing moves under a finger: that waits until it lifts.
+    const whole = this._ctx.value?.state.childMode && this._showsWhole();
+    if (whole && !this.isGestureActive()) {
       this._checkerboardPattern = null;
       this.resetView();
       return;
@@ -1243,6 +1246,10 @@ export class DrawingCanvas extends LitElement {
     this._panX = Math.round(exactX);
     this._panY = Math.round(exactY);
     this._resizePan = { x: this._panX, y: this._panY, dx: exactX - this._panX, dy: exactY - this._panY };
+    if (whole) {
+      this._wholeView = { zoom: this._zoom, x: this._panX, y: this._panY };
+      this._refitOnRelease = true;
+    }
 
     // Pattern is tied to canvas context, must recreate
     this._checkerboardPattern = null;
@@ -2359,6 +2366,27 @@ export class DrawingCanvas extends LitElement {
   public resetView() {
     if (!this.mainCanvas) return;
     this._setCenteredZoom(Math.min(1, this._fitZoom()));
+    this._wholeView = { zoom: this._zoom, x: this._panX, y: this._panY };
+    this._refitOnRelease = false;
+  }
+
+  /** The view as `resetView` left it, and whether a resize during a gesture put off showing the whole again. */
+  private _wholeView: { zoom: number; x: number; y: number } | null = null;
+  private _refitOnRelease = false;
+
+  /** Whether the view hasn't been moved since it showed the whole document. */
+  private _showsWhole(): boolean {
+    const view = this._wholeView;
+    return !view || (view.zoom === this._zoom && view.x === this._panX && view.y === this._panY);
+  }
+
+  /** Once the last finger's release has been dealt with, does what a resize left for then. */
+  private _refitIfReleased() {
+    if (!this._refitOnRelease || this.isGestureActive()) return;
+    this._refitOnRelease = false;
+    queueMicrotask(() => {
+      if (this._ctx.value?.state.childMode && this._showsWhole() && !this.isGestureActive()) this.resetView();
+    });
   }
 
   /** As `resetView`, in the space the canvas has now (the layout may have just changed, unreported yet). */
@@ -2373,6 +2401,7 @@ export class DrawingCanvas extends LitElement {
    */
   public frameDocument() {
     if (!this.mainCanvas) return;
+    if (this._ctx.value?.state.childMode) { this.resetView(); return; }
     const fit = this._fitZoom();
     this._setCenteredZoom(Math.min(fit, Math.max(this._zoom, Math.min(1, fit))));
   }
@@ -3351,6 +3380,7 @@ export class DrawingCanvas extends LitElement {
     if (this._palmPointers.delete(e.pointerId)) return;
     // Remove pointer from tracking
     this._pointers.delete(e.pointerId);
+    this._refitIfReleased();
 
     // End pinch mode when fewer than 2 pointers
     if (this._pinching) {
@@ -3542,6 +3572,7 @@ export class DrawingCanvas extends LitElement {
   private _onPointerCancel(e: PointerEvent) {
     if (this._palmPointers.delete(e.pointerId)) return;
     this._pointers.delete(e.pointerId);
+    this._refitIfReleased();
     if (this._pendingTap?.pointerId === e.pointerId) this._pendingTap = null;
     if (this._dismissingPress?.down.pointerId === e.pointerId) this._dismissingPress = null;
     if (this._pinching) {

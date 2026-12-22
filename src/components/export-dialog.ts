@@ -539,6 +539,12 @@ export class ExportDialog extends LitElement {
   @state() private _leaveOut = false;
   /** Whether white is made see-through. */
   @state() private _clearWhite = false;
+  /**
+   * Transparent is remembered but doesn't suit this drawing without asking,
+   * so the box starts unticked, until it is pressed. What is remembered for
+   * others stays as it is.
+   */
+  @state() private _startsOpaque = false;
   /** Looked into once per opening, when first needed. */
   @state() private _ways: Ways | null = null;
   /** The drawing as shown, without a background. */
@@ -579,12 +585,15 @@ export class ExportDialog extends LitElement {
     this._choices = loadExportChoices(source.project);
     this._name = this._choices.fileName ?? exportFileBaseName(source.project?.name);
     this._restoreCustom();
+    this._startsOpaque = false;
     try {
       this._whole = this._summarize([]);
       if (!this._seeThrough && (this._settings.transparent || this._whole.white < WORTHWHILE_WHITE)) {
         this._examineWays();
-        // Transparent, as last time, would do nothing for this drawing by itself.
-        if (!this._leaveOut && !this._clearWhite && !this._cannot) this._settings.transparent = false;
+        // Transparent, as last time, would do nothing for this drawing by
+        // itself, or only by taking its white, which a photo may need: that
+        // is for the project it was done in.
+        this._startsOpaque = !this._leaveOut && !(this._clearWhite && this._choices.clearWhite?.kind === this._kind);
       }
     } catch {
       // Rendering it for the preview fails too, and says so.
@@ -652,7 +661,13 @@ export class ExportDialog extends LitElement {
    * (either way) doesn't touch the next one drawn on paper.
    */
   private get _transparent(): boolean {
-    return this._settings[this._seeThrough ? 'keepSeeThrough' : 'transparent'] && this._settings.format !== 'jpeg' && !this._cannot;
+    if (this._settings.format === 'jpeg' || this._cannot) return false;
+    return this._seeThrough ? this._settings.keepSeeThrough : this._settings.transparent && !this._startsOpaque;
+  }
+
+  /** What a choice about its white was made for: see-through areas in it, its paper left out, or neither. */
+  private get _kind(): string {
+    return this._seeThrough ? 'see-through' : this._leaveOut ? 'left out' : 'paper';
   }
 
   /** The drawing as shown has see-through areas (the editor's checkerboard shows). */
@@ -781,7 +796,7 @@ export class ExportDialog extends LitElement {
         if (ways.canLeaveOut && leftOut !== undefined && (leftOut === null || leftOut === bottom.id)) this._leaveOut = leftOut !== null;
       }
     }
-    this._clearWhite = ways.canClearWhite && (clearWhite ?? white);
+    this._clearWhite = ways.canClearWhite && (clearWhite?.kind === this._kind ? clearWhite.on : white);
     this._ways = ways;
   }
 
@@ -931,7 +946,8 @@ export class ExportDialog extends LitElement {
 
   private _chosen(): ExportChoices {
     const size = this._custom ? { side: this._custom.side, ...this._customSize! } : undefined;
-    return { ...this._choices, fileName: this._name, size };
+    const clearWhite = this._clearsWhite ? { on: true, kind: this._kind } : this._choices.clearWhite;
+    return { ...this._choices, fileName: this._name, size, clearWhite };
   }
 
   /** What was exported is what the next export starts from. */
@@ -1246,6 +1262,7 @@ export class ExportDialog extends LitElement {
             ?disabled=${jpeg || this._cannot}
             @change=${(e: Event) => {
               const box = e.target as HTMLInputElement;
+              if (!this._seeThrough) this._startsOpaque = false;
               this._set({ [this._seeThrough ? 'keepSeeThrough' : 'transparent']: box.checked });
               // What it brings up below may be past the end of a phone's sheet.
               void this.updateComplete.then(() => box.closest('.transparency')?.scrollIntoView?.({ block: 'nearest' }));
@@ -1265,6 +1282,8 @@ export class ExportDialog extends LitElement {
               @change=${(e: Event) => {
                 this._leaveOut = (e.target as HTMLInputElement).checked;
                 this._choices.leftOut = this._leaveOut ? ways.cover!.id : null;
+                // The white stays as ticked, so what was chosen about it now holds for this.
+                if (this._choices.clearWhite) this._choices.clearWhite = { on: this._clearWhite, kind: this._kind };
                 this._changed();
               }}
             />
@@ -1279,7 +1298,8 @@ export class ExportDialog extends LitElement {
               name="clear-white"
               .checked=${this._clearWhite}
               @change=${(e: Event) => {
-                this._clearWhite = this._choices.clearWhite = (e.target as HTMLInputElement).checked;
+                this._clearWhite = (e.target as HTMLInputElement).checked;
+                this._choices.clearWhite = { on: this._clearWhite, kind: this._kind };
                 this._changed();
               }}
             />

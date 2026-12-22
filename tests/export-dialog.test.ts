@@ -305,8 +305,27 @@ describe('export-dialog', () => {
       expect(box(d.$).checked).toBe(false);
       expect(d.$<HTMLInputElement>('[name=leave-out]').checked).toBe(true);
       d = await open({ ...src(), project: { id: 'p2', name: 'Other' } });
+      await d.pick('[name=transparent]');
       expect(box(d.$).checked).toBe(true);
       expect(d.$<HTMLInputElement>('[name=leave-out]').checked).toBe(false);
+    });
+
+    it('takes no white in another project unasked, but does again in the one it was done in', async () => {
+      const src = () => pixels({ '': DRAWN, l2: DRAWN, l1: { blank: true } });
+      let d = await open(src());
+      await d.pick('[name=transparent]');
+      d.$('button.primary').click();
+      jobs.at(-1)!.done();
+      await settle();
+      d = await open({ ...src(), project: { id: 'p2', name: 'Other' } });
+      expect(d.$<HTMLInputElement>('[name=transparent]').checked).toBe(false);
+      expect(last()).toBe(false);
+      d.$('button.primary').click();
+      jobs.at(-1)!.done();
+      await settle();
+      d = await open(src());
+      expect(d.$<HTMLInputElement>('[name=transparent]').checked).toBe(true);
+      expect(last()).toBe(true);
     });
   });
 
@@ -323,6 +342,28 @@ describe('export-dialog', () => {
     $('button.primary').click();
     await settle();
     expect((await open()).$<HTMLInputElement>('[name=transparent]').checked).toBe(true);
+  });
+
+  it('exporting a drawing it does nothing for leaves the remembered setting as it is', async () => {
+    localStorage.setItem('ketchup-export', '{"transparent":true}');
+    const { $ } = await open(pixels({ '': look({ white: 0.3 }), l2: look({ white: 0.3 }), l1: { blank: true } }));
+    expect($<HTMLInputElement>('[name=transparent]').checked).toBe(false);
+    jobs[0].done();
+    $('button.primary').click();
+    await settle();
+    expect(JSON.parse(localStorage.getItem('ketchup-export')!).transparent).toBe(true);
+    expect((await open()).$<HTMLInputElement>('[name=transparent]').checked).toBe(true);
+  });
+
+  it('does not carry a choice about white over once the drawing has see-through areas', async () => {
+    let d = await open(pixels({ '': look({ white: 0.3 }), l2: look({ white: 0.3 }), l1: { blank: true } }));
+    await d.pick('[name=transparent]');
+    await d.pick('[name=clear-white]');
+    d.$('button.primary').click();
+    jobs.at(-1)!.done();
+    await settle();
+    d = await open(pixels({ '': { opaque: false, white: 0.3 } }));
+    expect(d.$<HTMLInputElement>('[name=clear-white]').checked).toBe(false);
   });
 
   it('does not start ticked, as last time, where that alone would do nothing', async () => {

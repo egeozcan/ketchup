@@ -79,6 +79,25 @@ describe('DrawingCanvas resizing', () => {
     }
   });
 
+  it('in Child Mode leaves a view pinched in where it is, and moves nothing under a finger until it lifts', async () => {
+    const canvas = setupCanvas(1000, 2000, 400, 900);
+    (canvas as any)._ctx.value.state.childMode = true;
+    const resize = resizer(canvas);
+    resize(400, 800);
+    const zoom = canvas.getViewport().zoom;
+    (canvas as any)._pointers.set(1, { type: 'touch' });
+    resize(400, 600);
+    resize(400, 590);
+    expect(canvas.getViewport().zoom).toBe(zoom);
+    (canvas as any)._pointers.clear();
+    (canvas as any)._refitIfReleased();
+    await Promise.resolve();
+    expect(canvas.getViewport().zoom).toBeCloseTo((590 / 2000) * 0.9);
+    canvas.setViewport(1.2, -100, -300);
+    resize(400, 640);
+    expect(canvas.getViewport()).toMatchObject({ zoom: 1.2, panX: -100, panY: -275 });
+  });
+
   it('comes back to the same view after growing a pixel at a time and shrinking back', () => {
     const canvas = setupCanvas(800, 600, 1200, 800);
     canvas.setViewport(1, 200, 100);

@@ -297,6 +297,20 @@ describe('DrawingApp', () => {
     expect(app.canvas.showWholeDocument).toHaveBeenCalledTimes(2);
   });
 
+  it('clears the whole drawing to white, or to nothing in one made without paper', () => {
+    const app = createAppWithCanvasSpies() as any;
+    app.canvas.pushLayerOperation = vi.fn();
+    const clear = (alpha: number) => {
+      const [layer] = app._state.layers;
+      vi.spyOn(layer.canvas.getContext('2d')!, 'getImageData').mockImplementation(((_x: number, _y: number, w: number, h: number) =>
+        new ImageData(new Uint8ClampedArray(w * h * 4).fill(alpha), w, h)) as any);
+      app._buildContextValue().clearCanvas(true);
+      return (app._state.layers[0].canvas.getContext('2d') as any).__getDrawCalls().length;
+    };
+    expect(clear(255)).toBe(1);
+    expect(clear(0)).toBe(0);
+  });
+
   it('clears the floating selection when resetting to a fresh project', async () => {
     const app = createAppWithCanvasSpies();
 

@@ -57,6 +57,18 @@ describe('a save that fails for want of space', () => {
     (app as any)._clearSaveError();
   });
 
+  it('has its banner above a notice on a phone, not under it', async () => {
+    const { app } = await makeSavingApp();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await failingSave(app, new StorageQuotaError('full'));
+    Object.assign(app, { _isMobile: true, _notice: 'Exported.' });
+    await app.updateComplete;
+    const shown = [...app.shadowRoot!.querySelector('.notices')!.children].map(el => el.className);
+    expect(shown).toEqual(['save-banner actionable', 'notice']);
+    expect(app.shadowRoot!.querySelectorAll('.save-banner')).toHaveLength(1);
+    (app as any)._clearSaveError();
+  });
+
   it('is tried again once another project is deleted', async () => {
     const { app, backend } = await makeSavingApp();
     vi.spyOn(console, 'error').mockImplementation(() => {});

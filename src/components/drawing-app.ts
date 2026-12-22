@@ -15,7 +15,7 @@ import type { DrawingCanvas } from './drawing-canvas.js';
 import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageNotFoundError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
 import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, SerializedLayer, StampEntry } from '../storage/types.js';
 import { layerBlobRefs } from '../storage/types.js';
-import { createLayerCanvas, canvasToBlob, PixelDecodeError } from '../utils/canvas-helpers.js';
+import { createLayerCanvas, canvasToBlob, hasPaper, PixelDecodeError } from '../utils/canvas-helpers.js';
 import { planLayerPatches } from '../utils/layer-patches.js';
 import { hashImageData } from '../utils/image-diff.js';
 import { hashImageDataOffThread } from '../utils/hash-worker.js';
@@ -328,6 +328,12 @@ export class DrawingApp extends LitElement {
     :host([mobile]) .notices {
       top: 12px;
       bottom: auto;
+    }
+
+    :host([mobile]) .notices .save-banner {
+      position: static;
+      transform: none;
+      max-width: none;
     }
 
     :host([mobile]) .main-area {
@@ -3240,7 +3246,8 @@ export class DrawingApp extends LitElement {
         if (this._readOnly || this._handingOver || this._switching || this._replacing) return;
         if (!allLayers) { this.canvas?.clearCanvas(); return; }
         // Every layer at once, as one undo step: the added layers go and the
-        // bottom one comes back white.
+        // bottom one comes back blank: white, or see-through in a drawing
+        // made without paper.
         this.canvas?.clearSelection();
         const layers = this._state.layers;
         if (layers.length === 0) return;
@@ -3250,9 +3257,11 @@ export class DrawingApp extends LitElement {
         const w = this._state.documentWidth;
         const h = this._state.documentHeight;
         const cleared = createLayerCanvas(w, h);
-        const cctx = cleared.getContext('2d')!;
-        cctx.fillStyle = '#ffffff';
-        cctx.fillRect(0, 0, w, h);
+        if (hasPaper(base.canvas)) {
+          const cctx = cleared.getContext('2d')!;
+          cctx.fillStyle = '#ffffff';
+          cctx.fillRect(0, 0, w, h);
+        }
         const baseLayer: Layer = { ...base, visible: true, opacity: 1, blendMode: 'normal' as BlendMode, alphaLocked: false, canvas: cleared };
         this._state = { ...this._state, layers: [baseLayer], activeLayerId: baseLayer.id };
         const afterLayers = this._snapshotAllLayers();
@@ -4794,6 +4803,16 @@ export class DrawingApp extends LitElement {
     return html`<button @click=${() => this._editHere(true)}>${label}</button>`;
   }
 
+  /** On a phone it heads the notices, which are at the top there too. */
+  private _renderSaveBanner() {
+    return this._saveError ? this._lastSaveError instanceof StorageQuotaError ? html`
+      <div class="save-banner actionable" role="alert">
+        <span>Couldn't save your work: storage is full.${this.embedded ? '' : ' Delete projects you no longer need to make room.'}</span>
+        <button @click=${() => this._retrySaveNow()}>Try again</button>
+      </div>
+    ` : html`<div class="save-banner" role="alert">Couldn't save your work. Trying again…</div>` : '';
+  }
+
   override render() {
     if (this._storageState === 'loading') {
       return html`<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#888;">${this._storageBlocked ? 'Close other Ketchup windows to finish updating' : 'Loading...'}</div>`;
@@ -4805,12 +4824,7 @@ export class DrawingApp extends LitElement {
       </div>`;
     }
     return html`<div class="app">
-      ${this._saveError ? this._lastSaveError instanceof StorageQuotaError ? html`
-        <div class="save-banner actionable" role="alert">
-          <span>Couldn't save your work: storage is full.${this.embedded ? '' : ' Delete projects you no longer need to make room.'}</span>
-          <button @click=${() => this._retrySaveNow()}>Try again</button>
-        </div>
-      ` : html`<div class="save-banner" role="alert">Couldn't save your work. Trying again…</div>` : ''}
+      ${this._isMobile ? '' : this._renderSaveBanner()}
       ${!this._isMobile ? html`<tool-settings ?inert=${this._stranded || this._updateRequired || (this._switching && !this._opening)}></tool-settings>` : ''}
       <div class="main-area">
         ${this._readOnly || this._switching ? html`
@@ -4859,8 +4873,9 @@ export class DrawingApp extends LitElement {
             `}
           </div>
         ` : ''}
-        ${this._notice || this._showUpdateNotice ? html`
+        ${this._notice || this._showUpdateNotice || (this._isMobile && this._saveError) ? html`
           <div class="notices">
+            ${this._isMobile ? this._renderSaveBanner() : ''}
             ${this._showUpdateNotice ? html`
               <div class="notice" role="status">
                 <span>A new version of Ketchup is ready.</span>

@@ -88,8 +88,8 @@ export interface ExportChoices {
   size?: { side: 'width' | 'height'; width: number; height: number };
   /** The bottom layer left out for a transparent background (its id), or null for one kept. */
   leftOut?: string | null;
-  /** White made see-through, or kept. */
-  clearWhite?: boolean;
+  /** White made see-through, or kept, and the kind of drawing that was chosen for: another starts afresh. */
+  clearWhite?: { on: boolean; kind: string };
 }
 
 /** Of this tab, reloads included: by project id, the choices and the project's name then. */
@@ -114,7 +114,8 @@ export function loadExportChoices(project: ExportProject | null): ExportChoices 
   const { side, width, height } = (size ?? {}) as Record<string, unknown>;
   if ((side === 'width' || side === 'height') && typeof width === 'number' && typeof height === 'number') choices.size = { side, width, height };
   if (leftOut === null || typeof leftOut === 'string') choices.leftOut = leftOut;
-  if (typeof clearWhite === 'boolean') choices.clearWhite = clearWhite;
+  const { on, kind } = (clearWhite ?? {}) as Record<string, unknown>;
+  if (typeof on === 'boolean' && typeof kind === 'string') choices.clearWhite = { on, kind };
   return choices;
 }
 
