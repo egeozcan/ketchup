@@ -1227,6 +1227,13 @@ export class DrawingCanvas extends LitElement {
       return;
     }
 
+    // Child Mode has no way to move the view, so it always shows the whole document.
+    if (this._ctx.value?.state.childMode) {
+      this._checkerboardPattern = null;
+      this.resetView();
+      return;
+    }
+
     // Adjust pan to keep the center stable, on whole pixels (a half-pixel pan
     // would blur the document at 100%). What rounding took off is carried to
     // the next resize, so resizing back returns to the same pan instead of
@@ -2352,6 +2359,12 @@ export class DrawingCanvas extends LitElement {
   public resetView() {
     if (!this.mainCanvas) return;
     this._setCenteredZoom(Math.min(1, this._fitZoom()));
+  }
+
+  /** As `resetView`, in the space the canvas has now (the layout may have just changed, unreported yet). */
+  public showWholeDocument() {
+    this._resizeToFit();
+    this.resetView();
   }
 
   /**

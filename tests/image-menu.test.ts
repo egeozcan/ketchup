@@ -405,7 +405,21 @@ describe('New project dialog', () => {
     // A name left empty is the suggested one.
     await d.type('.new-project-name-input', ' ');
     await d.press('.primary');
-    expect(create).toHaveBeenCalledExactlyOnceWith('Untitled 2', 1920, 1080);
+    expect(create).toHaveBeenCalledExactlyOnceWith('Untitled 2', 1920, 1080, 'white');
+  });
+
+  it('has a white background unless a transparent one is chosen, afresh each time', async () => {
+    const create = vi.fn();
+    const d = await dialogOf<NewProjectDialog>('new-project-dialog', el => el.show(defaults, create));
+    const radios = () => [...d.root.querySelectorAll<HTMLInputElement>('[role=radiogroup] input')];
+    expect(d.text('[role=radiogroup]')).toBe('Background White Transparent');
+    expect(radios().map(r => r.checked)).toEqual([true, false]);
+    radios()[1].click();
+    await d.press('.primary');
+    expect(create).toHaveBeenCalledExactlyOnceWith('Untitled 2', 800, 600, 'transparent');
+    d.el.show(defaults, create);
+    await d.el.updateComplete;
+    expect(radios().map(r => r.checked)).toEqual([true, false]);
   });
 
   it('selects the suggested name as a press focuses it, not a name typed', async () => {
@@ -452,7 +466,7 @@ describe('New project dialog', () => {
     d.chip('1280 \u00d7 720 (HD)').click();
     await d.el.updateComplete;
     await d.enter('.new-project-name-input');
-    expect(create).toHaveBeenCalledExactlyOnceWith('Poster', 1280, 720);
+    expect(create).toHaveBeenCalledExactlyOnceWith('Poster', 1280, 720, 'white');
     expect(heard).not.toHaveBeenCalled();
     document.body.removeEventListener('keydown', heard);
     expect(d.shown()).toBe(false);

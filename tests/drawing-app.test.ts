@@ -256,6 +256,47 @@ describe('DrawingApp', () => {
     expect(callOrder.indexOf('clearSelection')).toBeLessThan(callOrder.indexOf('flush'));
   });
 
+  it('makes a new project white, or empty where a transparent background is asked for', async () => {
+    const app = createAppWithCanvasSpies() as any;
+    app._flushPendingSaveAndWait = vi.fn(async () => {});
+    app._hasUnsavedWork = () => false;
+    app._enterProject = vi.fn(async (_meta: unknown, load: () => Promise<void>) => load());
+    app._backend = { projects: { create: vi.fn(async () => ({ id: 'new', name: 'New' })), list: vi.fn(async () => []) } };
+    Object.defineProperty(app, 'updateComplete', { configurable: true, get: () => Promise.resolve(true) });
+    const filled = () => app._state.layers[0].canvas.getContext('2d').fillRect.mock.calls;
+    const ctx = app._buildContextValue();
+    const settle = async () => { for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0); };
+    ctx.createProject('Clear', 90, 60, 'transparent');
+    await settle();
+    expect(app._state.documentWidth).toBe(90);
+    expect(filled()).toEqual([]);
+    ctx.createProject('White', 80, 60);
+    await settle();
+    expect(app._state.documentWidth).toBe(80);
+    expect(filled()).toEqual([[0, 0, 80, 60]]);
+  });
+
+  it('brings the whole document into view on entering and leaving Child Mode, and on undoing a crop in it', async () => {
+    const app = createAppWithCanvasSpies() as any;
+    app.canvas.showWholeDocument = vi.fn();
+    app.canvas.frameDocument = vi.fn();
+    Object.defineProperty(app, 'updateComplete', { configurable: true, get: () => Promise.resolve(true) });
+    const child = async (on: boolean) => { app._buildContextValue().setChildMode(on); await vi.advanceTimersByTimeAsync(0); };
+    const uncrop = async (width: number) => {
+      app._onLayerUndo(new CustomEvent('layer-undo', { detail: { action: 'crop-restore', layers: [], width, height: 50, keepView: true } }));
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    await uncrop(300);
+    expect(app.canvas.frameDocument).not.toHaveBeenCalled();
+    await child(true);
+    await child(true);
+    expect(app.canvas.showWholeDocument).toHaveBeenCalledTimes(1);
+    await uncrop(400);
+    expect(app.canvas.frameDocument).toHaveBeenCalledTimes(1);
+    await child(false);
+    expect(app.canvas.showWholeDocument).toHaveBeenCalledTimes(2);
+  });
+
   it('clears the floating selection when resetting to a fresh project', async () => {
     const app = createAppWithCanvasSpies();
 

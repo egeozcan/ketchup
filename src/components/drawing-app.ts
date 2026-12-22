@@ -2611,6 +2611,13 @@ export class DrawingApp extends LitElement {
     return null;
   }
 
+  /** Brings the whole document into view once the layout has followed a change of mode. */
+  private async _frameInNewLayout() {
+    await this.updateComplete;
+    await Promise.all([...(this.renderRoot?.querySelectorAll<LitElement>('*') ?? [])].map(el => el.updateComplete));
+    this.canvas?.showWholeDocument();
+  }
+
   /** Brings the whole document into view once the canvas has its new size from the context. */
   private async _frameDocument() {
     await this.updateComplete;
@@ -3080,7 +3087,10 @@ export class DrawingApp extends LitElement {
       // Loaded after all: what is stored is in, and saves go on over it.
       if (this._unsavableProjectId === projectId) this._unsavableProjectId = null;
       // Restore saved viewport or fall back to centering for legacy records
-      if (record.zoom != null && record.panX != null && record.panY != null) {
+      if (this._state.childMode) {
+        // The whole of it always; the canvas also sees to that as its layout settles.
+        this.canvas?.showWholeDocument();
+      } else if (record.zoom != null && record.panX != null && record.panY != null) {
         const savedSize = record.viewportWidth != null && record.viewportHeight != null
           ? { width: record.viewportWidth, height: record.viewportHeight }
           : undefined;
@@ -3640,7 +3650,7 @@ export class DrawingApp extends LitElement {
           .catch(err => console.error('Switch project failed:', err))
           .finally(() => this._endSwitch(request));
       },
-      createProject: (name: string, width: number, height: number) => {
+      createProject: (name: string, width: number, height: number, background = 'white') => {
         const request = ++this._switchRequest;
         const doCreate = async () => {
           if (!(await this._beginSwitch(request))) return;
@@ -3658,7 +3668,7 @@ export class DrawingApp extends LitElement {
           try {
             await this._enterProject(meta, async () => {
               this._projectList = await this._backend!.projects.list();
-              await this._resetToFreshProject(width, height);
+              await this._resetToFreshProject(width, height, background === 'white' ? '#ffffff' : null);
               this.canvas?.resetView();
             });
           } finally {
@@ -3676,7 +3686,7 @@ export class DrawingApp extends LitElement {
           name: freeProjectName(this._projectList.map(p => p.name)),
           screen: screenSize(this.canvas?.getViewportSize()),
           startWithScreen: this._isMobile,
-        }, (name, width, height) => this._buildContextValue().createProject(name, width, height));
+        }, (...project) => this._buildContextValue().createProject(...project));
       },
       deleteProject: (id: string) => {
         const deletingCurrent = id === this._currentProject?.id;
@@ -3739,7 +3749,8 @@ export class DrawingApp extends LitElement {
       getTransformValues: () => this.canvas?.getTransformValues() ?? null,
       setTransformValue: (key: string, value: number | boolean) => this.canvas?.setTransformValue(key, value),
       setChildMode: (on: boolean) => {
-        if (on !== this._state.childMode) this._symmetryForChildMode(on);
+        const changed = on !== this._state.childMode;
+        if (changed) this._symmetryForChildMode(on);
         this._state = { ...this._state, childMode: on };
         // Leaving it on a wide screen: the full layout again.
         if (!on && this._layoutWidth > 0) this._updateMobileLayout(this._layoutWidth);
@@ -3752,6 +3763,8 @@ export class DrawingApp extends LitElement {
           this._state = { ...this._state, activeTool: 'pencil' };
         }
         this._markDirty('setting');
+        // Its panel leaves the canvas another size, going and coming.
+        if (changed) void this._frameInNewLayout();
       },
     };
   }
@@ -4319,7 +4332,7 @@ export class DrawingApp extends LitElement {
           };
         }
         this._state = { ...this._state, layers: newLayers };
-        if (resized && !detail.keepView) void this._frameDocument();
+        if (resized && (!detail.keepView || this._state.childMode)) void this._frameDocument();
         break;
       }
       case 'stack-replace': {

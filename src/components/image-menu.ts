@@ -61,11 +61,6 @@ export class ImageMenu extends LitElement {
       font-size: 0.625rem;
       color: #888;
     }
-    @media (max-width: 1180px) {
-      .chevron {
-        display: none;
-      }
-    }
     .menu {
       position: absolute;
       top: 100%;

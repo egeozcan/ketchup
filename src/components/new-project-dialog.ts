@@ -27,15 +27,17 @@ export class NewProjectDialog extends EditorDialog {
   @state() private _name = '';
   @state() private _width = '';
   @state() private _height = '';
+  @state() private _background: 'white' | 'transparent' = 'white';
   private _defaults: NewProjectDefaults | null = null;
   /** The press under way is what brings the focus to the name. */
   private _focusingName = false;
-  private _onCreate: (name: string, width: number, height: number) => void = () => {};
+  private _onCreate: (name: string, width: number, height: number, background: 'white' | 'transparent') => void = () => {};
 
-  show(defaults: NewProjectDefaults, create: (name: string, width: number, height: number) => void) {
+  show(defaults: NewProjectDefaults, create: (name: string, width: number, height: number, background: 'white' | 'transparent') => void) {
     this._onCreate = create;
     this._defaults = defaults;
     this._name = defaults.name;
+    this._background = 'white';
     this._setSize(defaults.startWithScreen ? defaults.screen : documentPresets[0]);
     this._show();
   }
@@ -59,7 +61,7 @@ export class NewProjectDialog extends EditorDialog {
       return;
     }
     this._close();
-    this._onCreate(this._name.trim() || this._defaults?.name || 'Untitled', Number(this._width), Number(this._height));
+    this._onCreate(this._name.trim() || this._defaults?.name || 'Untitled', Number(this._width), Number(this._height), this._background);
   }
 
   override render() {
@@ -105,6 +107,7 @@ export class NewProjectDialog extends EditorDialog {
         <p id="size-error" class="error" role="alert" ?hidden=${!error}>${error}</p>
         <p class="result" role="status" style="margin-top:0.375rem" ?hidden=${!large}>${large ? LARGE_DOCUMENT_NOTE : ''}</p>
       </div>
+      ${this._renderFill('Background', this._background, background => { this._background = background; })}
     `, 'Create');
   }
 }

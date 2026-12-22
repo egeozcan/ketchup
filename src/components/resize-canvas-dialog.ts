@@ -131,12 +131,6 @@ export class ResizeCanvasDialog extends EditorDialog {
       color: #aaa;
       font-size: 0.75rem;
     }
-    .fill .choice {
-      align-items: center;
-    }
-    .fill .choice input {
-      margin-top: 0;
-    }
     @media (max-width: 800px), (max-height: 500px), (pointer: coarse) {
       .anchors {
         grid-template-columns: repeat(3, 2.75rem);
@@ -378,11 +372,6 @@ export class ResizeCanvasDialog extends EditorDialog {
             else this._height = typed;
           }} />
       </label>`;
-    const fill = (value: 'white' | 'transparent', name: string) => html`
-      <label class="choice ${this._fill === value ? 'active' : ''}">
-        <input type="radio" name="fill" .checked=${live(this._fill === value)} @change=${() => { this._fill = value; }} />
-        <span>${name}</span>
-      </label>`;
     return this._renderDialog('Resize canvas', 'Adds or trims space around it; the drawing stays the same size', html`
       <div class="layout">
         <div class="size">
@@ -422,12 +411,8 @@ export class ResizeCanvasDialog extends EditorDialog {
           <span class="group-label">Preview</span>
           <canvas role="img" aria-label=${`The drawing on a ${width} by ${height} canvas. ${added ? `Adds ${added}. ` : ''}${cut ? `Cuts off ${cut}.` : ''}`}></canvas>
         </div>
-        <div class="fill" role="radiogroup" aria-labelledby="fill-label">
-          <span id="fill-label" class="group-label">Added space</span>
-          <div class="choices">
-            ${fill('white', 'White')}
-            ${fill('transparent', 'Transparent')}
-          </div>
+        <div class="fill">
+          ${this._renderFill('Added space', this._fill, fill => { this._fill = fill; })}
           ${this._fill === 'white' && added && info.bottomOpacity === 0
             ? html`<p class="hint">The bottom layer gets the white. It is hidden, so you won't see it yet.</p>` : ''}
         </div>

@@ -1157,13 +1157,17 @@ export class ToolSettings extends LitElement {
       }
     }
 
-    @media (max-width: 1120px) {
+    @media (max-width: 1160px) {
+      :host(:not([mobile])) {
+        padding-left: 0.5rem;
+      }
+
       :host(:not([mobile])) .project-name-btn {
-        max-width: 7.5rem;
+        max-width: 6.5rem;
       }
     }
 
-    @media (max-width: 1180px) {
+    @media (max-width: 1200px) {
       :host(:not([mobile])) .brush-dropdown-btn img {
         width: 40px;
       }

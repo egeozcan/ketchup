@@ -65,6 +65,20 @@ describe('DrawingCanvas resizing', () => {
     expect(canvas.getViewport()).toEqual({ zoom: 1, panX: 200, panY: 100 });
   });
 
+  it('shows the whole document at every size in Child Mode, which has no way to move the view', () => {
+    const canvas = setupCanvas(1000, 2000, 400, 900);
+    (canvas as any)._ctx.value.state.childMode = true;
+    canvas.setViewport(1, -50, -80);
+    const resize = resizer(canvas);
+    for (const [width, height] of [[400, 600], [900, 300]]) {
+      resize(width, height);
+      const { zoom, panX, panY } = canvas.getViewport();
+      expect(zoom).toBeCloseTo((height / 2000) * 0.9);
+      expect(panX).toBe(Math.round((width - 1000 * zoom) / 2));
+      expect(panY).toBe(Math.round((height - 2000 * zoom) / 2));
+    }
+  });
+
   it('comes back to the same view after growing a pixel at a time and shrinking back', () => {
     const canvas = setupCanvas(800, 600, 1200, 800);
     canvas.setViewport(1, 200, 100);

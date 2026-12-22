@@ -97,7 +97,7 @@ export interface DrawingContextValue {
   saving: boolean;
   isMobile: boolean;
   switchProject: (id: string) => void;
-  createProject: (name: string, width: number, height: number) => void;
+  createProject: (name: string, width: number, height: number, background?: 'white' | 'transparent') => void;
   /** Asks for a new project's name and size, then creates it. */
   openNewProject: () => void;
   deleteProject: (id: string) => void;

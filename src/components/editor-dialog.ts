@@ -1,5 +1,6 @@
 import { LitElement, html, css, type TemplateResult } from 'lit';
 import { state } from 'lit/decorators.js';
+import { live } from 'lit/directives/live.js';
 import { focusEditor } from '../utils/focus-editor.js';
 
 /**
@@ -225,6 +226,12 @@ export abstract class EditorDialog extends LitElement {
     .choice input {
       margin-top: 0.1875rem;
     }
+    .fill-choice {
+      align-items: center;
+    }
+    .fill-choice input {
+      margin-top: 0;
+    }
     .choice small {
       display: block;
       color: #aaa;
@@ -395,6 +402,22 @@ export abstract class EditorDialog extends LitElement {
     e.preventDefault();
     this._apply();
   };
+
+  /** White or transparent, under `label`. */
+  protected _renderFill(label: string, chosen: 'white' | 'transparent', choose: (fill: 'white' | 'transparent') => void) {
+    const choice = (value: 'white' | 'transparent', name: string) => html`
+      <label class="choice fill-choice ${chosen === value ? 'active' : ''}">
+        <input type="radio" name="fill" .checked=${live(chosen === value)} @change=${() => choose(value)} />
+        <span>${name}</span>
+      </label>`;
+    return html`<div role="radiogroup" aria-labelledby="fill-label">
+      <span id="fill-label" class="group-label">${label}</span>
+      <div class="choices">
+        ${choice('white', 'White')}
+        ${choice('transparent', 'Transparent')}
+      </div>
+    </div>`;
+  }
 
   /** Between a width and a height field: turns the size on its side. */
   protected _renderSwap(swap: () => void) {
