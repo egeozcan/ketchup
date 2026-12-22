@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 import { getDefaultDescriptor } from '../src/engine/brush-presets.ts';
+import { NO_SYMMETRY } from '../src/engine/symmetry.ts';
 import type { BrushDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, InkDescriptor, TipDescriptor } from '../src/engine/types.ts';
 import type { DrawingState, Layer } from '../src/types.ts';
 
@@ -110,6 +111,7 @@ export function makeState(
     fontItalic: overrides.fontItalic ?? false,
     eyedropperSampleAll: overrides.eyedropperSampleAll ?? true,
     stabilizer: overrides.stabilizer ?? 0,
+    symmetry: overrides.symmetry ?? { ...NO_SYMMETRY },
     childMode: overrides.childMode ?? false,
   };
 }
@@ -179,6 +181,8 @@ export function makeAppCanvasStub(overrides: Record<string, unknown> = {}) {
     centerDocument: vi.fn(),
     restoreViewport: vi.fn(),
     resetView: vi.fn(),
+    frameDocument: vi.fn(),
+    showWholeDocument: vi.fn(),
     composite: vi.fn(),
     pushLayerOperation: vi.fn(),
     isTransformActive: vi.fn(() => false),
@@ -206,6 +210,7 @@ export function makeAppCanvasStub(overrides: Record<string, unknown> = {}) {
     duplicateInPlace: vi.fn(),
     clearCanvas: vi.fn(),
     saveCanvas: vi.fn(),
+    finishStroke: vi.fn(),
     renderFlattened: vi.fn(() => makeCanvas(4, 4)),
     mainCanvas: null,
     hasClipboardData: false,
@@ -241,4 +246,20 @@ export function makeTransformManagerStub(overrides: Record<string, unknown> = {}
     getCursor: vi.fn(() => 'move'),
     ...overrides,
   };
+}
+
+/** jsdom has no modal dialogs: enough of one for the tests (close fires later, as in browsers). */
+export function polyfillModalDialogs() {
+  const proto = HTMLDialogElement.prototype as any;
+  if (!Object.getOwnPropertyDescriptor(proto, 'open')) {
+    Object.defineProperty(proto, 'open', { get() { return this.hasAttribute('open'); }, configurable: true });
+  }
+  if (!proto.showModal) {
+    proto.showModal = function () { this.setAttribute('open', ''); };
+    proto.close = function () {
+      if (!this.open) return;
+      this.removeAttribute('open');
+      setTimeout(() => this.dispatchEvent(new Event('close')), 0);
+    };
+  }
 }

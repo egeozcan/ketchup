@@ -1,6 +1,6 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { focusEditor } from '../utils/focus-editor.js';
+import { deepActiveElement, returnFocus } from '../utils/focus-editor.js';
 
 export interface ConfirmOptions {
   message: string;
@@ -121,13 +121,7 @@ export class ConfirmDialog extends LitElement {
     const dialog = this._dialog;
     const hadFocus = !!dialog && dialog.contains(deepActiveElement());
     if (dialog?.open) dialog.close();
-    // Focus goes back where it was, or, if that went away (a menu closed),
-    // to the editor, whose shortcuts would otherwise not hear the keyboard.
-    if (hadFocus) {
-      const back = this._returnFocus;
-      if (back?.isConnected) back.focus({ preventScroll: true });
-      if (!back?.isConnected || deepActiveElement() !== back) focusEditor(this);
-    }
+    if (hadFocus) returnFocus(this, this._returnFocus);
     this._returnFocus = null;
     resolve(ok);
   }
@@ -158,13 +152,6 @@ export class ConfirmDialog extends LitElement {
       </dialog>
     `;
   }
-}
-
-/** The focused element, looking into shadow roots. */
-function deepActiveElement(): HTMLElement | null {
-  let el = document.activeElement;
-  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
-  return el instanceof HTMLElement ? el : null;
 }
 
 declare global {

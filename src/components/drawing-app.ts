@@ -15,7 +15,7 @@ import type { DrawingCanvas } from './drawing-canvas.js';
 import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageNotFoundError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
 import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, SerializedLayer, StampEntry } from '../storage/types.js';
 import { layerBlobRefs } from '../storage/types.js';
-import { createLayerCanvas, canvasToBlob, PixelDecodeError } from '../utils/canvas-helpers.js';
+import { createLayerCanvas, canvasToBlob, hasPaper, PixelDecodeError } from '../utils/canvas-helpers.js';
 import { planLayerPatches } from '../utils/layer-patches.js';
 import { hashImageData } from '../utils/image-diff.js';
 import { hashImageDataOffThread } from '../utils/hash-worker.js';
@@ -27,6 +27,9 @@ import {
 import { toolForShortcut, CHILD_TOOL_SET } from './tool-icons.js';
 import { DEFAULT_STAMP_SIZE, normalizeStampSize } from '../tools/stamp-size.js';
 import { normalizeStabilizer } from '../engine/stabilizer.js';
+import { NO_SYMMETRY, normalizeSymmetry, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
+import { restoreSymmetry, symmetryChange, transformSymmetry, turnedMode } from '../utils/document-symmetry.js';
+import { SYMMETRY_SHORTCUT, usesSymmetry } from './symmetry-overlay.js';
 import './app-toolbar.js';
 import './tool-settings.js';
 import { generateUUID } from '../utils/uuid.js';
@@ -35,7 +38,21 @@ import './drawing-canvas.js';
 import './layers-panel.js';
 import './navigator-panel.js';
 import './confirm-dialog.js';
+import './new-project-dialog.js';
+import './resize-image-dialog.js';
+import './resize-canvas-dialog.js';
+import type { NewProjectDialog } from './new-project-dialog.js';
+import { freeProjectName, screenSize } from './document-presets.js';
+import type { ResizeImageDialog } from './resize-image-dialog.js';
+import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
+import { IMMEDIATE_TRANSFORMS, imageCommandForKey, type ImageCommand } from './image-commands.js';
+import {
+  MAX_DOCUMENT_SIDE, canAllocateCanvas, documentSizeError, transformLayers, transformedSize,
+  type DocumentTransform,
+} from '../utils/document-transform.js';
 import type { ConfirmDialog, ConfirmOptions } from './confirm-dialog.js';
+import './export-dialog.js';
+import type { ExportDialog } from './export-dialog.js';
 
 /** A document state as the undo stack describes it; see `DrawingApp._savedDocument`. */
 interface DocumentMark {
@@ -57,12 +74,25 @@ interface SavedLayerBlob {
 const MOBILE_ENTER_WIDTH = 768;
 const MOBILE_EXIT_WIDTH = 800;
 
-const MAX_DOCUMENT_DIMENSION = 16384;
+const MAX_DOCUMENT_DIMENSION = MAX_DOCUMENT_SIDE;
 
 function checkDocumentSize(width: number, height: number) {
   if (!(width > 0 && height > 0 && width <= MAX_DOCUMENT_DIMENSION && height <= MAX_DOCUMENT_DIMENSION)) {
     throw new RangeError(`Document size ${width}\u00d7${height} is outside 1\u2013${MAX_DOCUMENT_DIMENSION} pixels`);
   }
+}
+
+/** Whether a drawing reaches a corner of its document in full, as one with a background does. */
+function hasOpaqueCorner(image: HTMLCanvasElement): boolean {
+  const { width: w, height: h } = image;
+  const ctx = image.getContext('2d')!;
+  return [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]].some(([x, y]) => ctx.getImageData(x, y, 1, 1).data[3] > 250);
+}
+
+/** Ctrl/Cmd+S, by the letter, or by the key where the layout types no Latin letters. */
+function isSaveKey(e: KeyboardEvent): boolean {
+  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return false;
+  return /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() === 's' : e.code === 'KeyS';
 }
 
 /** Tools that leave an active float as it is when chosen. */
@@ -294,6 +324,18 @@ export class DrawingApp extends LitElement {
     }
 
 
+    /* The tools are along the bottom there, and a notice must not keep them from being pressed. */
+    :host([mobile]) .notices {
+      top: 12px;
+      bottom: auto;
+    }
+
+    :host([mobile]) .notices .save-banner {
+      position: static;
+      transform: none;
+      max-width: none;
+    }
+
     :host([mobile]) .main-area {
       flex-direction: column;
     }
@@ -486,6 +528,10 @@ export class DrawingApp extends LitElement {
 
   @query('drawing-canvas') canvas!: DrawingCanvas;
   @query('confirm-dialog') private _confirmDialog!: ConfirmDialog | null;
+  @query('new-project-dialog') private _newProjectDialog!: NewProjectDialog | null;
+  @query('resize-image-dialog') private _resizeImageDialog!: ResizeImageDialog | null;
+  @query('resize-canvas-dialog') private _resizeCanvasDialog!: ResizeCanvasDialog | null;
+  @query('export-dialog') private _exportDialog!: ExportDialog | null;
 
   /** Asks the user in the editor's own dialog; false if it can't be shown (storage not ready). */
   private _confirm(options: ConfirmOptions): Promise<boolean> {
@@ -496,6 +542,15 @@ export class DrawingApp extends LitElement {
   private _dismissDialogs() {
     this.canvas?.dismissResizeDialog();
     this._confirmDialog?.dismiss();
+    this._exportDialog?.dismiss();
+    this._dismissForms();
+  }
+
+  /** Closes the size and new-project dialogs: what they were filled in for is going away. */
+  private _dismissForms() {
+    this._newProjectDialog?.dismiss();
+    this._resizeImageDialog?.dismiss();
+    this._resizeCanvasDialog?.dismiss();
   }
 
   private _provider!: ContextProvider<typeof drawingContext>;
@@ -528,6 +583,7 @@ export class DrawingApp extends LitElement {
       fontItalic: false,
       eyedropperSampleAll: true,
       stabilizer: 0,
+      symmetry: { ...NO_SYMMETRY },
       childMode: false,
     };
     this._provider = new ContextProvider(this, {
@@ -1941,6 +1997,7 @@ export class DrawingApp extends LitElement {
             fontItalic: this._state.fontItalic,
             eyedropperSampleAll: this._state.eyedropperSampleAll,
             stabilizer: this._state.stabilizer,
+            symmetry: { ...this._state.symmetry },
             childMode: this._state.childMode,
           };
           const snapshotWidth = this._state.documentWidth;
@@ -2462,25 +2519,155 @@ export class DrawingApp extends LitElement {
   }
 
   private _onCropCommit(e: CustomEvent) {
-    const { width, height } = e.detail;
-    this._applyDocumentDimensions(width, height);
+    const { width, height, change } = e.detail;
+    const { documentWidth, documentHeight } = this._state;
+    this._applyDocumentDimensions(width, height, change && transformSymmetry(this._state.symmetry, documentWidth, documentHeight, change));
     // Force Lit re-render by creating new layers array reference
     // (layer.canvas was mutated in-place by drawing-canvas commitCrop)
     this._state = { ...this._state, layers: [...this._state.layers] };
     this._markDirty();
   }
 
+  /** Whether the document may be changed now: not read-only, handed over, or about to be another. */
+  private get _imageEditable(): boolean {
+    return !(this._readOnly || this._handingOver || this._switching || this._replacing);
+  }
+
+  private _imageCommand(command: ImageCommand) {
+    if (!this._imageEditable || !this.canvas) return;
+    const transform = IMMEDIATE_TRANSFORMS[command];
+    if (transform) {
+      const problem = this._transformDocument(transform);
+      if (problem) this._notice = problem;
+      return;
+    }
+    const { documentWidth: width, documentHeight: height, layers } = this._state;
+    const info = { width, height, layers: layers.length };
+    // The sizes and the preview are those of the document it was opened for.
+    const generation = this._documentGeneration, project = this._currentProject?.id;
+    const apply = (t: DocumentTransform) =>
+      generation === this._documentGeneration && project === this._currentProject?.id
+        && width === this._state.documentWidth && height === this._state.documentHeight
+        ? this._transformDocument(t)
+        : 'The image changed since this was opened. Close it and open it again.';
+    if (command === 'resize-image') {
+      this._resizeImageDialog?.show(info, scale => apply({ type: 'scale', ...scale }));
+      return;
+    }
+    const thumbnail = this._documentThumbnail();
+    this._resizeCanvasDialog?.show({
+      ...info,
+      thumbnail,
+      bottomOpacity: layers[0].visible ? layers[0].opacity : 0,
+      fill: hasOpaqueCorner(thumbnail) ? 'white' : 'transparent',
+      screen: screenSize(this.canvas.getViewportSize()),
+    }, apply);
+  }
+
+  /** The drawing as it looks, work in progress included, small and without a background. */
+  private _documentThumbnail(): HTMLCanvasElement {
+    const full = this.canvas.renderFlattened(null);
+    const scale = Math.min(1, 512 / Math.max(full.width, full.height));
+    const small = document.createElement('canvas');
+    small.width = Math.max(1, Math.round(full.width * scale));
+    small.height = Math.max(1, Math.round(full.height * scale));
+    const ctx = small.getContext('2d')!;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(full, 0, 0, small.width, small.height);
+    full.width = full.height = 0;
+    return small;
+  }
+
+  /**
+   * Turns, flips or resizes the whole document, hidden and locked layers
+   * included, as one undo step (a 'crop' entry, which holds every layer
+   * before and after with both sizes). Work in progress is committed first.
+   * Returns why it couldn't be done, with the document as it was, or null.
+   */
+  private _transformDocument(t: DocumentTransform): string | null {
+    if (!this._imageEditable || !this.canvas) return 'This image can\u2019t be changed here right now.';
+    const { documentWidth: beforeWidth, documentHeight: beforeHeight } = this._state;
+    const { width, height } = transformedSize(beforeWidth, beforeHeight, t);
+    const problem = documentSizeError(width, height, this._state.layers.length, { width: beforeWidth, height: beforeHeight });
+    if (problem) return problem;
+    const tooLarge = `This browser can\u2019t make an image of ${width} \u00d7 ${height} pixels with these layers. Nothing was changed.`;
+    // Asked before anything is committed; what fits one layer may still fail for all, below.
+    if (!canAllocateCanvas(width, height)) return tooLarge;
+    this.canvas.clearSelection();
+    const layers = this._state.layers;
+    let beforeLayers: LayerSnapshot[], after: ReturnType<typeof transformLayers>;
+    try {
+      beforeLayers = this._snapshotAllLayers();
+      after = transformLayers(layers, beforeLayers.map(l => l.imageData), t);
+    } catch (err) {
+      console.error('Could not change the image:', err);
+      return tooLarge;
+    }
+    const symmetry = this._state.symmetry;
+    this._applyDocumentDimensions(width, height, transformSymmetry(symmetry, beforeWidth, beforeHeight, t));
+    if (this._lastSymmetryMode) this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, t);
+    this._state = { ...this._state, layers: layers.map((layer, i) => ({ ...layer, canvas: after[i].canvas })) };
+    this.canvas.pushLayerOperation({
+      type: 'crop',
+      beforeLayers,
+      afterLayers: beforeLayers.map((l, i) => ({ ...l, imageData: after[i].imageData })),
+      beforeWidth,
+      beforeHeight,
+      afterWidth: width,
+      afterHeight: height,
+      change: t,
+      symmetry: symmetryChange(symmetry, this._state.symmetry),
+    });
+    this._markDirty();
+    if (width !== beforeWidth || height !== beforeHeight) void this._frameDocument();
+    return null;
+  }
+
+  /** Brings the whole document into view once the layout has followed a change of mode. */
+  private async _frameInNewLayout() {
+    await this.updateComplete;
+    await Promise.all([...(this.renderRoot?.querySelectorAll<LitElement>('*') ?? [])].map(el => el.updateComplete));
+    this.canvas?.showWholeDocument();
+  }
+
+  /** Brings the whole document into view once the canvas has its new size from the context. */
+  private async _frameDocument() {
+    await this.updateComplete;
+    await this.canvas?.updateComplete;
+    this.canvas?.frameDocument();
+  }
+
+  /** Keeps Ctrl/Cmd+S from the browser wherever in the editor it is pressed, dialogs and fields that keep their keys too. */
+  private _onKeyDownCapture = (e: KeyboardEvent) => {
+    if (isSaveKey(e)) e.preventDefault();
+  };
+
   private _onKeyDown = (e: KeyboardEvent) => {
-    // Embedded, Ctrl/Cmd+S saves from anywhere, text fields included, rather
-    // than falling through to the browser's "Save page as" (which it never
-    // does, even while the key is otherwise ignored below).
-    const saveKey = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key.toLowerCase() === 's' || e.code === 'KeyS') && this.embedded;
+    // Ctrl/Cmd+S saves (standalone, it exports: the drawing saves itself)
+    // from anywhere, text fields included, rather than falling through to the
+    // browser's "Save page as" (which it never does, even while the key is
+    // otherwise ignored below).
+    const saveKey = isSaveKey(e);
     if (saveKey) e.preventDefault();
     // Shown here while another tab edits it: no edits by key either.
     if (this._readOnly || this._switching || this._replacing) return;
     if (saveKey) {
       // A held key repeats; one press is one save.
-      if (!e.repeat) this._requestSave();
+      if (e.repeat) return;
+      if (!this.embedded) {
+        const path = e.composedPath();
+        const own = path.slice(0, Math.max(0, path.indexOf(this)));
+        // Not from a dialog of the editor's, nor as a child's one-key download.
+        if (this._state.childMode || own.some(node => node instanceof HTMLDialogElement && node.open)) return;
+        // A value typed in a panel applies first, so that the image has it;
+        // the canvas knows it once both have updated.
+        if (own[0] instanceof HTMLInputElement && this._isTextEntryTarget(e)) {
+          this.focus({ preventScroll: true });
+          void this._requestSaveOnceUpdated();
+          return;
+        }
+      }
+      this._requestSave();
       return;
     }
     if (this._isTextEntryTarget(e)) {
@@ -2502,6 +2689,10 @@ export class DrawingApp extends LitElement {
     if (e.key === 'Escape' && this.canvas?.hasExternalFloat) {
       e.preventDefault();
       this.canvas.cancelExternalFloat();
+      return;
+    }
+    if (this.canvas?.onSymmetryCentreKey?.(e)) {
+      e.preventDefault();
       return;
     }
     // Transform mode shortcuts
@@ -2542,6 +2733,9 @@ export class DrawingApp extends LitElement {
     } else if (ctrl && (key === 'y' || (key === 'z' && e.shiftKey))) {
       e.preventDefault();
       this.canvas?.redo();
+    } else if (ctrl && e.shiftKey && !e.altKey && key === 'e' && !this.embedded && !this._state.childMode) {
+      e.preventDefault();
+      if (!e.repeat) this._requestSave();
     } else if (ctrl && key === 'c') {
       e.preventDefault();
       this.canvas?.copySelection();
@@ -2580,7 +2774,7 @@ export class DrawingApp extends LitElement {
         this.canvas.cancelExternalFloat();
       } else {
         // Ending text being typed uses it too (focus was on Bold, say).
-        if (this.canvas?.isTextEditing?.()) e.preventDefault();
+        if (this.canvas?.isTextEditing?.() || this.canvas?.isMovingSymmetryCentre) e.preventDefault();
         this.canvas?.clearSelection();
       }
     } else if (ctrl && key === 'a' && e.shiftKey) {
@@ -2638,6 +2832,16 @@ export class DrawingApp extends LitElement {
       } else {
         this._updateBrush({ hardness: Math.round(Math.max(0, current - 0.1) * 10) / 10 });
       }
+    } else if (!ctrl && !e.altKey && !e.shiftKey && key === SYMMETRY_SHORTCUT) {
+      // Only where it shows: under another tool nothing would say it is on.
+      if (!usesSymmetry(this._state.activeTool) || e.repeat || this.canvas?.isGestureActive?.()) return;
+      e.preventDefault();
+      this._toggleSymmetry();
+    } else if (imageCommandForKey(e)) {
+      // As the image menu, which Child Mode doesn't have; once per press.
+      if (this._state.childMode || e.repeat || this.canvas?.isGestureActive?.()) return;
+      e.preventDefault();
+      this._imageCommand(imageCommandForKey(e)!);
     } else if (!ctrl && !e.altKey && !e.shiftKey && key.length === 1) {
       const tool = toolForShortcut(key);
       if (tool && tool !== this._state.activeTool) {
@@ -2687,8 +2891,10 @@ export class DrawingApp extends LitElement {
       fontItalic: false,
       eyedropperSampleAll: true,
       stabilizer: 0,
+      symmetry: { ...NO_SYMMETRY },
       childMode: false,
     };
+    this._lastSymmetryMode = this._symmetryBeforeChild = null;
     // Child mode, which kept the compact layout at any width, is off now.
     if (this._layoutWidth > 0) this._updateMobileLayout(this._layoutWidth);
     await this.updateComplete;
@@ -2872,8 +3078,10 @@ export class DrawingApp extends LitElement {
         fontItalic: ts.fontItalic ?? false,
         eyedropperSampleAll: ts.eyedropperSampleAll ?? true,
         stabilizer: normalizeStabilizer(ts.stabilizer),
+        symmetry: normalizeSymmetry(ts.symmetry, record.canvasWidth, record.canvasHeight),
         childMode: ts.childMode ?? false,
       };
+      this._lastSymmetryMode = this._symmetryBeforeChild = null;
       // The layout the view is restored into: the size observer may not have
       // reported yet, and a phone restored in the desktop layout gets reset.
       // Its content width, as the observer reports it (not the safe-area padding).
@@ -2891,7 +3099,10 @@ export class DrawingApp extends LitElement {
       // Loaded after all: what is stored is in, and saves go on over it.
       if (this._unsavableProjectId === projectId) this._unsavableProjectId = null;
       // Restore saved viewport or fall back to centering for legacy records
-      if (record.zoom != null && record.panX != null && record.panY != null) {
+      if (this._state.childMode) {
+        // The whole of it always; the canvas also sees to that as its layout settles.
+        this.canvas?.showWholeDocument();
+      } else if (record.zoom != null && record.panX != null && record.panY != null) {
         const savedSize = record.viewportWidth != null && record.viewportHeight != null
           ? { width: record.viewportWidth, height: record.viewportHeight }
           : undefined;
@@ -2943,9 +3154,40 @@ export class DrawingApp extends LitElement {
   private _unsavableProjectId: string | null = null;
 
 
-  /** Set document dimensions without clearing history (used by crop commit/undo). */
-  private _applyDocumentDimensions(width: number, height: number) {
-    this._state = { ...this._state, documentWidth: width, documentHeight: height };
+  /** Set document dimensions without clearing history (used by crop commit/undo and whole-image changes); `symmetry` is as it lies on the document it becomes. */
+  private _applyDocumentDimensions(width: number, height: number, symmetry = this._state.symmetry) {
+    this._state = { ...this._state, documentWidth: width, documentHeight: height, symmetry };
+  }
+
+  /** The mode the shortcut turns back on; null before it was ever on. */
+  private _lastSymmetryMode: SymmetryMode | null = null;
+  /** Symmetry as it was before Child Mode, whose butterfly is always the plain one; null outside it. */
+  private _symmetryBeforeChild: { settings: SymmetrySettings; last: SymmetryMode | null } | null = null;
+
+  private _toggleSymmetry() {
+    if (this._state.symmetry.mode !== 'off') this._setSymmetry({ mode: 'off' });
+    else this._setSymmetry(this._state.childMode ? { ...NO_SYMMETRY, mode: 'horizontal' } : { mode: this._lastSymmetryMode ?? 'horizontal' });
+  }
+
+  /** Child Mode has a butterfly down the middle, or nothing, and gives back what was set up before it. */
+  private _symmetryForChildMode(on: boolean) {
+    const before = this._symmetryBeforeChild;
+    if (on) {
+      this._symmetryBeforeChild = { settings: this._state.symmetry, last: this._lastSymmetryMode };
+      this._setSymmetry({ ...NO_SYMMETRY, mode: this._state.symmetry.mode === 'off' ? 'off' : 'horizontal' });
+    } else if (before) {
+      this._symmetryBeforeChild = null;
+      this._setSymmetry(before.settings);
+      this._lastSymmetryMode = before.last;
+    }
+  }
+
+  private _setSymmetry(symmetry: Partial<SymmetrySettings>) {
+    const next = normalizeSymmetry({ ...this._state.symmetry, ...symmetry }, this._state.documentWidth, this._state.documentHeight);
+    if (next.mode !== 'off') this._lastSymmetryMode = next.mode;
+    else if (this._state.symmetry.mode !== 'off') this._lastSymmetryMode = this._state.symmetry.mode;
+    this._state = { ...this._state, symmetry: next };
+    this._markDirty('setting');
   }
 
   /**
@@ -3004,7 +3246,8 @@ export class DrawingApp extends LitElement {
         if (this._readOnly || this._handingOver || this._switching || this._replacing) return;
         if (!allLayers) { this.canvas?.clearCanvas(); return; }
         // Every layer at once, as one undo step: the added layers go and the
-        // bottom one comes back white.
+        // bottom one comes back blank: white, or see-through in a drawing
+        // made without paper.
         this.canvas?.clearSelection();
         const layers = this._state.layers;
         if (layers.length === 0) return;
@@ -3014,9 +3257,11 @@ export class DrawingApp extends LitElement {
         const w = this._state.documentWidth;
         const h = this._state.documentHeight;
         const cleared = createLayerCanvas(w, h);
-        const cctx = cleared.getContext('2d')!;
-        cctx.fillStyle = '#ffffff';
-        cctx.fillRect(0, 0, w, h);
+        if (hasPaper(base.canvas)) {
+          const cctx = cleared.getContext('2d')!;
+          cctx.fillStyle = '#ffffff';
+          cctx.fillRect(0, 0, w, h);
+        }
         const baseLayer: Layer = { ...base, visible: true, opacity: 1, blendMode: 'normal' as BlendMode, alphaLocked: false, canvas: cleared };
         this._state = { ...this._state, layers: [baseLayer], activeLayerId: baseLayer.id };
         const afterLayers = this._snapshotAllLayers();
@@ -3029,6 +3274,8 @@ export class DrawingApp extends LitElement {
         });
         this._markDirty();
       },
+      imageCommand: (command: ImageCommand) => this._imageCommand(command),
+      imageEditable: this._imageEditable,
       saveCanvas: () => this._requestSave(),
       embedded: this.embedded,
       // Layer operations
@@ -3394,6 +3641,9 @@ export class DrawingApp extends LitElement {
         this._state = { ...this._state, stabilizer: normalizeStabilizer(percent, this._state.stabilizer) };
         this._markDirty('setting');
       },
+      setSymmetry: (symmetry: Partial<SymmetrySettings>) => this._setSymmetry(symmetry),
+      toggleSymmetry: () => this._toggleSymmetry(),
+      placeSymmetryCentre: () => this.canvas?.placeSymmetryCentre(),
       confirm: (options: ConfirmOptions) => this._confirm(options),
       canUndo: this._canUndo,
       canRedo: this._canRedo,
@@ -3415,7 +3665,7 @@ export class DrawingApp extends LitElement {
           .catch(err => console.error('Switch project failed:', err))
           .finally(() => this._endSwitch(request));
       },
-      createProject: (name: string, width: number, height: number) => {
+      createProject: (name: string, width: number, height: number, background = 'white') => {
         const request = ++this._switchRequest;
         const doCreate = async () => {
           if (!(await this._beginSwitch(request))) return;
@@ -3433,7 +3683,7 @@ export class DrawingApp extends LitElement {
           try {
             await this._enterProject(meta, async () => {
               this._projectList = await this._backend!.projects.list();
-              await this._resetToFreshProject(width, height);
+              await this._resetToFreshProject(width, height, background === 'white' ? '#ffffff' : null);
               this.canvas?.resetView();
             });
           } finally {
@@ -3445,6 +3695,13 @@ export class DrawingApp extends LitElement {
         doCreate()
           .catch(err => console.error('Create project failed:', err))
           .finally(() => this._endSwitch(request));
+      },
+      openNewProject: () => {
+        this._newProjectDialog?.show({
+          name: freeProjectName(this._projectList.map(p => p.name)),
+          screen: screenSize(this.canvas?.getViewportSize()),
+          startWithScreen: this._isMobile,
+        }, (...project) => this._buildContextValue().createProject(...project));
       },
       deleteProject: (id: string) => {
         const deletingCurrent = id === this._currentProject?.id;
@@ -3507,6 +3764,8 @@ export class DrawingApp extends LitElement {
       getTransformValues: () => this.canvas?.getTransformValues() ?? null,
       setTransformValue: (key: string, value: number | boolean) => this.canvas?.setTransformValue(key, value),
       setChildMode: (on: boolean) => {
+        const changed = on !== this._state.childMode;
+        if (changed) this._symmetryForChildMode(on);
         this._state = { ...this._state, childMode: on };
         // Leaving it on a wide screen: the full layout again.
         if (!on && this._layoutWidth > 0) this._updateMobileLayout(this._layoutWidth);
@@ -3519,6 +3778,8 @@ export class DrawingApp extends LitElement {
           this._state = { ...this._state, activeTool: 'pencil' };
         }
         this._markDirty('setting');
+        // Its panel leaves the canvas another size, going and coming.
+        if (changed) void this._frameInNewLayout();
       },
     };
   }
@@ -3532,12 +3793,20 @@ export class DrawingApp extends LitElement {
     if ((changed.has('_readOnly') || changed.has('_switching'))
       && ((this._readOnly && !this._handingOver) || this._switching)) {
       if (this._readOnly && !this._handingOver) this._dismissDialogs();
-      else this.canvas?.dismissResizeDialog();
+      else {
+        this.canvas?.dismissResizeDialog();
+        this._dismissForms();
+      }
     }
     // A yes/no question is never left answerable over a read-only editor,
     // a hand-over or a document being replaced (its answer would land after).
     if ((changed.has('_readOnly') || changed.has('_handingOver') || changed.has('_replacing'))
-      && (this._readOnly || this._handingOver || this._replacing)) this._confirmDialog?.dismiss();
+      && (this._readOnly || this._handingOver || this._replacing)) {
+      this._confirmDialog?.dismiss();
+      this._dismissForms();
+    }
+    // Nor is a document exported that is on its way out (a switch included).
+    if (this._readOnly || this._handingOver || this._switching || this._replacing) this._exportDialog?.dismiss();
   }
 
   override willUpdate() {
@@ -3707,6 +3976,8 @@ export class DrawingApp extends LitElement {
   private _markSaved() {
     // A question about the document that was open no longer applies.
     this._confirmDialog?.dismiss();
+    this._exportDialog?.dismiss();
+    this._dismissForms();
     this._documentGeneration++;
     this._savedDocument = this._markDocument();
     this._exportedDocument = null;
@@ -3738,17 +4009,51 @@ export class DrawingApp extends LitElement {
     }));
   }
 
-  /** Save, as the host sees it: embedded, the host is asked; standalone, a PNG downloads. */
+  private async _requestSaveOnceUpdated() {
+    await this.updateComplete;
+    await this.canvas?.updateComplete;
+    if (this.isConnected && !this._readOnly && !this._switching && !this._replacing) this._requestSave();
+  }
+
+  /** Save, as the host sees it: embedded, the host is asked; standalone, the export dialog opens (in Child Mode, a PNG downloads). */
   private _requestSave() {
     if (!this.embedded) {
-      // Text still being typed is on screen; the PNG has it too.
+      // Text still being typed is on screen, and so is a stroke another
+      // finger or the pen is drawing; the image has them too.
+      this.canvas?.finishStroke();
       this.canvas?.commitPendingText();
-      this.canvas?.saveCanvas();
+      if (this._state.childMode) this.canvas?.saveCanvas();
+      else this._showExportDialog();
       return;
     }
     // Commit a floating selection so the host exports what the reader sees.
     this.canvas?.clearSelection({ keepCrop: true });
     this.dispatchEvent(new CustomEvent('save-request', { bubbles: true, composed: true }));
+  }
+
+  /** A notice that needs no answer, gone by itself; it doesn't take the place of one that may matter more. */
+  private _showPassingNotice(text: string) {
+    if (this._notice && this._notice !== this._passingNotice) return;
+    clearTimeout(this._passingNoticeTimer);
+    this._notice = this._passingNotice = text;
+    this._passingNoticeTimer = window.setTimeout(() => {
+      if (this._notice === text) this._notice = '';
+    }, 6000);
+  }
+
+  private _passingNotice = '';
+  private _passingNoticeTimer = 0;
+
+  /** Offers the document as it is now for export. It only reads it: a float or a crop being set up stays. */
+  private _showExportDialog() {
+    this._exportDialog?.show({
+      project: this._currentProject && { id: this._currentProject.id, name: this._currentProject.name },
+      width: this._state.documentWidth,
+      height: this._state.documentHeight,
+      layers: this._state.layers.filter(l => l.visible).map(({ id, name }) => ({ id, name })),
+      render: (background, leaveOut, maxSide) => this.canvas.renderFlattened(background, leaveOut, maxSide),
+      downloaded: name => this._showPassingNotice(`Exported \u201c${name}\u201d. Look in your downloads.`),
+    });
   }
 
   /**
@@ -4028,8 +4333,21 @@ export class DrawingApp extends LitElement {
           canvas.getContext('2d')!.putImageData(snap.imageData, 0, 0);
           return { ...layer, canvas, visible: snap.visible, opacity: snap.opacity, blendMode: snap.blendMode ?? ('normal' as BlendMode), alphaLocked: snap.alphaLocked === true, name: snap.name };
         });
-        this._applyDocumentDimensions(width, height);
+        const { documentWidth, documentHeight } = this._state;
+        const resized = width !== documentWidth || height !== documentHeight;
+        const change: DocumentTransform | undefined = detail.change;
+        this._applyDocumentDimensions(width, height, restoreSymmetry(
+          this._state.symmetry, detail, detail.undone === true, { width: documentWidth, height: documentHeight }, { width, height }));
+        if (this._lastSymmetryMode) this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, change);
+        if (this._symmetryBeforeChild) {
+          const { settings, last } = this._symmetryBeforeChild;
+          this._symmetryBeforeChild = {
+            settings: restoreSymmetry(settings, detail, detail.undone === true, { width: documentWidth, height: documentHeight }, { width, height }),
+            last: last && turnedMode(last, change),
+          };
+        }
         this._state = { ...this._state, layers: newLayers };
+        if (resized && (!detail.keepView || this._state.childMode)) void this._frameDocument();
         break;
       }
       case 'stack-replace': {
@@ -4118,6 +4436,7 @@ export class DrawingApp extends LitElement {
       }
     });
     this._mobileObserver.observe(this);
+    this.addEventListener('keydown', this._onKeyDownCapture, true);
     this.addEventListener('keydown', this._onKeyDown);
     document.addEventListener('focusin', this._onDocumentFocusIn);
     document.addEventListener('keydown', this._onStrayKeyDown);
@@ -4153,6 +4472,8 @@ export class DrawingApp extends LitElement {
     // Focus fell to the page, or to what holds the editor (a host's dialog,
     // or a host component whose shadow tree it is in).
     if (!(e.target instanceof Node) || !containsAcrossShadows(e.target, this)) return;
+    // Standalone, not the browser's either while a dialog has the editor inert.
+    if (!this.embedded && isSaveKey(e)) e.preventDefault();
     // Take the keyboard back, so later keys come straight here; an editor
     // that can't take it (hidden, inert, no tabindex) leaves keys alone.
     this.focus({ preventScroll: true });
@@ -4247,6 +4568,7 @@ export class DrawingApp extends LitElement {
     this.canvas?.clearSelection({ keepCrop: true });
     this._mobileObserver?.disconnect();
     this._mobileObserver = null;
+    this.removeEventListener('keydown', this._onKeyDownCapture, true);
     this.removeEventListener('keydown', this._onKeyDown);
     document.removeEventListener('focusin', this._onDocumentFocusIn);
     document.removeEventListener('keydown', this._onStrayKeyDown);
@@ -4436,8 +4758,9 @@ export class DrawingApp extends LitElement {
     if (!this._updateReady && !this._storageClosed) return;
     if (this._hasUnsavedWork() || this._savePromise || this._stranded || this._claiming || this._keeping
       || this._handingOver || this._projectLoads > 0 || (this._dirty && !this._storageClosed) || this._brushOps.size > 0
+      || this._newProjectDialog?.open || this._resizeImageDialog?.open || this._resizeCanvasDialog?.open
       // A crop being set up, a selection being dragged, a dropped image's resize dialog.
-      || this.canvas?.hasInteractionInProgress?.()) return;
+      || this.canvas?.hasInteractionInProgress?.() || this._exportDialog?.open) return;
     this._reload();
   }
 
@@ -4480,6 +4803,16 @@ export class DrawingApp extends LitElement {
     return html`<button @click=${() => this._editHere(true)}>${label}</button>`;
   }
 
+  /** On a phone it heads the notices, which are at the top there too. */
+  private _renderSaveBanner() {
+    return this._saveError ? this._lastSaveError instanceof StorageQuotaError ? html`
+      <div class="save-banner actionable" role="alert">
+        <span>Couldn't save your work: storage is full.${this.embedded ? '' : ' Delete projects you no longer need to make room.'}</span>
+        <button @click=${() => this._retrySaveNow()}>Try again</button>
+      </div>
+    ` : html`<div class="save-banner" role="alert">Couldn't save your work. Trying again…</div>` : '';
+  }
+
   override render() {
     if (this._storageState === 'loading') {
       return html`<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#888;">${this._storageBlocked ? 'Close other Ketchup windows to finish updating' : 'Loading...'}</div>`;
@@ -4491,12 +4824,7 @@ export class DrawingApp extends LitElement {
       </div>`;
     }
     return html`<div class="app">
-      ${this._saveError ? this._lastSaveError instanceof StorageQuotaError ? html`
-        <div class="save-banner actionable" role="alert">
-          <span>Couldn't save your work: storage is full.${this.embedded ? '' : ' Delete projects you no longer need to make room.'}</span>
-          <button @click=${() => this._retrySaveNow()}>Try again</button>
-        </div>
-      ` : html`<div class="save-banner" role="alert">Couldn't save your work. Trying again…</div>` : ''}
+      ${this._isMobile ? '' : this._renderSaveBanner()}
       ${!this._isMobile ? html`<tool-settings ?inert=${this._stranded || this._updateRequired || (this._switching && !this._opening)}></tool-settings>` : ''}
       <div class="main-area">
         ${this._readOnly || this._switching ? html`
@@ -4545,8 +4873,9 @@ export class DrawingApp extends LitElement {
             `}
           </div>
         ` : ''}
-        ${this._notice || this._showUpdateNotice ? html`
+        ${this._notice || this._showUpdateNotice || (this._isMobile && this._saveError) ? html`
           <div class="notices">
+            ${this._isMobile ? this._renderSaveBanner() : ''}
             ${this._showUpdateNotice ? html`
               <div class="notice" role="status">
                 <span>A new version of Ketchup is ready.</span>
@@ -4586,6 +4915,10 @@ export class DrawingApp extends LitElement {
       ${this._isMobile && !this._state.childMode && !this._readOnly && !this._switching
         ? html`<layers-panel @commit-opacity=${this._onCommitOpacity}></layers-panel>` : ''}
       <confirm-dialog></confirm-dialog>
+      <new-project-dialog></new-project-dialog>
+      <resize-image-dialog></resize-image-dialog>
+      <resize-canvas-dialog></resize-canvas-dialog>
+      <export-dialog></export-dialog>
     </div>`;
   }
 }

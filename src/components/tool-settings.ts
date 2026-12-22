@@ -18,7 +18,11 @@ import { getStampThumbnailUrl, removeStampThumbnail } from '../utils/stamp-thumb
 import { MAX_STAMP_SIZE, MIN_STAMP_SIZE } from '../tools/stamp-size.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { toolIcons, toolLabels, toolShortcuts } from './tool-icons.js';
+import { usesSymmetry } from './symmetry-overlay.js';
+import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
+import { markDismissingPress } from '../utils/dismissing-press.js';
+import './image-menu.js';
 
 /** How the brush preview's imagined pen leans: toward the viewer, across the mostly level stroke, so tilt shows. */
 const PREVIEW_TILT = { tiltX: 0, tiltY: 50 };
@@ -31,17 +35,6 @@ const projectActionIcons = {
 
 /** Icon for the desktop "Brush settings" panel trigger. */
 const slidersIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`;
-
-const documentPresets = [
-  { label: '800 \u00d7 600', width: 800, height: 600 },
-  { label: '1024 \u00d7 768', width: 1024, height: 768 },
-  { label: '1280 \u00d7 720 (HD)', width: 1280, height: 720 },
-  { label: '1920 \u00d7 1080 (Full HD)', width: 1920, height: 1080 },
-  { label: '2560 \u00d7 1440 (QHD)', width: 2560, height: 1440 },
-  { label: 'A4 Portrait (794 \u00d7 1123)', width: 794, height: 1123 },
-  { label: 'A4 Landscape (1123 \u00d7 794)', width: 1123, height: 794 },
-  { label: 'Square 1024', width: 1024, height: 1024 },
-];
 
 const presetColors = [
   '#000000', '#ffffff', '#ff0000', '#ff6600', '#ffcc00',
@@ -56,6 +49,8 @@ const PRESET_CATEGORIES: { id: BrushPreset['category']; label: string }[] = [
   { id: 'artistic', label: 'Artistic' },
   { id: 'effects', label: 'Effects' },
 ];
+
+type SettingsPanel = 'color' | 'brush' | 'symmetry';
 
 type BrushPage = 'stroke' | 'tip' | 'stylus' | 'shape' | 'scatter' | 'color' | 'texture' | 'ink';
 
@@ -88,7 +83,7 @@ function brushPageInUse(page: BrushPage, b: BrushDescriptor): boolean {
 
 @customElement('tool-settings')
 export class ToolSettings extends LitElement {
-  static override styles = css`
+  static override styles = [css`
     :host {
       display: flex;
       align-items: center;
@@ -374,6 +369,17 @@ export class ToolSettings extends LitElement {
       background: #555;
     }
 
+    .project-name,
+    .brush-dropdown-btn .name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .brush-dropdown-btn .name {
+      max-width: 8rem;
+    }
+
     .dropdown-arrow {
       font-size: 0.625rem;
       opacity: 0.7;
@@ -503,138 +509,6 @@ export class ToolSettings extends LitElement {
 
     @keyframes spin {
       100% { transform: rotate(360deg); }
-    }
-
-    dialog {
-      background: #3a3a3a;
-      border: 1px solid #555;
-      border-radius: 0.5rem;
-      color: #ddd;
-      padding: 1.25rem;
-      min-width: 18rem;
-      box-shadow: 0 8px 24px rgba(0,0,0,0.5);
-      font-family: system-ui, sans-serif;
-      font-size: 0.8125rem;
-    }
-
-    dialog::backdrop {
-      background: rgba(0,0,0,0.5);
-    }
-
-    .dialog-title {
-      font-size: 1rem;
-      font-weight: 600;
-      margin: 0 0 1rem 0;
-    }
-
-    .dialog-field {
-      display: flex;
-      flex-direction: column;
-      gap: 0.25rem;
-      margin-bottom: 0.75rem;
-    }
-
-    .dialog-field label {
-      color: #aaa;
-      font-size: 0.75rem;
-    }
-
-    .dialog-field input[type="text"] {
-      background: #2a2a2a;
-      border: 1px solid #555;
-      border-radius: 0.25rem;
-      color: #ddd;
-      padding: 0.375rem 0.5rem;
-      font-size: 0.8125rem;
-      outline: 2px solid transparent;
-    }
-
-    .dialog-field input[type="text"]:focus {
-      border-color: #5b8cf7;
-    }
-
-    .dialog-presets {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.25rem;
-      margin-bottom: 0.5rem;
-    }
-
-    .dialog-preset-btn {
-      background: #444;
-      color: #ddd;
-      border: 1px solid #555;
-      border-radius: 0.25rem;
-      padding: 0.25rem 0.5rem;
-      cursor: pointer;
-      font-size: 0.75rem;
-      height: auto;
-    }
-
-    .dialog-preset-btn:hover {
-      background: #555;
-    }
-
-    .dialog-preset-btn.active {
-      border-color: #5b8cf7;
-      color: #5b8cf7;
-    }
-
-    .dialog-size-row {
-      display: flex;
-      align-items: center;
-      gap: 0.375rem;
-    }
-
-    .dialog-size-input {
-      width: 5rem;
-      background: #2a2a2a;
-      border: 1px solid #555;
-      border-radius: 0.25rem;
-      color: #ddd;
-      padding: 0.375rem 0.5rem;
-      font-size: 0.8125rem;
-      text-align: center;
-      outline: 2px solid transparent;
-    }
-
-    .dialog-size-input:focus {
-      border-color: #5b8cf7;
-    }
-
-    .dialog-actions {
-      display: flex;
-      justify-content: flex-end;
-      gap: 0.5rem;
-      margin-top: 1rem;
-    }
-
-    .dialog-cancel-btn {
-      background: #444;
-      color: #ddd;
-      border: 1px solid #555;
-      border-radius: 0.25rem;
-      padding: 0.375rem 0.75rem;
-      cursor: pointer;
-      font-size: 0.8125rem;
-    }
-
-    .dialog-cancel-btn:hover {
-      background: #555;
-    }
-
-    .dialog-create-btn {
-      background: #5b8cf7;
-      color: white;
-      border: none;
-      border-radius: 0.25rem;
-      padding: 0.375rem 0.75rem;
-      cursor: pointer;
-      font-size: 0.8125rem;
-    }
-
-    .dialog-create-btn:hover {
-      background: #4a7be6;
     }
 
     .font-select {
@@ -1111,6 +985,7 @@ export class ToolSettings extends LitElement {
     }
 
     .settings-panel {
+      outline: none;
       position: absolute;
       top: 100%;
       left: 0;
@@ -1256,7 +1131,7 @@ export class ToolSettings extends LitElement {
     }
 
     /* Narrower desktop windows: keep the bar on one row. */
-    @media (max-width: 1180px) {
+    @media (max-width: 1500px) {
       :host(:not([mobile])) {
         column-gap: 0.75rem;
       }
@@ -1268,16 +1143,50 @@ export class ToolSettings extends LitElement {
       :host(:not([mobile])) .brush-panel input[type="range"] {
         width: 100%;
       }
+    }
 
+    @media (max-width: 1400px) {
       :host(:not([mobile])) .brush-trigger-label {
         display: none;
       }
     }
 
-    .document-size {
-      color: #aaa;
-      font-size: 0.75rem;
-      white-space: nowrap;
+    @media (max-width: 1240px) {
+      :host(:not([mobile])) .transform-input {
+        width: 3rem;
+      }
+    }
+
+    @media (max-width: 1160px) {
+      :host(:not([mobile])) {
+        padding-left: 0.5rem;
+      }
+
+      :host(:not([mobile])) .project-name-btn {
+        max-width: 6.5rem;
+      }
+    }
+
+    @media (max-width: 1200px) {
+      :host(:not([mobile])) .brush-dropdown-btn img {
+        width: 40px;
+      }
+
+      :host(:not([mobile])) .brush-dropdown-btn .chevron {
+        display: none;
+      }
+
+      :host(:not([mobile])) .shape-picker {
+        gap: 0.125rem;
+      }
+
+      :host(:not([mobile])) .shape-option {
+        width: 1.75rem;
+      }
+
+      :host(:not([mobile])) .section > input[type="range"] {
+        width: 3.5rem;
+      }
     }
 
     /* ── Inside mobile popover ─────────────────── */
@@ -1328,7 +1237,7 @@ export class ToolSettings extends LitElement {
     :host([mobile]) .stamp-size-input {
       min-height: 2.75rem;
     }
-  `;
+  `, symmetryStyles];
 
   @state() private _aspectLock = false;
   @state() private _recentStamps: StampEntry[] = [];
@@ -1346,8 +1255,8 @@ export class ToolSettings extends LitElement {
   /** 0..1 while a brush file is being imported, else null. */
   @state() private _importProgress: number | null = null;
   private _tipThumbUrls = new Map<string, string>();
-  /** Which desktop settings panel (color or brush) is open, if any. */
-  @state() private _openPanel: 'color' | 'brush' | null = null;
+  /** Which desktop settings panel is open, if any. */
+  @state() private _openPanel: SettingsPanel | null = null;
   private _refocusAfterClose = false;
   private _previewCache = new Map<string, string>();
   private _tipPreviewCache = new Map<string, string>();
@@ -1358,9 +1267,6 @@ export class ToolSettings extends LitElement {
   private _previewStrokeCanvas: HTMLCanvasElement | null = null;
   private _previewEngine = new StampStrokeEngine();
   @state() private _renamingProjectId: string | null = null;
-  @state() private _newProjectName = 'Untitled';
-  @state() private _newProjectWidth = '800';
-  @state() private _newProjectHeight = '600';
   private _thumbUrls = new Map<string, string>();
   private _lastProjectId: string | null = null;
   private _stampLoadVersion = 0;
@@ -1381,6 +1287,7 @@ export class ToolSettings extends LitElement {
     super.connectedCallback();
     // Stamps loaded on first willUpdate when projectId is available
     document.addEventListener('keydown', this._onDropdownEscape, true);
+    document.addEventListener('pointerdown', this._onDropdownOutsidePointer, true);
   }
 
   override willUpdate() {
@@ -1411,6 +1318,7 @@ export class ToolSettings extends LitElement {
   override disconnectedCallback() {
     super.disconnectedCallback();
     document.removeEventListener('keydown', this._onDropdownEscape, true);
+    document.removeEventListener('pointerdown', this._onDropdownOutsidePointer, true);
     this._closeDropdown();
     document.removeEventListener('click', this._onBrushDropdownOutsideClick);
     this._closePanel();
@@ -1418,9 +1326,6 @@ export class ToolSettings extends LitElement {
     this._thumbUrls.clear();
     // Thumbnails load again if it comes back (moved in the DOM).
     this._lastProjectId = null;
-    // A modal open as it leaves would come back neither modal nor in view.
-    const dialog = this.shadowRoot?.querySelector<HTMLDialogElement>('.new-project-dialog');
-    if (dialog?.open) dialog.close();
   }
 
   private async _loadStamps(projectId: string) {
@@ -1632,6 +1537,13 @@ export class ToolSettings extends LitElement {
     if (this.shadowRoot?.activeElement === input) input.blur();
   };
 
+  /** The dropdowns close at the click this press ends in. */
+  private _onDropdownOutsidePointer = (e: PointerEvent) => {
+    const open = this._projectDropdownOpen ? '.project-dropdown-wrap' : this._brushDropdownOpen ? '.brush-dropdown-wrap' : null;
+    const wrap = open && this.shadowRoot?.querySelector(open);
+    if (wrap && !e.composedPath().includes(wrap)) markDismissingPress(e);
+  };
+
   /** Escape closes an open dropdown, and only that (the app would also cancel a float). */
   private _onDropdownEscape = (e: KeyboardEvent) => {
     if (e.key !== 'Escape' || (!this._projectDropdownOpen && !this._brushDropdownOpen) || !keyIsForEditorOf(this, e)) return;
@@ -1651,43 +1563,7 @@ export class ToolSettings extends LitElement {
 
   private _onNewProject() {
     this._closeDropdown();
-    this._newProjectName = 'Untitled';
-    this._newProjectWidth = '800';
-    this._newProjectHeight = '600';
-    const dialog = this.shadowRoot?.querySelector('.new-project-dialog') as HTMLDialogElement | null;
-    if (dialog?.open) dialog.close();
-    dialog?.showModal();
-    this.updateComplete.then(() => {
-      const input = this.shadowRoot?.querySelector('.new-project-name-input') as HTMLInputElement | null;
-      if (input) { input.focus(); input.select(); }
-    });
-  }
-
-  private _cancelNewProject() {
-    const dialog = this.shadowRoot?.querySelector('.new-project-dialog') as HTMLDialogElement | null;
-    dialog?.close();
-  }
-
-  private _confirmNewProject() {
-    const name = this._newProjectName.trim() || 'Untitled';
-    const w = parseInt(this._newProjectWidth);
-    const h = parseInt(this._newProjectHeight);
-    if (!w || !h || w <= 0 || h <= 0 || w > 8192 || h > 8192) return;
-    const dialog = this.shadowRoot?.querySelector('.new-project-dialog') as HTMLDialogElement | null;
-    dialog?.close();
-    this.ctx.createProject(name, w, h);
-  }
-
-  private _selectNewProjectPreset(preset: { width: number; height: number }) {
-    this._newProjectWidth = String(preset.width);
-    this._newProjectHeight = String(preset.height);
-  }
-
-  private _onNewProjectKeydown(e: KeyboardEvent) {
-    e.stopPropagation();
-    if (e.key === 'Enter') {
-      this._confirmNewProject();
-    }
+    this.ctx.openNewProject();
   }
 
   private async _onDeleteProject(e: Event, id: string) {
@@ -1935,15 +1811,16 @@ export class ToolSettings extends LitElement {
   }
 
   /** Whether the desktop bar currently renders the given panel's trigger. */
-  private _panelAvailable(panel: 'color' | 'brush'): boolean {
+  private _panelAvailable(panel: SettingsPanel): boolean {
     const ctx = this._ctx.value;
     if (!ctx || ctx.isMobile) return false;
     const tool = ctx.state.activeTool;
+    if (panel === 'symmetry') return usesSymmetry(tool);
     if (panel === 'brush') return tool === 'pencil' || tool === 'eraser';
     return tool !== 'select' && tool !== 'eraser' && tool !== 'stamp';
   }
 
-  private _togglePanel(panel: 'color' | 'brush') {
+  private _togglePanel(panel: SettingsPanel) {
     if (this._openPanel === panel) {
       this._closePanel();
       return;
@@ -1971,7 +1848,9 @@ export class ToolSettings extends LitElement {
 
   private _onPanelOutsidePointer = (e: PointerEvent) => {
     const wrap = this._openPanelWrap();
-    if (wrap && !e.composedPath().includes(wrap)) this._closePanel();
+    if (!wrap || e.composedPath().includes(wrap)) return;
+    markDismissingPress(e);
+    this._closePanel();
   };
 
   /**
@@ -1988,7 +1867,11 @@ export class ToolSettings extends LitElement {
     if (focusInside) wrap!.querySelector<HTMLButtonElement>('.panel-trigger')?.focus();
   };
 
-  /** Tabbing out of a panel closes it. Native pickers blur with no target. */
+  /**
+   * Tabbing out of a panel closes it. Native pickers blur with no target. (A
+   * press on a panel's text or label focuses the panel itself, hence its
+   * tabindex; it would focus drawing-app, which is out of the panel.)
+   */
   private _onPanelFocusOut = (e: FocusEvent) => {
     const next = e.relatedTarget as Node | null;
     if (!next) return;
@@ -2025,6 +1908,46 @@ export class ToolSettings extends LitElement {
     return html`
       ${grid}
       <label class="custom-color">${picker} Custom color…</label>
+    `;
+  }
+
+  /**
+   * Symmetry: a button with a panel on the desktop bar; on a phone its tiles,
+   * straight in the tool's sheet, which "Move centre" closes to show the canvas.
+   */
+  private _renderSymmetry() {
+    const s = symmetryOf(this._ctx.value);
+    if (this.ctx.isMobile) {
+      return html`
+        <div class="symmetry-section">
+          <label>Symmetry</label>
+          ${renderSymmetryControls(this.ctx, () => this.dispatchEvent(new CustomEvent('close-popover', { bubbles: true, composed: true })))}
+        </div>
+      `;
+    }
+    const open = this._openPanel === 'symmetry';
+    return html`
+      <div class="section panel-wrap" data-panel="symmetry" @focusout=${this._onPanelFocusOut}>
+        <button
+          class="panel-trigger symmetry-trigger ${open ? 'open' : ''} ${s.mode !== 'off' ? 'on' : ''}"
+          title=${symmetryTitle(s)}
+          aria-label=${s.mode === 'off' ? 'Symmetry' : symmetryTitle(s)}
+          aria-haspopup="dialog"
+          aria-controls="symmetry-panel"
+          aria-expanded=${open ? 'true' : 'false'}
+          @click=${() => this._togglePanel('symmetry')}
+        >
+          ${symmetryIcons[s.mode === 'off' ? 'horizontal' : s.mode]}
+          <span class="symmetry-trigger-label">Symmetry</span>
+          <span class="chevron">&#9660;</span>
+        </button>
+        ${open ? html`
+          <div id="symmetry-panel" class="settings-panel symmetry-panel" role="dialog" tabindex="-1" aria-label="Symmetry">
+            <div class="panel-heading">Symmetry</div>
+            ${renderSymmetryControls(this.ctx, () => this._closePanel())}
+          </div>
+        ` : nothing}
+      </div>
     `;
   }
 
@@ -2736,10 +2659,15 @@ export class ToolSettings extends LitElement {
 
     // Select tool: show transform controls or a hint
     if (activeTool === 'select') {
+      const imageMenu = this.ctx.isMobile ? nothing : html`
+        <image-menu class="document-size"></image-menu>
+        <div class="separator"></div>
+      `;
       if (this._ctx.value.transformActive) {
-        return this._renderTransformSettings();
+        return html`${imageMenu}${this._renderTransformSettings()}`;
       }
       return html`
+        ${imageMenu}
         <div class="section" style="padding:16px;color:#888;font-size:12px;text-align:center;line-height:1.5;">
           Draw a selection to transform, or press
           <kbd style="background:#333;padding:1px 5px;border-radius:3px;font-size:11px;">${navigator.platform?.startsWith('Mac') ? '⌘' : 'Ctrl'}+T</kbd>
@@ -2756,8 +2684,8 @@ export class ToolSettings extends LitElement {
         ${!this.ctx.embedded ? html`
         <div class="section project-section">
           <div class="project-dropdown-wrap">
-            <button class="project-name-btn" @click=${this._toggleProjectDropdown}>
-              ${this.ctx.currentProject?.name ?? 'Untitled'}
+            <button class="project-name-btn" title=${this.ctx.currentProject?.name ?? 'Untitled'} @click=${this._toggleProjectDropdown}>
+              <span class="project-name">${this.ctx.currentProject?.name ?? 'Untitled'}</span>
               <span class="dropdown-arrow">&#9662;</span>
             </button>
             ${this._projectDropdownOpen ? html`
@@ -2798,15 +2726,13 @@ export class ToolSettings extends LitElement {
           </div>
         </div>
         ` : nothing}
-        <div class="section document-size" title="Canvas size">
-          ${this.ctx.state.documentWidth} \u00d7 ${this.ctx.state.documentHeight}
-        </div>
+        <image-menu class="document-size"></image-menu>
         <div class="separator"></div>
       ` : ''}
 
       ${isShapeTool(activeTool) ? html`
         <div class="section">
-          <label>Shape</label>
+          <label class="shape-label">Shape</label>
           <div class="shape-picker" role="group" aria-label="Shape">
             ${SHAPE_TOOLS.map(shape => html`
               <button
@@ -2844,7 +2770,7 @@ export class ToolSettings extends LitElement {
             <span class="chevron">&#9660;</span>
           </button>
           ${this._openPanel === 'color' ? html`
-            <div id="color-panel" class="settings-panel color-panel" role="dialog" aria-label="Color">
+            <div id="color-panel" class="settings-panel color-panel" role="dialog" tabindex="-1" aria-label="Color">
               <div class="panel-heading">Color</div>
               ${this._renderColorControls(strokeColor)}
             </div>
@@ -2854,6 +2780,8 @@ export class ToolSettings extends LitElement {
 
       <div class="separator"></div>
       ` : nothing}
+
+      ${isMobile && usesSymmetry(activeTool) ? this._renderSymmetry() : nothing}
 
       <div class="section">
         <label>${activeTool === 'stamp' ? 'Stamp size' : 'Size'}</label>
@@ -2891,7 +2819,7 @@ export class ToolSettings extends LitElement {
               <img src=${presetModified
                 ? this._generateCustomPreview(brush, activeTool === 'eraser')
                 : this._generatePreview(activePreset, activeTool === 'eraser')} alt="" />
-              <span>${knownPreset || !presetModified ? activePreset.name : 'Custom'}${presetModified ? ' *' : ''}</span>
+              <span class="name">${knownPreset || !presetModified ? activePreset.name : 'Custom'}${presetModified ? ' *' : ''}</span>
               <span class="chevron">&#9660;</span>
             </button>
             ${this._brushDropdownOpen ? html`
@@ -2928,7 +2856,7 @@ export class ToolSettings extends LitElement {
               <span class="chevron">&#9660;</span>
             </button>
             ${this._openPanel === 'brush' ? html`
-              <div id="brush-panel" class="settings-panel brush-panel" role="dialog" aria-label="Brush settings">
+              <div id="brush-panel" class="settings-panel brush-panel" role="dialog" tabindex="-1" aria-label="Brush settings">
                 ${this._renderBrushDetails()}
               </div>
             ` : nothing}
@@ -2967,6 +2895,8 @@ export class ToolSettings extends LitElement {
             </div>
           `
         : ''}
+
+      ${!isMobile && usesSymmetry(activeTool) ? this._renderSymmetry() : nothing}
 
       ${activeTool === 'crop'
         ? html`
@@ -3111,53 +3041,6 @@ export class ToolSettings extends LitElement {
             </div>
           `
         : ''}
-
-      <dialog class="new-project-dialog" @keydown=${this._onNewProjectKeydown}>
-        <p class="dialog-title">New Project</p>
-        <div class="dialog-field">
-          <label>Name</label>
-          <input
-            type="text"
-            class="new-project-name-input"
-            .value=${this._newProjectName}
-            @input=${(e: Event) => { this._newProjectName = (e.target as HTMLInputElement).value; }}
-          />
-        </div>
-        <div class="dialog-field">
-          <label>Canvas Size</label>
-          <div class="dialog-presets">
-            ${documentPresets.map(p => html`
-              <button
-                class="dialog-preset-btn ${String(p.width) === this._newProjectWidth && String(p.height) === this._newProjectHeight ? 'active' : ''}"
-                @click=${() => this._selectNewProjectPreset(p)}
-              >${p.label}</button>
-            `)}
-          </div>
-          <div class="dialog-size-row">
-            <input
-              class="dialog-size-input"
-              type="number"
-              min="1"
-              max="8192"
-              .value=${this._newProjectWidth}
-              @input=${(e: Event) => { this._newProjectWidth = (e.target as HTMLInputElement).value; }}
-            />
-            <span>\u00d7</span>
-            <input
-              class="dialog-size-input"
-              type="number"
-              min="1"
-              max="8192"
-              .value=${this._newProjectHeight}
-              @input=${(e: Event) => { this._newProjectHeight = (e.target as HTMLInputElement).value; }}
-            />
-          </div>
-        </div>
-        <div class="dialog-actions">
-          <button class="dialog-cancel-btn" @click=${this._cancelNewProject}>Cancel</button>
-          <button class="dialog-create-btn" @click=${this._confirmNewProject}>Create</button>
-        </div>
-      </dialog>
     `;
   }
 }

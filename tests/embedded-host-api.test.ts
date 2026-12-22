@@ -103,8 +103,9 @@ describe('embedded host API', () => {
     expect(stub.clearSelection).toHaveBeenCalled();
   });
 
-  it('downloads on Save when standalone', () => {
+  it('downloads on Save when standalone in Child Mode (the export dialog opens otherwise)', () => {
     const { app, stub } = appWithHistory(false);
+    (app as any)._state = { ...(app as any)._state, childMode: true };
     const requests: Event[] = [];
     app.addEventListener('save-request', (e) => requests.push(e));
 
@@ -125,9 +126,12 @@ describe('embedded host API', () => {
     expect(e.preventDefault).toHaveBeenCalled();
     expect(requests).toHaveLength(1);
 
+    // Standalone it opens Export, with no word to the page.
     const standalone = appWithHistory(false);
+    standalone.app.addEventListener('save-request', (e) => requests.push(e));
     const e2 = keydown(standalone.app, 's');
-    expect(e2.preventDefault).not.toHaveBeenCalled();
+    expect(e2.preventDefault).toHaveBeenCalled();
+    expect(requests).toHaveLength(1);
   });
 
   it('exposes the embedded flag to the toolbar and settings', () => {
@@ -539,10 +543,9 @@ describe('embedded host API', () => {
     const e = keydown(app, 's');
     expect(e.preventDefault).toHaveBeenCalled();
     expect(requests).toHaveLength(0);
-    // Standalone, the browser's own Ctrl+S is left alone.
     const standalone = appWithHistory(false);
     (standalone.app as any)._replacing = true;
-    expect(keydown(standalone.app, 's').preventDefault).not.toHaveBeenCalled();
+    expect(keydown(standalone.app, 's').preventDefault).toHaveBeenCalled();
   });
 
   it('ignores Ctrl+Shift+S and Ctrl+Alt+S when embedded', () => {

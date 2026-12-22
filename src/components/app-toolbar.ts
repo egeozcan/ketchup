@@ -5,8 +5,10 @@ import { drawingContext, type DrawingContextValue } from '../contexts/drawing-co
 import type { ToolType } from '../types.js';
 import { toolIcons, toolLabels, toolShortcuts, actionIcons, CHILD_TOOLS, shapesIcon } from './tool-icons.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
+import { IMAGE_COMMANDS } from './image-commands.js';
 import './tool-settings.js';
 import { keyIsForEditorOf } from '../utils/focus-editor.js';
+import { butterflyIcon, symmetryIcons, symmetryInUse, symmetryLabels, symmetryOf } from './symmetry-panel.js';
 
 /** Modifier-key prefix for shortcut hints: ⌘ on Apple platforms, Ctrl+ elsewhere. */
 const modKey = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '\u2318' : 'Ctrl+';
@@ -60,6 +62,72 @@ export class AppToolbar extends LitElement {
       scrollbar-color: #555 transparent;
     }
 
+    /* The desktop's tools scroll between the top and the actions, which stay. */
+    .rail {
+      position: relative;
+      flex: 0 1 auto;
+      min-height: 96px;
+      display: flex;
+      margin: 0 -8px;
+    }
+
+    .tools {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding-left: 8px;
+      overflow-x: hidden;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scroll-padding: 32px 0;
+      scrollbar-width: thin;
+      scrollbar-color: #555 transparent;
+    }
+
+    /* As wide as the actions below, whatever a scrollbar takes beside them. */
+    .tools > * {
+      flex-shrink: 0;
+      width: 44px;
+    }
+
+    .tools > .separator {
+      width: 40px;
+    }
+
+    /* A usual laptop's height still shows every tool. */
+    @media (max-height: 840px) {
+      .tools .separator,
+      :host(:not([mobile])) .action-group .separator {
+        margin-block: 1px;
+      }
+    }
+
+    /* More tools that way: the edge fades, under an arrow. */
+    .rail.above::before,
+    .rail.below::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 32px;
+      pointer-events: none;
+      background:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 8' fill='none' stroke='%23ddd' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 1.5l6 5 6-5'/%3E%3C/svg%3E") center bottom 2px / 14px 7px no-repeat,
+        linear-gradient(transparent, #2c2c2c 65%);
+    }
+
+    .rail.above::before {
+      top: 0;
+      z-index: 1;
+      transform: scaleY(-1);
+    }
+
+    .rail.below::after {
+      bottom: 0;
+    }
+
     .group {
       display: flex;
       flex-direction: column;
@@ -87,9 +155,12 @@ export class AppToolbar extends LitElement {
       transition: all 0.15s ease;
     }
 
-    button:hover {
-      background: #444;
-      color: #fff;
+    /* A tap leaves its button hovered on a touch screen. */
+    @media (hover: hover) {
+      button:hover {
+        background: #444;
+        color: #fff;
+      }
     }
 
     button.active {
@@ -113,6 +184,7 @@ export class AppToolbar extends LitElement {
     }
 
     .action-group {
+      flex-shrink: 0;
       margin-top: auto;
       display: flex;
       flex-direction: column;
@@ -217,6 +289,17 @@ export class AppToolbar extends LitElement {
       padding: 0 4px;
     }
 
+    .popover .image-commands {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 2px;
+    }
+
+    .popover .image-commands button.menu-btn {
+      min-height: 44px;
+      white-space: nowrap;
+    }
+
     .popover .project-list {
       display: flex;
       flex-direction: column;
@@ -273,6 +356,23 @@ export class AppToolbar extends LitElement {
       flex-shrink: 0;
     }
 
+    /* Symmetry is on: said on the tool's button, since its sheet is closed. */
+    .symmetry-badge {
+      position: absolute;
+      top: -2px;
+      right: -4px;
+      display: flex;
+      padding: 2px;
+      border-radius: 50%;
+      background: #ff9500;
+      color: #1c1c1c;
+    }
+
+    .symmetry-badge svg {
+      width: 14px;
+      height: 14px;
+    }
+
     /* ── Child Mode ───────────────────────────── */
     .child-bar {
       display: flex;
@@ -298,8 +398,10 @@ export class AppToolbar extends LitElement {
       transition: transform 0.15s ease, border-color 0.15s ease;
     }
 
-    .child-color-btn:hover {
-      transform: scale(1.15);
+    @media (hover: hover) {
+      .child-color-btn:hover {
+        transform: scale(1.15);
+      }
     }
 
     .child-color-btn.active {
@@ -336,9 +438,11 @@ export class AppToolbar extends LitElement {
       height: 22px;
     }
 
-    .child-tool-btn:hover {
-      background: #555;
-      color: #fff;
+    @media (hover: hover) {
+      .child-tool-btn:hover {
+        background: #555;
+        color: #fff;
+      }
     }
 
     .child-tool-btn.active {
@@ -368,9 +472,11 @@ export class AppToolbar extends LitElement {
       transition: all 0.15s ease;
     }
 
-    .child-size-btn:hover {
-      background: #555;
-      color: #fff;
+    @media (hover: hover) {
+      .child-size-btn:hover {
+        background: #555;
+        color: #fff;
+      }
     }
 
     .child-size-btn.active {
@@ -384,6 +490,21 @@ export class AppToolbar extends LitElement {
       background: #555;
       margin: 0 2px;
       flex-shrink: 0;
+    }
+
+    /* Two rows of tools, not three, on a phone. */
+    @media (max-width: 420px) {
+      .child-tools-row {
+        gap: 3px;
+      }
+
+      .child-tool-btn {
+        width: 45px;
+      }
+
+      .child-sep {
+        display: none;
+      }
     }
 
     .child-color-picker {
@@ -410,9 +531,10 @@ export class AppToolbar extends LitElement {
     return this._ctx.value!;
   }
 
-  /** Embedded, Save hands the image to the host page; standalone, it downloads a PNG. */
+  /** Embedded, Save hands the image to the host page; standalone, it opens the export dialog (in Child Mode, downloads a PNG). */
   private get _saveLabel(): string {
-    return this.ctx.embedded ? 'Save' : 'Export as PNG';
+    if (this.ctx.embedded) return 'Save';
+    return this.ctx.state.childMode ? 'Export as PNG' : 'Export…';
   }
 
   private _onFullscreenChange = () => {
@@ -464,6 +586,28 @@ export class AppToolbar extends LitElement {
     }
   }
 
+  private _railObserver: ResizeObserver | null = null;
+  private _observedRail: Element | null = null;
+
+  /** Shows on which sides of the desktop rail tools are scrolled out of view. */
+  private _updateRail = () => {
+    const tools = this.renderRoot.querySelector('.tools');
+    if (!tools) return;
+    const { scrollTop, scrollHeight, clientHeight } = tools;
+    tools.parentElement!.classList.toggle('above', scrollTop > 1);
+    tools.parentElement!.classList.toggle('below', scrollTop + clientHeight < scrollHeight - 1);
+  };
+
+  override updated() {
+    // Another rail (or none, on a phone) after a change of layout.
+    const tools = this.renderRoot.querySelector('.tools');
+    if (typeof ResizeObserver === 'undefined' || tools === this._observedRail) return;
+    this._railObserver ??= new ResizeObserver(this._updateRail);
+    this._railObserver.disconnect();
+    if (tools) this._railObserver.observe(tools);
+    this._observedRail = tools;
+  }
+
   private _selectTool(tool: ToolType) {
     this.ctx.setTool(tool);
   }
@@ -477,6 +621,7 @@ export class AppToolbar extends LitElement {
     }
 
     return html`
+      <div class="rail"><div class="tools" @scroll=${this._updateRail}>
       ${toolGroups.map(
         (group, i) => html`
           ${i > 0 ? html`<div class="separator"></div>` : ''}
@@ -513,6 +658,7 @@ export class AppToolbar extends LitElement {
           </div>
         `,
       )}
+      </div></div>
 
       <div class="action-group">
         <div class="separator"></div>
@@ -532,7 +678,11 @@ export class AppToolbar extends LitElement {
         >
           ${actionIcons.redo}
         </button>
-        <button title=${this._saveLabel} aria-label=${this._saveLabel} @click=${() => this.ctx.saveCanvas()}>
+        <button
+          title=${this.ctx.embedded ? this._saveLabel : `${this._saveLabel} (${modKey}S)`}
+          aria-label=${this._saveLabel}
+          @click=${() => this.ctx.saveCanvas()}
+        >
           ${actionIcons.save}
         </button>
         <button title="Clear layer" aria-label="Clear layer" @click=${() => this.ctx.clearCanvas()}>
@@ -562,6 +712,7 @@ export class AppToolbar extends LitElement {
     const strokeColor = this.ctx.state.strokeColor;
     const brushSize = this.ctx.state.brush.size;
     const activeSize = this._closestChildSize(brushSize);
+    const butterfly = symmetryOf(this.ctx).mode !== 'off';
 
     return html`
       <div class="child-bar">
@@ -606,6 +757,14 @@ export class AppToolbar extends LitElement {
               @click=${() => this._selectTool(tool)}
             >${toolIcons[tool]}</button>
           `)}
+
+          <button
+            class="child-tool-btn ${butterfly ? 'active' : ''}"
+            title="Butterfly: draw both sides at once"
+            aria-label="Butterfly mirror"
+            aria-pressed=${butterfly ? 'true' : 'false'}
+            @click=${() => this.ctx.toggleSymmetry()}
+          >${butterflyIcon}</button>
 
           <div class="child-sep"></div>
 
@@ -666,16 +825,20 @@ export class AppToolbar extends LitElement {
         const displayTool = activeToolInGroup ?? group[0];
         const isActiveGroup = group.includes(activeTool);
         const isShapeGroup = group === shapeToolGroup;
+        const mirrored = isActiveGroup && symmetryInUse(this.ctx);
+        const mode = symmetryOf(this.ctx).mode;
+        const label = (isShapeGroup ? 'Shapes' : toolLabels[displayTool]) + (mirrored ? `, ${symmetryLabels[mode]} symmetry on` : '');
 
         return html`
           <button
             class=${isActiveGroup ? 'active' : ''}
-            title=${isShapeGroup ? 'Shapes' : toolLabels[displayTool]}
-            aria-label=${isShapeGroup ? 'Shapes' : toolLabels[displayTool]}
+            style=${mirrored ? 'position:relative' : ''}
+            title=${label}
+            aria-label=${label}
             aria-expanded=${this._popoverGroup === i}
             aria-controls="mobile-tool-popover"
             @click=${() => this._onMobileToolTap(group, i)}
-          >${isShapeGroup ? shapesIcon : toolIcons[displayTool]}</button>
+          >${isShapeGroup ? shapesIcon : toolIcons[displayTool]}${mirrored ? html`<span class="symmetry-badge">${symmetryIcons[mode]}</span>` : ''}</button>
         `;
       })}
 
@@ -756,6 +919,13 @@ export class AppToolbar extends LitElement {
           if (groupIndex !== -1) this._onMobileToolTap(toolGroups[groupIndex], groupIndex);
         }}>Tool settings</button>
         <div class="popover-divider"></div>
+        <span class="popover-label" id="image-label">Whole image \u00b7 ${this.ctx.state.documentWidth} \u00d7 ${this.ctx.state.documentHeight}</span>
+        <div class="image-commands" role="group" aria-labelledby="image-label">
+          ${IMAGE_COMMANDS.map(({ id, label, shortcut, icon }) => html`
+            <button class="menu-btn" title=${shortcut ? `${label} (${shortcut})` : label} @click=${() => { this._closePopover(); this.ctx.imageCommand(id); }}>${icon} ${label}</button>
+          `)}
+        </div>
+        <div class="popover-divider"></div>
         ${!this.ctx.embedded ? html`
         <span class="popover-label">Projects</span>
         <div class="project-list">
@@ -769,7 +939,7 @@ export class AppToolbar extends LitElement {
             </button>
           `)}
         </div>
-        <button class="menu-btn" @click=${() => { this.ctx.createProject('Untitled', 800, 600); this._closePopover(); }}>
+        <button class="menu-btn" @click=${() => { this._closePopover(); this.ctx.openNewProject(); }}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           New Project
         </button>
@@ -827,7 +997,7 @@ export class AppToolbar extends LitElement {
         </button>
         <div class="popover-divider"></div>
       ` : ''}
-      <tool-settings></tool-settings>
+      <tool-settings @close-popover=${this._closePopover}></tool-settings>
     `;
   }
 }

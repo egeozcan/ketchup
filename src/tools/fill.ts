@@ -1,7 +1,13 @@
 import { type PixelRect } from '../utils/image-diff.js';
 
-interface FillResult {
+export interface FillResult {
   bounds: PixelRect;
+  /** How many pixels the area has. */
+  count: number;
+  /** Whether a document pixel is in the filled area, already of the colour or not. */
+  contains: (x: number, y: number) => boolean;
+  /** What `contains` reads, a byte for each pixel of a rectangle; null when the area is the whole of it. */
+  mask: { x: number; y: number; w: number; data: Uint8Array } | null;
   patch: { x: number; y: number; before: ImageData; after: ImageData } | null;
 }
 
@@ -19,6 +25,17 @@ function* cropRegion(src: ImageData, r: PixelRect): Generator<void, ImageData> {
   return cropped;
 }
 
+export function* readRegion(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): Generator<void, ImageData> {
+  const rows = Math.max(1, Math.floor(CHUNK_PIXELS / w));
+  if (h <= rows) return ctx.getImageData(x, y, w, h);
+  const out = new ImageData(w, h);
+  for (let row = 0; row < h; row += rows) {
+    out.data.set(ctx.getImageData(x, y + row, w, Math.min(rows, h - row)).data, row * w * 4);
+    yield;
+  }
+  return out;
+}
+
 /** Compute against a stable layer. The caller publishes the finished patch as one edit. */
 export function* planFill(ctx: CanvasRenderingContext2D, startX: number, startY: number,
   fillColor: string, tolerance = 32, keepAlpha = false): Generator<void, FillResult | null> {
@@ -31,14 +48,7 @@ export function* planFill(ctx: CanvasRenderingContext2D, startX: number, startY:
   for (;;) {
     const x = Math.max(0, px - radius), y = Math.max(0, py - radius);
     const w = Math.min(width, px + radius) - x, h = Math.min(height, py + radius) - y;
-    const rows = Math.max(1, Math.floor(CHUNK_PIXELS / w));
-    const before = h <= rows ? ctx.getImageData(x, y, w, h) : new ImageData(w, h);
-    if (h > rows) {
-      for (let row = 0; row < h; row += rows) {
-        before.data.set(ctx.getImageData(x, y + row, w, Math.min(rows, h - row)).data, row * w * 4);
-        yield;
-      }
-    }
+    const before = yield* readRegion(ctx, x, y, w, h);
     const words = new Uint32Array(before.data.buffer, before.data.byteOffset, w * h);
     const first = words[0];
     const colorWord = colors[before.data[3]];
@@ -53,6 +63,8 @@ export function* planFill(ctx: CanvasRenderingContext2D, startX: number, startY:
     const after = uniform ? null : new ImageData(w, h);
     let region = full;
     let changed: PixelRect | null = full;
+    let visited: Uint8Array | null = null;
+    let count = w * h;
     if (after) {
       for (let offset = 0; offset < before.data.length; offset += CHUNK_PIXELS * 4) {
         after.data.set(before.data.subarray(offset, offset + CHUNK_PIXELS * 4), offset);
@@ -62,6 +74,8 @@ export function* planFill(ctx: CanvasRenderingContext2D, startX: number, startY:
       if (!filled) return null;
       region = filled.bounds;
       changed = filled.changed;
+      visited = filled.visited;
+      count = filled.count;
     }
     if ((region.x === 0 && x > 0) || (region.y === 0 && y > 0) ||
         (region.x + region.w === w && x + w < width) || (region.y + region.h === h && y + h < height)) {
@@ -70,18 +84,21 @@ export function* planFill(ctx: CanvasRenderingContext2D, startX: number, startY:
       continue;
     }
     const bounds = { ...region, x: x + region.x, y: y + region.y };
+    const contains = (cx: number, cy: number) => cx >= x && cy >= y && cx < x + w && cy < y + h
+      && (!visited || visited[(cy - y) * w + cx - x] !== 0);
+    const mask = visited && { x, y, w, data: visited };
     if (!after) {
-      if (first === colorWord) return { bounds, patch: null };
+      if (first === colorWord) return { bounds, count, contains, mask, patch: null };
       const painted = new ImageData(w, h);
       const out = new Uint32Array(painted.data.buffer);
       for (let i = 0; i < out.length; i += CHUNK_PIXELS) {
         out.fill(colorWord, i, i + CHUNK_PIXELS);
         if (i + CHUNK_PIXELS < out.length) yield;
       }
-      return { bounds, patch: { x, y, before, after: painted } };
+      return { bounds, count, contains, mask, patch: { x, y, before, after: painted } };
     }
-    if (!changed) return { bounds, patch: null };
-    return { bounds, patch: {
+    if (!changed) return { bounds, count, contains, mask, patch: null };
+    return { bounds, count, contains, mask, patch: {
       x: x + changed.x, y: y + changed.y,
       before: yield* cropRegion(before, changed), after: yield* cropRegion(after, changed),
     } };
@@ -119,7 +136,7 @@ function* fillRegion(image: ImageData, sx: number, sy: number, colors: Uint32Arr
   let minX = width, minY = height, maxX = -1, maxY = -1;
 
   let left = width, top = height, right = -1, bottom = -1;
-  let visitedSinceYield = 0;
+  let visitedSinceYield = 0, count = 0;
   while (stack.length > 0) {
     const y = stack.pop()!;
     const x = stack.pop()!;
@@ -153,6 +170,7 @@ function* fillRegion(image: ImageData, sx: number, sy: number, colors: Uint32Arr
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
 
+    count += rx - lx + 1;
     visitedSinceYield += rx - lx + 1;
     if (visitedSinceYield >= 128 * 1024) { visitedSinceYield = 0; yield; }
     // Seed one entry per contiguous run of fillable pixels in the adjacent rows
@@ -163,7 +181,7 @@ function* fillRegion(image: ImageData, sx: number, sy: number, colors: Uint32Arr
   if (maxX < 0) return null;
   const bounds = { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
   const changed = right < left ? null : { x: left, y: top, w: right - left + 1, h: bottom - top + 1 };
-  return { bounds, changed };
+  return { bounds, changed, visited, count };
 }
 
 /** Push the left edge of each unvisited, matching run in row `y` between `lx` and `rx`. */

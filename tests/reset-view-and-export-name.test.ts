@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DrawingCanvas, exportFileBaseName } from '../src/components/drawing-canvas.ts';
+import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
+import { exportFileBaseName } from '../src/utils/export-image.ts';
 import { attachCanvasElements, makeLayer, makeState } from './helpers.ts';
 
 function setupCanvas(docWidth: number, docHeight: number, viewWidth: number, viewHeight: number) {
@@ -62,6 +63,39 @@ describe('DrawingCanvas resizing', () => {
       resize(1200, 800);
     }
     expect(canvas.getViewport()).toEqual({ zoom: 1, panX: 200, panY: 100 });
+  });
+
+  it('shows the whole document at every size in Child Mode, which has no way to move the view', () => {
+    const canvas = setupCanvas(1000, 2000, 400, 900);
+    (canvas as any)._ctx.value.state.childMode = true;
+    canvas.setViewport(1, -50, -80);
+    const resize = resizer(canvas);
+    for (const [width, height] of [[400, 600], [900, 300]]) {
+      resize(width, height);
+      const { zoom, panX, panY } = canvas.getViewport();
+      expect(zoom).toBeCloseTo((height / 2000) * 0.9);
+      expect(panX).toBe(Math.round((width - 1000 * zoom) / 2));
+      expect(panY).toBe(Math.round((height - 2000 * zoom) / 2));
+    }
+  });
+
+  it('in Child Mode leaves a view pinched in where it is, and moves nothing under a finger until it lifts', async () => {
+    const canvas = setupCanvas(1000, 2000, 400, 900);
+    (canvas as any)._ctx.value.state.childMode = true;
+    const resize = resizer(canvas);
+    resize(400, 800);
+    const zoom = canvas.getViewport().zoom;
+    (canvas as any)._pointers.set(1, { type: 'touch' });
+    resize(400, 600);
+    resize(400, 590);
+    expect(canvas.getViewport().zoom).toBe(zoom);
+    (canvas as any)._pointers.clear();
+    (canvas as any)._refitIfReleased();
+    await Promise.resolve();
+    expect(canvas.getViewport().zoom).toBeCloseTo((590 / 2000) * 0.9);
+    canvas.setViewport(1.2, -100, -300);
+    resize(400, 640);
+    expect(canvas.getViewport()).toMatchObject({ zoom: 1.2, panX: -100, panY: -275 });
   });
 
   it('comes back to the same view after growing a pixel at a time and shrinking back', () => {

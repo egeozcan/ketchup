@@ -45,6 +45,46 @@ describe('DrawingCanvas', () => {
     vi.restoreAllMocks();
   });
 
+  it('finishes a stroke or shape still under way where it is, and leaves a float alone', () => {
+    const { canvas, state } = setupCanvas({ stateOverrides: { activeTool: 'pencil' } });
+    const c = canvas as any;
+    const history = () => canvas.getHistory().length;
+    const press = (type: string, x: number, y: number) => c[type]({
+      pointerId: 7, pointerType: 'touch', isPrimary: true, button: 0, buttons: 1, clientX: x, clientY: y, pressure: 0.5,
+      tiltX: 0, tiltY: 0, twist: 0, timeStamp: x, preventDefault() {}, getCoalescedEvents: () => [],
+    });
+    c._pushDrawHistory = vi.fn(() => { c._beforeDrawCanvas = null; });
+    const commit = vi.spyOn(c, '_commitStroke');
+    canvas.finishStroke();
+    expect(c._pushDrawHistory).not.toHaveBeenCalled();
+
+    press('_onPointerDown', 10, 10);
+    press('_onPointerMove', 40, 40);
+    canvas.finishStroke();
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(c._pushDrawHistory).toHaveBeenCalledTimes(1);
+    expect(canvas.isGestureActive()).toBe(false);
+    // The finger still down, and its release, do nothing more.
+    press('_onPointerMove', 60, 60);
+    press('_onPointerUp', 60, 60);
+    expect(c._pushDrawHistory).toHaveBeenCalledTimes(1);
+
+    state.activeTool = 'rectangle';
+    const shape = vi.spyOn(c, '_drawShape');
+    press('_onPointerDown', 10, 10);
+    press('_onPointerMove', 50, 30);
+    canvas.finishStroke();
+    expect(shape.mock.calls.at(-1)).toEqual([expect.anything(), 'rectangle', expect.objectContaining({ x: 50, y: 30 })]);
+    expect(c._pushDrawHistory).toHaveBeenCalledTimes(2);
+
+    const float = c._transformManager = makeTransformManagerStub();
+    c._pointers.set(7, { x: 1, y: 1, type: 'touch' });
+    canvas.finishStroke();
+    expect(float.commit).not.toHaveBeenCalled();
+    expect(float.onPointerUp).not.toHaveBeenCalled();
+    expect(history()).toBe(0);
+  });
+
   it('clamps selection bounds to the document before lifting into transform mode', () => {
     const { canvas, activeLayer } = setupCanvas({ width: 800, height: 600 });
     const layerCtx = activeLayer.canvas.getContext('2d')!;

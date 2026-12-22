@@ -261,6 +261,18 @@ export function createLayerCanvas(width: number, height: number): HTMLCanvasElem
   return canvas;
 }
 
+/** Whether a bottom layer is paper to draw on: most of its edge is painted, though some may be erased. */
+export function hasPaper(canvas: HTMLCanvasElement): boolean {
+  const { width, height } = canvas;
+  const ctx = canvas.getContext('2d')!;
+  let painted = 0;
+  for (const [x, y, w, h] of [[0, 0, width, 1], [0, height - 1, width, 1], [0, 0, 1, height], [width - 1, 0, 1, height]]) {
+    const { data } = ctx.getImageData(x, y, w, h);
+    for (let i = 3; i < data.length; i += 4) if (data[i] > 127) painted++;
+  }
+  return painted > width + height;
+}
+
 /** Decode a stored pixel blob (raw format or legacy PNG) to ImageData of width x height. */
 export async function blobToImageData(
   blob: Blob,

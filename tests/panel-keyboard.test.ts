@@ -34,6 +34,29 @@ describe('keyboard in panels', () => {
     expect(commit).toHaveBeenCalledTimes(1);
   });
 
+  it('zooms as far out as the canvas for a very large document, in the slider and the field', () => {
+    const panel = new NavigatorPanel() as any;
+    let documentWidth = 12000, documentHeight = 9000;
+    Object.defineProperty(panel, 'ctx', { get: () => ({ state: { documentWidth, documentHeight } }) });
+    Object.defineProperty(panel, '_viewport', { value: { zoom: 0.075, panX: 0, panY: 0, viewportWidth: 1000, viewportHeight: 750 } });
+    const zooms: number[] = [];
+    panel.addEventListener('navigator-zoom', (e: CustomEvent) => zooms.push(e.detail.zoom));
+    expect(panel._zoomToSlider(0.075)).toBe(0);
+    expect(panel._percent(0.075)).toBe('7.5');
+    panel._onSliderInput({ target: { value: '0' } });
+    panel._zoomInputValue = '2%';
+    panel._commitZoomInput();
+    expect(zooms.map(z => Math.round(z * 1000))).toEqual([75, 75]);
+    documentWidth = documentHeight = 800;
+    panel._commitZoomInput();
+    // A view already below what the smaller document allows stays: 2% must not zoom in to 10%.
+    expect(zooms[2]).toBe(0.075);
+    panel._viewport.zoom = 1;
+    panel._commitZoomInput();
+    expect(zooms[3]).toBe(0.1);
+    expect(panel._zoomToSlider(1)).toBe(500);
+  });
+
   it('lets Escape close an open dropdown without reaching the app, which would cancel a float', () => {
     const settings = new ToolSettings();
     (settings as any)._projectDropdownOpen = true;

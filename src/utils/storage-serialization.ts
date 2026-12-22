@@ -270,6 +270,9 @@ export async function serializeHistoryEntry(
         type: 'crop', beforeLayers, afterLayers,
         beforeWidth: entry.beforeWidth, beforeHeight: entry.beforeHeight,
         afterWidth: entry.afterWidth, afterHeight: entry.afterHeight,
+        ...(entry.change ? { change: entry.change } : {}),
+        ...(entry.keepView === true ? { keepView: true } : {}),
+        ...(entry.symmetry ? { symmetry: entry.symmetry } : {}),
       };
     }
     case 'merge': {
@@ -328,6 +331,9 @@ export async function deserializeHistoryEntry(
         type: 'crop', beforeLayers, afterLayers,
         beforeWidth: entry.beforeWidth, beforeHeight: entry.beforeHeight,
         afterWidth: entry.afterWidth, afterHeight: entry.afterHeight,
+        ...(entry.change ? { change: entry.change } : {}),
+        ...(entry.keepView === true ? { keepView: true } : {}),
+        ...(entry.symmetry ? { symmetry: entry.symmetry } : {}),
       };
     }
     case 'merge': {

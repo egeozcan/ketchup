@@ -5,6 +5,20 @@ A drawing app with stamps, and basic tools that run in the browser
 
 On browsers that support Progressive Web Apps, use the browser's install action to add Ketchup to your home screen or applications. Once the app has been loaded online, its interface is also available offline; drawings and projects remain in local browser storage.
 
+## Symmetry drawing
+
+With the brush, the eraser, a shape or the fill, open **Symmetry** in the top bar (on a phone, in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show guides* hides the lines while the mirroring carries on. The guides are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
+
+## Changing the whole image
+
+Click **Image** (the picture and the size) in the top bar (on a phone: More, then "Whole image") to resize the image, resize the canvas around it, or rotate and flip it. *Resize image* stretches or shrinks the drawing, smoothly or pixel by pixel. *Resize canvas* adds or trims space around it, with a preview; the arrows between width and height turn the size on its side. Each applies to every layer and is one undo step. `Shift+H` flips the image left to right, handy for checking a drawing, `Shift+V` flips it upside down, and `Shift+L` and `Shift+R` turn it left and right.
+
+A new project can be any size, too: "This screen", which is where a phone starts, makes one that fills the space you have to draw in. Its background is white or transparent.
+
+## Exporting
+
+The download button (on a phone, More, then "Export…"; Ctrl/Cmd+S or Ctrl/Cmd+Shift+E on a keyboard; the drawing itself is saved as you go) opens a dialog with a preview. Choose PNG, JPG or WebP (where the browser can write it), a size from 0.5x to 3x or a width or height of your own, and a transparent background, then download the image, copy it, or share it on touch devices that support that. The settings of the last export are remembered, so pressing Enter exports the same way again. A file name or size you typed is offered again for that project until you close the tab (the name also goes when you rename the project, the size when the drawing's proportions change). A drawing with see-through areas keeps them unless you untick "Transparent background"; otherwise, and in a JPG, they are filled with white. For one drawn on the white first layer, "Transparent background" makes the white see-through: laid on white the image looks the same, but white inside the drawing goes too, so another project starts without it. White paper on a layer of its own is left out instead. In Child Mode the button downloads a PNG straight away.
+
 ## Embedding
 
 Another page can host the editor and keep the image itself, for example an app that stores images on its own server. `npm run build:lib` writes `dist-lib/ketchup.js`, one self-contained ES module (Lit included) that defines the `<drawing-app>` element when loaded:
@@ -26,7 +40,7 @@ Another page can host the editor and keep the image itself, for example an app t
 </script>
 ```
 
-The `embedded` attribute (or property, set before the element is connected) means the host owns the document. The editor then keeps its working state in memory instead of IndexedDB and does not autosave it (unless you pass your own `storageBackend`), hides project switching and creation (recent stamps carry over from one opened document to the next), and answers the Save button and Ctrl/Cmd+S with a `save-request` event instead of downloading a PNG.
+The `embedded` attribute (or property, set before the element is connected) means the host owns the document. The editor then keeps its working state in memory instead of IndexedDB and does not autosave it (unless you pass your own `storageBackend`), hides project switching and creation (recent stamps carry over from one opened document to the next), and answers the Save button and Ctrl/Cmd+S with a `save-request` event instead of opening the export dialog.
 
 A custom `storageBackend` implements the exported `StorageBackend` interface (see `MemoryBackend` for a complete one). Its `blobs.get` should reject with the exported `StorageNotFoundError` (or any error whose `name` is `"StorageNotFoundError"`) for a blob that no longer exists: loading then drops the undo steps that needed it instead of failing. Any other error fails the load and leaves stored data as it is. Reject writes that run out of space with `StorageQuotaError`.
 
