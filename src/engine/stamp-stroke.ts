@@ -11,6 +11,7 @@ import { Rng, freshSeed } from './rng.js';
 import { resolveGrain, applyGrain, type Grain } from './brush-texture.js';
 import { wrapDegrees } from './angle.js';
 import { TiledSnapshot, SNAPSHOT_WHOLE_PIXELS } from './tiled-snapshot.js';
+import { applyTransform, multiply, sameFootprint, CopyRegions, type Linear, type SymmetryTransform } from './symmetry.js';
 import { initInkState, applyDepletion, applyBuildup, applyPickup, lerpOklab, varyColor, type ColorRolls } from './ink-model.js';
 
 /** Mixed into the stroke's seed for the flow jitter's own random stream. */
@@ -62,7 +63,26 @@ export interface StrokeOptions {
   secondaryColor?: string;
   /** The layer being painted on keeps its alpha: the stroke only recolours existing pixels. */
   alphaLocked?: boolean;
+  /** Lay every dab once under each of these (see symmetryTransforms), the identity first; absent or only the identity for a plain stroke. */
+  symmetry?: readonly SymmetryTransform[];
 }
+
+/** A dab as it is laid, but for where. */
+interface Dab {
+  tip: AnyCanvas;
+  w: number;
+  h: number;
+  /** Half its extent in any direction, resampling spill included. */
+  reach: number;
+  rotation: number;
+  lean: DabStretch;
+  squash: number;
+  alpha: number;
+  pressure: number;
+}
+
+/** Copies of a dab closer than this (document px) are the same dab, if they also look the same (sameFootprint). */
+const COINCIDE_PX = 0.25;
 
 export interface PenTilt {
   /** Degrees (-90..90), as Pointer Events report them; 0, 0 is upright. */
@@ -135,6 +155,14 @@ function transformDab(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingCo
   }
   if (squash !== 1) ctx.scale(1, squash);
   return true;
+}
+
+/** What transformDab sets up, but for the translation, as a matrix. */
+function dabMatrix(rotation: number, lean: DabStretch, squash: number): Linear {
+  const turn = (t: number): Linear => ({ a: Math.cos(t), b: Math.sin(t), c: -Math.sin(t), d: Math.cos(t) });
+  const own = lean.stretch === 1 ? turn(rotation)
+    : multiply(multiply(turn(lean.azimuth), { a: lean.stretch, b: 0, c: 0, d: 1 }), turn(rotation - lean.azimuth));
+  return { a: own.a, b: own.b, c: own.c * squash, d: own.d * squash };
 }
 
 /**
@@ -291,6 +319,13 @@ export class StampStrokeEngine {
   private _grainDeltaMaxY = -Infinity;
   /** Where a textured dab is drawn before its grain is applied; only grows. */
   private _dabScratch: AnyCanvas | null = null;
+  /** The stroke's symmetry transforms, the identity first; empty for a plain stroke. */
+  private _copies: readonly SymmetryTransform[] = [];
+  /** What each copy's wet brush picked up where that copy is, by copy; the stroke's own is _inkState. */
+  private _copyInk: InkState[] = [];
+  /** With copies: what each touched since the preview, and the grain, last caught up. */
+  private _copyDelta = new CopyRegions();
+  private _copyGrainDelta = new CopyRegions();
   // Reusable tinting canvas for color mode — avoids per-stamp allocation
   private _tintCanvas: AnyCanvas | null = null;
   private _tintW = 0;
@@ -337,6 +372,7 @@ export class StampStrokeEngine {
     this._colorMode = !eraser && (descriptor.ink.wetness > 0 || this._dynamicColor);
     this._docWidth = docWidth;
     this._docHeight = docHeight;
+    this._copies = options.symmetry && options.symmetry.length > 1 ? options.symmetry : [];
     const stale = this._rawDirtyRect();
     this._bufferPool.acquire(docWidth, docHeight, stale);
     if (this._grainCanvas && stale) get2dContext(this._grainCanvas).clearRect(stale.x, stale.y, stale.w, stale.h);
@@ -368,6 +404,7 @@ export class StampStrokeEngine {
     this._dirtyMaxY = -Infinity;
     this._resetPreviewDelta();
     this._inkState = initInkState(this._color, null);
+    this._copyInk = this._copies.map(() => initInkState(this._color, null));
   }
 
   stroke(x: number, y: number, pressure: number, layerCtx?: CanvasRenderingContext2D, timestamp = 0, tilt: PenTilt = UPRIGHT) {
@@ -700,96 +737,17 @@ export class StampStrokeEngine {
         // commit, so the stroke-level opacity itself is never jittered.
         const stampAlpha = Math.min(1, effectiveFlow * depletionMult) * (1 - d.jitter.flow * jFlow);
 
-        const tipW = tip.width;
-        const tipH = tip.height;
         // Tips are cached at an even diameter; draw them stretched to the exact
         // footprint, at the exact (subpixel) position, so thin strokes and
         // pressure tapers don't step in whole pixels.
-        const { w: drawW, h: drawH } = tipFootprint(stampSize, d.tip);
+        const { w, h } = tipFootprint(stampSize, d.tip);
 
         // Half-diagonal covers the tip footprint at any rotation, times the
         // lean's stretch (the squash only shortens a dab); +1 absorbs resampling spill at the fractional edges.
-        const reach = Math.sqrt(drawW * drawW + drawH * drawH) / 2 * lean.stretch + 1;
-        const columns = Math.ceil(this._docWidth / 128);
-        for (let ty = Math.max(0, Math.floor((py - reach) / 128));
-          ty <= Math.floor(Math.min(this._docHeight - 1, py + reach) / 128); ty++) {
-          for (let tx = Math.max(0, Math.floor((px - reach) / 128));
-            tx <= Math.floor(Math.min(this._docWidth - 1, px + reach) / 128); tx++) {
-            this._dirtyTiles.add(ty * columns + tx);
-          }
-        }
-        if (px - reach < this._dirtyMinX) this._dirtyMinX = px - reach;
-        if (py - reach < this._dirtyMinY) this._dirtyMinY = py - reach;
-        if (px + reach > this._dirtyMaxX) this._dirtyMaxX = px + reach;
-        if (py + reach > this._dirtyMaxY) this._dirtyMaxY = py + reach;
-        if (px - reach < this._deltaMinX) this._deltaMinX = px - reach;
-        if (py - reach < this._deltaMinY) this._deltaMinY = py - reach;
-        if (px + reach > this._deltaMaxX) this._deltaMaxX = px + reach;
-        if (py + reach > this._deltaMaxY) this._deltaMaxY = py + reach;
-        if (this._grain && !this._grain.perTip) {
-          if (px - reach < this._grainDeltaMinX) this._grainDeltaMinX = px - reach;
-          if (py - reach < this._grainDeltaMinY) this._grainDeltaMinY = py - reach;
-          if (px + reach > this._grainDeltaMaxX) this._grainDeltaMaxX = px + reach;
-          if (py + reach > this._grainDeltaMaxY) this._grainDeltaMaxY = py + reach;
-        }
-
-        // Texture on each tip: the dab is drawn on a scratch canvas, masked by
-        // the grain where it lies in the document, then laid on the buffer.
-        let dctx = ctx;
-        let qx = px, qy = py;
-        let box: { x: number; y: number; w: number; h: number } | null = null;
-        if (this._grain?.perTip) {
-          box = this._dabBox(px, py, reach);
-          if (!box) continue;
-          dctx = this._scratchFor(box);
-          qx = px - box.x;
-          qy = py - box.y;
-        }
-
-        if (this._colorMode) {
-          let tint: HTMLCanvasElement;
-          if (this._dynamicColor) {
-            tint = this._tintedTipFor(tip, state.currentColor) as HTMLCanvasElement;
-          } else {
-            // Reuse a single tinting canvas — grow only, never shrink
-            if (tipW > this._tintW || tipH > this._tintH) {
-              this._tintW = Math.max(this._tintW, tipW);
-              this._tintH = Math.max(this._tintH, tipH);
-              this._tintCanvas = createOffscreenCanvas(this._tintW, this._tintH);
-              this._tintedTip = null;
-            }
-            if (tip !== this._tintedTip || state.currentColor !== this._tintedColor) {
-              const tCtx = get2dContext(this._tintCanvas!);
-              tCtx.globalCompositeOperation = 'source-over';
-              tCtx.clearRect(0, 0, this._tintW, this._tintH);
-              drawImageSafe(tCtx, tip, 0, 0);
-              tintAlphaMask(tCtx, state.currentColor, tipW, tipH);
-              this._tintedTip = tip;
-              this._tintedColor = state.currentColor;
-            }
-            // The tint canvas only grows, so it can be larger than this tip: crop
-            // its top-left tipW×tipH rather than scaling the whole canvas down.
-            tint = this._tintCanvas as HTMLCanvasElement;
-          }
-          dctx.globalAlpha = stampAlpha;
-          dctx.globalCompositeOperation = 'source-over';
-          if (transformDab(dctx, qx, qy, rotation, lean, squash)) {
-            dctx.drawImage(tint, 0, 0, tipW, tipH, -drawW / 2, -drawH / 2, drawW, drawH);
-            dctx.restore();
-          } else {
-            dctx.drawImage(tint, 0, 0, tipW, tipH, qx - drawW / 2, qy - drawH / 2, drawW, drawH);
-          }
-        } else {
-          dctx.globalAlpha = stampAlpha;
-          dctx.globalCompositeOperation = 'source-over';
-          if (transformDab(dctx, qx, qy, rotation, lean, squash)) {
-            drawImageSafe(dctx, tip, -drawW / 2, -drawH / 2, drawW, drawH);
-            dctx.restore();
-          } else {
-            drawImageSafe(dctx, tip, qx - drawW / 2, qy - drawH / 2, drawW, drawH);
-          }
-        }
-        if (box) this._layGrainedDab(ctx, dctx, box, stamp.pressure);
+        const reach = Math.sqrt(w * w + h * h) / 2 * lean.stretch + 1;
+        const dab: Dab = { tip, w, h, reach, rotation, lean, squash, alpha: stampAlpha, pressure: stamp.pressure };
+        this._layDab(ctx, dab, px, py, state.currentColor);
+        if (this._copies.length > 0) this._layCopies(ctx, dab, px, py, k === 0 ? stamp : null, stampSize / 2);
       }
 
       this._prevStamp = stamp;
@@ -797,7 +755,158 @@ export class StampStrokeEngine {
     ctx.globalAlpha = 1;
   }
 
+  /**
+   * Lay one dab centred at (px, py), and note where it went. `matrix` is the
+   * whole of its turn, stretch and mirroring for a symmetry copy; without one
+   * it is the stroke's own dab, placed by transformDab.
+   */
+  private _layDab(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, dab: Dab,
+    px: number, py: number, color: string, matrix: Linear | null = null, copy = 0,
+  ) {
+    const { tip, w: drawW, h: drawH, reach, alpha: stampAlpha } = dab;
+    const tipW = tip.width;
+    const tipH = tip.height;
+    const columns = Math.ceil(this._docWidth / 128);
+    for (let ty = Math.max(0, Math.floor((py - reach) / 128));
+      ty <= Math.floor(Math.min(this._docHeight - 1, py + reach) / 128); ty++) {
+      for (let tx = Math.max(0, Math.floor((px - reach) / 128));
+        tx <= Math.floor(Math.min(this._docWidth - 1, px + reach) / 128); tx++) {
+        this._dirtyTiles.add(ty * columns + tx);
+      }
+    }
+    if (px - reach < this._dirtyMinX) this._dirtyMinX = px - reach;
+    if (py - reach < this._dirtyMinY) this._dirtyMinY = py - reach;
+    if (px + reach > this._dirtyMaxX) this._dirtyMaxX = px + reach;
+    if (py + reach > this._dirtyMaxY) this._dirtyMaxY = py + reach;
+    if (px - reach < this._deltaMinX) this._deltaMinX = px - reach;
+    if (py - reach < this._deltaMinY) this._deltaMinY = py - reach;
+    if (px + reach > this._deltaMaxX) this._deltaMaxX = px + reach;
+    if (py + reach > this._deltaMaxY) this._deltaMaxY = py + reach;
+    if (this._grain && !this._grain.perTip) {
+      if (px - reach < this._grainDeltaMinX) this._grainDeltaMinX = px - reach;
+      if (py - reach < this._grainDeltaMinY) this._grainDeltaMinY = py - reach;
+      if (px + reach > this._grainDeltaMaxX) this._grainDeltaMaxX = px + reach;
+      if (py + reach > this._grainDeltaMaxY) this._grainDeltaMaxY = py + reach;
+    }
+
+    if (this._copies.length > 0) {
+      this._copyDelta.add(copy, px, py, reach);
+      if (this._grain && !this._grain.perTip) this._copyGrainDelta.add(copy, px, py, reach);
+    }
+
+    // Texture on each tip: the dab is drawn on a scratch canvas, masked by
+    // the grain where it lies in the document, then laid on the buffer.
+    let dctx = ctx;
+    let qx = px, qy = py;
+    let box: { x: number; y: number; w: number; h: number } | null = null;
+    if (this._grain?.perTip) {
+      box = this._dabBox(px, py, reach);
+      if (!box) return;
+      dctx = this._scratchFor(box);
+      qx = px - box.x;
+      qy = py - box.y;
+    }
+
+    if (this._colorMode) {
+      let tint: HTMLCanvasElement;
+      // Copies share the tip and colour, or pick up colours of their own: the cache serves both.
+      if (this._dynamicColor || this._copies.length > 0) {
+        tint = this._tintedTipFor(tip, color) as HTMLCanvasElement;
+      } else {
+        // Reuse a single tinting canvas — grow only, never shrink
+        if (tipW > this._tintW || tipH > this._tintH) {
+          this._tintW = Math.max(this._tintW, tipW);
+          this._tintH = Math.max(this._tintH, tipH);
+          this._tintCanvas = createOffscreenCanvas(this._tintW, this._tintH);
+          this._tintedTip = null;
+        }
+        if (tip !== this._tintedTip || color !== this._tintedColor) {
+          const tCtx = get2dContext(this._tintCanvas!);
+          tCtx.globalCompositeOperation = 'source-over';
+          tCtx.clearRect(0, 0, this._tintW, this._tintH);
+          drawImageSafe(tCtx, tip, 0, 0);
+          tintAlphaMask(tCtx, color, tipW, tipH);
+          this._tintedTip = tip;
+          this._tintedColor = color;
+        }
+        // The tint canvas only grows, so it can be larger than this tip: crop
+        // its top-left tipW×tipH rather than scaling the whole canvas down.
+        tint = this._tintCanvas as HTMLCanvasElement;
+      }
+      dctx.globalAlpha = stampAlpha;
+      dctx.globalCompositeOperation = 'source-over';
+      if (this._placeDab(dctx, qx, qy, dab, matrix)) {
+        dctx.drawImage(tint, 0, 0, tipW, tipH, -drawW / 2, -drawH / 2, drawW, drawH);
+        dctx.restore();
+      } else {
+        dctx.drawImage(tint, 0, 0, tipW, tipH, qx - drawW / 2, qy - drawH / 2, drawW, drawH);
+      }
+    } else {
+      dctx.globalAlpha = stampAlpha;
+      dctx.globalCompositeOperation = 'source-over';
+      if (this._placeDab(dctx, qx, qy, dab, matrix)) {
+        drawImageSafe(dctx, tip, -drawW / 2, -drawH / 2, drawW, drawH);
+        dctx.restore();
+      } else {
+        drawImageSafe(dctx, tip, qx - drawW / 2, qy - drawH / 2, drawW, drawH);
+      }
+    }
+    if (box) this._layGrainedDab(ctx, dctx, box, dab.pressure);
+  }
+
+  /** Set `ctx` up for a dab drawn centred on the origin, as transformDab does. */
+  private _placeDab(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, x: number, y: number, dab: Dab, matrix: Linear | null): boolean {
+    if (!matrix) return transformDab(ctx, x, y, dab.rotation, dab.lean, dab.squash);
+    ctx.save();
+    ctx.transform(matrix.a, matrix.b, matrix.c, matrix.d, x, y);
+    return true;
+  }
+
+  /**
+   * Lay a dab's symmetry copies: the same dab, moved, turned and mirrored.
+   * They read no random values and change nothing of the path's, so the
+   * stroke itself runs as it would without them. Only a wet brush keeps
+   * something per copy: what it picks up where that copy is, sampled as the
+   * stroke's own is, once per stamp (`stamp` is null for scattered extras,
+   * which mix in the stamp's sample).
+   */
+  private _layCopies(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, dab: Dab,
+    px: number, py: number, stamp: StampPoint | null, radius: number,
+  ) {
+    const state = this._inkState!;
+    const { ink, tip: { shape } } = this._descriptor!;
+    const wet = this._colorMode && ink.wetness > 0 && state.layerSnapshot !== null;
+    const own = dabMatrix(dab.rotation, dab.lean, dab.squash);
+    const laid = [{ x: px, y: py, m: own }];
+    for (let i = 1; i < this._copies.length; i++) {
+      const t = this._copies[i];
+      let color = state.currentColor;
+      if (wet) {
+        const picked = this._copyInk[i];
+        picked.originalColor = state.originalColor;
+        if (stamp) {
+          picked.layerSnapshot = state.layerSnapshot;
+          const at = applyTransform(t, stamp.x, stamp.y);
+          applyPickup(ink, picked, at.x, at.y, radius);
+        } else {
+          picked.currentColor = picked.pickedWeight > 0 ? lerpOklab(picked.originalColor, picked.pickedColor, picked.pickedWeight) : picked.originalColor;
+        }
+        color = picked.currentColor;
+      }
+      const { x, y } = applyTransform(t, px, py);
+      const r = dab.reach;
+      if (x + r <= 0 || y + r <= 0 || x - r >= this._docWidth || y - r >= this._docHeight) continue;
+      const m = multiply(t, own);
+      if (laid.some(o => Math.abs(o.x - x) < COINCIDE_PX && Math.abs(o.y - y) < COINCIDE_PX && sameFootprint(shape, o.m, m))) continue;
+      laid.push({ x, y, m });
+      this._layDab(ctx, dab, x, y, color, m, i);
+    }
+  }
+
   private _resetGrainDelta() {
+    this._copyGrainDelta.clear();
     this._grainDeltaMinX = Infinity;
     this._grainDeltaMinY = Infinity;
     this._grainDeltaMaxX = -Infinity;
@@ -851,7 +960,14 @@ export class StampStrokeEngine {
     if (!this._grainCanvas || this._grainCanvas.width !== this._docWidth || this._grainCanvas.height !== this._docHeight) {
       this._grainCanvas = createOffscreenCanvas(this._docWidth, this._docHeight);
     }
-    if (this._grainDeltaMaxX >= this._grainDeltaMinX) {
+    if (this._copies.length > 0) {
+      const from = get2dContext(buf), to = get2dContext(this._grainCanvas);
+      for (const { x, y, w, h } of this._copyGrainDelta.take(this._docWidth, this._docHeight)) {
+        const img = from.getImageData(x, y, w, h);
+        applyGrain(img.data, w, h, x, y, this._grain);
+        to.putImageData(img, x, y);
+      }
+    } else if (this._grainDeltaMaxX >= this._grainDeltaMinX) {
       const x = Math.max(0, Math.floor(this._grainDeltaMinX));
       const y = Math.max(0, Math.floor(this._grainDeltaMinY));
       const w = Math.min(this._docWidth, Math.ceil(this._grainDeltaMaxX)) - x;
@@ -977,7 +1093,10 @@ export class StampStrokeEngine {
     const box = this.getDirtyBounds();
     if (!box || this._dirtyTiles.size * 128 * 128 * 2 >= box.w * box.h) return null;
     const columns = Math.ceil(this._docWidth / 128);
-    return Array.from(this._dirtyTiles, key => {
+    // A plain stroke's tiles are neighbours in stroke order, and are read back
+    // together; copies take turns, so theirs are put in document order.
+    const tiles = this._copies.length > 0 ? [...this._dirtyTiles].sort((a, b) => a - b) : this._dirtyTiles;
+    return Array.from(tiles, key => {
       const x = (key % columns) * 128, y = Math.floor(key / columns) * 128;
       return { x, y, w: Math.min(128, this._docWidth - x), h: Math.min(128, this._docHeight - y) };
     });
@@ -1137,6 +1256,7 @@ export class StampStrokeEngine {
   }
 
   private _resetPreviewDelta() {
+    this._copyDelta.clear();
     this._deltaMinX = Infinity;
     this._deltaMinY = Infinity;
     this._deltaMaxX = -Infinity;
@@ -1158,6 +1278,14 @@ export class StampStrokeEngine {
     this._resetPreviewDelta();
     if (w <= 0 || h <= 0) return null;
     return { x, y, w, h };
+  }
+
+  /**
+   * What takePreviewDelta covers, a region per symmetry copy (they may
+   * overlap), or null for a stroke without copies. Take one or the other.
+   */
+  takePreviewRegions(): { x: number; y: number; w: number; h: number }[] | null {
+    return this._copies.length > 0 ? this._copyDelta.take(this._docWidth, this._docHeight) : null;
   }
 
   /**

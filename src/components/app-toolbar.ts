@@ -7,6 +7,7 @@ import { toolIcons, toolLabels, toolShortcuts, actionIcons, CHILD_TOOLS, shapesI
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import './tool-settings.js';
 import { keyIsForEditorOf } from '../utils/focus-editor.js';
+import { butterflyIcon, symmetryIcons, symmetryInUse, symmetryLabels, symmetryOf } from './symmetry-panel.js';
 
 /** Modifier-key prefix for shortcut hints: ⌘ on Apple platforms, Ctrl+ elsewhere. */
 const modKey = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '\u2318' : 'Ctrl+';
@@ -273,6 +274,23 @@ export class AppToolbar extends LitElement {
       flex-shrink: 0;
     }
 
+    /* Symmetry is on: said on the tool's button, since its sheet is closed. */
+    .symmetry-badge {
+      position: absolute;
+      top: -2px;
+      right: -4px;
+      display: flex;
+      padding: 2px;
+      border-radius: 50%;
+      background: #ff9500;
+      color: #1c1c1c;
+    }
+
+    .symmetry-badge svg {
+      width: 14px;
+      height: 14px;
+    }
+
     /* ── Child Mode ───────────────────────────── */
     .child-bar {
       display: flex;
@@ -384,6 +402,21 @@ export class AppToolbar extends LitElement {
       background: #555;
       margin: 0 2px;
       flex-shrink: 0;
+    }
+
+    /* Two rows of tools, not three, on a phone. */
+    @media (max-width: 420px) {
+      .child-tools-row {
+        gap: 3px;
+      }
+
+      .child-tool-btn {
+        width: 45px;
+      }
+
+      .child-sep {
+        display: none;
+      }
     }
 
     .child-color-picker {
@@ -562,6 +595,7 @@ export class AppToolbar extends LitElement {
     const strokeColor = this.ctx.state.strokeColor;
     const brushSize = this.ctx.state.brush.size;
     const activeSize = this._closestChildSize(brushSize);
+    const butterfly = symmetryOf(this.ctx).mode !== 'off';
 
     return html`
       <div class="child-bar">
@@ -606,6 +640,14 @@ export class AppToolbar extends LitElement {
               @click=${() => this._selectTool(tool)}
             >${toolIcons[tool]}</button>
           `)}
+
+          <button
+            class="child-tool-btn ${butterfly ? 'active' : ''}"
+            title="Butterfly: draw both sides at once"
+            aria-label="Butterfly mirror"
+            aria-pressed=${butterfly ? 'true' : 'false'}
+            @click=${() => this.ctx.setSymmetry(butterfly ? { mode: 'off' } : { mode: 'horizontal', centre: null })}
+          >${butterflyIcon}</button>
 
           <div class="child-sep"></div>
 
@@ -666,16 +708,20 @@ export class AppToolbar extends LitElement {
         const displayTool = activeToolInGroup ?? group[0];
         const isActiveGroup = group.includes(activeTool);
         const isShapeGroup = group === shapeToolGroup;
+        const mirrored = isActiveGroup && symmetryInUse(this.ctx);
+        const mode = symmetryOf(this.ctx).mode;
+        const label = (isShapeGroup ? 'Shapes' : toolLabels[displayTool]) + (mirrored ? `, ${symmetryLabels[mode]} symmetry on` : '');
 
         return html`
           <button
             class=${isActiveGroup ? 'active' : ''}
-            title=${isShapeGroup ? 'Shapes' : toolLabels[displayTool]}
-            aria-label=${isShapeGroup ? 'Shapes' : toolLabels[displayTool]}
+            style=${mirrored ? 'position:relative' : ''}
+            title=${label}
+            aria-label=${label}
             aria-expanded=${this._popoverGroup === i}
             aria-controls="mobile-tool-popover"
             @click=${() => this._onMobileToolTap(group, i)}
-          >${isShapeGroup ? shapesIcon : toolIcons[displayTool]}</button>
+          >${isShapeGroup ? shapesIcon : toolIcons[displayTool]}${mirrored ? html`<span class="symmetry-badge">${symmetryIcons[mode]}</span>` : ''}</button>
         `;
       })}
 
@@ -827,7 +873,7 @@ export class AppToolbar extends LitElement {
         </button>
         <div class="popover-divider"></div>
       ` : ''}
-      <tool-settings></tool-settings>
+      <tool-settings @close-popover=${this._closePopover}></tool-settings>
     `;
   }
 }

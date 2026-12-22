@@ -110,7 +110,7 @@ describe('committing a crop without a keyboard', () => {
     await canvas.updateComplete;
 
     expect(commits).toHaveLength(1);
-    expect(commits[0].detail).toEqual({ width: 200, height: 150 });
+    expect(commits[0].detail).toEqual({ width: 200, height: 150, x: 100, y: 100 });
     expect(layer.canvas.width).toBe(200);
     expect(layer.canvas.height).toBe(150);
     expect((canvas as any)._cropRect).toBeNull();

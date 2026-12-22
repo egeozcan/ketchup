@@ -1,4 +1,5 @@
 import type { BlendMode, BrushDescriptor } from './engine/types.js';
+import type { SymmetrySettings } from './engine/symmetry.js';
 
 export const SHAPE_TOOLS = [
   'rectangle',
@@ -89,6 +90,8 @@ export interface DrawingState {
   eyedropperSampleAll: boolean;
   /** How far the brush trails the pointer to steady it, 0–100 % (0 = off). */
   stabilizer: number;
+  /** Symmetry drawing: brush, eraser and shape strokes repeated about a centre; saved with the project. */
+  symmetry: SymmetrySettings;
   childMode: boolean;
 }
 
@@ -109,6 +112,8 @@ export type HistoryEntry =
       beforeHeight: number;
       afterWidth: number;
       afterHeight: number;
+      /** Where the cropped document's corner was in the one before, so document points can follow; absent in entries stored without it. */
+      origin?: Point;
     }
   | {
       type: 'merge';

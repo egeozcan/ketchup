@@ -27,6 +27,8 @@ import {
 import { toolForShortcut, CHILD_TOOL_SET } from './tool-icons.js';
 import { DEFAULT_STAMP_SIZE, normalizeStampSize } from '../tools/stamp-size.js';
 import { normalizeStabilizer } from '../engine/stabilizer.js';
+import { NO_SYMMETRY, normalizeSymmetry, shiftSymmetry, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
+import { SYMMETRY_SHORTCUT, usesSymmetry } from './symmetry-overlay.js';
 import './app-toolbar.js';
 import './tool-settings.js';
 import { generateUUID } from '../utils/uuid.js';
@@ -528,6 +530,7 @@ export class DrawingApp extends LitElement {
       fontItalic: false,
       eyedropperSampleAll: true,
       stabilizer: 0,
+      symmetry: { ...NO_SYMMETRY },
       childMode: false,
     };
     this._provider = new ContextProvider(this, {
@@ -1941,6 +1944,7 @@ export class DrawingApp extends LitElement {
             fontItalic: this._state.fontItalic,
             eyedropperSampleAll: this._state.eyedropperSampleAll,
             stabilizer: this._state.stabilizer,
+            symmetry: { ...this._state.symmetry },
             childMode: this._state.childMode,
           };
           const snapshotWidth = this._state.documentWidth;
@@ -2462,8 +2466,8 @@ export class DrawingApp extends LitElement {
   }
 
   private _onCropCommit(e: CustomEvent) {
-    const { width, height } = e.detail;
-    this._applyDocumentDimensions(width, height);
+    const { width, height, x = 0, y = 0 } = e.detail;
+    this._applyDocumentDimensions(width, height, -x, -y);
     // Force Lit re-render by creating new layers array reference
     // (layer.canvas was mutated in-place by drawing-canvas commitCrop)
     this._state = { ...this._state, layers: [...this._state.layers] };
@@ -2580,7 +2584,7 @@ export class DrawingApp extends LitElement {
         this.canvas.cancelExternalFloat();
       } else {
         // Ending text being typed uses it too (focus was on Bold, say).
-        if (this.canvas?.isTextEditing?.()) e.preventDefault();
+        if (this.canvas?.isTextEditing?.() || this.canvas?.isMovingSymmetryCentre) e.preventDefault();
         this.canvas?.clearSelection();
       }
     } else if (ctrl && key === 'a' && e.shiftKey) {
@@ -2638,6 +2642,11 @@ export class DrawingApp extends LitElement {
       } else {
         this._updateBrush({ hardness: Math.round(Math.max(0, current - 0.1) * 10) / 10 });
       }
+    } else if (!ctrl && !e.altKey && !e.shiftKey && key === SYMMETRY_SHORTCUT) {
+      // Only where it shows: under another tool nothing would say it is on.
+      if (!usesSymmetry(this._state.activeTool) || e.repeat || this.canvas?.isGestureActive?.()) return;
+      e.preventDefault();
+      this._setSymmetry({ mode: this._state.symmetry.mode === 'off' ? this._lastSymmetryMode : 'off' });
     } else if (!ctrl && !e.altKey && !e.shiftKey && key.length === 1) {
       const tool = toolForShortcut(key);
       if (tool && tool !== this._state.activeTool) {
@@ -2687,6 +2696,7 @@ export class DrawingApp extends LitElement {
       fontItalic: false,
       eyedropperSampleAll: true,
       stabilizer: 0,
+      symmetry: { ...NO_SYMMETRY },
       childMode: false,
     };
     // Child mode, which kept the compact layout at any width, is off now.
@@ -2872,6 +2882,7 @@ export class DrawingApp extends LitElement {
         fontItalic: ts.fontItalic ?? false,
         eyedropperSampleAll: ts.eyedropperSampleAll ?? true,
         stabilizer: normalizeStabilizer(ts.stabilizer),
+        symmetry: normalizeSymmetry(ts.symmetry, record.canvasWidth, record.canvasHeight),
         childMode: ts.childMode ?? false,
       };
       // The layout the view is restored into: the size observer may not have
@@ -2943,9 +2954,23 @@ export class DrawingApp extends LitElement {
   private _unsavableProjectId: string | null = null;
 
 
-  /** Set document dimensions without clearing history (used by crop commit/undo). */
-  private _applyDocumentDimensions(width: number, height: number) {
-    this._state = { ...this._state, documentWidth: width, documentHeight: height };
+  /** Set document dimensions without clearing history (used by crop commit/undo); (dx, dy) is how far its content moved. */
+  private _applyDocumentDimensions(width: number, height: number, dx = 0, dy = 0) {
+    this._state = {
+      ...this._state, documentWidth: width, documentHeight: height,
+      symmetry: shiftSymmetry(this._state.symmetry, dx, dy, width, height),
+    };
+  }
+
+  /** The mode the symmetry shortcut turns back on. */
+  private _lastSymmetryMode: SymmetryMode = 'horizontal';
+
+  private _setSymmetry(symmetry: Partial<SymmetrySettings>) {
+    const next = normalizeSymmetry({ ...this._state.symmetry, ...symmetry }, this._state.documentWidth, this._state.documentHeight);
+    if (next.mode !== 'off') this._lastSymmetryMode = next.mode;
+    else if (this._state.symmetry.mode !== 'off') this._lastSymmetryMode = this._state.symmetry.mode;
+    this._state = { ...this._state, symmetry: next };
+    this._markDirty('setting');
   }
 
   /**
@@ -3394,6 +3419,8 @@ export class DrawingApp extends LitElement {
         this._state = { ...this._state, stabilizer: normalizeStabilizer(percent, this._state.stabilizer) };
         this._markDirty('setting');
       },
+      setSymmetry: (symmetry: Partial<SymmetrySettings>) => this._setSymmetry(symmetry),
+      placeSymmetryCentre: () => this.canvas?.placeSymmetryCentre(),
       confirm: (options: ConfirmOptions) => this._confirm(options),
       canUndo: this._canUndo,
       canRedo: this._canRedo,
@@ -4028,7 +4055,7 @@ export class DrawingApp extends LitElement {
           canvas.getContext('2d')!.putImageData(snap.imageData, 0, 0);
           return { ...layer, canvas, visible: snap.visible, opacity: snap.opacity, blendMode: snap.blendMode ?? ('normal' as BlendMode), alphaLocked: snap.alphaLocked === true, name: snap.name };
         });
-        this._applyDocumentDimensions(width, height);
+        this._applyDocumentDimensions(width, height, detail.dx ?? 0, detail.dy ?? 0);
         this._state = { ...this._state, layers: newLayers };
         break;
       }

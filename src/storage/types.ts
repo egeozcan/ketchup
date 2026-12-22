@@ -55,6 +55,8 @@ export interface ToolSettings {
   fontItalic?: boolean;
   eyedropperSampleAll?: boolean;
   stabilizer?: number;
+  /** A SymmetrySettings, read through normalizeSymmetry; absent in settings stored before symmetry existed: off. */
+  symmetry?: unknown;
   childMode?: boolean;
 }
 
@@ -96,6 +98,7 @@ export type SerializedHistoryEntry =
       beforeHeight: number;
       afterWidth: number;
       afterHeight: number;
+      origin?: { x: number; y: number };
     }
   | {
       type: 'merge';

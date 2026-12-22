@@ -18,6 +18,8 @@ import { getStampThumbnailUrl, removeStampThumbnail } from '../utils/stamp-thumb
 import { MAX_STAMP_SIZE, MIN_STAMP_SIZE } from '../tools/stamp-size.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { toolIcons, toolLabels, toolShortcuts } from './tool-icons.js';
+import { usesSymmetry } from './symmetry-overlay.js';
+import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
 
 /** How the brush preview's imagined pen leans: toward the viewer, across the mostly level stroke, so tilt shows. */
@@ -57,6 +59,8 @@ const PRESET_CATEGORIES: { id: BrushPreset['category']; label: string }[] = [
   { id: 'effects', label: 'Effects' },
 ];
 
+type SettingsPanel = 'color' | 'brush' | 'symmetry';
+
 type BrushPage = 'stroke' | 'tip' | 'stylus' | 'shape' | 'scatter' | 'color' | 'texture' | 'ink';
 
 /** Brush settings pages, in the order Photoshop's Brush Settings panel lists its sections. */
@@ -88,7 +92,7 @@ function brushPageInUse(page: BrushPage, b: BrushDescriptor): boolean {
 
 @customElement('tool-settings')
 export class ToolSettings extends LitElement {
-  static override styles = css`
+  static override styles = [css`
     :host {
       display: flex;
       align-items: center;
@@ -1328,7 +1332,7 @@ export class ToolSettings extends LitElement {
     :host([mobile]) .stamp-size-input {
       min-height: 2.75rem;
     }
-  `;
+  `, symmetryStyles];
 
   @state() private _aspectLock = false;
   @state() private _recentStamps: StampEntry[] = [];
@@ -1346,8 +1350,8 @@ export class ToolSettings extends LitElement {
   /** 0..1 while a brush file is being imported, else null. */
   @state() private _importProgress: number | null = null;
   private _tipThumbUrls = new Map<string, string>();
-  /** Which desktop settings panel (color or brush) is open, if any. */
-  @state() private _openPanel: 'color' | 'brush' | null = null;
+  /** Which desktop settings panel is open, if any. */
+  @state() private _openPanel: SettingsPanel | null = null;
   private _refocusAfterClose = false;
   private _previewCache = new Map<string, string>();
   private _tipPreviewCache = new Map<string, string>();
@@ -1935,15 +1939,16 @@ export class ToolSettings extends LitElement {
   }
 
   /** Whether the desktop bar currently renders the given panel's trigger. */
-  private _panelAvailable(panel: 'color' | 'brush'): boolean {
+  private _panelAvailable(panel: SettingsPanel): boolean {
     const ctx = this._ctx.value;
     if (!ctx || ctx.isMobile) return false;
     const tool = ctx.state.activeTool;
+    if (panel === 'symmetry') return usesSymmetry(tool);
     if (panel === 'brush') return tool === 'pencil' || tool === 'eraser';
     return tool !== 'select' && tool !== 'eraser' && tool !== 'stamp';
   }
 
-  private _togglePanel(panel: 'color' | 'brush') {
+  private _togglePanel(panel: SettingsPanel) {
     if (this._openPanel === panel) {
       this._closePanel();
       return;
@@ -2025,6 +2030,46 @@ export class ToolSettings extends LitElement {
     return html`
       ${grid}
       <label class="custom-color">${picker} Custom color…</label>
+    `;
+  }
+
+  /**
+   * Symmetry: a button with a panel on the desktop bar; on a phone its tiles,
+   * straight in the tool's sheet, which "Move centre" closes to show the canvas.
+   */
+  private _renderSymmetry() {
+    const s = symmetryOf(this._ctx.value);
+    if (this.ctx.isMobile) {
+      return html`
+        <div class="symmetry-section">
+          <label>Symmetry</label>
+          ${renderSymmetryControls(this.ctx, () => this.dispatchEvent(new CustomEvent('close-popover', { bubbles: true, composed: true })))}
+        </div>
+      `;
+    }
+    const open = this._openPanel === 'symmetry';
+    return html`
+      <div class="section panel-wrap" data-panel="symmetry" @focusout=${this._onPanelFocusOut}>
+        <button
+          class="panel-trigger symmetry-trigger ${open ? 'open' : ''} ${s.mode !== 'off' ? 'on' : ''}"
+          title=${symmetryTitle(s)}
+          aria-label=${s.mode === 'off' ? 'Symmetry' : symmetryTitle(s)}
+          aria-haspopup="dialog"
+          aria-controls="symmetry-panel"
+          aria-expanded=${open ? 'true' : 'false'}
+          @click=${() => this._togglePanel('symmetry')}
+        >
+          ${symmetryIcons[s.mode === 'off' ? 'horizontal' : s.mode]}
+          <span class="symmetry-trigger-label">Symmetry</span>
+          <span class="chevron">&#9660;</span>
+        </button>
+        ${open ? html`
+          <div id="symmetry-panel" class="settings-panel symmetry-panel" role="dialog" aria-label="Symmetry">
+            <div class="panel-heading">Symmetry</div>
+            ${renderSymmetryControls(this.ctx, () => this._closePanel())}
+          </div>
+        ` : nothing}
+      </div>
     `;
   }
 
@@ -2806,7 +2851,7 @@ export class ToolSettings extends LitElement {
 
       ${isShapeTool(activeTool) ? html`
         <div class="section">
-          <label>Shape</label>
+          <label class="shape-label">Shape</label>
           <div class="shape-picker" role="group" aria-label="Shape">
             ${SHAPE_TOOLS.map(shape => html`
               <button
@@ -2854,6 +2899,8 @@ export class ToolSettings extends LitElement {
 
       <div class="separator"></div>
       ` : nothing}
+
+      ${isMobile && usesSymmetry(activeTool) ? this._renderSymmetry() : nothing}
 
       <div class="section">
         <label>${activeTool === 'stamp' ? 'Stamp size' : 'Size'}</label>
@@ -2967,6 +3014,8 @@ export class ToolSettings extends LitElement {
             </div>
           `
         : ''}
+
+      ${!isMobile && usesSymmetry(activeTool) ? this._renderSymmetry() : nothing}
 
       ${activeTool === 'crop'
         ? html`
