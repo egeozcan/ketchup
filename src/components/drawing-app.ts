@@ -2587,7 +2587,7 @@ export class DrawingApp extends LitElement {
     }
     const symmetry = this._state.symmetry;
     this._applyDocumentDimensions(width, height, transformSymmetry(symmetry, beforeWidth, beforeHeight, t));
-    this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, t);
+    if (this._lastSymmetryMode) this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, t);
     this._state = { ...this._state, layers: layers.map((layer, i) => ({ ...layer, canvas: after[i].canvas })) };
     this.canvas.pushLayerOperation({
       type: 'crop',
@@ -2791,7 +2791,7 @@ export class DrawingApp extends LitElement {
       // Only where it shows: under another tool nothing would say it is on.
       if (!usesSymmetry(this._state.activeTool) || e.repeat || this.canvas?.isGestureActive?.()) return;
       e.preventDefault();
-      this._setSymmetry({ mode: this._state.symmetry.mode === 'off' ? this._lastSymmetryMode : 'off' });
+      this._toggleSymmetry();
     } else if (!ctrl && !e.altKey && !e.shiftKey && key.length === 1) {
       const tool = toolForShortcut(key);
       if (tool && tool !== this._state.activeTool) {
@@ -2844,6 +2844,7 @@ export class DrawingApp extends LitElement {
       symmetry: { ...NO_SYMMETRY },
       childMode: false,
     };
+    this._lastSymmetryMode = null;
     // Child mode, which kept the compact layout at any width, is off now.
     if (this._layoutWidth > 0) this._updateMobileLayout(this._layoutWidth);
     await this.updateComplete;
@@ -3030,6 +3031,7 @@ export class DrawingApp extends LitElement {
         symmetry: normalizeSymmetry(ts.symmetry, record.canvasWidth, record.canvasHeight),
         childMode: ts.childMode ?? false,
       };
+      this._lastSymmetryMode = null;
       // The layout the view is restored into: the size observer may not have
       // reported yet, and a phone restored in the desktop layout gets reset.
       // Its content width, as the observer reports it (not the safe-area padding).
@@ -3104,8 +3106,13 @@ export class DrawingApp extends LitElement {
     this._state = { ...this._state, documentWidth: width, documentHeight: height, symmetry };
   }
 
-  /** The mode the symmetry shortcut turns back on. */
-  private _lastSymmetryMode: SymmetryMode = 'horizontal';
+  /** The mode the shortcut and the children's butterfly turn back on; null before it was ever on. */
+  private _lastSymmetryMode: SymmetryMode | null = null;
+
+  private _toggleSymmetry(first: Partial<SymmetrySettings> = { mode: 'horizontal' }) {
+    if (this._state.symmetry.mode !== 'off') this._setSymmetry({ mode: 'off' });
+    else this._setSymmetry(this._lastSymmetryMode ? { mode: this._lastSymmetryMode } : first);
+  }
 
   private _setSymmetry(symmetry: Partial<SymmetrySettings>) {
     const next = normalizeSymmetry({ ...this._state.symmetry, ...symmetry }, this._state.documentWidth, this._state.documentHeight);
@@ -3564,6 +3571,7 @@ export class DrawingApp extends LitElement {
         this._markDirty('setting');
       },
       setSymmetry: (symmetry: Partial<SymmetrySettings>) => this._setSymmetry(symmetry),
+      toggleSymmetry: (first?: Partial<SymmetrySettings>) => this._toggleSymmetry(first),
       placeSymmetryCentre: () => this.canvas?.placeSymmetryCentre(),
       confirm: (options: ConfirmOptions) => this._confirm(options),
       canUndo: this._canUndo,
@@ -4235,7 +4243,7 @@ export class DrawingApp extends LitElement {
         const change: DocumentTransform | undefined = detail.change;
         this._applyDocumentDimensions(width, height, restoreSymmetry(
           this._state.symmetry, detail, detail.undone === true, { width: documentWidth, height: documentHeight }, { width, height }));
-        this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, change);
+        if (this._lastSymmetryMode) this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, change);
         this._state = { ...this._state, layers: newLayers };
         if (resized && !detail.keepView) void this._frameDocument();
         break;

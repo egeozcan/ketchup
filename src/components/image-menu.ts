@@ -4,6 +4,7 @@ import { ContextConsumer } from '@lit/context';
 import { drawingContext } from '../contexts/drawing-context.js';
 import { IMAGE_COMMANDS, type ImageCommand } from './image-commands.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
+import { markDismissingPress } from '../utils/dismissing-press.js';
 
 /** The desktop bar's document size, a button that opens what can be done to the whole image. */
 @customElement('image-menu')
@@ -148,7 +149,9 @@ export class ImageMenu extends LitElement {
   }
 
   private _onOutsidePointer = (e: PointerEvent) => {
-    if (!e.composedPath().includes(this)) this._hide();
+    if (e.composedPath().includes(this)) return;
+    markDismissingPress(e);
+    this._hide();
   };
 
   /** Escape closes the menu wherever focus is, and only that (the app would also cancel a float). */

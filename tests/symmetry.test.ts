@@ -6,7 +6,7 @@ import {
 import { StampStrokeEngine } from '../src/engine/stamp-stroke.ts';
 import { SymmetryOverlay } from '../src/components/symmetry-overlay.ts';
 import { drawSymmetricShape, symmetricShapeRegion } from '../src/tools/symmetric-shapes.ts';
-import { fillPoints, planSymmetricFill } from '../src/tools/symmetric-fill.ts';
+import { planSymmetricFill } from '../src/tools/symmetric-fill.ts';
 import { restoreSymmetry, symmetryChange, transformSymmetry } from '../src/utils/document-symmetry.ts';
 import { transformPoint, transformedSize, type DocumentTransform } from '../src/utils/document-transform.ts';
 import { deserializeHistoryEntry, serializeHistoryEntry } from '../src/utils/storage-serialization.ts';
@@ -153,8 +153,10 @@ function pixels(rows: string[], colors: Record<string, number[]>) {
 
 describe('symmetric fill', () => {
   const WHITE = [255, 255, 255, 255], BLACK = [0, 0, 0, 255];
-  const run = (ctx: CanvasRenderingContext2D, points: { x: number; y: number }[], color = '#ff0000') => {
-    const plan = planSymmetricFill(ctx, points, color);
+  /** Fills from (x, y) under `settings`, whose own document is the picture. */
+  const run = (ctx: CanvasRenderingContext2D, x: number, y: number, settings: SymmetrySettings, color = '#ff0000') => {
+    const { width, height } = ctx.canvas;
+    const plan = planSymmetricFill(ctx, x, y, symmetryTransforms(settings, width, height), color);
     let step = plan.next();
     while (!step.done) step = plan.next();
     return step.value;
@@ -177,40 +179,102 @@ describe('symmetric fill', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it('finds each copy\'s pixel, on the document only', () => {
-    const at = (s: SymmetrySettings, x: number, y: number) => fillPoints(symmetryTransforms(s, W, H), x, y, W, H).map(p => [p.x, p.y]);
-    expect(at(sym('four'), 0, 0)).toEqual([[0, 0], [199, 0], [0, 99], [199, 99]]);
-    expect(at(sym('horizontal', { centre: { x: 20, y: 0 } }), 90, 10)).toEqual([[90, 10]]);
-    expect(at(sym('off'), 3, 4)).toEqual([[3, 4]]);
+  /** A white page with black outlines of radius r at each centre, `wobble` pixels off round. */
+  const circles = (width: number, height: number, list: { x: number; y: number; r: number; wobble?: number; gap?: boolean }[]) => {
+    const { ctx, image } = pixels(Array.from({ length: height }, () => '.'.repeat(width)), { '.': WHITE });
+    for (const { x, y, r, wobble = 0, gap } of list) for (let py = 0; py < height; py++) for (let px = 0; px < width; px++) {
+      const dx = px + 0.5 - x, dy = py + 0.5 - y, a = Math.atan2(dy, dx);
+      if (gap && Math.abs(a) < 0.3) continue;
+      // Grey where the line only half covers a pixel, as antialiasing leaves it.
+      const cover = Math.max(0, Math.min(1, 2 - Math.abs(Math.hypot(dx, dy) - r - wobble * Math.sin(3 * a))));
+      if (cover > 0) image.data.fill(255 * (1 - cover), (py * width + px) * 4, (py * width + px) * 4 + 3);
+    }
+    return ctx;
+  };
+  const painted = (patches: ReturnType<typeof run>, x: number, y: number) => patches.some(p => {
+    const i = ((y - p.y) * p.after.width + x - p.x) * 4;
+    return x >= p.x && y >= p.y && x < p.x + p.after.width && y < p.y + p.after.height && p.after.data[i + 1] === 0 && p.before.data[i + 1] !== 0;
   });
 
   it('fills both wings as one edit', () => {
     const rows = ['.......', '###.###', '#.#.#.#', '###.###', '.......'];
     const { ctx } = pixels(rows, { '.': WHITE, '#': BLACK });
-    const patches = run(ctx, [{ x: 1, y: 2 }, { x: 5, y: 2 }]);
+    const patches = run(ctx, 1, 2, sym('horizontal'));
     expect(patches).toHaveLength(2);
     expect(paint(rows, patches)).toEqual(['.......', '###.###', '#*#.#*#', '###.###', '.......']);
   });
 
   it('fills a background once, though both points are in it', () => {
     const { ctx } = pixels(['.....', '.###.', '.....'], { '.': WHITE, '#': BLACK });
-    const patches = run(ctx, [{ x: 0, y: 0 }, { x: 4, y: 0 }]);
-    expect(patches).toHaveLength(1);
+    expect(run(ctx, 0, 0, sym('horizontal'))).toHaveLength(1);
   });
 
   it('doesn\'t run on into a neighbour of the fill\'s own colour', () => {
     // 'r' is within tolerance of the red the first area becomes, and next to it.
     const rows = ['..rr..', '..rr..'];
     const { ctx } = pixels(rows, { '.': WHITE, r: [250, 10, 10, 255] });
-    expect(paint(rows, run(ctx, [{ x: 0, y: 0 }, { x: 5, y: 0 }, { x: 1, y: 1 }]))).toEqual(['**rr**', '**rr**']);
+    expect(paint(rows, run(ctx, 0, 0, sym('horizontal')))).toEqual(['**rr**', '**rr**']);
   });
 
-  it('makes one patch of areas that wind around each other, and keeps what lies between', () => {
-    const rows = ['.....#', '.###.#', '.#a#.#', '.###.#', '.....#'];
-    const { ctx } = pixels(rows, { '.': WHITE, '#': BLACK, a: [0, 200, 0, 255] });
-    const patches = run(ctx, [{ x: 0, y: 0 }, { x: 2, y: 2 }]);
+  it('makes one patch of areas whose rectangles overlap, and keeps what lies between', () => {
+    const rows = ['...#', '..#.', '.#..', '#...'];
+    const { ctx } = pixels(rows, { '.': WHITE, '#': BLACK });
+    const patches = run(ctx, 0, 0, sym('horizontal', { angle: 45 }));
     expect(patches).toHaveLength(1);
-    expect(paint(rows, patches)).toEqual(['*****#', '*###*#', '*#*#*#', '*###*#', '*****#']);
+    expect(paint(rows, patches)).toEqual(['***#', '**#*', '*#**', '#***']);
+  });
+
+  it.each(['horizontal', 'four', 'kaleidoscope'] as const)('fills a shape drawn on one side only, and not the page beside it: %s', mode => {
+    const patches = run(circles(120, 80, [{ x: 95, y: 30, r: 15 }]), 95, 30, sym(mode));
+    expect(patches).toHaveLength(1);
+    expect(painted(patches, 95, 30)).toBe(true);
+    expect(painted(patches, 25, 30)).toBe(false);
+    expect(painted(patches, 60, 70)).toBe(false);
+  });
+
+  it('nor through a gap in the counterpart\'s outline', () => {
+    const patches = run(circles(120, 80, [{ x: 95, y: 30, r: 15 }, { x: 25, y: 30, r: 15, gap: true }]), 95, 30, sym('horizontal'));
+    expect(painted(patches, 95, 30)).toBe(true);
+    expect(painted(patches, 60, 70)).toBe(false);
+  });
+
+  it('fills a hand-drawn twin: wobbly, a little off and of another size', () => {
+    const patches = run(circles(120, 80, [{ x: 95, y: 30, r: 15 }, { x: 28, y: 33, r: 13, wobble: 2 }]), 95, 30, sym('horizontal'));
+    expect(painted(patches, 95, 30)).toBe(true);
+    expect(painted(patches, 28, 33)).toBe(true);
+    expect(painted(patches, 60, 70)).toBe(false);
+  });
+
+  it('finds the twin when the tap\'s own image falls on its outline', () => {
+    // (81, 30) is inside the right circle; its image (38, 30) is on the smaller one's line.
+    const patches = run(circles(120, 80, [{ x: 95, y: 30, r: 16 }, { x: 25, y: 30, r: 13 }]), 81, 30, sym('horizontal'));
+    expect(painted(patches, 25, 30)).toBe(true);
+  });
+
+  it('fills tilted and turned copies', () => {
+    const s = sym('kaleidoscope', { slices: 5, angle: 20 });
+    const copies = symmetryTransforms(s, 160, 160).map(t => applyTransform(t, 130, 95));
+    const patches = run(circles(160, 160, copies.map(p => ({ ...p, r: 9 }))), 130, 95, s);
+    for (const p of copies) expect(painted(patches, Math.floor(p.x), Math.floor(p.y))).toBe(true);
+    expect(painted(patches, 80, 80)).toBe(false);
+  });
+
+  it('fills what shows of a copy partly off the page, wherever its twin is tapped, and the other way round', () => {
+    // Mirrored about x = 40, the circle about (75, 40) has its twin about (5, 40), cut off at 0.
+    const s = sym('horizontal', { centre: { x: 40, y: 40 } });
+    const page = () => circles(120, 80, [{ x: 75, y: 40, r: 15 }, { x: 5, y: 40, r: 15 }]);
+    for (const [x, y] of [[86, 40], [75, 40], [2, 40]]) {
+      const patches = run(page(), x, y, s);
+      expect(painted(patches, 75, 40)).toBe(true);
+      expect(painted(patches, 2, 40)).toBe(true);
+      expect(painted(patches, 60, 75)).toBe(false);
+    }
+  });
+
+  it('leaves a lone shape alone when the background is tapped', () => {
+    const patches = run(circles(120, 80, [{ x: 95, y: 30, r: 15 }]), 25, 30, sym('horizontal'));
+    expect(patches).toHaveLength(1);
+    expect(painted(patches, 95, 30)).toBe(false);
   });
 });
 

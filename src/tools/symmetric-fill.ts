@@ -1,52 +1,143 @@
 import type { Point } from '../types.js';
 import { applyTransform, type SymmetryTransform } from '../engine/symmetry.js';
 import type { PixelRect } from '../utils/image-diff.js';
-import { planFill, readRegion } from './fill.js';
+import { planFill, readRegion, type FillResult } from './fill.js';
 
 export interface FillPatch { x: number; y: number; before: ImageData; after: ImageData }
 
 const CHUNK_PIXELS = 256 * 1024;
 
-/** The document pixels a fill at pixel (x, y) starts from: its own, then each copy's that is on the document. */
-export function fillPoints(transforms: readonly SymmetryTransform[], x: number, y: number, docWidth: number, docHeight: number): Point[] {
-  const out = [{ x, y }];
-  for (const t of transforms.slice(1)) {
-    // Its middle, so a pixel's copy is a pixel and never falls between two.
-    const p = applyTransform(t, x + 0.5, y + 0.5);
-    const px = Math.floor(p.x), py = Math.floor(p.y);
-    if (px < 0 || py < 0 || px >= docWidth || py >= docHeight || out.some(q => q.x === px && q.y === py)) continue;
-    out.push({ x: px, y: py });
-  }
-  return out;
-}
+/** A copy's area and the mirror image of the tapped one must cover this much of each other, so that a wobbly twin still counts. */
+const LIKENESS = 0.6;
+/** How many of an area's pixels are looked at to compare it. */
+const SAMPLES = 20_000;
+/** How many areas a copy looks for its counterpart in. */
+const TRIES = 4;
+/** Cells along the longer side of an area when looking for its deep points. */
+const GRID = 256;
+
+type Area = Pick<FillResult, 'bounds' | 'count' | 'contains'>;
 
 /**
- * planFill from every point, as one edit: patches that don't overlap. Each
- * area is found on the layer as it is, not as the areas before it left it, so
- * the result doesn't depend on their order and a fill can't run on through a
- * neighbour that has just taken the same colour. A point inside an area
- * already found is skipped: a background is filled once.
+ * planFill from pixel (x, y) and from each symmetric copy of it, as one edit:
+ * patches that don't overlap. A copy is filled only if the area it falls in is
+ * a counterpart of the tapped one, or a shape drawn on one side only would
+ * have the mirrored fill flood the page on the other. Each area is found on
+ * the layer as it is, not as the areas before it left it, so the result
+ * doesn't depend on their order and a fill can't run on through a neighbour
+ * that has just taken the same colour. A copy in an area already filled is
+ * done: a background is filled once.
  */
 export function* planSymmetricFill(
-  ctx: CanvasRenderingContext2D, points: readonly Point[], color: string, tolerance?: number, keepAlpha = false,
+  ctx: CanvasRenderingContext2D, x: number, y: number, transforms: readonly SymmetryTransform[],
+  color: string, tolerance?: number, keepAlpha = false,
 ): Generator<void, FillPatch[]> {
-  let patches: FillPatch[] = [];
-  let held = 0;
-  let left = [...points];
-  while (left.length > 0) {
-    const [p, ...rest] = left;
-    const result = yield* planFill(ctx, p.x, p.y, color, tolerance, keepAlpha);
-    left = result ? rest.filter(q => !result.contains(q.x, q.y)) : rest;
-    if (!result?.patch) continue;
-    patches.push(result.patch);
-    held += result.patch.before.width * result.patch.before.height;
+  const { width, height } = ctx.canvas;
+  const tapped = yield* planFill(ctx, x, y, color, tolerance, keepAlpha);
+  if (!tapped) return [];
+  let patches: FillPatch[] = tapped.patch ? [tapped.patch] : [];
+  if (transforms.length < 2) return patches;
+  let held = patches.reduce(pixelsOf, 0);
+  // Every area found so far; kinds of copies often fall in the same one, a background above all.
+  const found: { area: Area; patch: FillPatch | null; filled: boolean }[] = [{ area: tapped, patch: null, filled: true }];
+  let deep: Point[] | null = null;
+  for (const t of transforms.slice(1)) {
+    const tried = new Set<Area>();
+    /** Looks at the area pixel (px, py) falls in under this copy; true when there is nothing more to look for. */
+    const lookAt = function* (px: number, py: number): Generator<void, boolean> {
+      // Its middle, so a pixel's copy is a pixel and never falls between two.
+      const at = applyTransform(t, px + 0.5, py + 0.5);
+      const ax = Math.floor(at.x), ay = Math.floor(at.y);
+      if (ax < 0 || ay < 0 || ax >= width || ay >= height) return false;
+      let hit = found.find(f => f.area.contains(ax, ay));
+      if (!hit) {
+        const result = yield* planFill(ctx, ax, ay, color, tolerance, keepAlpha);
+        if (!result) return false;
+        hit = { area: result, patch: result.patch, filled: false };
+        found.push(hit);
+      }
+      if (hit.filled) return true;
+      if (tried.has(hit.area)) return false;
+      tried.add(hit.area);
+      const patch = hit.patch;
+      if (yield* counterparts(tapped, hit.area, t, width, height)) {
+        hit.filled = true;
+        if (patch) {
+          patches.push(patch);
+          held = pixelsOf(held, patch);
+        }
+      }
+      return hit.filled;
+    };
+    if (!(yield* lookAt(x, y))) {
+      // The tap's own image is off the document, or on an outline: other points of its area may do.
+      deep ??= deepPoints(tapped);
+      for (const p of deep) if (tried.size >= TRIES || (yield* lookAt(p.x, p.y))) break;
+    }
     // Areas that wind around each other each hold most of the document.
-    if (held > 2 * ctx.canvas.width * ctx.canvas.height) {
+    if (held > 2 * width * height) {
       patches = yield* separate(ctx, patches);
-      held = patches.reduce((n, q) => n + q.before.width * q.before.height, 0);
+      held = patches.reduce(pixelsOf, 0);
     }
   }
   return yield* separate(ctx, patches);
+}
+
+const pixelsOf = (n: number, p: FillPatch) => n + p.before.width * p.before.height;
+
+/** Whether `t` takes area `a` to area `b`, as far as the document shows both. */
+function* counterparts(a: Area, b: Area, t: SymmetryTransform, width: number, height: number): Generator<void, boolean> {
+  // A turn or mirror image, undone.
+  const back = { a: t.a, b: t.c, c: t.b, d: t.d, e: 0 - t.a * t.e - t.b * t.f, f: 0 - t.c * t.e - t.d * t.f };
+  const inB = yield* covered(b, a, back, width, height);
+  // What of `b` comes from beyond the document's edge can't be compared; it may be a cut-off shape's rest, but not most of a page.
+  if (inB.share < LIKENESS || inB.seen * 4 < inB.all) return false;
+  return (yield* covered(a, b, t, width, height)).share >= LIKENESS;
+}
+
+/** How much of `area`, moved by `t`, lies on `other`, give or take 2 pixels, of what of it stays on the document. */
+function* covered(area: Area, other: Area, t: SymmetryTransform, width: number, height: number): Generator<void, { share: number; seen: number; all: number }> {
+  const step = Math.max(1, Math.floor(Math.sqrt(area.count / SAMPLES)));
+  const { x, y, w, h } = area.bounds;
+  let all = 0, seen = 0, on = 0, visits = 0;
+  for (let py = y + (Math.min(step, h) >> 1); py < y + h; py += step) {
+    for (let px = x + (Math.min(step, w) >> 1); px < x + w; px += step) {
+      if (!area.contains(px, py)) continue;
+      all++;
+      const at = applyTransform(t, px + 0.5, py + 0.5);
+      const ax = Math.floor(at.x), ay = Math.floor(at.y);
+      if (ax < 0 || ay < 0 || ax >= width || ay >= height) continue;
+      seen++;
+      if (NEAR.some(([dx, dy]) => other.contains(ax + dx, ay + dy))) on++;
+    }
+    visits += w / step;
+    if (visits > CHUNK_PIXELS) { visits = 0; yield; }
+  }
+  return { share: seen ? on / seen : 0, seen, all };
+}
+
+/** Antialiased outlines and tilted lines leave a thin area a pixel or two off its image. */
+const NEAR = [0, 1, 2].flatMap(r => r === 0 ? [[0, 0]] : [[-r, 0], [r, 0], [0, -r], [0, r], [-r, -r], [r, -r], [-r, r], [r, r]]);
+
+/** Up to about 1000 points of an area, those farthest from its edge first. */
+function deepPoints(area: Area): Point[] {
+  const { bounds } = area;
+  const step = Math.ceil(Math.max(bounds.w, bounds.h) / GRID);
+  const w = Math.ceil(bounds.w / step), h = Math.ceil(bounds.h / step);
+  // Steps to the nearest cell outside, counted from both corners; a border of outside cells runs around.
+  const row = w + 2, depth = new Uint16Array(row * (h + 2));
+  const at = (i: number): Point => ({ x: bounds.x + (i % row - 1) * step, y: bounds.y + (Math.floor(i / row) - 1) * step });
+  const cells: number[] = [];
+  for (let i = row; i < row * (h + 1); i++) {
+    if (i % row === 0 || i % row > w) continue;
+    const p = at(i);
+    if (!area.contains(p.x, p.y)) continue;
+    cells.push(i);
+    depth[i] = 1 + Math.min(depth[i - 1], depth[i - row]);
+  }
+  for (const i of [...cells].reverse()) depth[i] = Math.min(depth[i], 1 + depth[i + 1], 1 + depth[i + row]);
+  const every = Math.ceil(cells.length / 1000);
+  return cells.sort((p, q) => depth[q] - depth[p]).filter((_, i) => i % every === 0).map(at);
 }
 
 const rectOf = (p: FillPatch): PixelRect => ({ x: p.x, y: p.y, w: p.before.width, h: p.before.height });
