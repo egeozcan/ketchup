@@ -962,7 +962,8 @@ export class DrawingCanvas extends LitElement {
     if (e.key === 'Enter') {
       // On a button (the hint's own Cancel) it presses that.
       if (from instanceof HTMLButtonElement) return false;
-      overlay.confirm();
+      // Still held from pressing "Move centre".
+      if (!e.repeat) overlay.confirm();
       return true;
     }
     const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
@@ -2770,7 +2771,8 @@ export class DrawingCanvas extends LitElement {
       } else if (!this._drawing) {
         this._renderBrushCursor();
       }
-    } else if (this._guidesKey || this._symmetryOverlay.visible) {
+    } else if (this._guidesKey || this._symmetryOverlay.visible || activeTool === 'fill') {
+      // (Fill has its rings to clear even when no guides show.)
       // The guides come and go with the shape tools too, under the shape being drawn.
       if (this._drawing && this._shapeEnd && isShapeTool(activeTool)) this._renderShapePreview(activeTool, this._shapeEnd);
       else this._clearPreview();
@@ -2914,6 +2916,13 @@ export class DrawingCanvas extends LitElement {
 
     const { activeTool } = this.ctx.state;
 
+    // The symmetry's centre: one of its handles, or "Move centre". Before the tap tools: it is dragged,
+    // so it needs the press itself, not one played back when the finger has gone.
+    if (!this._replayingTap && this._symmetryOverlay.pointerDown(this._clientToView(e.clientX, e.clientY), e.pointerType === 'touch')) {
+      this.mainCanvas.setPointerCapture(e.pointerId);
+      return;
+    }
+
     if (e.pointerType === 'touch' && !this._replayingTap && (
       activeTool === 'stamp' || activeTool === 'fill' || activeTool === 'eyedropper'
       // A new text box, or committing one by tapping outside it.
@@ -2929,12 +2938,6 @@ export class DrawingCanvas extends LitElement {
             && Math.hypot(e.clientX - ended.x, e.clientY - ended.y) < 6) return;
       }
       this._pendingTap = { pointerId: e.pointerId, down: e };
-      return;
-    }
-
-    // The symmetry's centre: one of its handles, or "Move centre".
-    if (this._symmetryOverlay.pointerDown(this._clientToView(e.clientX, e.clientY), e.pointerType === 'touch')) {
-      this.mainCanvas.setPointerCapture(e.pointerId);
       return;
     }
 
@@ -5094,7 +5097,7 @@ export class DrawingCanvas extends LitElement {
       ${this._symmetryOverlay.placing ? html`
         <div class="crop-actions" role="group" aria-label="Move centre">
           <span class="hint" role="status">${this._symmetryOverlay.nudged
-            ? `Centre at ${this._symmetryOverlay.nudged.x}, ${this._symmetryOverlay.nudged.y}`
+            ? `Centre at ${+this._symmetryOverlay.nudged.x.toFixed(1)}, ${+this._symmetryOverlay.nudged.y.toFixed(1)}`
             : this.ctx.isMobile ? 'Tap where the centre should go' : 'Click where the centre should go, or use the arrow keys and Enter'}</span>
           ${this._symmetryOverlay.nudged ? html`<button class="apply" type="button" title="Keep it here (Enter)" @click=${() => this._symmetryOverlay.confirm()}>Done</button>` : ''}
           <button type="button" title="Leave the centre where it was (Esc)" @click=${() => this._symmetryOverlay.cancel(true)}>Cancel</button>

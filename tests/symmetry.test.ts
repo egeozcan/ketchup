@@ -83,6 +83,26 @@ describe('symmetry as the document changes', () => {
     }
   });
 
+  it('shows the lines where the drawing went, a kaleidoscope of one-way rays included', () => {
+    const changes: DocumentTransform[] = [
+      { type: 'rotate', clockwise: true }, { type: 'rotate', clockwise: false }, { type: 'flip', axis: 'horizontal' }, { type: 'flip', axis: 'vertical' },
+    ];
+    const degrees = (x: number, y: number) => ((Math.round(Math.atan2(y, x) * 180 / Math.PI) % 360) + 360) % 360;
+    const rays = (s: SymmetrySettings) => symmetryRays(s).map(r => degrees(Math.cos(r.angle), Math.sin(r.angle))).sort((a, b) => a - b);
+    for (const change of changes) for (const slices of [3, 4, 5, 6]) for (const mirrorSlices of [true, false]) {
+      const s = sym('kaleidoscope', { angle: 10, slices, mirrorSlices });
+      const zero = transformPoint({ x: 0, y: 0 }, W, H, change);
+      const moved = symmetryRays(s).map(r => {
+        const p = transformPoint({ x: Math.cos(r.angle), y: Math.sin(r.angle) }, W, H, change);
+        return degrees(p.x - zero.x, p.y - zero.y);
+      }).sort((a, b) => a - b);
+      const after = transformSymmetry(s, W, H, change);
+      expect(rays(after)).toEqual(moved);
+      // And back, worked out rather than remembered.
+      expect(rays(transformSymmetry(after, W, H, change, true))).toEqual(rays(s));
+    }
+  });
+
   it('turns Left/Right into Up/Down rather than leaning it, and a kaleidoscope as little as it can', () => {
     const turned = (s: SymmetrySettings) => transformSymmetry(s, W, H, { type: 'rotate', clockwise: true });
     expect(turned(sym('horizontal', { angle: 10 }))).toMatchObject({ mode: 'vertical', angle: 10 });

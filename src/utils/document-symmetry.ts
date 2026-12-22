@@ -5,7 +5,7 @@
 // was there, which working backwards can't (a centre cut off by a crop was
 // moved to the new edge).
 
-import { clampCentre, normalizeSymmetry, turnQuarter, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
+import { clampCentre, flipLines, normalizeSymmetry, turnQuarter, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
 import { transformPoint, transformedSize, untransformPoint, type DocumentTransform } from './document-transform.js';
 
 /** Where the lines are: what a change of the document moves. */
@@ -24,9 +24,8 @@ export function symmetryChange(before: SymmetrySettings, after: SymmetrySettings
 export function transformSymmetry(s: SymmetrySettings, width: number, height: number, t: DocumentTransform, undone = false): SymmetrySettings {
   const size = undone ? { width, height } : transformedSize(width, height, t);
   const centre = s.centre && clampCentre((undone ? untransformPoint : transformPoint)(s.centre, width, height, t), size.width, size.height);
-  if (t.type === 'rotate') return { ...turnQuarter(s), centre };
-  // A line leaning one way leans the other in a mirror, whichever way it was flipped.
-  return { ...s, angle: t.type === 'flip' ? 0 - s.angle || 0 : s.angle, centre };
+  if (t.type === 'rotate') return { ...turnQuarter(s, t.clockwise !== undone), centre };
+  return { ...(t.type === 'flip' ? flipLines(s, t.axis) : s), centre };
 }
 
 const samePoint = (a: SymmetryPlacement['centre'], b: SymmetryPlacement['centre']) => a === b || (!!a && !!b && a.x === b.x && a.y === b.y);

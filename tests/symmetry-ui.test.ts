@@ -1,11 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ContextProvider } from '@lit/context';
 import { ToolSettings } from '../src/components/tool-settings.ts';
 import { AppToolbar } from '../src/components/app-toolbar.ts';
 import { drawingContext, type DrawingContextValue } from '../src/contexts/drawing-context.ts';
 import { NO_SYMMETRY, type SymmetrySettings } from '../src/engine/symmetry.ts';
 import type { ToolType } from '../src/types.ts';
-import { makeState } from './helpers.ts';
+import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
+import { makeLayer, makeState } from './helpers.ts';
 
 afterEach(() => document.body.replaceChildren());
 
@@ -139,5 +140,54 @@ describe('symmetry on the phone and in Child Mode', () => {
     const on = await mount(AppToolbar, 'pencil', { mode: 'horizontal' }, { isMobile: true, childMode: true });
     on.root.querySelector<HTMLButtonElement>('button[aria-label="Butterfly mirror"][aria-pressed=true]')!.click();
     expect(on.ctx.setSymmetry).toHaveBeenCalledWith({ mode: 'off' });
+  });
+});
+
+describe('moving the centre on the canvas', () => {
+  beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }));
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function canvasWith(activeTool: ToolType, symmetry: object) {
+    const layer = makeLayer(400, 300);
+    const state = makeState({
+      activeTool, layers: [layer], activeLayerId: layer.id, documentWidth: 400, documentHeight: 300,
+      symmetry: { ...NO_SYMMETRY, mode: 'four', ...symmetry },
+    });
+    const host = document.createElement('div');
+    const setSymmetry = vi.fn();
+    new ContextProvider(host, { context: drawingContext, initialValue: { state, isMobile: true, projectList: [], setSymmetry } as any });
+    const canvas = new DrawingCanvas() as any;
+    host.append(canvas);
+    document.body.append(host);
+    await canvas.updateComplete;
+    Object.assign(canvas, { _zoom: 1, _panX: 0, _panY: 0 });
+    canvas._invalidateCanvasRect();
+    const main = canvas.mainCanvas;
+    Object.defineProperty(main, 'setPointerCapture', { configurable: true, value: vi.fn() });
+    Object.defineProperty(main, 'releasePointerCapture', { configurable: true, value: vi.fn() });
+    const touch = (type: string, x: number, y: number) => {
+      const e = new MouseEvent(type, { clientX: x, clientY: y, button: 0, bubbles: true });
+      for (const [k, value] of Object.entries({ pointerId: 1, pointerType: 'touch', pressure: 0.5 })) Object.defineProperty(e, k, { value });
+      main.dispatchEvent(e);
+    };
+    return { canvas, setSymmetry, touch };
+  }
+
+  it.each(['fill', 'pencil'] as const)('places it with a tap under %s, whose own taps act as the finger lifts', async tool => {
+    const { canvas, setSymmetry, touch } = await canvasWith(tool, {});
+    canvas.placeSymmetryCentre();
+    touch('pointerdown', 100, 80);
+    touch('pointerup', 100, 80);
+    expect(setSymmetry).toHaveBeenCalledWith({ centre: { x: 100, y: 80 } });
+    expect(canvas.isMovingSymmetryCentre).toBe(false);
+  });
+
+  it('is not ended by the Enter still held from starting it', async () => {
+    const { canvas } = await canvasWith('pencil', {});
+    canvas.placeSymmetryCentre();
+    canvas.onSymmetryCentreKey(new KeyboardEvent('keydown', { key: 'Enter', repeat: true }));
+    expect(canvas.isMovingSymmetryCentre).toBe(true);
+    canvas.onSymmetryCentreKey(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(canvas.isMovingSymmetryCentre).toBe(false);
   });
 });

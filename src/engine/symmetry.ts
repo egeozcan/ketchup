@@ -68,23 +68,32 @@ export function normalizeAngle(angle: unknown): number {
   return (Math.abs(angle) <= 90 ? angle : angle - Math.round(angle / 180) * 180) || 0;
 }
 
+/** The smallest angle that gives a kaleidoscope the same lines. */
+function leastAngle(s: SymmetrySettings, angle: number): number {
+  const every = (s.mirrorSlices ? 180 : 360) / s.slices;
+  return angle - Math.round(angle / every) * every || 0;
+}
+
 /**
- * Settings for a document turned by 90 degrees, either way. Left/right
+ * Settings for a document turned by 90 degrees. Left/right
  * mirroring has become up/down, so the mode says so and the angle stays; four
  * lines are the same four; a kaleidoscope takes the smallest angle that gives
  * its new lines.
  */
-export function turnQuarter(s: SymmetrySettings): SymmetrySettings {
+export function turnQuarter(s: SymmetrySettings, clockwise: boolean): SymmetrySettings {
   switch (s.mode) {
     case 'horizontal': return { ...s, mode: 'vertical' };
     case 'vertical': return { ...s, mode: 'horizontal' };
-    case 'kaleidoscope': {
-      const every = (s.mirrorSlices ? 180 : 360) / s.slices;
-      const angle = s.angle + 90;
-      return { ...s, angle: angle - Math.round(angle / every) * every || 0 };
-    }
+    // Unmirrored slices are divided by rays, not whole lines, so which way it turned matters.
+    case 'kaleidoscope': return { ...s, angle: leastAngle(s, s.angle + (clockwise ? 90 : -90)) };
     default: return s;
   }
+}
+
+/** Settings for a document flipped: a line leaning one way leans the other, whichever way it was flipped, but a ray that pointed up points down. */
+export function flipLines(s: SymmetrySettings, axis: 'horizontal' | 'vertical'): SymmetrySettings {
+  const rays = s.mode === 'kaleidoscope' && !s.mirrorSlices;
+  return { ...s, angle: rays ? leastAngle(s, (axis === 'vertical' ? 180 : 0) - s.angle) : 0 - s.angle || 0 };
 }
 
 /** The centre in document pixels. */
