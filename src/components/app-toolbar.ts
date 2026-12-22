@@ -62,6 +62,72 @@ export class AppToolbar extends LitElement {
       scrollbar-color: #555 transparent;
     }
 
+    /* The desktop's tools scroll between the top and the actions, which stay. */
+    .rail {
+      position: relative;
+      flex: 0 1 auto;
+      min-height: 96px;
+      display: flex;
+      margin: 0 -8px;
+    }
+
+    .tools {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding-left: 8px;
+      overflow-x: hidden;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scroll-padding: 32px 0;
+      scrollbar-width: thin;
+      scrollbar-color: #555 transparent;
+    }
+
+    /* As wide as the actions below, whatever a scrollbar takes beside them. */
+    .tools > * {
+      flex-shrink: 0;
+      width: 44px;
+    }
+
+    .tools > .separator {
+      width: 40px;
+    }
+
+    /* A usual laptop's height still shows every tool. */
+    @media (max-height: 840px) {
+      .tools .separator,
+      :host(:not([mobile])) .action-group .separator {
+        margin-block: 1px;
+      }
+    }
+
+    /* More tools that way: the edge fades, under an arrow. */
+    .rail.above::before,
+    .rail.below::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 32px;
+      pointer-events: none;
+      background:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 8' fill='none' stroke='%23ddd' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 1.5l6 5 6-5'/%3E%3C/svg%3E") center bottom 2px / 14px 7px no-repeat,
+        linear-gradient(transparent, #2c2c2c 65%);
+    }
+
+    .rail.above::before {
+      top: 0;
+      z-index: 1;
+      transform: scaleY(-1);
+    }
+
+    .rail.below::after {
+      bottom: 0;
+    }
+
     .group {
       display: flex;
       flex-direction: column;
@@ -115,6 +181,7 @@ export class AppToolbar extends LitElement {
     }
 
     .action-group {
+      flex-shrink: 0;
       margin-top: auto;
       display: flex;
       flex-direction: column;
@@ -510,6 +577,28 @@ export class AppToolbar extends LitElement {
     }
   }
 
+  private _railObserver: ResizeObserver | null = null;
+  private _observedRail: Element | null = null;
+
+  /** Shows on which sides of the desktop rail tools are scrolled out of view. */
+  private _updateRail = () => {
+    const tools = this.renderRoot.querySelector('.tools');
+    if (!tools) return;
+    const { scrollTop, scrollHeight, clientHeight } = tools;
+    tools.parentElement!.classList.toggle('above', scrollTop > 1);
+    tools.parentElement!.classList.toggle('below', scrollTop + clientHeight < scrollHeight - 1);
+  };
+
+  override updated() {
+    // Another rail (or none, on a phone) after a change of layout.
+    const tools = this.renderRoot.querySelector('.tools');
+    if (typeof ResizeObserver === 'undefined' || tools === this._observedRail) return;
+    this._railObserver ??= new ResizeObserver(this._updateRail);
+    this._railObserver.disconnect();
+    if (tools) this._railObserver.observe(tools);
+    this._observedRail = tools;
+  }
+
   private _selectTool(tool: ToolType) {
     this.ctx.setTool(tool);
   }
@@ -523,6 +612,7 @@ export class AppToolbar extends LitElement {
     }
 
     return html`
+      <div class="rail"><div class="tools" @scroll=${this._updateRail}>
       ${toolGroups.map(
         (group, i) => html`
           ${i > 0 ? html`<div class="separator"></div>` : ''}
@@ -559,6 +649,7 @@ export class AppToolbar extends LitElement {
           </div>
         `,
       )}
+      </div></div>
 
       <div class="action-group">
         <div class="separator"></div>
@@ -578,7 +669,11 @@ export class AppToolbar extends LitElement {
         >
           ${actionIcons.redo}
         </button>
-        <button title=${this._saveLabel} aria-label=${this._saveLabel} @click=${() => this.ctx.saveCanvas()}>
+        <button
+          title=${this.ctx.embedded ? this._saveLabel : `${this._saveLabel} (${modKey}Shift+E)`}
+          aria-label=${this._saveLabel}
+          @click=${() => this.ctx.saveCanvas()}
+        >
           ${actionIcons.save}
         </button>
         <button title="Clear layer" aria-label="Clear layer" @click=${() => this.ctx.clearCanvas()}>

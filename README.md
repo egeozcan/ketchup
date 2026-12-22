@@ -15,7 +15,7 @@ Click the size in the top bar (on a phone: More, then "Whole image") to resize t
 
 ## Exporting
 
-The download button (on a phone, More, then "Export…") opens a dialog with a preview. Choose PNG, JPG or WebP (where the browser can write it), a size from 0.5x to 3x and a transparent background, then download the image, copy it, or share it on touch devices that support that. The settings of the last export are remembered, so pressing Enter exports the same way again. In Child Mode the button downloads a PNG straight away.
+The download button (on a phone, More, then "Export…"; Ctrl/Cmd+Shift+E on a keyboard) opens a dialog with a preview. Choose PNG, JPG or WebP (where the browser can write it), a size from 0.5x to 3x or a width or height of your own, and a transparent background, then download the image, copy it, or share it on touch devices that support that. The settings of the last export are remembered, so pressing Enter exports the same way again (a typed size is for one export only). A drawing with see-through areas keeps them unless you untick "Transparent background"; otherwise, and in a JPG, they are filled with white. In Child Mode the button downloads a PNG straight away.
 
 ## Embedding
 

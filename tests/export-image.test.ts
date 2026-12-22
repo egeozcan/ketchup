@@ -6,7 +6,7 @@ import {
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import { makeCanvas, makeLayer, makeState } from './helpers.ts';
 
-const DEFAULTS = { format: 'png', quality: 90, scale: 1, transparent: false };
+const DEFAULTS = { format: 'png', quality: 90, scale: 1, transparent: false, keepSeeThrough: true } as const;
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -15,7 +15,7 @@ afterEach(() => {
 
 describe('export settings', () => {
   it('come back as saved', () => {
-    const settings = { format: 'webp', quality: 55, scale: 0.5, transparent: true } as const;
+    const settings = { format: 'webp', quality: 55, scale: 0.5, transparent: true, keepSeeThrough: false } as const;
     saveExportSettings(settings);
     expect(loadExportSettings()).toEqual(settings);
   });
@@ -33,7 +33,7 @@ describe('export settings', () => {
   it('do without storage', () => {
     vi.stubGlobal('localStorage', { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); }, clear() {} });
     expect(loadExportSettings()).toEqual(DEFAULTS);
-    expect(() => saveExportSettings({ format: 'png', quality: 90, scale: 1, transparent: false })).not.toThrow();
+    expect(() => saveExportSettings(DEFAULTS)).not.toThrow();
   });
 });
 
@@ -161,7 +161,9 @@ describe('summarizePixels', () => {
   it('tells opaque, blank and plain apart', () => {
     expect(look([255, 255, 255, 255], [255, 255, 255, 255])).toEqual({ opaque: true, blank: false, plain: true });
     expect(look([255, 255, 255, 255], [0, 0, 0, 255])).toEqual({ opaque: true, blank: false, plain: false });
-    expect(look([255, 255, 255, 255], [0, 0, 0, 254])).toEqual({ opaque: false, blank: false, plain: false });
+    // Not a transparency anyone sees.
+    expect(look([255, 255, 255, 255], [0, 0, 0, 252]).opaque).toBe(true);
+    expect(look([255, 255, 255, 255], [0, 0, 0, 239])).toEqual({ opaque: false, blank: false, plain: false });
     expect(look([0, 0, 0, 0], [0, 0, 0, 0])).toEqual({ opaque: false, blank: true, plain: true });
   });
 });
@@ -174,5 +176,11 @@ describe('DrawingCanvas.renderFlattened', () => {
     const draw = vi.spyOn(CanvasRenderingContext2D.prototype, 'drawImage');
     canvas.renderFlattened(null, new Set(['a']));
     expect(draw.mock.calls.map(([image]) => image)).toEqual([layers[1].canvas]);
+
+    // Reduced, each layer still covers the copy to its edges.
+    draw.mockClear();
+    const small = canvas.renderFlattened(null, new Set(['a']), 2);
+    expect([small.width, small.height]).toEqual([2, 2]);
+    expect(draw).toHaveBeenCalledWith(layers[1].canvas, 0, 0, 2, 2);
   });
 });

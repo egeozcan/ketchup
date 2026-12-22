@@ -46,7 +46,7 @@ beforeEach(() => {
     jobs.push({ options, cancel, done, fail });
     return { blob, cancel };
   });
-  vi.mocked(summarizePixels).mockReturnValue({ opaque: false, blank: false, plain: false });
+  vi.mocked(summarizePixels).mockReturnValue({ opaque: true, blank: false, plain: false });
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() }));
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
     downloads.push({ name: this.download, href: this.href });
@@ -181,6 +181,7 @@ describe('export-dialog', () => {
   });
 
   it('puts JPG on white and says why it cannot be transparent, keeping the choice for the others', async () => {
+    vi.mocked(summarizePixels).mockReturnValue({ opaque: true, blank: true, plain: false });
     const { $, src, pick, dialog } = await open();
     await pick('[name=transparent]');
     expect(src.render).toHaveBeenLastCalledWith(null, new Set());
@@ -235,6 +236,131 @@ describe('export-dialog', () => {
     expect($('[name=leave-out]')).toBeNull();
     expect(dialog.shadowRoot!.textContent).toContain('Nothing is see-through: “Layer 1” fills the whole picture');
     expect(src.render).toHaveBeenLastCalledWith(null, new Set());
+  });
+
+  describe('of a drawing with see-through areas', () => {
+    beforeEach(() => {
+      vi.mocked(summarizePixels).mockReturnValue({ opaque: false, blank: false, plain: false });
+    });
+
+    it('keeps them unless told not to, saying when they are filled', async () => {
+      const { $, src, pick, dialog } = await open();
+      const text = () => dialog.shadowRoot!.textContent!;
+      expect(vi.mocked(src.render).mock.calls[0]).toEqual([null, new Set(), 1024]);
+      expect($<HTMLInputElement>('[name=transparent]').checked).toBe(true);
+      expect(jobs[0].options.background).toBeNull();
+      expect(text()).not.toContain('filled with white');
+      await pick('[name=transparent]');
+      expect(text()).toContain('See-through areas will be filled with white.');
+      await pick('[name=format][value=jpeg]');
+      expect(text()).toContain("JPG can't be transparent: see-through areas will be filled with white. Choose PNG or WebP to keep them.");
+      await pick('[name=format][value=png]');
+      expect($<HTMLInputElement>('[name=transparent]').checked).toBe(false);
+    });
+
+    it('remembers an untick for such drawings only, and is not itself remembered for opaque ones', async () => {
+      const exported = async (d: Awaited<ReturnType<typeof open>>) => {
+        d.$('button.primary').click();
+        jobs.at(-1)!.done();
+        await settle();
+      };
+      const see = (opaque: boolean) => vi.mocked(summarizePixels).mockReturnValue({ opaque, blank: false, plain: false });
+      const ticked = (d: Awaited<ReturnType<typeof open>>) => d.$<HTMLInputElement>('[name=transparent]').checked;
+      // Exported transparent by itself: an opaque drawing after it isn't.
+      await exported(await open());
+      see(true);
+      let d = await open();
+      expect(ticked(d)).toBe(false);
+      await d.pick('[name=transparent]');
+      await exported(d);
+      see(false);
+      d = await open();
+      expect(ticked(d)).toBe(true);
+      await d.pick('[name=transparent]');
+      await exported(d);
+      expect(ticked(await open())).toBe(false);
+      see(true);
+      expect(ticked(await open())).toBe(true);
+    });
+  });
+
+  describe('Custom size', () => {
+    const type = async (d: Awaited<ReturnType<typeof open>>, id: string, value: string) => {
+      const input = d.$<HTMLInputElement>(id);
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      await d.dialog.updateComplete;
+    };
+
+    it('takes either side, the other following, and is not remembered', async () => {
+      let d = await open();
+      await d.pick('[name=scale][value="2"]');
+      d.$('button.custom-size').click();
+      await settle();
+      expect(d.$<HTMLInputElement>('#width').value).toBe('1600');
+      expect(d.$('[name=scale]:checked')).toBeNull();
+      expect(d.dialog.shadowRoot!.activeElement).toBe(d.$('#width'));
+      await type(d, '#width', '500');
+      expect(d.$<HTMLInputElement>('#height').value).toBe('375');
+      await type(d, '#height', '1001');
+      expect(d.$<HTMLInputElement>('#width').value).toBe('1335');
+      expect(d.$('.facts').textContent).toContain('1335 × 1001 px');
+      d.$('button.primary').click();
+      expect(jobs.at(-1)!.options).toMatchObject({ width: 1335, height: 1001 });
+      jobs.at(-1)!.done();
+      await settle();
+      expect(downloads).toHaveLength(1);
+      d = await open();
+      expect(d.$('#width')).toBeNull();
+      expect(d.$<HTMLInputElement>('[name=scale]:checked').value).toBe('1');
+    });
+
+    it('says what is wrong with it and exports nothing until it is right', async () => {
+      const d = await open();
+      d.$('button.custom-size').click();
+      await settle();
+      const count = jobs.length;
+      for (const [id, value, says] of [
+        ['#width', '', 'Enter a width'], ['#width', '0', 'at least 1'], ['#height', '99999', 'at most 16384'],
+        // The side that follows is the one past the limit.
+        ['#height', '14000', '18667 × 14000 can\'t be made: the longest side can be at most 16384 px.'],
+      ]) {
+        await type(d, id, value);
+        expect(d.$('#size-problem').textContent).toContain(says);
+        expect(d.$(id).getAttribute('aria-invalid')).toBe('true');
+        expect(d.size()).toBe('');
+        d.$('button.primary').click();
+        d.key(d.$(id), 'Enter');
+        d.$('button.copy').click();
+        expect(d.dialog.shadowRoot!.activeElement).toBe(d.$(id));
+      }
+      await settle(220);
+      expect(jobs).toHaveLength(count);
+      expect(downloads).toHaveLength(0);
+      await d.pick('[name=scale][value="1"]');
+      expect(d.$('#width')).toBeNull();
+      expect(d.size()).toBe('…');
+    });
+  });
+
+  it('ignores an Enter still held from the button that opened it, and one that ends an IME composition', async () => {
+    const { $ } = await open();
+    jobs[0].done();
+    await settle();
+    const enter = (target: HTMLElement, init: KeyboardEventInit) => {
+      const e = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init });
+      target.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    // Prevented on the button too: it would click it.
+    expect(enter($('button.primary'), { repeat: true })).toBe(true);
+    enter($('#name'), { keyCode: 229 } as KeyboardEventInit);
+    enter($('#name'), { isComposing: true });
+    await settle();
+    expect(downloads).toHaveLength(0);
+    enter($('#name'), {});
+    await settle();
+    expect(downloads).toHaveLength(1);
   });
 
   it('disables sizes past the limits with the reason, falling back from a remembered one', async () => {
@@ -364,15 +490,42 @@ describe('the app and the export dialog', () => {
     const [layer] = el._state.layers;
     el._state = { ...el._state, layers: [layer, { ...layer, id: 'hidden', visible: false }] };
     el._buildContextValue().saveCanvas();
+    // A stroke another finger is drawing is in it too.
+    expect(stub.finishStroke.mock.invocationCallOrder[0]).toBeLessThan(dialog.show.mock.invocationCallOrder[0]);
     expect(stub.commitPendingText.mock.invocationCallOrder[0]).toBeLessThan(dialog.show.mock.invocationCallOrder[0]);
     const src = dialog.show.mock.calls[0][0] as ExportSource;
     expect(src).toMatchObject({ width: 800, height: 600, layers: [{ id: layer.id, name: layer.name }] });
     const leaveOut = new Set([layer.id]);
-    src.render(null, leaveOut);
-    expect(stub.renderFlattened).toHaveBeenLastCalledWith(null, leaveOut);
+    src.render(null, leaveOut, 1024);
+    expect(stub.renderFlattened).toHaveBeenLastCalledWith(null, leaveOut, 1024);
     expect(stub.saveCanvas).not.toHaveBeenCalled();
     expect(stub.clearSelection).not.toHaveBeenCalled();
     expect(stub.commitTransform).not.toHaveBeenCalled();
+  });
+
+  it('opens on Ctrl/Cmd+Shift+E, but not embedded, in Child Mode or while keys are ignored', () => {
+    const press = (el: any, init: KeyboardEventInit = {}) => {
+      const e = new KeyboardEvent('keydown', { key: 'E', ctrlKey: true, shiftKey: true, cancelable: true, ...init });
+      el._onKeyDown(e);
+      return e.defaultPrevented;
+    };
+    const { el, dialog } = app();
+    expect(press(el)).toBe(true);
+    expect(press(el, { ctrlKey: false, metaKey: true })).toBe(true);
+    expect(dialog.show).toHaveBeenCalledTimes(2);
+    press(el, { repeat: true });
+    press(el, { shiftKey: false, key: 'e' });
+    press(el, { altKey: true });
+    el._readOnly = true;
+    press(el);
+    el._readOnly = false;
+    el._state = { ...el._state, childMode: true };
+    expect(press(el)).toBe(false);
+    el._state = { ...el._state, childMode: false };
+    el.embedded = true;
+    expect(press(el)).toBe(false);
+    expect(dialog.show).toHaveBeenCalledTimes(2);
+    expect(el._state.activeTool).toBe('pencil');
   });
 
   it('downloads at once in Child Mode', () => {
