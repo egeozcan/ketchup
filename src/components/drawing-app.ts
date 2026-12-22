@@ -46,6 +46,8 @@ import {
   MAX_DOCUMENT_SIDE, canAllocateCanvas, documentSizeError, transformLayers, transformedSize, type DocumentTransform,
 } from '../utils/document-transform.js';
 import type { ConfirmDialog, ConfirmOptions } from './confirm-dialog.js';
+import './export-dialog.js';
+import type { ExportDialog } from './export-dialog.js';
 
 /** A document state as the undo stack describes it; see `DrawingApp._savedDocument`. */
 interface DocumentMark {
@@ -506,6 +508,7 @@ export class DrawingApp extends LitElement {
   @query('new-project-dialog') private _newProjectDialog!: NewProjectDialog | null;
   @query('resize-image-dialog') private _resizeImageDialog!: ResizeImageDialog | null;
   @query('resize-canvas-dialog') private _resizeCanvasDialog!: ResizeCanvasDialog | null;
+  @query('export-dialog') private _exportDialog!: ExportDialog | null;
 
   /** Asks the user in the editor's own dialog; false if it can't be shown (storage not ready). */
   private _confirm(options: ConfirmOptions): Promise<boolean> {
@@ -516,6 +519,7 @@ export class DrawingApp extends LitElement {
   private _dismissDialogs() {
     this.canvas?.dismissResizeDialog();
     this._confirmDialog?.dismiss();
+    this._exportDialog?.dismiss();
     this._dismissForms();
   }
 
@@ -3672,6 +3676,8 @@ export class DrawingApp extends LitElement {
       this._confirmDialog?.dismiss();
       this._dismissForms();
     }
+    // Nor is a document exported that is on its way out (a switch included).
+    if (this._readOnly || this._handingOver || this._switching || this._replacing) this._exportDialog?.dismiss();
   }
 
   override willUpdate() {
@@ -3841,6 +3847,7 @@ export class DrawingApp extends LitElement {
   private _markSaved() {
     // A question about the document that was open no longer applies.
     this._confirmDialog?.dismiss();
+    this._exportDialog?.dismiss();
     this._documentGeneration++;
     this._savedDocument = this._markDocument();
     this._exportedDocument = null;
@@ -3872,17 +3879,29 @@ export class DrawingApp extends LitElement {
     }));
   }
 
-  /** Save, as the host sees it: embedded, the host is asked; standalone, a PNG downloads. */
+  /** Save, as the host sees it: embedded, the host is asked; standalone, the export dialog opens (in Child Mode, a PNG downloads). */
   private _requestSave() {
     if (!this.embedded) {
-      // Text still being typed is on screen; the PNG has it too.
+      // Text still being typed is on screen; the image has it too.
       this.canvas?.commitPendingText();
-      this.canvas?.saveCanvas();
+      if (this._state.childMode) this.canvas?.saveCanvas();
+      else this._showExportDialog();
       return;
     }
     // Commit a floating selection so the host exports what the reader sees.
     this.canvas?.clearSelection({ keepCrop: true });
     this.dispatchEvent(new CustomEvent('save-request', { bubbles: true, composed: true }));
+  }
+
+  /** Offers the document as it is now for export. It only reads it: a float or a crop being set up stays. */
+  private _showExportDialog() {
+    this._exportDialog?.show({
+      name: this._currentProject?.name,
+      width: this._state.documentWidth,
+      height: this._state.documentHeight,
+      layers: this._state.layers.filter(l => l.visible).map(({ id, name }) => ({ id, name })),
+      render: (background, leaveOut) => this.canvas.renderFlattened(background, leaveOut),
+    });
   }
 
   /**
@@ -4574,7 +4593,7 @@ export class DrawingApp extends LitElement {
       || this._handingOver || this._projectLoads > 0 || (this._dirty && !this._storageClosed) || this._brushOps.size > 0
       || this._newProjectDialog?.open || this._resizeImageDialog?.open || this._resizeCanvasDialog?.open
       // A crop being set up, a selection being dragged, a dropped image's resize dialog.
-      || this.canvas?.hasInteractionInProgress?.()) return;
+      || this.canvas?.hasInteractionInProgress?.() || this._exportDialog?.open) return;
     this._reload();
   }
 
@@ -4726,6 +4745,7 @@ export class DrawingApp extends LitElement {
       <new-project-dialog></new-project-dialog>
       <resize-image-dialog></resize-image-dialog>
       <resize-canvas-dialog></resize-canvas-dialog>
+      <export-dialog></export-dialog>
     </div>`;
   }
 }

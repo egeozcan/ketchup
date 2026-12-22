@@ -1,0 +1,1039 @@
+import { LitElement, html, css } from 'lit';
+import { customElement, query, state } from 'lit/decorators.js';
+import { deepActiveElement, returnFocus } from '../utils/focus-editor.js';
+import {
+  EXPORT_FORMATS, EXPORT_SCALES, MIN_EXPORT_QUALITY,
+  createCanvas, drawScaled, encodeImage, exportFileBaseName, exportFileName, exportSizeProblem, formatFileSize,
+  loadExportSettings, saveExportSettings, scaledSize, summarizePixels, supportedExportFormats,
+  type EncodeJob, type ExportFormat, type ExportScale, type ExportSettings,
+} from '../utils/export-image.js';
+
+/** The document an export is of. It is read when a setting needs it, and never changed. */
+export interface ExportSource {
+  /** The project's name, which the file name starts from. */
+  name?: string;
+  width: number;
+  height: number;
+  /** The visible layers, bottom first. */
+  layers: readonly { id: string; name: string }[];
+  /** Flattens them onto a new canvas at document size, but for the ones in `leaveOut`. */
+  render: (background: string | null, leaveOut: ReadonlySet<string>) => HTMLCanvasElement;
+}
+
+const FORMAT_LABELS: Record<ExportFormat, { name: string; hint: string }> = {
+  png: { name: 'PNG', hint: 'Best for drawings' },
+  jpeg: { name: 'JPG', hint: 'Smaller, for photos' },
+  webp: { name: 'WebP', hint: 'Small, for the web' },
+};
+
+const SCALE_LABELS: Record<ExportScale, string> = { 0.5: '0.5×', 1: '1×', 2: '2×', 3: '3×' };
+
+/** Pause after a change before the image is encoded for its size (a slider sends many). */
+const ENCODE_DELAY_MS = 200;
+/** How long the button says "Copied". */
+const COPIED_MS = 2500;
+/** Browsers read a download's URL some time after the click. */
+const REVOKE_DELAY_MS = 60_000;
+/** Largest encoded image decoded again to show in the preview what its compression does. */
+const MAX_PREVIEW_DECODE_PIXELS = 4096 * 4096;
+
+/** Where a see-through background would show nothing, and what could be done about it. */
+interface Coverage {
+  /** The bottom layer fills the whole picture. */
+  cover: { id: string; name: string } | null;
+  /** Without it, something is left to export. */
+  canLeaveOut: boolean;
+  /** Without it, the picture is still filled. */
+  restOpaque: boolean;
+}
+
+/**
+ * The standalone editor's Export: a modal `<dialog>` with a preview, where
+ * the last export's settings are already chosen and Enter downloads. The
+ * file size shown is of the very image a download would write, encoded in the
+ * background after each change.
+ */
+@customElement('export-dialog')
+export class ExportDialog extends LitElement {
+  static override styles = css`
+    dialog {
+      box-sizing: border-box;
+      color-scheme: dark;
+      background: #2a2a2a;
+      color: #e0e0e0;
+      border: 1px solid #555;
+      border-radius: 8px;
+      padding: 0;
+      width: min(680px, calc(100vw - 32px));
+      max-width: none;
+      /* Hung from the top, so that a hint appearing moves nothing above it. */
+      --top: clamp(16px, 14dvh, 160px);
+      margin: var(--top) auto auto;
+      max-height: calc(100dvh - var(--top) - 16px);
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 14px;
+      overflow: hidden;
+      outline: none;
+      /* Where something can be pressed, by finger or by mouse. */
+      --control-height: 36px;
+    }
+    dialog[open] {
+      display: flex;
+      flex-direction: column;
+    }
+    dialog::backdrop {
+      background: rgba(0, 0, 0, 0.5);
+    }
+    h2 {
+      margin: 0;
+      padding: 16px 20px 12px;
+      font-size: 16px;
+      font-weight: 600;
+    }
+    .body {
+      display: grid;
+      grid-template-columns: 260px minmax(0, 1fr);
+      gap: 20px;
+      padding: 0 20px 4px;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+      scrollbar-color: #555 transparent;
+    }
+
+    /* ── Preview ─────────────────────────────── */
+    .preview-side {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      position: sticky;
+      top: 0;
+      align-self: start;
+    }
+    .preview {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 240px;
+      box-sizing: border-box;
+      padding: 10px;
+      background: #1e1e1e;
+      border: 1px solid #444;
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .preview canvas {
+      display: block;
+      background: repeating-conic-gradient(#e0e0e0 0 25%, #fff 0 50%) 0 0 / 16px 16px;
+    }
+    .facts {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      margin: 0;
+      color: #bbb;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* ── Settings ────────────────────────────── */
+    .settings {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+      margin: 0;
+      padding: 0 0 12px;
+      border: none;
+    }
+    fieldset {
+      min-width: 0;
+      margin: 0;
+      padding: 0;
+      border: none;
+    }
+    legend, .label {
+      display: block;
+      padding: 0;
+      margin-bottom: 6px;
+      font-size: 13px;
+      color: #bbb;
+    }
+    .name {
+      display: flex;
+      align-items: center;
+      height: var(--control-height);
+      box-sizing: border-box;
+      background: #1e1e1e;
+      border: 1px solid #555;
+      border-radius: 4px;
+      cursor: text;
+    }
+    .name:focus-within {
+      outline: 2px solid #8bbcf0;
+      outline-offset: 1px;
+    }
+    .name input {
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      box-sizing: border-box;
+      padding: 0 0 0 10px;
+      border: none;
+      outline: none;
+      background: transparent;
+      color: #e0e0e0;
+      font: inherit;
+    }
+    .name span {
+      padding: 0 10px 0 2px;
+      color: #999;
+    }
+    .choices {
+      display: grid;
+      grid-auto-columns: minmax(0, 1fr);
+      grid-auto-flow: column;
+      gap: 6px;
+    }
+    .choice {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      min-height: 48px;
+      box-sizing: border-box;
+      padding: 6px 4px;
+      background: #333;
+      border: 1px solid #555;
+      border-radius: 6px;
+      text-align: center;
+      cursor: pointer;
+    }
+    .choice:hover {
+      background: #3e3e3e;
+    }
+    .choice input {
+      position: absolute;
+      inset: 0;
+      margin: 0;
+      opacity: 0;
+      /* The label around it takes the press. */
+      pointer-events: none;
+    }
+    .choice strong {
+      font-weight: 600;
+    }
+    .choice small {
+      font-size: 11.5px;
+      line-height: 1.25;
+      color: #aaa;
+      font-variant-numeric: tabular-nums;
+    }
+    .choice:has(input:checked) {
+      background: #2d4566;
+      border-color: #4a90d9;
+    }
+    .choice:has(input:checked) small {
+      color: #cfe0f5;
+    }
+    .choice:has(input:focus-visible) {
+      outline: 2px solid #8bbcf0;
+      outline-offset: 1px;
+    }
+    .choice:has(input:disabled) {
+      opacity: 0.45;
+      background: transparent;
+      cursor: default;
+    }
+    .quality {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .quality .label {
+      margin: 0;
+    }
+    .quality input {
+      flex: 1;
+      min-width: 0;
+      height: var(--control-height);
+      margin: 0;
+      accent-color: #4a90d9;
+      cursor: pointer;
+    }
+    .quality output {
+      width: 2.2em;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    .check {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: var(--control-height);
+      cursor: pointer;
+    }
+    .check input {
+      flex: none;
+      width: 18px;
+      height: 18px;
+      margin: 0;
+      accent-color: #4a90d9;
+      cursor: inherit;
+    }
+    .check span {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .check:has(input:disabled) {
+      color: #888;
+      cursor: default;
+    }
+    .nested {
+      padding-left: 28px;
+    }
+    .hint {
+      margin: 6px 0 0;
+      font-size: 12.5px;
+      line-height: 1.4;
+      color: #aaa;
+      overflow-wrap: anywhere;
+    }
+    .check + .hint {
+      margin-top: 0;
+      padding-left: 28px;
+    }
+
+    /* ── Actions ─────────────────────────────── */
+    .error {
+      margin: 0;
+      padding: 10px 20px;
+      background: #4a2626;
+      color: #ffd0cb;
+      font-size: 13px;
+      line-height: 1.4;
+    }
+    .buttons {
+      display: flex;
+      gap: 8px;
+      padding: 12px 20px 16px;
+      border-top: 1px solid #444;
+    }
+    .buttons .copy {
+      margin-right: auto;
+    }
+    button {
+      min-height: var(--control-height);
+      padding: 0 16px;
+      border-radius: 4px;
+      border: 1px solid #555;
+      background: #3a3a3a;
+      color: #e0e0e0;
+      cursor: pointer;
+      font: inherit;
+      font-size: 13px;
+      white-space: nowrap;
+    }
+    button:hover {
+      background: #4a4a4a;
+    }
+    button:focus-visible, .check input:focus-visible, .quality input:focus-visible {
+      outline: 2px solid #8bbcf0;
+      outline-offset: 2px;
+    }
+    button.primary {
+      min-width: 112px;
+      background: #4a90d9;
+      border-color: #4a90d9;
+      color: #fff;
+      font-weight: 600;
+    }
+    button.primary:hover {
+      background: #5aa0e9;
+    }
+    button[aria-disabled="true"] {
+      opacity: 0.5;
+      cursor: default;
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    @media (pointer: coarse) {
+      dialog {
+        --control-height: 44px;
+      }
+    }
+
+    /* ── Phone: a sheet from the bottom ──────── */
+    @media (max-width: 640px), (max-height: 480px) {
+      dialog {
+        --control-height: 44px;
+        width: 100vw;
+        max-height: calc(100dvh - var(--keyboard, 0px) - 12px);
+        margin: auto 0 var(--keyboard, 0px);
+        border-width: 1px 0 0;
+        border-radius: 16px 16px 0 0;
+      }
+      h2 {
+        padding: 14px max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
+      }
+      .body {
+        gap: 12px;
+        padding: 0 max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left));
+      }
+      .buttons {
+        padding: 10px max(16px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+      }
+      /* Smaller text makes iOS zoom the page in on focus. */
+      .name input {
+        font-size: 16px;
+      }
+      button {
+        font-size: 14px;
+      }
+    }
+    @media (max-width: 640px) {
+      .body {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .preview-side {
+        position: static;
+        align-self: stretch;
+      }
+      .preview {
+        height: clamp(120px, 22dvh, 200px);
+      }
+      .choice {
+        padding: 6px 1px;
+      }
+      .choice small {
+        font-size: 11px;
+      }
+      .buttons {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+      }
+      .buttons .copy {
+        margin: 0;
+      }
+      .buttons .primary {
+        order: -1;
+        grid-column: 1 / -1;
+      }
+      .buttons .share {
+        order: -2;
+      }
+      .buttons .share ~ .primary {
+        grid-column: auto;
+      }
+    }
+    @media (max-height: 480px) and (min-width: 641px) {
+      h2 {
+        padding-top: 10px;
+        padding-bottom: 8px;
+      }
+      .preview {
+        height: clamp(110px, calc(100dvh - 170px), 240px);
+      }
+    }
+  `;
+
+  @state() private _source: ExportSource | null = null;
+  @state() private _settings: ExportSettings = loadExportSettings();
+  @state() private _name = '';
+  /** Whether the layer that would hide a transparent background is skipped. */
+  @state() private _leaveOut = false;
+  @state() private _coverage: Coverage | null = null;
+  /** Encoded size of the image as set, null until known. */
+  @state() private _fileSize: number | null = null;
+  @state() private _error = '';
+  @state() private _busy: 'download' | 'copy' | 'share' | null = null;
+  @state() private _copied = false;
+  @query('dialog') private _dialog!: HTMLDialogElement | null;
+
+  private _formats: ExportFormat[] = ['png'];
+  /** The document flattened as set, kept while the settings that change it don't. */
+  private _flat: { key: string; canvas: HTMLCanvasElement } | null = null;
+  /** The transparency question was looked into for this document (once, when first asked). */
+  private _coverageKnown = false;
+  /** The encoding of the image as set, under way or done; a change of settings ends it. */
+  private _job: EncodeJob | null = null;
+  private _encodeTimer: ReturnType<typeof setTimeout> | null = null;
+  private _copyJob: EncodeJob | null = null;
+  private _copiedTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Lossy image the preview shows, as encoded. */
+  private _previewBlob: Blob | null = null;
+  private _pressedBackdrop = false;
+  /** What had focus before, given it back after. */
+  private _returnFocus: HTMLElement | null = null;
+
+  /** Opens for a document. */
+  show(source: ExportSource) {
+    this.dismiss();
+    this._returnFocus = deepActiveElement();
+    this._source = source;
+    this._settings = loadExportSettings();
+    this._formats = supportedExportFormats();
+    if (!this._formats.includes(this._settings.format)) this._settings.format = 'png';
+    this._name = exportFileBaseName(source.name);
+    void this.updateComplete.then(() => {
+      const dialog = this._dialog;
+      if (!dialog || this._source !== source) return;
+      if (!this.isConnected) { this._close(); return; }
+      if (!dialog.open) dialog.showModal();
+      dialog.querySelector<HTMLButtonElement>('button.primary')?.focus();
+      window.addEventListener('resize', this._onResize);
+      window.visualViewport?.addEventListener('resize', this._onVisualViewport);
+      this._onVisualViewport();
+      this._changed(true);
+    });
+  }
+
+  /** Whether it is open, or about to be. */
+  get open(): boolean {
+    return this._source !== null;
+  }
+
+  /** Closes it with nothing exported (its document went away). */
+  dismiss() {
+    this._close();
+  }
+
+  private _close() {
+    if (!this._source) return;
+    this._source = null;
+    this._stopEncoding();
+    this._copyJob?.cancel();
+    this._copyJob = null;
+    if (this._copiedTimer !== null) clearTimeout(this._copiedTimer);
+    this._copiedTimer = null;
+    this._setFlat(null);
+    this._coverage = null;
+    this._coverageKnown = false;
+    this._leaveOut = false;
+    this._previewBlob = null;
+    this._error = '';
+    this._busy = null;
+    this._copied = false;
+    window.removeEventListener('resize', this._onResize);
+    window.visualViewport?.removeEventListener('resize', this._onVisualViewport);
+    const dialog = this._dialog;
+    if (dialog?.open) {
+      dialog.close();
+      returnFocus(this, this._returnFocus);
+    }
+    this._returnFocus = null;
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this._close();
+  }
+
+  // ── What is exported ──────────────────────────────────────────────
+
+  /** Transparent as exported: JPG has none, whatever is remembered for the others. */
+  private get _transparent(): boolean {
+    return this._settings.transparent && this._settings.format !== 'jpeg';
+  }
+
+  private _sizeAt(scale: number) {
+    return scaledSize(this._source!.width, this._source!.height, scale);
+  }
+
+  private _problemAt(scale: number): string | null {
+    const { width, height } = this._sizeAt(scale);
+    return exportSizeProblem(width, height, this._settings.format);
+  }
+
+  /** The chosen scale, or the largest under it that this document and format allow. */
+  private get _scale(): ExportScale {
+    const allowed = EXPORT_SCALES.filter(s => s <= this._settings.scale && !this._problemAt(s));
+    return allowed.at(-1) ?? 0.5;
+  }
+
+  private get _background(): string | null {
+    return this._transparent ? null : '#ffffff';
+  }
+
+  private _setFlat(flat: { key: string; canvas: HTMLCanvasElement } | null) {
+    // Its pixels are freed at once rather than whenever it is collected.
+    if (this._flat) this._flat.canvas.width = this._flat.canvas.height = 0;
+    this._flat = flat;
+  }
+
+  private _render(background: string | null, leaveOut: string[] = []): HTMLCanvasElement {
+    return this._source!.render(background, new Set(leaveOut));
+  }
+
+  private _flattened(): HTMLCanvasElement {
+    const left = this._transparent && this._leaveOut && this._coverage?.cover ? [this._coverage.cover.id] : [];
+    const key = JSON.stringify([this._background, left]);
+    if (this._flat?.key !== key) this._setFlat({ key, canvas: this._render(this._background, left) });
+    return this._flat!.canvas;
+  }
+
+  /**
+   * Finds out whether a transparent background would show at all: a new
+   * project's first layer is itself opaque white. If only paper is in the way
+   * (one plain colour) it is left out from the start, else that is offered.
+   */
+  private _examineCoverage() {
+    if (this._coverageKnown) return;
+    this._coverageKnown = true;
+    const { layers } = this._source!;
+    const summary = (leaveOut: string[]) => {
+      const canvas = this._render(null, leaveOut);
+      const result = summarizePixels(canvas);
+      canvas.width = canvas.height = 0;
+      return result;
+    };
+    if (layers.length === 0 || !summary([]).opaque) return;
+    const [bottom, ...others] = layers;
+    const base = summary(others.map(l => l.id));
+    if (!base.opaque) {
+      this._coverage = { cover: null, canLeaveOut: false, restOpaque: true };
+      return;
+    }
+    const rest = summary([bottom.id]);
+    this._coverage = { cover: bottom, canLeaveOut: !rest.blank, restOpaque: rest.opaque };
+    this._leaveOut = !rest.blank && base.plain;
+  }
+
+  // ── Encoding and preview ──────────────────────────────────────────
+
+  private _set(change: Partial<ExportSettings>) {
+    this._settings = { ...this._settings, ...change };
+    this._changed();
+  }
+
+  /** The image is another one now: what was encoded no longer counts. */
+  private _changed(atOnce = false) {
+    this._stopEncoding();
+    this._error = '';
+    this._copied = false;
+    this._previewBlob = null;
+    try {
+      if (this._transparent) this._examineCoverage();
+      this._flattened();
+    } catch (err) {
+      this._failed(err);
+      return;
+    }
+    void this.updateComplete.then(() => {
+      if (this._source) this._drawPreview();
+    });
+    this._encodeTimer = setTimeout(() => this._encode(), atOnce ? 0 : ENCODE_DELAY_MS);
+  }
+
+  private _stopEncoding() {
+    if (this._encodeTimer !== null) clearTimeout(this._encodeTimer);
+    this._encodeTimer = null;
+    this._job?.cancel();
+    this._job = null;
+    this._fileSize = null;
+  }
+
+  private _startJob(format: ExportFormat): EncodeJob {
+    return encodeImage(this._flattened(), {
+      ...this._sizeAt(this._scale), format, quality: this._settings.quality, background: this._background,
+    });
+  }
+
+  /** The image as set: the encoding under way or done, or a new one. */
+  private _encode(): EncodeJob {
+    if (this._encodeTimer !== null) clearTimeout(this._encodeTimer);
+    this._encodeTimer = null;
+    if (this._job) return this._job;
+    const job = this._job = this._startJob(this._settings.format);
+    job.blob.then((blob) => {
+      if (this._job !== job) return;
+      this._fileSize = blob.size;
+      if (this._settings.format === 'png') return;
+      this._previewBlob = blob;
+      this._drawPreview();
+    }, (err) => {
+      if (this._job !== job) return;
+      // Another try starts over.
+      this._job = null;
+      this._failed(err);
+    });
+    return job;
+  }
+
+  private _failed(err: unknown) {
+    console.error('Could not export the image:', err);
+    this._error = "Couldn't make this image. Try a smaller size or another format.";
+  }
+
+  /** Draws the image as set, fitted to the preview box; a lossy one as encoded, once it is. */
+  private _drawPreview() {
+    const canvas = this.renderRoot.querySelector<HTMLCanvasElement>('.preview canvas');
+    const box = canvas?.parentElement;
+    if (!canvas || !box || !this._flat) return;
+    const flat = this._flat.canvas;
+    const style = getComputedStyle(box);
+    const room = {
+      width: box.clientWidth - (parseFloat(style.paddingLeft) || 0) * 2,
+      height: box.clientHeight - (parseFloat(style.paddingTop) || 0) * 2,
+    };
+    if (!(room.width > 0 && room.height > 0)) return;
+    const fit = Math.min(room.width / flat.width, room.height / flat.height);
+    const css = scaledSize(flat.width, flat.height, fit);
+    const size = scaledSize(css.width, css.height, window.devicePixelRatio || 1);
+    const paint = (image: HTMLCanvasElement | ImageBitmap) => {
+      const scaled = drawScaled(image, size.width, size.height, null, createCanvas);
+      canvas.width = size.width;
+      canvas.height = size.height;
+      canvas.style.width = `${css.width}px`;
+      canvas.style.height = `${css.height}px`;
+      canvas.getContext('2d')!.drawImage(scaled, 0, 0);
+      scaled.width = scaled.height = 0;
+    };
+    const blob = this._previewBlob;
+    const exported = this._sizeAt(this._scale);
+    if (!blob || exported.width * exported.height > MAX_PREVIEW_DECODE_PIXELS) {
+      paint(flat);
+      return;
+    }
+    createImageBitmap(blob).then((bitmap) => {
+      if (this._previewBlob === blob) paint(bitmap);
+      bitmap.close();
+    }).catch(() => { /* the uncompressed preview stays */ });
+  }
+
+  private _onResize = () => this._drawPreview();
+
+  /** On a phone the keyboard covers the page's bottom: the sheet stands on it. */
+  private _onVisualViewport = () => {
+    const view = window.visualViewport;
+    if (!view) return;
+    // (Zoomed in, it is a part of the page for another reason.)
+    const covered = view.scale > 1.01 ? 0 : Math.max(0, window.innerHeight - view.height - view.offsetTop);
+    this._dialog?.style.setProperty('--keyboard', `${Math.round(covered)}px`);
+  };
+
+  // ── Actions ───────────────────────────────────────────────────────
+  // (While one runs its button only reads as disabled: a disabled one would
+  // lose the keyboard.)
+
+  /** Runs an action on the image as set, unless the dialog closes or the settings change under it. */
+  private async _withImage(action: 'download' | 'share', use: (file: File) => void | Promise<void>) {
+    const source = this._source;
+    if (!source || this._busy) return;
+    this._error = '';
+    this._busy = action;
+    try {
+      const blob = await this._encode().blob;
+      if (this._source !== source) return;
+      await use(new File([blob], exportFileName(this._name, this._settings.format), { type: blob.type }));
+    } catch (err) {
+      // An encoding that failed has said so (see _encode).
+      if (this._source === source && !this._error) this._failed(err);
+    } finally {
+      if (this._source === source) this._busy = null;
+    }
+  }
+
+  private _remember() {
+    saveExportSettings(this._settings);
+  }
+
+  private _download() {
+    return this._withImage('download', (file) => {
+      const url = URL.createObjectURL(file);
+      const link = document.createElement('a');
+      link.download = file.name;
+      link.href = url;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), REVOKE_DELAY_MS);
+      this._remember();
+      this._close();
+    });
+  }
+
+  private _share() {
+    return this._withImage('share', async (file) => {
+      const source = this._source;
+      try {
+        await navigator.share({ files: [file] });
+      } catch (err) {
+        const name = (err as { name?: string } | null)?.name;
+        if (this._source !== source || name === 'AbortError') return;
+        // The tap that asked was too long ago once a large image was ready.
+        this._error = name === 'NotAllowedError'
+          ? 'The image is ready now. Press Share again.'
+          : "Couldn't share the image. Download it instead.";
+        return;
+      }
+      this._remember();
+      if (this._source === source) this._close();
+    });
+  }
+
+  /** Whether this device shares files of the chosen format to other apps. */
+  private get _canShare(): boolean {
+    if (!window.matchMedia?.('(pointer: coarse)').matches || !navigator.canShare || !navigator.share) return false;
+    const { mime, extension } = EXPORT_FORMATS[this._settings.format];
+    try {
+      return navigator.canShare({ files: [new File([''], `image.${extension}`, { type: mime })] });
+    } catch {
+      return false;
+    }
+  }
+
+  private async _copy() {
+    const source = this._source;
+    if (!source || this._busy) return;
+    this._error = '';
+    if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+      this._error = "This browser can't copy images. Download it instead.";
+      return;
+    }
+    this._busy = 'copy';
+    this._copied = false;
+    let encodingFailed = false;
+    try {
+      // A PNG whatever the format: the one image type every clipboard takes.
+      const job = this._settings.format === 'png' ? this._encode() : this._copyJob = this._startJob('png');
+      const blob = job.blob.catch((err) => { encodingFailed = true; throw err; });
+      blob.catch(() => {});
+      let item: ClipboardItem;
+      try {
+        // With the promise, so that the write is asked for within the press
+        // (Safari refuses it later).
+        item = new ClipboardItem({ 'image/png': blob });
+      } catch {
+        // Older browsers take only the image itself.
+        item = new ClipboardItem({ 'image/png': await blob });
+      }
+      await navigator.clipboard.write([item]);
+      if (this._source !== source) return;
+      this._remember();
+      this._copied = true;
+      if (this._copiedTimer !== null) clearTimeout(this._copiedTimer);
+      this._copiedTimer = setTimeout(() => { this._copied = false; }, COPIED_MS);
+    } catch (err) {
+      if (this._source !== source) return;
+      if (encodingFailed) this._failed(err);
+      else {
+        this._error = (err as { name?: string } | null)?.name === 'NotAllowedError'
+          ? "The browser didn't allow copying. Allow this page to use the clipboard, or download the image instead."
+          : "Couldn't copy the image. Download it instead.";
+      }
+    } finally {
+      this._copyJob = null;
+      if (this._source === source) this._busy = null;
+    }
+  }
+
+  // ── Input ─────────────────────────────────────────────────────────
+
+  /** Keys typed here are the dialog's own, not the app's shortcuts; Enter exports from any field. */
+  private _onKeyDown(e: KeyboardEvent) {
+    e.stopPropagation();
+    if (e.key !== 'Enter' || e.isComposing || e.target instanceof HTMLButtonElement) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    // The fields are disabled while it works.
+    this._dialog?.querySelector<HTMLButtonElement>('button.primary')?.focus();
+    void this._download();
+  }
+
+  private _isBackdrop(e: MouseEvent): boolean {
+    if (e.target !== this._dialog) return false;
+    const r = this._dialog!.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  }
+
+  override render() {
+    const open = this._source !== null;
+    // Escape fires 'cancel'; 'close' covers the browser closing it some other
+    // way. It takes focus itself (tabindex), so that a press beside the
+    // controls doesn't leave the keyboard with the page behind it.
+    return html`
+      <dialog
+        tabindex="-1"
+        aria-labelledby="title"
+        @cancel=${(e: Event) => { e.preventDefault(); this._close(); }}
+        @close=${(e: Event) => { if (!(e.target as HTMLDialogElement).open) this._close(); }}
+        @keydown=${this._onKeyDown}
+        @pointerdown=${(e: PointerEvent) => { this._pressedBackdrop = this._isBackdrop(e); }}
+        @click=${(e: MouseEvent) => { if (this._pressedBackdrop && this._isBackdrop(e)) this._close(); }}
+      >${open ? this._renderContent() : ''}</dialog>
+    `;
+  }
+
+  private _renderContent() {
+    const { format, quality } = this._settings;
+    const scale = this._scale;
+    const size = this._sizeAt(scale);
+    const busy = this._busy !== null;
+    return html`
+      <h2 id="title">Export image</h2>
+      <div class="body">
+        <div class="preview-side">
+          <div class="preview"><canvas role="img" aria-label="Preview of the exported image"></canvas></div>
+          <p class="facts">
+            <span>${size.width} × ${size.height} px</span>
+            <span class="file-size" title="File size">${this._fileSize === null ? (this._error ? '' : '…') : formatFileSize(this._fileSize)}</span>
+          </p>
+        </div>
+        <fieldset class="settings" ?disabled=${busy} aria-label="Export settings">
+          <div>
+            <label class="label" for="name">File name</label>
+            <label class="name">
+              <input
+                id="name"
+                type="text"
+                maxlength="200"
+                autocomplete="off"
+                spellcheck="false"
+                enterkeyhint="done"
+                .value=${this._name}
+                @input=${(e: Event) => { this._name = (e.target as HTMLInputElement).value; }}
+              />
+              <span>.${EXPORT_FORMATS[format].extension}</span>
+            </label>
+          </div>
+          <fieldset>
+            <legend>Format</legend>
+            <div class="choices">
+              ${this._formats.map(f => html`
+                <label class="choice">
+                  <input type="radio" name="format" value=${f} .checked=${f === format} @change=${() => this._set({ format: f })} />
+                  <strong>${FORMAT_LABELS[f].name}</strong>
+                  <small>${FORMAT_LABELS[f].hint}</small>
+                </label>
+              `)}
+            </div>
+          </fieldset>
+          ${format === 'png' ? '' : html`
+            <div class="quality">
+              <label class="label" for="quality">Quality</label>
+              <input
+                id="quality"
+                type="range"
+                min=${MIN_EXPORT_QUALITY}
+                max="100"
+                .value=${String(quality)}
+                @input=${(e: Event) => this._set({ quality: Number((e.target as HTMLInputElement).value) })}
+              />
+              <output for="quality">${quality}</output>
+            </div>
+          `}
+          ${this._renderSizes(scale)}
+          ${this._renderTransparency()}
+        </fieldset>
+      </div>
+      ${this._error ? html`<p class="error" role="alert">${this._error}</p>` : ''}
+      <span class="sr-only" role="status">${this._copied ? 'Image copied' : ''}</span>
+      <div class="buttons">
+        <button class="copy" title="Copy as a PNG, to paste elsewhere" aria-disabled=${busy} @click=${() => this._copy()}>
+          ${this._copied ? '✓ Copied' : this._busy === 'copy' ? 'Copying…' : 'Copy image'}
+        </button>
+        <button class="cancel" @click=${() => this._close()}>Cancel</button>
+        ${this._canShare ? html`
+          <button class="share" aria-disabled=${busy} @click=${() => this._share()}>${this._busy === 'share' ? 'Sharing…' : 'Share…'}</button>
+        ` : ''}
+        <button class="primary" aria-disabled=${busy} @click=${() => this._download()}>${this._busy === 'download' ? 'Exporting…' : 'Download'}</button>
+      </div>
+    `;
+  }
+
+  private _renderSizes(scale: ExportScale) {
+    const problems = EXPORT_SCALES.map(s => this._problemAt(s));
+    const refused = EXPORT_SCALES.filter((_, i) => problems[i]);
+    return html`
+      <fieldset>
+        <legend>Size</legend>
+        <div class="choices">
+          ${EXPORT_SCALES.map((s, i) => {
+            const { width, height } = this._sizeAt(s);
+            return html`
+              <label class="choice">
+                <input
+                  type="radio"
+                  name="scale"
+                  value=${s}
+                  .checked=${s === scale}
+                  ?disabled=${problems[i] !== null}
+                  @change=${() => this._set({ scale: s })}
+                />
+                <strong>${SCALE_LABELS[s]}</strong>
+                <small>${width} × ${height}</small>
+              </label>
+            `;
+          })}
+        </div>
+        ${scale > 1 ? html`<p class="hint">Enlarging gives more pixels, but doesn't add detail.</p>` : ''}
+        ${refused.length ? html`
+          <p class="hint">${refused.map(s => SCALE_LABELS[s]).join(', ').replace(/, (?=[^,]*$)/, ' and ')} ${refused.length > 1 ? "aren't" : "isn't"} available: ${problems.find(p => p)}.</p>
+        ` : ''}
+      </fieldset>
+    `;
+  }
+
+  private _renderTransparency() {
+    const jpeg = this._settings.format === 'jpeg';
+    const coverage = this._transparent ? this._coverage : null;
+    return html`
+      <div class="transparency">
+        <label class="check">
+          <input
+            type="checkbox"
+            name="transparent"
+            .checked=${this._transparent}
+            ?disabled=${jpeg}
+            @change=${(e: Event) => {
+              const box = e.target as HTMLInputElement;
+              this._set({ transparent: box.checked });
+              // What it brings up below may be past the end of a phone's sheet.
+              void this.updateComplete.then(() => box.closest('.transparency')?.scrollIntoView?.({ block: 'nearest' }));
+            }}
+          />
+          <span>Transparent background</span>
+        </label>
+        ${jpeg ? html`<p class="hint">JPG can't be transparent. Choose PNG${this._formats.includes('webp') ? ' or WebP' : ''} for that.</p>` : ''}
+        ${coverage?.cover && coverage.canLeaveOut ? html`
+          <label class="check nested">
+            <input
+              type="checkbox"
+              name="leave-out"
+              .checked=${this._leaveOut}
+              @change=${(e: Event) => { this._leaveOut = (e.target as HTMLInputElement).checked; this._changed(); }}
+            />
+            <span>Leave out “${coverage.cover.name}”</span>
+          </label>
+          <p class="hint nested">${this._leaveOut && coverage.restOpaque
+            ? 'The other layers fill the whole picture too, so nothing is see-through.'
+            : this._leaveOut
+              ? 'It fills the whole picture and would hide the transparency. It stays in your drawing.'
+              : 'It fills the whole picture, so nothing is see-through.'}</p>
+        ` : coverage ? html`
+          <p class="hint">${coverage.cover
+            ? html`Nothing is see-through: “${coverage.cover.name}” fills the whole picture, and ${this._source!.layers.length > 1 ? 'the others are empty' : 'no other layer is shown'}. To get a transparent background, draw on a layer above it.`
+            : 'Nothing is see-through: the layers fill the whole picture.'}</p>
+        ` : ''}
+      </div>
+    `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'export-dialog': ExportDialog;
+  }
+}

@@ -22,7 +22,7 @@ export interface DrawingContextValue {
   imageCommand: (command: ImageCommand) => void;
   /** False while the document can't be changed here (read-only, or another being opened). */
   imageEditable: boolean;
-  /** Save: downloads a PNG standalone, asks the host (`save-request`) when embedded. */
+  /** Save: opens the export dialog standalone (in Child Mode, downloads a PNG), asks the host (`save-request`) when embedded. */
   saveCanvas: () => void;
   /** A host page owns the document; project management is its business. See `DrawingApp.embedded`. */
   embedded: boolean;

@@ -25,6 +25,7 @@ import { createLayerCanvas } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, type PixelRect } from '../utils/image-diff.js';
 import { historyEntryBytes, historyByteBudget } from '../utils/history-size.js';
 import { focusEditor } from '../utils/focus-editor.js';
+import { exportFileBaseName } from '../utils/export-image.js';
 import { OPAQUE_VIEW, sizeViewCanvas, viewBackingSize, viewCanvasSize } from '../utils/view-canvas.js';
 import './resize-dialog.js';
 import type { ResizeDialog } from './resize-dialog.js';
@@ -43,15 +44,6 @@ function replayPatch(layers: readonly Layer[], entry: Extract<HistoryEntry, { ty
   if (!layer || (!entry.parts && isNoOpPatch(entry))) return;
   const ctx = layer.canvas.getContext('2d')!;
   for (const patch of [entry, ...(entry.parts ?? [])]) ctx.putImageData(patch[side], patch.x, patch.y);
-}
-
-/** Turn a project name into a safe download file name (without extension). */
-export function exportFileBaseName(projectName: string | undefined): string {
-  const cleaned = (projectName ?? '')
-    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, '-')
-    .replace(/\s+/g, ' ')
-    .replace(/^[.\s]+|[.\s]+$/g, '');
-  return cleaned || 'drawing';
 }
 
 /** A pointer release at (clientX, clientY), standing in for one that was missed. */
@@ -2022,9 +2014,10 @@ export class DrawingCanvas extends LitElement {
   /**
    * Flattens every visible layer (plus any active transform at its layer's
    * z-position) onto a new canvas at document size, without the checkerboard.
-   * `background` fills the canvas first; `null` keeps transparency.
+   * `background` fills the canvas first; `null` keeps transparency. Layers
+   * whose ids are in `leaveOut` are skipped, as hidden ones are.
    */
-  public renderFlattened(background: string | null = '#ffffff'): HTMLCanvasElement {
+  public renderFlattened(background: string | null = '#ffffff', leaveOut?: ReadonlySet<string>): HTMLCanvasElement {
     this.finishPendingFill();
     const exportCanvas = document.createElement('canvas');
     exportCanvas.width = this._docWidth;
@@ -2038,7 +2031,7 @@ export class DrawingCanvas extends LitElement {
     const layers = state?.layers ?? [];
     const activeLayerId = state?.activeLayerId ?? null;
     for (const layer of layers) {
-      if (!layer.visible) continue;
+      if (!layer.visible || leaveOut?.has(layer.id)) continue;
       exportCtx.globalAlpha = layer.opacity;
       exportCtx.globalCompositeOperation = blendModeToCompositeOp(layer.blendMode);
       // Includes active transform content at its z-position

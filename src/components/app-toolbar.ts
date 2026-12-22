@@ -422,9 +422,10 @@ export class AppToolbar extends LitElement {
     return this._ctx.value!;
   }
 
-  /** Embedded, Save hands the image to the host page; standalone, it downloads a PNG. */
+  /** Embedded, Save hands the image to the host page; standalone, it opens the export dialog (in Child Mode, downloads a PNG). */
   private get _saveLabel(): string {
-    return this.ctx.embedded ? 'Save' : 'Export as PNG';
+    if (this.ctx.embedded) return 'Save';
+    return this.ctx.state.childMode ? 'Export as PNG' : 'Export…';
   }
 
   private _onFullscreenChange = () => {

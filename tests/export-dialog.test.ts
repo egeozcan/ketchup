@@ -1,0 +1,408 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ExportDialog, type ExportSource } from '../src/components/export-dialog.ts';
+import { AppToolbar } from '../src/components/app-toolbar.ts';
+import { DrawingApp } from '../src/components/drawing-app.ts';
+import { encodeImage, summarizePixels } from '../src/utils/export-image.ts';
+import { makeAppCanvasStub, makeCanvas } from './helpers.ts';
+
+// The encoder and the pixels it is asked about are the test's: jsdom has neither.
+vi.mock('../src/utils/export-image.ts', async (original) => ({
+  ...await original<typeof import('../src/utils/export-image.ts')>(),
+  encodeImage: vi.fn(),
+  summarizePixels: vi.fn(),
+  supportedExportFormats: vi.fn(() => ['png', 'jpeg', 'webp']),
+}));
+
+beforeAll(() => {
+  const proto = HTMLDialogElement.prototype as any;
+  if (!Object.getOwnPropertyDescriptor(proto, 'open')) {
+    Object.defineProperty(proto, 'open', { get() { return this.hasAttribute('open'); }, configurable: true });
+  }
+  if (!proto.showModal) {
+    proto.showModal = function () { this.setAttribute('open', ''); };
+    proto.close = function () {
+      if (!this.open) return;
+      this.removeAttribute('open');
+      setTimeout(() => this.dispatchEvent(new Event('close')), 0);
+    };
+  }
+});
+
+interface Job { options: any; cancel: ReturnType<typeof vi.fn>; done: (size?: number) => void; fail: () => void }
+let jobs: Job[] = [];
+let downloads: { name: string; href: string }[] = [];
+
+beforeEach(() => {
+  jobs = [];
+  downloads = [];
+  localStorage.clear();
+  vi.mocked(encodeImage).mockImplementation((_source, options) => {
+    let done!: Job['done'], fail!: Job['fail'];
+    const blob = new Promise<Blob>((resolve, reject) => {
+      done = (size = 1234) => resolve(new Blob([new Uint8Array(size)], { type: `image/${options.format}` }));
+      fail = () => reject(new Error('no'));
+    });
+    const cancel = vi.fn(() => fail());
+    jobs.push({ options, cancel, done, fail });
+    return { blob, cancel };
+  });
+  vi.mocked(summarizePixels).mockReturnValue({ opaque: false, blank: false, plain: false });
+  vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() }));
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    downloads.push({ name: this.download, href: this.href });
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  document.body.replaceChildren();
+});
+
+const settle = (ms = 0) => new Promise(r => setTimeout(r, ms));
+
+function source(overrides: Partial<ExportSource> = {}) {
+  return {
+    name: 'My sketch',
+    width: 800,
+    height: 600,
+    layers: [{ id: 'l1', name: 'Layer 1' }, { id: 'l2', name: 'Layer 2' }],
+    render: vi.fn(() => makeCanvas(800, 600)),
+    ...overrides,
+  };
+}
+
+async function open(src: ExportSource = source()) {
+  const dialog = document.createElement('export-dialog') as ExportDialog;
+  document.body.append(dialog);
+  await dialog.updateComplete;
+  dialog.show(src);
+  await dialog.updateComplete;
+  await settle(5);
+  const root = dialog.shadowRoot!;
+  const $ = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
+  return {
+    dialog, src, $,
+    el: $<HTMLDialogElement>('dialog'),
+    pick: async (selector: string) => { $<HTMLInputElement>(selector).click(); await dialog.updateComplete; },
+    size: () => $('.file-size').textContent,
+    key: (target: HTMLElement, key: string) => target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true })),
+  };
+}
+
+describe('export-dialog', () => {
+  it('opens on the plain PNG with Download focused, and downloads it under the project name', async () => {
+    const { dialog, $, el, src, size } = await open();
+    expect(el.open).toBe(true);
+    expect(dialog.shadowRoot!.activeElement).toBe($('button.primary'));
+    expect(src.render).toHaveBeenLastCalledWith('#ffffff', new Set());
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].options).toEqual({ width: 800, height: 600, format: 'png', quality: 90, background: '#ffffff' });
+    expect($('#quality')).toBeNull();
+    expect(size()).toBe('…');
+    jobs[0].done(84_000);
+    await settle();
+    expect(size()).toBe('84 KB');
+    $('button.primary').click();
+    await settle();
+    expect(downloads).toEqual([{ name: 'My sketch.png', href: 'blob:x' }]);
+    // The image already encoded for its size is the one written.
+    expect(jobs).toHaveLength(1);
+    expect(dialog.open).toBe(false);
+    expect(el.open).toBe(false);
+  });
+
+  it('downloads on Enter from any field, once the image is ready, and not on Escape', async () => {
+    const { dialog, $, key } = await open();
+    $<HTMLInputElement>('#name').value = 'a/b.png';
+    $('#name').dispatchEvent(new Event('input'));
+    key($('#name'), 'Enter');
+    await dialog.updateComplete;
+    expect($('button.primary').textContent).toBe('Exporting…');
+    expect(downloads).toHaveLength(0);
+    jobs[0].done();
+    await settle();
+    expect(downloads[0].name).toBe('a-b.png');
+
+    const again = await open();
+    const cancel = new Event('cancel', { cancelable: true });
+    again.el.dispatchEvent(cancel);
+    expect(cancel.defaultPrevented).toBe(true);
+    expect(again.dialog.open).toBe(false);
+    expect(jobs[1].cancel).toHaveBeenCalled();
+    expect(downloads).toHaveLength(1);
+  });
+
+  it('never shows the size of settings since changed', async () => {
+    const { $, pick, size } = await open();
+    await pick('[name=format][value=jpeg]');
+    expect(jobs[0].cancel).toHaveBeenCalled();
+    jobs[0].done(999_000);
+    await settle();
+    expect(size()).toBe('…');
+    for (const quality of ['80', '70', '60']) {
+      $<HTMLInputElement>('#quality').value = quality;
+      $('#quality').dispatchEvent(new Event('input'));
+    }
+    await settle(260);
+    // One encoding for the run of changes, of the last.
+    expect(jobs).toHaveLength(2);
+    expect(jobs[1].options).toMatchObject({ format: 'jpeg', quality: 60 });
+    expect(size()).toBe('…');
+    jobs[1].done(5000);
+    await settle();
+    expect(size()).toBe('5 KB');
+  });
+
+  it('remembers the settings of the last export, but not of a cancelled one, nor the name', async () => {
+    let d = await open();
+    await d.pick('[name=format][value=webp]');
+    await d.pick('[name=scale][value="2"]');
+    await d.pick('[name=transparent]');
+    d.$<HTMLInputElement>('#name').value = 'other';
+    d.$('#name').dispatchEvent(new Event('input'));
+    d.$('button.primary').click();
+    jobs.at(-1)!.done();
+    await settle();
+    expect(downloads[0].name).toBe('other.webp');
+
+    d = await open();
+    expect(d.$<HTMLInputElement>('[name=format]:checked').value).toBe('webp');
+    expect(d.$<HTMLInputElement>('[name=scale]:checked').value).toBe('2');
+    expect(d.$<HTMLInputElement>('[name=transparent]').checked).toBe(true);
+    expect(d.$<HTMLInputElement>('#name').value).toBe('My sketch');
+    expect(jobs.at(-1)!.options).toMatchObject({ width: 1600, height: 1200, format: 'webp', background: null });
+    await d.pick('[name=format][value=png]');
+    d.$('button.cancel').click();
+
+    d = await open();
+    expect(d.$<HTMLInputElement>('[name=format]:checked').value).toBe('webp');
+  });
+
+  it('puts JPG on white and says why it cannot be transparent, keeping the choice for the others', async () => {
+    const { $, src, pick, dialog } = await open();
+    await pick('[name=transparent]');
+    expect(src.render).toHaveBeenLastCalledWith(null, new Set());
+    await pick('[name=format][value=jpeg]');
+    const box = $<HTMLInputElement>('[name=transparent]');
+    expect(box.disabled).toBe(true);
+    expect(box.checked).toBe(false);
+    expect(dialog.shadowRoot!.textContent).toContain("JPG can't be transparent");
+    expect(src.render).toHaveBeenLastCalledWith('#ffffff', new Set());
+    await pick('[name=format][value=png]');
+    expect($<HTMLInputElement>('[name=transparent]').checked).toBe(true);
+  });
+
+  /** What the canvases rendered without the given layers look like. */
+  function pixels(byLeftOut: Record<string, { opaque?: boolean; blank?: boolean; plain?: boolean }>) {
+    const canvases = new Map<HTMLCanvasElement, string>();
+    vi.mocked(summarizePixels).mockImplementation((canvas) => ({
+      opaque: false, blank: false, plain: false, ...byLeftOut[canvases.get(canvas)!],
+    }));
+    return source({
+      render: vi.fn((_background: string | null, leaveOut: ReadonlySet<string>) => {
+        const canvas = makeCanvas(800, 600);
+        canvases.set(canvas, [...leaveOut].join());
+        return canvas;
+      }),
+    });
+  }
+
+  it('leaves out a plain paper layer from a transparent export, saying so, and puts it back when asked', async () => {
+    const src = pixels({ '': { opaque: true }, l2: { opaque: true, plain: true }, l1: {} });
+    const { $, pick } = await open(src);
+    expect($('[name=leave-out]')).toBeNull();
+    await pick('[name=transparent]');
+    expect($<HTMLInputElement>('[name=leave-out]').checked).toBe(true);
+    expect($('[name=leave-out]').parentElement!.textContent).toContain('Leave out “Layer 1”');
+    expect(src.render).toHaveBeenLastCalledWith(null, new Set(['l1']));
+    await pick('[name=leave-out]');
+    expect(src.render).toHaveBeenLastCalledWith(null, new Set());
+  });
+
+  it('only offers to leave out an opaque layer that was drawn on', async () => {
+    const src = pixels({ '': { opaque: true }, l2: { opaque: true }, l1: {} });
+    const { $, pick } = await open(src);
+    await pick('[name=transparent]');
+    expect($<HTMLInputElement>('[name=leave-out]').checked).toBe(false);
+  });
+
+  it('explains instead when leaving the layer out would leave nothing', async () => {
+    const src = pixels({ '': { opaque: true }, l2: { opaque: true, plain: true }, l1: { blank: true } });
+    const { $, pick, dialog } = await open(src);
+    await pick('[name=transparent]');
+    expect($('[name=leave-out]')).toBeNull();
+    expect(dialog.shadowRoot!.textContent).toContain('Nothing is see-through: “Layer 1” fills the whole picture');
+    expect(src.render).toHaveBeenLastCalledWith(null, new Set());
+  });
+
+  it('disables sizes past the limits with the reason, falling back from a remembered one', async () => {
+    localStorage.setItem('ketchup-export', JSON.stringify({ scale: 3 }));
+    const { $, dialog } = await open(source({ width: 9000, height: 100 }));
+    expect($<HTMLInputElement>('[name=scale]:checked').value).toBe('1');
+    expect($<HTMLInputElement>('[name=scale][value="2"]').disabled).toBe(true);
+    expect($<HTMLInputElement>('[name=scale][value="0.5"]').disabled).toBe(false);
+    expect(dialog.shadowRoot!.textContent).toContain("2× and 3× aren't available: the longest side can be at most 16384 px.");
+  });
+
+  it('says when an image could not be made, and tries again', async () => {
+    const { $, dialog, size } = await open();
+    jobs[0].fail();
+    await settle();
+    expect($('.error').textContent).toContain("Couldn't make this image");
+    expect(size()).toBe('');
+    $('button.primary').click();
+    await settle();
+    expect(jobs).toHaveLength(2);
+    expect($('.error')).toBeNull();
+    jobs[1].fail();
+    await settle();
+    expect($('.error')).not.toBeNull();
+    expect(dialog.open).toBe(true);
+    expect(downloads).toHaveLength(0);
+  });
+
+  it('exports nothing once dismissed while the image was being made', async () => {
+    const { dialog, $ } = await open();
+    $('button.primary').click();
+    dialog.dismiss();
+    jobs[0].done();
+    await settle();
+    expect(downloads).toHaveLength(0);
+    expect(dialog.open).toBe(false);
+  });
+
+  it('keeps its keys from the app and gives focus back', async () => {
+    const before = document.createElement('button');
+    document.body.append(before);
+    before.focus();
+    const { el, $, key, dialog } = await open();
+    const heard = vi.fn();
+    document.body.addEventListener('keydown', heard);
+    for (const k of ['Escape', 'b', 'Delete']) key($('#name'), k);
+    key(el, 'b');
+    expect(heard).not.toHaveBeenCalled();
+    dialog.dismiss();
+    expect(document.activeElement).toBe(before);
+  });
+
+  describe('Copy image', () => {
+    let written: any[];
+    beforeEach(() => {
+      written = [];
+      vi.stubGlobal('ClipboardItem', class { constructor(public items: Record<string, Promise<Blob>>) {} });
+    });
+    const clipboard = (write: (items: any[]) => Promise<void>) =>
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write } });
+
+    it('writes a PNG at the chosen size within the press, whatever the format', async () => {
+      clipboard(async (items) => { written = items; await items[0].items['image/png']; });
+      const { $, pick, dialog } = await open();
+      await pick('[name=format][value=jpeg]');
+      await pick('[name=scale][value="0.5"]');
+      $('button.copy').click();
+      // Asked for before the image exists (Safari's rule).
+      expect(written).toHaveLength(1);
+      const job = jobs.at(-1)!;
+      expect(job.options).toMatchObject({ width: 400, height: 300, format: 'png', background: '#ffffff' });
+      job.done();
+      await settle();
+      await dialog.updateComplete;
+      expect($('button.copy').textContent).toContain('Copied');
+      expect(dialog.open).toBe(true);
+    });
+
+    it('explains a refusal', async () => {
+      clipboard(() => Promise.reject(new DOMException('no', 'NotAllowedError')));
+      const { $ } = await open();
+      $('button.copy').click();
+      await settle();
+      expect($('.error').textContent).toContain("didn't allow copying");
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+      $('button.copy').click();
+      await settle();
+      expect($('.error').textContent).toContain("can't copy images");
+    });
+  });
+
+  it('offers Share only on touch devices that take files, and lets the user back out of it', async () => {
+    expect((await open()).$('button.share')).toBeNull();
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    const share = vi.fn().mockRejectedValueOnce(new DOMException('', 'AbortError')).mockResolvedValue(undefined);
+    Object.assign(navigator, { canShare: () => true, share });
+    try {
+      const { $, dialog } = await open();
+      jobs.at(-1)!.done();
+      $('button.share').click();
+      await settle();
+      expect(share.mock.calls[0][0].files[0].name).toBe('My sketch.png');
+      expect($('.error')).toBeNull();
+      expect(dialog.open).toBe(true);
+      $('button.share').click();
+      await settle();
+      expect(dialog.open).toBe(false);
+    } finally {
+      delete (navigator as any).canShare;
+      delete (navigator as any).share;
+    }
+  });
+});
+
+describe('the app and the export dialog', () => {
+  function app() {
+    const el = new DrawingApp();
+    const stub = makeAppCanvasStub();
+    Object.defineProperty(el, 'canvas', { configurable: true, value: stub });
+    const dialog = { show: vi.fn(), dismiss: vi.fn(), open: false };
+    Object.defineProperty(el, '_exportDialog', { configurable: true, value: dialog });
+    return { el: el as any, stub, dialog };
+  }
+
+  it('opens it with the visible layers, after typed text went in, and leaves a float and a crop alone', () => {
+    const { el, stub, dialog } = app();
+    const [layer] = el._state.layers;
+    el._state = { ...el._state, layers: [layer, { ...layer, id: 'hidden', visible: false }] };
+    el._buildContextValue().saveCanvas();
+    expect(stub.commitPendingText.mock.invocationCallOrder[0]).toBeLessThan(dialog.show.mock.invocationCallOrder[0]);
+    const src = dialog.show.mock.calls[0][0] as ExportSource;
+    expect(src).toMatchObject({ width: 800, height: 600, layers: [{ id: layer.id, name: layer.name }] });
+    const leaveOut = new Set([layer.id]);
+    src.render(null, leaveOut);
+    expect(stub.renderFlattened).toHaveBeenLastCalledWith(null, leaveOut);
+    expect(stub.saveCanvas).not.toHaveBeenCalled();
+    expect(stub.clearSelection).not.toHaveBeenCalled();
+    expect(stub.commitTransform).not.toHaveBeenCalled();
+  });
+
+  it('downloads at once in Child Mode', () => {
+    const { el, stub, dialog } = app();
+    el._state = { ...el._state, childMode: true };
+    el._buildContextValue().saveCanvas();
+    expect(stub.saveCanvas).toHaveBeenCalledTimes(1);
+    expect(dialog.show).not.toHaveBeenCalled();
+  });
+
+  it('dismisses it when the document goes read-only, switches or is replaced', () => {
+    for (const flag of ['_readOnly', '_handingOver', '_switching', '_replacing']) {
+      const { el, dialog } = app();
+      el[flag] = true;
+      el.updated(new Map([[flag, false]]));
+      expect(dialog.dismiss, flag).toHaveBeenCalled();
+    }
+    const { el, dialog } = app();
+    el._markSaved();
+    expect(dialog.dismiss).toHaveBeenCalled();
+  });
+
+  it('names the button for what it does', () => {
+    const label = (embedded: boolean, childMode: boolean) => {
+      const toolbar = new AppToolbar();
+      Object.defineProperty(toolbar, 'ctx', { configurable: true, value: { embedded, state: { childMode } } });
+      return (toolbar as any)._saveLabel;
+    };
+    expect(label(false, false)).toBe('Export…');
+    expect(label(false, true)).toBe('Export as PNG');
+    expect(label(true, false)).toBe('Save');
+  });
+});
