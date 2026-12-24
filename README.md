@@ -16,7 +16,7 @@ With the select tool, drag to select an area; its outline marches and stays unti
 - **Rectangle** and **ellipse**: drag; Shift pressed after the drag has begun makes a square or circle.
 - **Lasso** (`F`): draw round the area.
 - **Polygon**: click its corners; a double click, a click on the first corner, Enter or *Done* closes it, and Backspace takes the last corner back.
-- **Wand** (`W`): click a colour to select what is like it, as far as *Tolerance* says: only what hangs together with it (*Connected*), on this layer or as the drawing looks (*All layers*).
+- **Wand** (`W`): click a colour to select what is like it, as far as *Tolerance* says: only what hangs together with it (*Connected*), on this layer or as the drawing looks (*All layers*). To move or delete a shape you picked without leaving a thin line of its edge, *Grow* the selection by 1 or 2 px first.
 
 *Smooth edge* softens the steps along the outline; turn it off for pixel art. The four buttons beside the shapes start a new selection, add to the one there is, subtract from it or keep only what both have; holding Shift, Alt or both as you press does the same. Ctrl/Cmd+Shift+A, "Select Pixels" in the layers panel's menus or Ctrl/Cmd+click on a layer's picture there select what is on a layer.
 
