@@ -11,12 +11,18 @@ In the layers panel, the list beside a layer's opacity says how it mixes with wh
 
 ## Groups and clipping
 
-The commands are in the layers panel's menus: the **⋯** button, or a right click on a layer.
+The buttons below the layers panel's list add, group and delete layers; all commands are in its menus: the **⋯** button, or a right click on a layer.
 
-- **Group** (Ctrl/Cmd+G) puts the active layer into a group, with what is clipped to it. Move other layers in and out by dragging them or with their arrows. A group can be hidden, faded or given a blend mode as one, and hold further groups; its triangle folds it. Grouping alone changes nothing in the picture: a new group lets its layers "Pass through". With Normal or another blend mode, they mix only among themselves first. **Ungroup** is Ctrl/Cmd+Shift+G.
-- **Clip to layer below** (Ctrl/Cmd+Alt+G) shows a layer only where the one below it has something, so you can shade a shape without going over its edge. Several in a row clip to the same layer, and stay with it when it is moved, grouped or duplicated. The same command releases it.
+- **Group** (Ctrl/Cmd+G) puts the active layer into a group, with what is clipped to it. A group can be hidden, faded or given a blend mode as one, and hold further groups; its triangle folds it. Grouping alone changes nothing in the picture: a new group lets its layers "Pass through". With Normal or another blend mode, they mix only among themselves first. **Ungroup** is Ctrl/Cmd+Shift+G.
+- **Clip to layer below** (Ctrl/Cmd+Alt+G) shows a layer only where the one below it has something, so you can shade a shape without going over its edge. Several in a row clip to the same layer, and stay with it when it is moved, grouped or duplicated. The same command releases it, as does the ↴ button beside the layer's blend mode.
 - **Duplicate** (Ctrl/Cmd+J) copies a layer, or a group with all that is in it. With something selected, only the selected pixels go to the new layer.
 - **Merge** (Ctrl/Cmd+E) makes one layer of a group, of a layer and all that is clipped to it, or of a layer and the one below.
+
+**Moving layers.** Drag a layer up or down the list; a line shows where it goes. Drop it on the middle of a group to put it in, at the top; hold it over a closed group to open that. Below the last layer in a group, drag to the left to come out of the group. On a touch screen, hold a layer for a moment to pick it up when the list is long enough to scroll. A layer's arrows go through the list a row at a time, into open groups and out again.
+
+**Several layers at once.** Ctrl/Cmd+click marks layers besides the active one, Shift+click all up to it. On a touch screen choose *Select layers* in ⋯ and tap them. The buttons, menus and shortcuts, and dragging, are then for all of them. A plain click, Escape or *Done* ends it.
+
+**By keyboard**, Tab to a layer's name: the arrow keys go from name to name and fold groups, Enter chooses, Shift+Enter marks up to there, F2 renames, and the menu key opens the menu.
 
 To paint or move pixels, choose a layer: a group has none of its own. In Child Mode, a layer that paint wouldn't show on is left alone, and what is painted goes on the topmost layer or on a new one above everything.
 

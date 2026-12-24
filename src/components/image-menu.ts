@@ -5,6 +5,7 @@ import { drawingContext } from '../contexts/drawing-context.js';
 import { IMAGE_COMMANDS, imageCommandForKey, type ImageCommand } from './image-commands.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
+import { moveInMenu } from '../utils/menu-keys.js';
 
 /** The desktop bar's document size, a button that opens what can be done to the whole image. */
 @customElement('image-menu')
@@ -211,27 +212,7 @@ export class ImageMenu extends LitElement {
       if (!e.repeat) this._run(command, true);
       return;
     }
-    const items = this._items;
-    const at = items.indexOf(this.shadowRoot!.activeElement as HTMLButtonElement);
-    let to: number | null = null;
-    if (e.key === 'ArrowDown') to = (at + 1) % items.length;
-    else if (e.key === 'ArrowUp') to = (at <= 0 ? items.length : at) - 1;
-    else if (e.key === 'Home') to = 0;
-    else if (e.key === 'End') to = items.length - 1;
-    else if (e.key.length === 1 && e.key !== ' ') {
-      // The next item starting with that letter.
-      const letter = e.key.toLowerCase();
-      const next = [...items.slice(at + 1), ...items.slice(0, at + 1)]
-        .find(item => item.textContent!.trim().toLowerCase().startsWith(letter));
-      if (next) to = items.indexOf(next);
-    } else if (e.key !== 'Enter' && e.key !== ' ') {
-      return;
-    }
-    // In the menu these are its keys, not the app's shortcuts.
-    e.stopPropagation();
-    if (to === null) return;
-    e.preventDefault();
-    items[to]?.focus();
+    moveInMenu(e, this._items);
   }
 
   private _run(id: ImageCommand, byKey: boolean) {

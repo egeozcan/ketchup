@@ -215,6 +215,30 @@ export function stepPlace(layers: readonly Layer[], id: string, up: boolean): Pl
   return placeAt(layers, [id], place) === layers ? null : place;
 }
 
+/** Whether a layer, with what is clipped to it, is the first or last thing in the list, so that it can't step further (`stepPlace` is then null). */
+export function isAtEnd(layers: readonly Layer[], id: string, up: boolean): boolean {
+  const layer = layers.find(other => other.id === id);
+  if (!layer || layer.parent !== undefined) return !layer;
+  if (up) return layers.at(-1) === layer || baseOf(layers, layers.at(-1)!.id) === layer;
+  // What is in a group is below it.
+  let lowest: Layer | undefined = layers[0];
+  while (lowest && lowest !== layer) lowest = lowest.parent === undefined ? undefined : itemOf(layers, lowest.parent)?.layer;
+  return lowest === layer;
+}
+
+/** Everything that goes along when these are moved: they, what is clipped to them, and what is in any of that. */
+export function movesWith(layers: readonly Layer[], ids: readonly string[]): Set<string> {
+  const draft = new StackDraft(layers), moved = draft.withClipped(draft.topmost(ids)).map(({ layer }) => layer.id);
+  return new Set(moved.flatMap(id => [id, ...descendants(layers, id).map(layer => layer.id)]));
+}
+
+/** How many groups a layer is in. */
+export function depthOf(layers: readonly Layer[], id: string): number {
+  let depth = 0;
+  for (let up = itemOf(layers, id)?.parent; up; up = up.parent) depth++;
+  return depth;
+}
+
 /**
  * Where a new layer goes: above the active one, in its group, or with an open
  * group active at the top in that.

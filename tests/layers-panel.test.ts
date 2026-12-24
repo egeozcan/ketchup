@@ -120,47 +120,6 @@ describe('LayersPanel rename', () => {
   });
 });
 
-describe('LayersPanel drop cleanup', () => {
-  it('clears drop indicators when pointer-up fires with no dragged layer', () => {
-    const panel = new LayersPanel();
-
-    (panel as any)._ctx = {
-      value: {
-        state: {
-          layers: [
-            { id: 'l1', name: 'Layer 1', visible: true, opacity: 1, canvas: document.createElement('canvas') },
-            { id: 'l2', name: 'Layer 2', visible: true, opacity: 1, canvas: document.createElement('canvas') },
-          ],
-          activeLayerId: 'l1',
-          layersPanelOpen: true,
-        },
-      },
-    };
-
-    // Create a fake row with a lingering indicator
-    const row = document.createElement('div');
-    row.classList.add('layer-row', 'drop-above');
-    row.dataset.layerId = 'l1';
-
-    // Stub shadowRoot.querySelectorAll so _clearDropIndicators finds the row
-    Object.defineProperty(panel, 'shadowRoot', {
-      configurable: true,
-      value: { querySelectorAll: (sel: string) => sel === '.layer-row' ? [row] : [] },
-    });
-
-    // No dragged layer — simulates pointer-up without a valid drag
-    (panel as any)._draggedLayerId = null;
-    (panel as any)._dragPointerId = 1;
-
-    const pointerUpEvent = { pointerId: 1 } as PointerEvent;
-
-    (panel as any)._onReorderPointerUp(pointerUpEvent);
-
-    // _onReorderPointerUp should call _clearDragState which clears indicators
-    expect(row.classList.contains('drop-above')).toBe(false);
-  });
-});
-
 describe('LayersPanel opacity', () => {
   it('commits opacity history when changed via keyboard (no pointerdown)', () => {
     const panel = new LayersPanel();
@@ -247,17 +206,6 @@ describe('LayersPanel menus and rows', () => {
     const closed = { key: 'Escape', stopPropagation: vi.fn(), preventDefault: vi.fn() };
     (panel as any)._onDocKeyDown(closed);
     expect(closed.stopPropagation).not.toHaveBeenCalled();
-  });
-
-  it('starts no reorder from a control in the row, such as the opacity slider', () => {
-    const panel = new LayersPanel();
-    const slider = document.createElement('input');
-    slider.type = 'range';
-    (panel as any)._onReorderPointerDown({ id: 'l1' }, { button: 0, pointerId: 1, clientY: 10, composedPath: () => [slider] });
-    expect((panel as any)._draggedLayerId).toBeNull();
-    const row = document.createElement('div');
-    (panel as any)._onReorderPointerDown({ id: 'l1' }, { button: 0, pointerId: 1, clientY: 10, composedPath: () => [row], currentTarget: row });
-    expect((panel as any)._draggedLayerId).toBe('l1');
   });
 
   it('keeps focus on the Move button pressed from the keyboard as its row moves', async () => {
@@ -396,8 +344,19 @@ describe('LayersPanel groups and clipping', () => {
     document.body.append(host);
     await panel.updateComplete;
     const root = panel.shadowRoot!;
-    const rows = () => [...root.querySelectorAll<HTMLElement>('.layer-row')];
-    return { panel, root, context, rows, row: (id: string) => rows().find(r => r.dataset.layerId === id)!, done: () => host.remove() };
+    const rows = () => [...root.querySelectorAll<HTMLElement>('.layer-row')], row = (id: string) => rows().find(r => r.dataset.layerId === id)!;
+    return {
+      panel, root, context, rows, row, done: () => host.remove(),
+      /** Puts the rows on the screen, 20 px each, which nothing here does by itself. */
+      place: () => rows().forEach((el, i) => {
+        el.getBoundingClientRect = () => ({ top: i * 20, bottom: i * 20 + 20 }) as DOMRect;
+        root.querySelector<HTMLElement>('.rows')!.getBoundingClientRect = () => ({ top: 0, height: rows().length * 20 }) as DOMRect;
+      }),
+      pointer: (type: string, id: string, clientY: number) => row(id).dispatchEvent(Object.assign(
+        new MouseEvent(type, { bubbles: true, composed: true, clientX: 200, clientY, buttons: 1 }), { pointerId: 1, pointerType: 'mouse' })),
+      /** Whether a key was used here. */
+      key: (key: string) => !root.host.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true })),
+    };
   }
 
   it('shows what is in a group below it and further in, clipped layers with a mark, and what doesn\'t show dimmed', async () => {
@@ -441,13 +400,16 @@ describe('LayersPanel groups and clipping', () => {
         open();
         await s.panel.updateComplete;
         const buttons = [...s.root.querySelectorAll<HTMLButtonElement>('.context-menu button, .dropdown-menu button')];
-        return { buttons, texts: buttons.map(b => `${b.textContent!.trim()}${b.disabled ? `: ${b.title}` : ''}`) };
+        const refused = (b: HTMLButtonElement) => b.getAttribute('aria-disabled') === 'true';
+        return { buttons, texts: buttons.map(b => `${b.querySelector('span')!.textContent}${refused(b) ? `: ${b.title}` : ''}`) };
       };
       const more = await read(() => s.root.querySelector<HTMLButtonElement>('[title="More actions"]')!.click());
       more.buttons[0].click();
-      expect(s.context.layerCommand).toHaveBeenLastCalledWith('duplicate');
+      expect(s.context.layerCommand).toHaveBeenLastCalledWith('duplicate', [active]);
       await s.panel.updateComplete;
       const context = await read(() => s.row(active).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+      // Marking several begins from the bar, which it changes.
+      expect(more.texts.pop()).toBe('Select layers');
       expect(context.texts).toEqual(more.texts);
       s.done();
       return more.texts;
@@ -509,26 +471,33 @@ describe('LayersPanel groups and clipping', () => {
     s.done();
   });
 
-  it('is dropped above or below a row, below an open group\'s into it', async () => {
+  it('drags a row, with a line where it goes, and calls it off with Escape', async () => {
     const s = await mount('a g[b c] h[d] e', 'e', { h: { closed: true } as Partial<Layer> });
-    // e, h, g, c, b, a from the top, 20 px each.
-    s.rows().forEach((row, i) => { row.getBoundingClientRect = () => ({ top: i * 20, bottom: i * 20 + 20, height: 20 }) as DOMRect; });
-    const drop = (id: string, y: number) => {
-      const p = s.panel as any, target = { setPointerCapture: () => {} };
-      const at = (clientY: number) => ({ button: 0, pointerId: 1, clientY, currentTarget: target, composedPath: () => [document.createElement('div')] });
-      s.context.moveLayers.mockClear();
-      p._onReorderPointerDown(s.context.state.layers.find(l => l.id === id), at(500));
-      p._onReorderPointerMove(at(y));
-      p._onReorderPointerUp(at(y));
-      return s.context.moveLayers.mock.calls[0];
-    };
-    expect(drop('a', 5)).toEqual([['a'], { parent: null, above: 'e' }]);
-    expect(drop('e', 35)).toEqual([['e'], { parent: null, above: 'g' }]);
-    expect(drop('e', 55)).toEqual([['e'], { parent: 'g', above: 'c' }]);
-    expect(drop('e', 65)).toEqual([['e'], { parent: 'g', above: 'c' }]);
-    expect(drop('e', 95)).toEqual([['e'], { parent: 'g', above: null }]);
-    expect(drop('e', 115)).toEqual([['e'], { parent: null, above: null }]);
-    expect(drop('e', 5)).toBeUndefined();
+    s.place();
+    s.pointer('pointerdown', 'a', 105);
+    s.pointer('pointermove', 'a', 5);
+    await s.panel.updateComplete;
+    const line = s.root.querySelector<HTMLElement>('.drop-line')!;
+    expect([parseInt(line.style.top), parseInt(line.style.left)]).toEqual([1, 36]);
+    expect(s.rows().filter(r => r.classList.contains('dragging')).map(r => r.dataset.layerId)).toEqual(['a']);
+    // Below c, whose place in the group is further in.
+    s.pointer('pointermove', 'a', 75);
+    await s.panel.updateComplete;
+    expect([parseInt(line.style.top), parseInt(line.style.left)]).toEqual([80, 48]);
+    // On a group's row, which shows it instead.
+    s.pointer('pointermove', 'a', 30);
+    await s.panel.updateComplete;
+    expect([s.root.querySelector('.drop-line'), s.row('h').classList.contains('drop-into')]).toEqual([null, true]);
+    s.pointer('pointerup', 'a', 30);
+    expect(s.context.moveLayers.mock.calls).toEqual([[['a'], { parent: 'h', above: 'd' }]]);
+    await s.panel.updateComplete;
+    expect(s.root.querySelector('.dragging, .drop-into, .drop-line')).toBeNull();
+
+    s.pointer('pointerdown', 'a', 105);
+    s.pointer('pointermove', 'a', 5);
+    expect(s.key('Escape')).toBe(true);
+    s.pointer('pointerup', 'a', 5);
+    expect(s.context.moveLayers).toHaveBeenCalledTimes(1);
     s.done();
   });
 });

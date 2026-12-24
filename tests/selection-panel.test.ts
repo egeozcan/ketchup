@@ -290,11 +290,13 @@ describe('the layers panel', () => {
     p.click('.layer-thumb', { ctrlKey: true, altKey: true, shiftKey: true });
     expect(p.selectLayerPixels.mock.calls).toEqual([['b', 'new'], ['b', 'add'], ['b', 'subtract'], ['b', 'intersect']]);
     expect(p.setActiveLayer).not.toHaveBeenCalled();
+    // On the name Ctrl+click marks the layer besides the active one, and so does Shift+click anywhere.
     p.click('.layer-thumb', { shiftKey: true });
     p.click('.layer-name', { ctrlKey: true });
+    expect(p.setActiveLayer).not.toHaveBeenCalled();
     p.click('.layer-thumb', { metaKey: true });
     expect(p.selectLayerPixels).toHaveBeenCalledTimes(4);
-    expect(p.setActiveLayer.mock.calls).toEqual([['b'], ['b'], ['b']]);
+    expect(p.setActiveLayer.mock.calls).toEqual([['b']]);
     platform.IS_MAC = true;
     p.click('.layer-thumb', { metaKey: true });
     expect(p.selectLayerPixels).toHaveBeenCalledTimes(5);
@@ -313,6 +315,6 @@ describe('the layers panel', () => {
     item('.dropdown-menu').click();
     await p.el.updateComplete;
     expect(p.root.querySelector('.dropdown-menu')).toBeNull();
-    expect(p.layerCommand.mock.calls).toEqual([['select-pixels'], ['select-pixels']]);
+    expect(p.layerCommand.mock.calls).toEqual([['select-pixels', ['a']], ['select-pixels', ['a']]]);
   });
 });

@@ -47,6 +47,7 @@ import { generateUUID } from '../utils/uuid.js';
 import { containsAcrossShadows } from '../utils/focus-editor.js';
 import './drawing-canvas.js';
 import './layers-panel.js';
+import type { LayersPanel } from './layers-panel.js';
 import './navigator-panel.js';
 import './confirm-dialog.js';
 import './new-project-dialog.js';
@@ -57,7 +58,7 @@ import { freeProjectName, screenSize } from './document-presets.js';
 import type { ResizeImageDialog } from './resize-image-dialog.js';
 import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
 import { IMMEDIATE_TRANSFORMS, imageCommandForKey, type ImageCommand } from './image-commands.js';
-import { LAYER_COMMANDS, layerCommandForKey, type LayerCommand } from './layer-commands.js';
+import { layerCommandForKey, layerCommandRefusal, type LayerCommand } from './layer-commands.js';
 import { SELECTION_COMMANDS, nudgeForKey, selectionCommandForKey, type SelectionCommand } from './selection-commands.js';
 import { keepsFloat } from '../transform/transform-types.js';
 import {
@@ -318,6 +319,10 @@ export class DrawingApp extends LitElement {
       transition: width 0.2s ease;
     }
 
+    .right-sidebar.structured {
+      width: 256px;
+    }
+
     .right-sidebar.collapsed {
       width: 32px;
     }
@@ -454,6 +459,8 @@ export class DrawingApp extends LitElement {
   private _savedDocument: DocumentMark = { top: null, trimmed: 0, generation: 0 };
   /** Counts documents opened or replaced, so a mark from an earlier one is recognised. */
   private _documentGeneration = 0;
+  /** The open drawing has or had more than plain layers, for which the layers panel is wider and its rows are smaller until another opens. */
+  @state() private _structured = false;
   /** The document as `exportImage` last rendered it; what `markSaved()` records. */
   private _exportedDocument: DocumentMark | null = null;
   /** The document each exported Blob was rendered from, for `markSaved(blob)`. */
@@ -545,6 +552,7 @@ export class DrawingApp extends LitElement {
   private _desktopLayersPanelOpen: boolean | null = null;
 
   @query('drawing-canvas') canvas!: DrawingCanvas;
+  @query('layers-panel') private _layersPanel!: LayersPanel | null;
   @query('confirm-dialog') private _confirmDialog!: ConfirmDialog | null;
   @query('new-project-dialog') private _newProjectDialog!: NewProjectDialog | null;
   @query('resize-image-dialog') private _resizeImageDialog!: ResizeImageDialog | null;
@@ -2806,7 +2814,7 @@ export class DrawingApp extends LitElement {
     } else if (layerCommandForKey(e)) {
       if (this._state.childMode) return;
       e.preventDefault();
-      if (!e.repeat) this._layerCommand(layerCommandForKey(e)!);
+      if (!e.repeat) this._layerCommand(layerCommandForKey(e)!, this._layersPanel?.markedLayers ?? undefined);
     } else if (e.key === 'Enter' && this._state.activeTool === 'crop' && this.canvas?.hasCropRect) {
       e.preventDefault();
       this.canvas.commitCrop();
@@ -3411,7 +3419,7 @@ export class DrawingApp extends LitElement {
    */
   private _layerCommand(command: LayerCommand, ids: readonly string[] = [this._state.activeLayerId]) {
     if (!this._imageEditable || this._state.childMode || this.canvas?.isGestureActive?.()) return;
-    const refusal = LAYER_COMMANDS[command].refusal(this._state.layers, ids);
+    const refusal = layerCommandRefusal(command, this._state.layers, ids);
     if (refusal) {
       this.canvas?.say?.(refusal);
       return;
@@ -3525,6 +3533,8 @@ export class DrawingApp extends LitElement {
       takePaintPlace: (mayAdd: boolean) => this._takePaintPlace(mayAdd),
       layerCommand: (command: LayerCommand, ids?: readonly string[]) => this._layerCommand(command, ids),
       moveLayers: (ids: readonly string[], place: Place) => {
+        // A row may still be dragged when the project can't be changed any more.
+        if (!this._imageEditable || this._state.childMode) return;
         this._acceptPastedImage();
         this._changeStack(({ layers, activeLayerId }) => moveLayers(layers, activeLayerId, ids, place));
       },
@@ -3940,6 +3950,7 @@ export class DrawingApp extends LitElement {
       this._state = { ...this._state, activeTool: 'pencil' };
     }
     if (this._erasesNothing) this._state = { ...this._state, activeTool: 'pencil' };
+    this._structured ||= this._state.layers.some(layer => layer.kind || layer.parent !== undefined || layer.clipped || layer.mask);
     this._provider.setValue(this._buildContextValue());
     this.toggleAttribute('mobile', this._isMobile);
     // The overlay's project list belongs to one showing of the overlay.
@@ -4116,6 +4127,7 @@ export class DrawingApp extends LitElement {
     this._exportDialog?.dismiss();
     this._dismissForms();
     this._documentGeneration++;
+    this._structured = false;
     this._activeBeforeChild = null;
     this._savedDocument = this._markDocument();
     this._exportedDocument = null;
@@ -5029,12 +5041,12 @@ export class DrawingApp extends LitElement {
           @viewport-change=${this._onViewportChange}
         ></drawing-canvas>
         ${!this._isMobile ? html`
-          <div class="right-sidebar ${this._state.layersPanelOpen ? '' : 'collapsed'}" ?inert=${this._readOnly || this._switching}>
+          <div class="right-sidebar ${this._structured ? 'structured' : ''} ${this._state.layersPanelOpen ? '' : 'collapsed'}" ?inert=${this._readOnly || this._switching}>
             <navigator-panel
               @navigator-pan=${this._onNavigatorPan}
               @navigator-zoom=${this._onNavigatorZoom}
             ></navigator-panel>
-            <layers-panel @commit-opacity=${this._onCommitOpacity}></layers-panel>
+            <layers-panel ?compact=${this._structured} @commit-opacity=${this._onCommitOpacity}></layers-panel>
           </div>
         ` : ''}
       </div>

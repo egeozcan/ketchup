@@ -27,7 +27,8 @@ export const LAYER_COMMANDS: Record<LayerCommand, {
   'add': { label: 'Add layer', refusal: () => null },
   'duplicate': { label: 'Duplicate', keys: `${MOD_KEY}J`, refusal: () => null },
   'delete': {
-    label: 'Delete',
+    label: (layers, ids) => (
+      ids.length > 1 ? `Delete ${ids.length} layers` : layers.some(({ id, kind }) => id === ids[0] && kind === 'group') ? 'Delete group' : 'Delete layer'),
     refusal: (layers, ids) => (canDelete(layers, ids) ? null : 'One layer to paint on has to stay'),
   },
   'group': {
@@ -53,7 +54,8 @@ export const LAYER_COMMANDS: Record<LayerCommand, {
   'select-pixels': {
     label: 'Select pixels',
     refusal: (layers, ids) => (
-      layers.some(layer => ids.includes(layer.id) && (isPixelLayer(layer) || layer.kind === 'group')) ? null : 'An adjustment has no pixels'),
+      ids.length > 1 ? 'Choose a single layer for this'
+        : layers.some(layer => ids.includes(layer.id) && (isPixelLayer(layer) || layer.kind === 'group')) ? null : 'An adjustment has no pixels'),
   },
 };
 
@@ -69,10 +71,17 @@ export function layerCommandLabel(command: LayerCommand, ...on: For): string {
   return typeof label === 'string' ? label : label(...on);
 }
 
+/** Why a command can't be used on these layers, or null. */
+export function layerCommandRefusal(command: LayerCommand, ...on: For): string | null {
+  // Every mark may have been taken away again; not all commands go by them.
+  if (!on[1].length && !['add', 'merge-visible', 'flatten'].includes(command)) return 'Choose a layer first';
+  return LAYER_COMMANDS[command].refusal(...on);
+}
+
 /** A command's tooltip: why it can't be used, else what it does, with its keys. */
 export function layerCommandTitle(command: LayerCommand, ...on: For): string {
-  const { keys, refusal } = LAYER_COMMANDS[command], label = layerCommandLabel(command, ...on);
-  return refusal(...on) ?? (keys ? `${label} (${keys})` : label);
+  const { keys } = LAYER_COMMANDS[command], label = layerCommandLabel(command, ...on);
+  return layerCommandRefusal(command, ...on) ?? (keys ? `${label} (${keys})` : label);
 }
 
 /** The command a key press is the shortcut of. */
