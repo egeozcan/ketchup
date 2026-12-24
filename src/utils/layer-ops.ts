@@ -175,12 +175,13 @@ function groupName(layers: readonly Layer[]): string {
   return `Group ${Math.max(0, ...numbers) + 1}`;
 }
 
+/** The topmost of those marked that stands for itself among `all` that goes with them, and isn't in a group there. */
+const topOf = (marked: readonly Draft[], all: readonly Draft[]) => marked.filter(draft => all.includes(draft)).at(-1);
+
 /** What goes into a group made of these, and the topmost of them, whose place it takes. */
 function toGroup(draft: StackDraft, ids: readonly string[]): { top: Draft; inside: Draft[] } | null {
-  const marked = draft.topmost(ids), top = marked.at(-1);
-  if (!top) return null;
-  const inside = draft.withClipped(marked);
-  return draft.fits(inside, top.group, 1) ? { top, inside } : null;
+  const marked = draft.topmost(ids), inside = draft.withClipped(marked), top = topOf(marked, inside);
+  return top && draft.fits(inside, top.group, 1) ? { top, inside } : null;
 }
 
 /** Whether they can go into a new group: groups can only be nested so deep. */
@@ -275,9 +276,9 @@ function copyLayer(layer: Layer, id: string, name: string): Layer {
 
 /** Copies layers with all that is in them and clipped to them, just above the topmost. The entry holds no pixels (`LayerCopy`). */
 export function duplicateLayers(layers: readonly Layer[], activeId: string, ids: readonly string[]): StackChange | null {
-  const draft = new StackDraft(layers), marked = draft.topmost(ids), top = marked.at(-1);
+  const draft = new StackDraft(layers), marked = draft.topmost(ids), originals = draft.withClipped(marked), top = topOf(marked, originals);
   if (!top) return null;
-  const originals = draft.withClipped(marked), used = new Set(layers.map(layer => layer.name));
+  const used = new Set(layers.map(layer => layer.name));
   const copies = new Map<Draft, Draft>(), added = new Map<string, LayerCopy>();
   const copy = (of: Draft, name: string): Draft => {
     const made = draft.make(copyLayer(of.layer, generateUUID(), name));

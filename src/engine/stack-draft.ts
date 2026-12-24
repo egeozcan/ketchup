@@ -87,21 +87,25 @@ export class StackDraft {
 
   /** Those named that aren't in another of them, bottom first. */
   topmost(ids: readonly string[]): Draft[] {
-    const named = new Set(ids.map(id => this._byId.get(id)).filter(draft => draft !== undefined));
-    const inNamed = (draft: Draft) => {
-      for (let up = draft.group; up; up = up.group) if (named.has(up)) return true;
+    return this._outermost(ids.map(id => this._byId.get(id)).filter(draft => draft !== undefined));
+  }
+
+  /**
+   * Those given, with what is clipped to them: what moves together. One of
+   * them that is in a group clipped to another goes with that group.
+   */
+  withClipped(drafts: readonly Draft[]): Draft[] {
+    return this._outermost(drafts.flatMap(draft => [draft, ...this.clippedTo(draft)]));
+  }
+
+  /** Each once, bottom first, without those in another of them. */
+  private _outermost(drafts: readonly Draft[]): Draft[] {
+    const all = new Set(drafts);
+    const isInside = (draft: Draft) => {
+      for (let up = draft.group; up; up = up.group) if (all.has(up)) return true;
       return false;
     };
-    return this._sorted([...named].filter(draft => !inNamed(draft)));
-  }
-
-  /** Those named, with what is clipped to them: what moves together. */
-  withClipped(drafts: readonly Draft[]): Draft[] {
-    return this._sorted([...new Set(drafts.flatMap(draft => [draft, ...this.clippedTo(draft)]))]);
-  }
-
-  private _sorted(drafts: Draft[]): Draft[] {
-    return drafts.sort((a, b) => this._order.get(a)! - this._order.get(b)!);
+    return [...all].filter(draft => !isInside(draft)).sort((a, b) => this._order.get(a)! - this._order.get(b)!);
   }
 
   /** Whether these can go into `group`, or `around` more groups in that, without groups being nested too deep. */

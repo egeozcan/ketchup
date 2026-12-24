@@ -170,6 +170,7 @@ describe('another place for layers', () => {
     ['releases several of a run that leave it together', 'a+b+c d', 'b c', '/d', 'a d b c'],
     ['keeps one clipped to a base that is moved, too', 'a+b c', 'a b', '/c', 'c a+b'],
     ['releases one that comes to stand on another moved with it', 'a+b x', 'b x', '/', 'b x a'],
+    ['takes along a group clipped to it with one in that that is marked, too', 'a+g[b c] d', 'a b', '/d', 'd a+g[b c]'],
     ['releases one in a group its base is not in', 'a+b g[c]', 'b', 'g/c', 'a g[c b]'],
   ])('%s', (_, before, ids, to, after) => expect(move(before, ids, to)).toBe(after));
 

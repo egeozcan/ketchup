@@ -183,6 +183,7 @@ describe('grouping', () => {
     ['in a group', 'g[a b] c', 'a b', 'g[Group 1[a b]] c'],
     ['from two groups, in the one the topmost is in', 'g[a b] h[c d]', 'a c', 'g[b] h[Group 1[a c] d]'],
     ['a group and one that is in it', 'g[a b] c', 'a g', 'Group 1[g[a b]] c'],
+    ['a base and one in a group clipped to it', 'x a+g[b c] d', 'a c', 'x Group 1[a+g[b c]] d'],
   ])('puts %s in a new one', (_, text, ids, after) => {
     const layers = stack(text), made = roundTrip(layers, groupLayers(layers, layers[0].id, ids.split(' ')));
     expect(textOf(made.layers, 'name')).toBe(after);
@@ -287,6 +288,7 @@ describe('duplicating', () => {
     ['a clipped one, which stays so', 'a+b+c', 'b', 'a+b+b copy+c', 'b copy'],
     ['a group with all in it', 'x g[a+b h[c]] y', 'g', 'x g[a+b h[c]] g copy[a+b h[c]] y', 'g copy'],
     ['several, above the topmost', 'a b c', 'a b', 'a b a copy b copy c', 'a copy'],
+    ['a base and one in a group clipped to it', 'x a+g[b c]', 'a c', 'x a+g[b c] a copy+g copy[b c]', 'c'],
     ['one clipped to another than the topmost, which is released', 'a+b c', 'b c', 'a+b c b copy c copy', 'c copy'],
   ])('copies %s', (_, text, ids, after, active) => {
     const layers = stack(text, { b: { opacity: 0.3, blendMode: 'multiply', mask: coverage() } });
@@ -492,6 +494,27 @@ describe('one layer in place of all', () => {
     expect(textOf(made.layers)).toBe('a');
     expect(new Set(read((made.layers[0] as PixelLayer).canvas))).toEqual(new Set([0]));
     expect(new Set(read((clearLayers(layers, 'c', SIZE, '#ffffff')!.layers[0] as PixelLayer).canvas))).toEqual(new Set([255]));
+  });
+});
+
+describe('any two layers marked', () => {
+  it.each(['a+g[b+h[c d] e]+f x', 'g[a h[b+c]+i[d]] j[e+k[f]]+l[] x'])('in %s lose and double none of the others', text => {
+    const layers = stack(text), ids = layers.map(layer => layer.id);
+    const pairs = ids.flatMap((one, i) => ids.slice(i + 1).map(other => [one, other]));
+    const names = (list: readonly Layer[]) => list.map(layer => layer.name).sort();
+    for (const marked of pairs) {
+      const grouped = roundTrip(layers, groupLayers(layers, 'x', marked), 'x').layers;
+      expect(names(grouped)).toEqual(names([...layers, grouped.find(layer => !ids.includes(layer.id))!]));
+      const both = roundTrip(layers, duplicateLayers(layers, 'x', marked), 'x').layers;
+      expect(both.filter(layer => ids.includes(layer.id)).map(layer => layer.id).sort()).toEqual([...ids].sort());
+      for (const place of [{ parent: null, above: null }, { parent: null, above: 'x' }, { parent: 'h', above: null }, { parent: 'g', above: 'h' }]) {
+        const moved = moveLayers(layers, 'x', marked, place);
+        if (moved) expect(names(roundTrip(layers, moved, 'x').layers)).toEqual(names(layers));
+      }
+      if (mergeOf(layers, marked)!.refusal === null) roundTrip(layers, mergeLayers(layers, 'x', marked, SIZE), 'x');
+      const released = toggleClipping(layers, 'x', marked);
+      if (released) expect(names(roundTrip(layers, released, 'x').layers)).toEqual(names(layers));
+    }
   });
 });
 
