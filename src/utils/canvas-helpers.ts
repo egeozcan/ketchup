@@ -29,6 +29,8 @@ const RAW_HEADER_BYTES = 16;
 
 const MAX_RAW_DIMENSION = 16384; // the app's largest canvas side
 
+const DEFLATE_PIECE = 1 << 18;
+
 /**
  * Stored pixel data that is corrupt or malformed (bad header or size, truncated
  * or invalid deflate stream, undecodable PNG), as opposed to a failure to read
@@ -179,9 +181,28 @@ function checkRawSize(width: number, height: number) {
   }
 }
 
-/** Everything in `parts` as one deflate stream. Only for a browser that `canCompress()` trusts with it. */
+/**
+ * Everything in `parts` as one deflate stream. Only for a browser that
+ * `canCompress()` trusts with it. The browser compresses each piece it is
+ * handed in one go, on this thread, and a blob's own stream hands over 2 MB
+ * at once, which can take it 200 ms; so it is read in pieces of a few
+ * milliseconds, each of which comes in a task of its own.
+ */
 export function deflate(parts: BlobPart[]): Promise<Blob> {
-  return new Response(new Blob(parts).stream().pipeThrough(new CompressionStream('deflate'))).blob();
+  const blob = new Blob(parts);
+  let at = 0;
+  const pieces = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    async pull(controller) {
+      if (at >= blob.size) {
+        controller.close();
+        return;
+      }
+      const piece = blob.slice(at, at + DEFLATE_PIECE);
+      at += DEFLATE_PIECE;
+      controller.enqueue(new Uint8Array(await piece.arrayBuffer()));
+    },
+  }, { highWaterMark: 0 });
+  return new Response(pieces.pipeThrough(new CompressionStream('deflate'))).blob();
 }
 
 /**

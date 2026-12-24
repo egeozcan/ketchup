@@ -68,6 +68,31 @@ describe('raw KTCH pixel format', () => {
     expect(Array.from(back.data)).toEqual(Array.from(source.data));
   });
 
+  it('hands the browser little to compress at a time, since it compresses each piece in one go on the main thread', async () => {
+    installStreams();
+    const helpers = await freshHelpers();
+    const pieces: number[] = [];
+    vi.stubGlobal('CompressionStream', class {
+      constructor(format: CompressionFormat) {
+        const inner = new NativeCompression(format);
+        const count = new TransformStream<Uint8Array, Uint8Array>({
+          transform(piece, controller) {
+            pieces.push(piece.length);
+            controller.enqueue(piece);
+          },
+        });
+        void count.readable.pipeTo(inner.writable as WritableStream<Uint8Array>);
+        return { readable: inner.readable, writable: count.writable };
+      }
+    });
+    const source = pixels(700, 600);
+    const blob = await helpers.imageDataToBlob(source);
+    expect(pieces.reduce((sum, n) => sum + n, 0)).toBeGreaterThanOrEqual(source.data.length);
+    expect(Math.max(...pieces)).toBeLessThanOrEqual(256 * 1024);
+    const back = await helpers.blobToImageData(blob, 700, 600);
+    expect(back.data.every((v, i) => v === source.data[i])).toBe(true);
+  });
+
   it('decodes onto a canvas through putImageData without altering pixels', async () => {
     installStreams();
     const helpers = await freshHelpers();
