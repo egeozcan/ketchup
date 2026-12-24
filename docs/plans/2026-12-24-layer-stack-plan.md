@@ -1,0 +1,351 @@
+# Layer masks, clipping, groups and adjustment layers: plan
+
+Today a drawing is a flat list of pixel layers, and nine places in the code each draw that list in their own way (the display, its cached base, its flattened copies, sampling, export, merging, the navigator, the symmetry preview, the wand). This plan gives layers a structure (groups, clipping, masks, layers that adjust what is below them) and **one** renderer that says what such a stack looks like, for the screen, every live preview, sampling, thumbnails, merging and export. A drawing whose visible layers are all plain keeps today's code path, its stored records and its speed.
+
+Numbers were measured with small Playwright scripts in headless Chromium **without a GPU** on 4096×4096 documents (`mixed` = ten layers with paper, a soft mask over the whole page, a base with two layers clipped to it (one Multiply), an isolated group of three at 80%, a pass-through group with a Screen layer, and a masked tone curve on top; `plain` = ten normal layers). Read them as relative costs. What a GPU changes could not be measured here; §3.3 says how the design keeps clear of its known trap, reading pixels back.
+
+## 1. What people can do
+
+### 1.1 Groups
+
+- **Group** (`Ctrl/Cmd+G`, the folder button in the layers panel, the menus) puts the marked layers (§2.1; without marks the active one) in a new group in the place of the topmost of them, open and active. "Group 1", "Group 2"… **Ungroup** (`Ctrl/Cmd+Shift+G`) puts its layers where it was. Its opacity, blend mode and mask go with it, as in Photoshop, so the picture may change; Undo brings all back.
+- A group has a name, visibility, opacity, a blend mode, and may have a mask and be clipped. It can hold groups, up to ten deep (Photoshop's limit); where that would be passed, a drop isn't offered and Group is disabled.
+- **Blend mode of a group**: *Pass through* (the default) or any layer mode. Pass through means its layers act on everything below as if they weren't in a group, so **grouping never changes the picture**. With *Normal* or another mode the group is isolated: its layers, their blend modes and adjustments see only each other, and the result is laid as one layer. That is how an adjustment is kept to a few layers. Opacity and mask work in both (§3.2). A group that is clipped, or that has layers clipped to it, is isolated even if it says Pass through; it then reads "Pass through (as Normal)".
+- Hiding a group hides what is in it; the rows inside go dim and keep their own eyes. Closing a group only folds the list. That is a setting of the project: stored, no undo step.
+- An empty group is fine and shows nothing.
+
+### 1.2 Clipping
+
+- **Clip to layer below** (`Ctrl/Cmd+Alt+G`, the ↴ button beside the active layer's blend mode, the menus) shows a layer only where the layer below has pixels, at most as strongly as they are. Several in a row clip to the same one, the *base*: the nearest layer below them in the same group that isn't clipped. A base may be a pixel layer or a group. Any layer, group or adjustment can be clipped.
+- The base's mask, visibility, opacity and blend mode count for all clipped to it, as in Photoshop ("Blend clipped layers as group", its default). Hiding the base hides them.
+- With nothing below, or an adjustment there, the button is disabled ("There is no layer below to clip to").
+- **Clipping stays with its base.** Moving, grouping or duplicating a base takes along what is clipped to it. A layer put between a base and its clipped layers becomes clipped. A clipped layer moved away from its base is clipped no more. Deleting a base releases its clipped layers, or they would clip to whatever comes next. All of it is part of the same undo step.
+
+### 1.3 Masks
+
+Every kind of layer can have one: a pixel layer, a group (hides parts of the whole group) and an adjustment (where it works, and how much).
+
+**Making one.** The mask button (panel), `Shift+M`, or the menus:
+
+| | nothing selected | something selected |
+|---|---|---|
+| Add mask | shows everything (white) | shows only what is selected, soft edges included |
+| with Alt, or "Add mask that hides" | hides everything (black) | hides what is selected |
+
+A mask made from a selection ends the selection in the same undo step, as in Photoshop; otherwise the first stroke on the mask would be limited to it unasked. The other way round, *Select from mask* (menu; Ctrl/Cmd+click on the mask's picture, with Shift adding, with Alt subtracting) selects what the mask shows.
+
+**Which of the two is being edited.** A layer with a mask has two pictures in its row, both buttons; the one being edited has a bright ring. Making a mask starts editing it. Pressing the other, `Shift+M` (with a mask it switches between the two), or *Edit layer* on the canvas chip switches. Choosing another layer always starts with its pixels. While a mask is edited:
+
+- the canvas chip says **Mask of "Layer 2"** with an **Edit layer** button (with a selection: "Mask · Selection", both buttons), whatever the tool; a screen reader hears "Editing the mask of Layer 2";
+- the colour controls are replaced by **Hide**, **Show** and a slider "Shows 0–100%": the mask's paint is a grey of its own, black at first after "shows everything", white after "hides everything" or from a selection. The drawing's colours come back untouched with the layer;
+- **the eraser paints the opposite** of what is chosen (Hide: it brings back; Show: it hides), so `B` and `E` go back and forth as `X` does in Photoshop. (`X` is the text tool here.)
+
+**Everything works on a mask as on a layer**, in grey: brushes with tip, texture, pressure, wetness and airbrush, symmetry, shapes, fill, text, stamps (by their brightness), the Fill and Delete commands (Delete hides), moving, transforming, copying and pasting inside a selection, the selection's limit. What is lifted off or cleared is left hidden. The eyedropper set to the active layer picks the mask's grey. Only the wand never looks at a mask: it selects by the picture. Alpha lock doesn't matter to a mask.
+
+**The rest of its commands** are a row of buttons under the active layer (§2.1): *Turn off / on*; *Show mask alone* (the canvas shows the mask in black and white, can be painted on, and stays until pressed again or anything else is edited); *Invert*; *Move with layer* (on; §1.5); *Select from mask*; *Apply* (pixel layers: what is hidden is deleted; one undo step); *Delete*.
+
+### 1.4 Adjustment layers
+
+The half-filled circle button in the panel lists them; the new layer goes above the active one and changes everything below it (in its group, if that is isolated; its base, if it is clipped).
+
+| | Settings |
+|---|---|
+| Brightness and contrast | both −100 to 100 |
+| Levels | for RGB, red, green, blue: input black, white and midtones (0.10–9.99), output black and white, over a histogram |
+| Curves | for RGB, red, green, blue: up to 16 points, over a histogram |
+| Hue and saturation | hue ±180°, saturation and lightness ±100, *Colorize* |
+| Colour balance | cyan–red, magenta–green, yellow–blue for shadows, midtones, highlights; *Keep brightness* |
+| Invert | none |
+
+- Each starts neutral (but Invert), so adding one changes nothing until a slider moves. It has opacity, blend mode (Luminosity on Curves keeps the colours), visibility and clipping like any layer. It never changes how see-through anything is.
+- It always comes with a mask: showing everything, or made from the selection. As it has no pixels, **painting with it active paints on that mask** (Hide first); no need to choose anything.
+- The editor is live. A drag of a slider is one undo step; so is each arrow key press, as for opacity now. *Reset* returns to neutral, *Compare* shows the picture without the layer while held (nothing is recorded).
+- Black and white is saturation −100. An adjustment with nothing below it does nothing.
+
+### 1.5 What the known commands do
+
+| | With structure |
+|---|---|
+| Add | above the active layer, in its group; with an open group active, at the top inside it; with a closed one, above it. Clipped only where §1.2 needs it. Images from outside follow the same rule |
+| Duplicate layer (new, `Ctrl/Cmd+J`) | the marked or active layers with masks, settings and contents, just above ("Layer 2 copy"). With something selected and a pixel layer active: only the selected pixels, on a new layer. (`Ctrl/Cmd+D` stays what it is, a float) |
+| Delete | a group goes with all in it. One pixel layer always stays: where it wouldn't, the button is disabled. The row below becomes active, else the one above |
+| Merge down (`Ctrl/Cmd+E`) | onto the layer directly below in the same group, if that is a visible pixel layer: masks and clipping are worked in. A layer merged into the base it is clipped to leaves the base's opacity, mode and mask as they are, so the picture doesn't change. An adjustment is worked into that one layer. Disabled, with the reason, onto a group or an adjustment, and from an unclipped layer onto a clipped one (nothing single would look like both) |
+| Merge group (`Ctrl/Cmd+E` with a group active) | one pixel layer in its place with the group's name, opacity, mask and mode (Pass through becomes Normal, and what its layers did to those below the group is then gone, as in Photoshop) |
+| Merge marked | the marked layers as they look together, in the topmost's place |
+| Merge visible, Flatten | as now: one layer of all that shows; Merge visible keeps hidden layers (and the groups they are in), Flatten drops them and lays the picture on white |
+| Move tool | a pixel layer and its mask, if they move together (*Move with layer*), else only the one being edited; with the mask being edited, the mask alone; a group: everything in it. What leaves the page is cut off, as now, and Undo has it |
+| Transform (`Ctrl/Cmd+T`), nothing selected | the same, scaled, turned, skewed or flipped together. Perspective is for a single layer; on a group its corners don't offer it |
+| Lifting, nudging, copying selected pixels with a group active | nothing, and the chip says "Choose one layer to move its pixels"; for an adjustment they act on its mask. Paste makes a new layer |
+| A brush, fill or shape with a group without mask active | nothing, and the chip says "Choose a layer in the group to paint on" |
+| Fill, wand, eyedropper on "this layer" | the active layer's own pixels, without mask and clipping; with a group: the whole picture |
+| Select pixels | the active layer's own pixels; a group's as they look together |
+| Clear | the active layer or mask, as now |
+| Turn, flip, resize, crop the image | masks go along with the layers; where canvas is added, a mask goes on as it was made: showing or hiding (§3.4) |
+| Alpha lock | as now, per pixel layer. Neither masks nor clipping need it |
+
+**Paint that can't be seen.** When a stroke, shape or fill lands only where the layer's mask, its base or a group's mask hides it, the chip says so ("The mask hides what you painted here", "Layer 3 is clipped to Layer 2, which has nothing here"). A press on a hidden layer, or one in a hidden group, does nothing as now, and now says why.
+
+**Blend modes.** Layers get the nine modes canvases have and Ketchup lacks: Color dodge, Color burn, Hard light, Difference, Exclusion, Hue, Saturation, Color, Luminosity.
+
+### 1.6 Child Mode
+
+It shows the drawing with all its structure and offers none of it. Entering it ends mask editing; if the active layer then isn't a visible pixel layer without mask, clipping and lock, outside every group, the topmost one that is becomes active, and if there is none, one is added on top (a step), so that a child's stroke always shows. Clear leaves one blank layer, as now, and Undo brings the structure back.
+
+## 2. Where it is
+
+### 2.1 The layers panel
+
+One command table (`LAYER_COMMANDS` in a new `layer-commands.ts`, after the model of `SELECTION_COMMANDS`: label, keys, when it is possible and what is said when not) feeds the context menu, the ⋯ menu, the buttons and the shortcuts, so they can't differ.
+
+**Rows**, top to bottom as now: indentation (12 px a level, 6 from the fifth on), eye, picture, mask's picture, name, lock, up/down. A group has a ▸/▾ button and a folder instead of a picture; an adjustment its icon. A clipped row has a ↴ before its picture and is set in 10 px. A mask turned off is crossed out. Rows of a drawing without structure look exactly as they do today.
+
+**Width.** The sidebar is 200 px, too little for two pictures and indentation. It becomes 256 px when the drawing first holds a group, a mask or an adjustment, and stays so until another document opens; without any of them it stays 200.
+
+**The active row** has, as now, blend mode and opacity, plus the ↴ button beside the mode; with a mask, a row of its buttons (§1.3). Buttons that switch have `aria-pressed`; all have names and tooltips with their keys.
+
+**The bar below** has six icon buttons: Add, Group, Mask, Adjustment ▾, Delete, ⋯ (names in tooltip and `aria-label`; on the phone also below the icon). ⋯ and the context menu: Duplicate, Group / Ungroup, Clip / Release, Add mask, Add mask that hides, Select from mask, then as now Merge down (or Merge group), Merge visible, Flatten image, Select pixels.
+
+**Marking several.** On the desktop Ctrl/Cmd+click on a row marks it besides the active one, Shift+click marks up to it, a plain click ends it. (On a picture, Ctrl/Cmd+click selects pixels, as now.) On touch, *Select layers* in ⋯ turns the bar into Group, Merge, Duplicate, Delete, Done, and taps on rows mark them. Marks live in the panel, aren't stored, and only these commands and dragging heed them; tools work on the active layer alone.
+
+**Dragging.** The line shows where the row will go, indented to the level it will have. At the bottom end of a group, where both "last in the group" and "below the group" are possible, the pointer's horizontal place decides: left of the group's contents means outside. Dropping on the middle half of a group's row puts it in, at the top; a closed group opens after 600 ms over it. A group can't go into itself. Near the list's ends it scrolls.
+- By touch a row is dragged at once, as now, while the whole list fits. Where it has to scroll, a swipe scrolls it (it can't today: rows have `touch-action: none`) and holding a row for 300 ms picks it up, with a small lift and, where there is one, a vibration.
+- **Up and down buttons** go through the list row by row, into open groups and out again, so everything a drag can do has a way by keyboard and screen reader. The spoken status says where it went ("Layer 3, now in Group 1").
+
+**Names for screen readers.** The list is a `list`, each row an item whose name is a button (`aria-current` on the active one; until now a layer couldn't be chosen by keyboard), with hidden text for "in Group 1", "clipped to Layer 2", "mask being edited". Group toggles carry `aria-expanded`.
+
+### 2.2 The adjustment editor
+
+`adjustment-editor` sits between the list and the bar whenever an adjustment is active (up to half the panel's height, scrolling in itself), so it keeps its place whichever row is active. Number fields beside sliders; the curve is a 232 px square where a press adds a point, a drag moves it, dragging it out or Delete removes it, and points are focusable (arrow keys move by 1, with Shift by 10; hit area 24 px, by touch 44).
+
+**On the phone** choosing or adding an adjustment turns the layers sheet into the editor alone: a bar with ‹ Layers, the name, Compare, Reset, then the fields, at most 45% of the height, without the dark backdrop, so the drawing above it is seen as it changes. A tap on the drawing closes it.
+
+### 2.3 Mask paint
+
+In the bar (and on the phone in the tool's sheet) *Hide*, *Show* and the slider take the colour controls' place while a mask is edited, for every tool that has them; they are narrower, so the bar keeps to one row from 1024 px.
+
+### 2.4 Shortcuts
+
+`Ctrl/Cmd+G`, `+Shift+G`, `+Alt+G`, `+E`, `+J`, and `Shift+M`. None is used by the app today (taken: Ctrl+A C D S T V X Y Z 0 + −, Ctrl+Shift+A E Z, Shift+D H I L R V, letters for tools), and pages may take them from the browser. `Ctrl+Alt+G` is read by `e.code`, since a Mac types © with it. They do nothing in Child Mode, mid-gesture, on a repeat, or read-only, as the image commands. Every command that changes the stack first finishes what is under way (`finishWork`) and, where it reads the selection or the active layer, waits for a selection being worked out (`whenSettled`), as the layer and selection commands do now.
+
+## 3. Design
+
+### 3.1 The model
+
+```ts
+interface LayerBase { id: string; name: string; visible: boolean; opacity: number;
+  parent?: string;          // the group it is in; absent at the top level
+  clipped?: boolean; mask?: LayerMask }
+interface PixelLayer extends LayerBase { kind?: undefined; blendMode: BlendMode; alphaLocked: boolean; canvas: HTMLCanvasElement }
+interface GroupLayer extends LayerBase { kind: 'group'; blendMode: BlendMode | 'pass-through'; closed?: boolean }
+interface AdjustmentLayer extends LayerBase { kind: 'adjustment'; blendMode: BlendMode; adjustment: Adjustment }
+type Layer = PixelLayer | GroupLayer | AdjustmentLayer;
+interface LayerMask { mask: Mask; outside: 0 | 255; enabled: boolean; linked: boolean }
+interface Adjustment { type: AdjustmentType; settings: … }   // immutable; replaced, never written to
+```
+
+- `DrawingState.layers` stays one array, bottom first. **A group stands directly above the last thing in it, and what is in it is contiguous below it.** So a plain drawing is the array it is today, "above" and "below" keep their meaning, and it is Photoshop's own order.
+- A union, so the compiler finds every place that takes for granted that a layer has a canvas (`tsc` covers `tests/` too); `kind` is absent on pixel layers, so tests, stored records and snapshots without it stay valid. `LayerSnapshot` follows the same split (`imageData` on pixel layers only).
+- `src/engine/layer-tree.ts` (pure): `stackTree(layers)` (nested items, each with its run of clipped ones), `baseOf` (where there is none, `clipped` counts as not set), `isShown(layer)` (with its groups and base), `descendants`, `placeAt`, the one function every reordering uses (it keeps the array contiguous and applies §1.2's rules), `flatLayers`, and `repairStack`: an unknown parent becomes the top level, a cycle is cut, strays move to just below their group; **no layer is ever dropped**. It runs on load and does nothing to a sound stack. Trees are kept by array (`WeakMap`).
+- `flatLayers(layers)`: the pixel layers in order where that is all there is to the picture: every *shown* layer is a pixel layer in Normal, without an enabled mask and unclipped, inside groups that are Pass through (or Normal) at 100% without mask. Without groups it is the `layers` array itself. Otherwise null.
+
+### 3.2 What a stack looks like
+
+This is the definition. Colours are sRGB bytes as everywhere in the app; D is an RGBA surface, see-through at first; items are taken bottom to top.
+
+```
+list(items, D):  for each shown item, with coverage m (its enabled mask, else 1) and opacity w:
+  adjustment:              D.rgb = mix(D.rgb, B(mode, D.rgb, f(D.rgb)), w·m)      alpha stays
+  pass-through group with nothing clipped to it and not clipped:
+        w = 1 and m = 1:   list(children, D)
+        else:              C = copy of D;  list(children, C);  D = D·(1−w·m) + C·w·m      (premultiplied)
+  anything else:           S = its pixels, or list(children, empty);  S = S·m
+        for each shown layer clipped to it, with its own m', w':
+          adjustment:      as above, on S
+          else:            T = its pixels or list(children, empty);  T = T·m'
+                           S.rgb = mix(S.rgb, B(mode', S.rgb, T.rgb), T.a·w')     alpha of S stays
+        D = S over D with mode and w                                               (W3C compositing)
+picture = list(top level, see-through);  then laid on white, on the checkerboard, or on nothing
+```
+
+`B` is the W3C blend formula, on straight colour.
+
+- **The picture is made on nothing and laid on its background afterwards**, so the checkerboard or an export's white never takes part in a blend. Today a non-normal layer over see-through parts blends with the checkerboard on screen and with white in the export; both give way to Photoshop's rule: over nothing, a colour is itself. This is the one thing that looks different in stored drawings, and only for blend modes over see-through areas; over anything opaque, paper above all, nothing changes.
+- **Canvas operations where they are exact, pixel loops where they aren't.** Plain layers, isolated groups: `drawImage` with mode and alpha. Masks: `destination-in`. Clipped in Normal: `source-atop`, which leaves alpha alone (measured difference 0). Clipped in another mode: canvases can't (Multiply then `destination-in` puts the alpha of half-transparent pixels, every antialiased edge, off by up to 64), so `blendKeepingAlpha`, which alpha lock already uses; `blend-math.ts` gains the modes layers have and brushes don't. Pass-through with opacity or mask: `destination-out`, then `lighter`: within 2 of the exact mix, and exactly C where w·m is 1. Adjustments: loops on straight bytes; the way there and back through `getImageData` loses nothing (measured), so a neutral one changes no pixel.
+- **Why the plain path may stay.** Normal layers laid one by one on a background, or first together and then on it, agree by associativity: measured difference 0 with an opaque layer at the bottom, up to 3 of 255 on random half-transparent noise without one, which is what `_layerStacks` accepts today.
+- **Against Photoshop**: groups, clipping, masks and layer modes follow its defaults. Different: Soft light (W3C's formula, as now), the inner formulas of Brightness/contrast and Colour balance (Photoshop's aren't published), and 8 bits throughout.
+
+**The adjustments** (`src/engine/adjustments.ts`, pure): a registry `Record<AdjustmentType, AdjustmentKind>` with `label`, `neutral`, `normalize(stored)`, `reach(settings)` and `compile(settings)` → `(rgba: Uint8ClampedArray) => void`, cached per settings object.
+- *Levels*: `((v − black) / (white − black)) ^ (1/gamma)`, then to the output range. *Curves*: natural cubic spline through the points, clipped, level beyond the ends. Both: channel first, then RGB. *Brightness/contrast*: GIMP's: with b = brightness/200 and c = contrast/100, `b < 0 ? v(1+b) : v+(1−v)b`, then `(v−½)·tan((c+1)π/4)+½`. *Invert*: `255−v`. All are three tables of 256 bytes.
+- *Hue/saturation*, on HSL's hue, S and L of a pixel: turn the hue; then for `s ≥ 0` `v + (v−L)·k` with `k = 1/(s+S ≥ 1 ? S : 1−s) − 1`, for `s < 0` `L + (v−L)(1+s)`; then lightness `l < 0 ? v(1+l) : v+(1−v)l`. Colorize makes HSL(hue, s, L) instead. *Colour balance*: GIMP's: each channel gets shadows·`c((⅓−v)/¼+½)`, midtones·`c((v−⅓)/¼+½)·c((⅔−v)/¼+½)` and highlights·`c((v−⅔)/¼+½)`, times 0.7 (`c` clips to 0…1), as tables; *Keep brightness* then gives the pixel its old L. These two go pixel by pixel, with a direct-mapped memo of 16384 colours where it pays (hue/saturation).
+- **Where live filters will plug in**: `reach` is how many pixels around it a pixel depends on: 0 for all of these, and asserted. `adjust()` in the renderer is the only place that runs one; `grown(rect, layerId)` in `layer-tree.ts` is the only place that says how far a change below spreads, and returns `rect` today; and `list` already takes the rectangle to make as an argument, so an item can ask for a larger one below itself. A blur is then an entry in the registry with a reach, plus the tests.
+
+### 3.3 Drawing it
+
+`src/engine/stack-renderer.ts`: `renderStack(target, layers, rect, source, scale = 1)` puts the picture of `rect` on `target`. It works in tiles of 512², each made on scratch canvases from a small pool (one per open isolation; `mixed` needs 3), so its memory doesn't depend on the document.
+- `source` answers for the pixels and masks of a layer, by default its canvas and `Mask`. The canvas component passes one that adds what is live (§3.5).
+- A mask's tile is 0 (skip the layer in this tile), 255 (nothing to do) or bytes, which go through one small canvas. **No mask ever has a document-size canvas for showing it.**
+- Pixels are only read from a scratch canvas by way of one 512² `willReadFrequently` canvas, never from a layer or the picture. Reading a canvas makes a browser move all of it off the GPU; so a stack with adjustments costs one 1 MB readback per tile and adjustment, on a GPU too.
+- Scratch canvases are 513², and a document of at most 512² is made in two halves, because Chromium rounds a canvas drawn whole otherwise than a part of it. With that, 30 overlapping regions redone one by one gave exactly the full picture for twelve kinds of stack on documents of 64², 300², 512² and 1000²; without it, single levels were off with opacity and in groups.
+
+`src/components/stack-view.ts` (a class with a host interface, like `SymmetryOverlay`) keeps **the picture**: a document-size canvas of the stack, see-through, and which of its 512² tiles are out of date. `_composite` becomes: `flatLayers(layers)` → today's code, on that array (an active layer that isn't in it counts as above all, so there is one flattened copy below it); else checkerboard, `stackView.draw(ctx)`, float outside the page, border. So pan and zoom are one `drawImage`. The first use frees `_layerStacks`, `_baseCache` and `_tintPreviewCanvas` (up to three document-size canvases) and makes one; going back to a flat stack frees the picture.
+- **What is out of date is found, not reported**: at each draw it compares a signature it kept of every layer (order, parent, kind, clipped, shown, mode, opacity, settings, canvas, revision, `Mask`; copied values, since undo changes layers in place). Same revision: nothing. Another: the regions `getEditsSince` knows, else all. Another `Mask`: the tiles that aren't the same object. Anything else: all.
+- **What a frame may cost.** A draw brings the visible tiles up to date if, at the milliseconds per megapixel its last tiles took, that takes no more than 24 ms. Strokes nearly always do. Otherwise (a slider, a large float, the first draw) it shows **the reduced picture**: the same renderer at 1/2, 1/4, 1/8…, the finest that fits the 24 ms, never coarser than half the view's own resolution (while painting: not coarser than the view's). For it, it keeps reduced copies of layers and masks, and the picture of everything below the lowest top-level item that changes, so a drag redoes only that item and what is above. (The first such frame also makes the copies.) The full picture follows in slices of 8 ms (256² at a time, visible tiles first, then the rest) and takes over once what is visible is done. The reduced one and its copies go 2 s after.
+- So at rest the screen shows the document's own pixels at every zoom, those an export has; during such a drag, only the order of reducing and blending differs.
+
+| 4096², ms | plain, 10 layers | mixed |
+|---|---|---|
+| a stroke's region redone, 120² / 200² / 400² / 800² | 0.3 / 0.6 / 2.5 / 12 | 1.5 / 3.4 / 13 / 54 |
+| the whole frame with a 200² region | 3.3 | 7.1 |
+| the picture made anew, in slices | 275 | 1500 |
+| *today, six layers: stroke frame* | *7.5* | *10 with one Multiply layer* |
+| *today, six layers: a step of the opacity slider* | *112* | *83* |
+| the reduced picture at 1024²: opacity with four layers above / a curve on top / a clipped Multiply above | 12 | 14 / 33 |
+
+Reducing a 4096² layer takes 5 ms, once per layer and gesture. Loops, per megapixel: tables 9–14 ms, hue/saturation 31 on a painting (noise: 72), a mask's bytes 11, a clipped Multiply 34. A stroke with a soft 800 px brush in `mixed` therefore runs at about 18 frames a second without a GPU at 100%; that is accepted.
+
+**Who else uses it**
+
+| | in a stack that isn't flat |
+|---|---|
+| `renderFlattened`, `saveCanvas`, `exportImage`, project thumbnail | the picture, brought up to date, on the background; with `leaveOut`, `renderStack` without those; with `maxSide`, the picture reduced |
+| the export dialog's `layers` | visible top-level pixel layers with nothing clipped to them, plus the rest under their names; only such a pixel layer can be the "paper" left out |
+| eyedropper on all layers, loupe | the sampling buffer, filled from the picture: one image instead of n |
+| wand on all layers (`flattenedPixels`) | a `PixelSource` over `renderStack` |
+| navigator, `symmetry-preview` | `stackView.drawReduced(ctx, w, h)`, from whichever picture is up to date |
+| merge down, merge group, merge visible, flatten, Select pixels of a group | `renderStack` of just those layers |
+| thumbnails | a pixel layer's own pixels as now; a mask's from 48 × 36 look-ups in the `Mask`; groups and adjustments have icons |
+| histogram of the editor | `renderStack` below the adjustment at most 256² large, on opening and 250 ms after a change |
+
+For a flat stack every one of them keeps the code it has.
+
+### 3.4 A mask that is painted on
+
+**`Mask` is right as it is**, as the thing layers, history and storage hold: immutable, so undo is a pointer; tiled, so a stroke replaces a few of 256 tiles and the rest is shared; its facts are cached per tile. (A 4096² mask takes 0 bytes when plain, up to 16 MB, a quarter of a layer, when soft all over.) Two things are missing, and neither belongs in `Mask`:
+- *What lies outside.* A `Mask` reads 0 there. A layer mask knows its `outside` (255 if made to show, 0 if made to hide or from a selection), used where canvas is added, where a moved mask leaves room, and in a PSD ("default colour"). `translateMask` and `transformLayerMask` in new `src/engine/layer-mask.ts` run the existing operations on the inverted mask where it is 255.
+- *Something to draw on.* `MaskSurface` (`src/engine/mask-surface.ts`): a document-size canvas with the mask as opaque grey, only while a mask is being edited (made in 68 ms at 4096² with every tile soft, in a few ms usually), one at a time, freed on leaving. All tools draw on it as on any opaque layer, which is why all of them work. `sync(mask)` rewrites the tiles that aren't the same object (after an undo). `take(region)` reads back what a tool changed, makes each pixel `round((0.3 r + 0.59 g + 0.11 b) · a / 255)` (a grey stays exactly itself, a hole is 0), puts colours and holes back as opaque grey, and returns the new `Mask`.
+
+**One paint target.** `DrawingCanvas._target(): { ctx, layer, mask, alphaLocked } | null`: the mask's surface if the state's `editMask` is on (or the layer has no pixels) and there is a mask, else the layer's canvas; null for a group without one. `_getActiveLayerCtx()` returns its `ctx`; the places that take `layer.canvas` or `layer.alphaLocked` for the active layer directly (fill, `fillSelection`, `_eraseSelected`, lifting, `selectLayerPixels` excepted) go through it. `_paint` (`{ stroke, fill }`) gives the colours: the state's, or `maskColor` for both. The eraser on a mask begins an ordinary Normal stroke in the opposite grey. `editMask` and `maskColor` aren't stored: after a reload the pixels are edited. Switching between layer and mask first finishes what is under way (`finishWork`), as changing the layer does, so typed text and floats land on what they were begun on.
+
+"Show mask alone" is today's `_composite` with the surface as the only layer, so strokes, shapes and floats on it preview as they do on any layer.
+
+`_pushDrawHistory` stays the one way to a history entry: with a mask as target it calls `take` on the region, sets `layer.mask` to the new mask, and pushes the same `patch` with `onMask: true` (ImageData in grey). Committing 200² this way costs a readback of the region, as on a layer.
+
+### 3.5 What is live is in the picture
+
+In a stack that isn't flat, everything not yet committed is drawn *in its layer's place*, by the calls that commit it: hidden by masks, clipped, under the layers above. `StackView`'s host gives `live: { layerId, onMask, region, draw(ctx) } | null`; the renderer draws the layer's own pixels of the tile on a scratch canvas, then calls it.
+
+| Gesture | `region` redone per frame | `draw` |
+|---|---|---|
+| Stroke | `takePreviewRegions()` or `takePreviewDelta()` | tint, limit, `paintStroke`, which gets an offset for its target, since its in-memory modes read by absolute position |
+| Shape, text | its box now and at the last frame | the function that commits it, through `drawLimited` |
+| Stamp, paste, lifted pixels | likewise | `_drawWholeFloat`, through `drawLimited`; an unmoved lift is `_beforeDrawCanvas` |
+| Any of them on a mask | likewise | the same on a copy of the surface's tile, then made into coverage (15 ms per megapixel) |
+| Moving a layer, mask or group | all, so the reduced picture | the layer drawn at the offset; **no canvas is touched until release** |
+
+A press that ends without a commit marks what it had touched as out of date. The preview canvas then has only boxes, handles, guides, and the quarter-strength ghost of what a selection will cut off. With a flat stack shapes, text and floats are shown as today.
+
+**Transforming a masked layer or a group.** `TransformManager` learns to lay *companions*: other images under the same transform by the same code (`commitCoverage` already does it once at the end; `_getWarp`'s source and cache become a small class, one per image). A layer moves with its linked mask as companion: the crop of the mask under the float's box (inverted for `outside` 255); beyond the transformed box the new mask is `outside`. For a group nothing is lifted: the manager gets the box of all its pixels and the group's picture, each pixel layer and linked mask is drawn as a companion in its own place, and the commit writes each. `allowPerspective` is false then. If the page goes while a group is being transformed, only the transform is lost, no pixel: the layers are as they were. A single lifted layer is stored as now (`previewFloatCommit`, whose patch then carries the mask too).
+
+### 3.6 History
+
+What a build of today could have recorded is recorded as today (a layer added, deleted, reordered or merged at the top level of a flat stack, visibility, opacity, name, mode, lock), so plain drawings make the same entries. New:
+
+| Entry | Holds | For |
+|---|---|---|
+| `patch` with `onMask` | as `patch`, grey | everything drawn on a mask |
+| `patch` with `mask: { before, after }` | also the `LayerMask` before and after | Apply; moving or transforming a layer with its mask |
+| `mask` | `layerId`, `LayerMask \| null` before and after | add, delete, turn off, link, invert, move or transform the mask alone |
+| `props` | `layerId`, `{ clipped?, adjustment? }` before and after | clipping, adjustment settings |
+| `stack` | order as `{ id, parent, clipped }[]` before and after; snapshots of layers `removed` and `added`; active layer before and after | group, ungroup, moving in the list, add, delete and duplicate with structure, every merge that isn't today's |
+| `move` | `dx`, `dy`, per layer the strips that left the page, masks before and after | moving a group. Shifting back by whole pixels is exact (measured) and the strips fill the rest, so ten layers of 4096² moved 100 px to one side take 16 MB, not 1.3 GB |
+| `several` | `patch` entries, one per layer | transforming a group |
+
+Masks before and after share tiles, and `historyCost` counts each tile array once per stack, towards the budget of drawing steps. Any entry may carry `selection`, as now. A slider's drag is one entry, made on `change` from the settings it began with, as `commit-opacity`. Undo and redo of structure go to the app as `layer-undo` with `action: 'stack'`; the others change the layer and send `refresh`. `_bumpLayerRevisions` (whose `never` check makes the compiler ask for each new type) bumps pixel revisions only where pixels change: not for `mask`, `props` or `onMask`, and for `stack` only layers that come back. If undo takes away a mask being edited, its layer's pixels are edited.
+
+### 3.7 Storage
+
+`SerializedLayer` and the snapshots gain optional `kind`, `parent`, `clipped`, `closed`, `adjustment`, `mask`; `imageBlobRef` is there for pixel layers only. A plain drawing's records don't change by a byte.
+- **A layer's mask is stored in blocks of 1024²** (`{ outside, enabled, linked, width, height, blocks }`), each a small `Mask` through the existing codec, null where it is all `outside`. A save writes only blocks with a tile that isn't the same object as at the last save and keeps the other references, as unchanged layers keep theirs. (In one piece a much painted 4096² mask is 1.4–1.8 MB and takes 170–410 ms to pack after every stroke; a block is a sixteenth.) Masks in history entries are stored whole, once per `Mask`, with the `id` they share. Masks are immutable, so a save's snapshot of them is a reference. (Moving or transforming a group stores each of its layers whole again, as moving a layer does now.)
+- `stateBlobRefs`, `collectBlobRefsFromEntry`, `checkHistoryRecord`, `serializeSnapshot` and `historyCost` learn the new fields; each has a `never` check or gets one.
+- **IndexedDB version 11**, a gate without a schema change: a version 10 build would fail on a layer without an image and drop entries it doesn't know. It gets the `VersionError` and messages it already has for that.
+- A host's own `StorageBackend` that drops unknown fields would lose structure; README already asks for whole records, and names these fields now. `MemoryBackend` stores what it gets.
+
+### 3.8 What can go wrong
+
+| | What happens |
+|---|---|
+| A project stored by the live app | opens as it is, takes the flat path, and is stored the same |
+| The page goes at any moment | as now: state and history are written in one `writeTogether`; structure, masks and pixels are of the same moment, since all are snapshotted in the same turn |
+| A mask's block can't be decoded or is missing (`isCorruptRecord`) | that part of the mask is `outside`; the layer's pixels are untouched; a notice says "Part of a layer's mask couldn't be read". Other read errors fail the load, which never saves over the project, as for layers |
+| A pixel layer's image can't be read | as now |
+| Damaged structure (missing parent, cycle, order) | `repairStack`; every layer stays |
+| An adjustment of a kind this build doesn't know, or bad settings | kept as stored and written back; does nothing; its row says "Unknown adjustment". Bad values are normalised |
+| An entry that can't be decoded | the existing rule: it goes with everything older (or, to redo, after it) |
+| An entry that names a layer or mask that isn't there | does nothing to it; the rest is applied |
+| Two tabs, taking over, a stolen lock, updates | nothing new: all of it is in the same two records |
+| No memory for the picture | `allocateLayerCanvas`'s probe fails: the view is drawn from the reduced picture alone, export through `renderStack` on its own canvas or its present error |
+| Sizes | `documentSizeError` and `MAX_DOCUMENT_PIXELS` count pixel layers; groups and adjustments have no canvas |
+
+Merge, flatten, apply, delete and clear keep all they replace in their entry. Where the newest entry is larger than the budget it stays, as now.
+
+### 3.9 For hosts and for PSD
+
+The API doesn't change: `exportImage` renders the picture. The model maps to Photoshop's one to one: order and groups to section dividers (`pass`, open or closed), `clipped` to clipping, `mask` with `outside`, `enabled`, `linked` to the mask's default colour, disabled and position flags, the six kinds to `brit`/`CgEd`, `levl`, `curv`, `hue2`, `blnc`, `nvrt`. What those hold beyond ours (hue ranges, vibrance) is the next feature's to keep or bake.
+
+## 4. Left out, and why
+
+- **Fill and gradient layers, layer styles, vector masks, smart objects**: each a feature; gradients come later in the series.
+- **Live filters** (blur and so on): their place is §3.2.
+- **More adjustments** (vibrance, selective colour, gradient map, posterise, threshold): one registry entry each. Six cover what people use most; the gradient map waits for a gradient editor.
+- **Editing hue by colour range; auto levels**: wanted by few, and much UI.
+- **Linear dodge ("Add") and other modes canvases lack**: every layer using one would go through pixel loops; PSD import decides whether that is worth it.
+- **A red overlay for masks**: "Show mask alone", the ring and the live result do; it can be added in `StackView.draw`.
+- **Tools acting on several marked layers** (moving them without a group): group them, `Ctrl/Cmd+G`, and move the group.
+- **Perspective on a group, moving selected pixels of all its layers**: rare, and slow.
+- **Isolation by "knockout", per-channel blending, 16 bits**: not in an app like this.
+- **A WebGL compositor**: faster on large stacks with a GPU, but every layer would be in memory twice, and a second renderer would have to agree with the first, which must exist anyway.
+
+## 5. Work packages
+
+Every package: British English in the texts, tests that fail without the change, `check.sh` green, `CLAUDE.md` (and `README.md` where people see something) updated for what it adds, checked at 1280 × 800 and 390 × 844 touch. After each, a drawing of plain layers makes the same display bytes, history entries and stored records as at the branch's start; package 1 adds that test (`tests/plain-stack.test.ts`, and in the browser a scripted session compared with the build before this branch).
+
+### 1. One renderer
+*Files*: new `src/engine/layer-tree.ts`, `stack-renderer.ts`, `src/components/stack-view.ts`; `types.ts` (the union), `engine/types.ts` and `blend-math.ts` (modes), `stroke-buffer-pool.ts` (offset), `drawing-canvas.ts` (`_composite`, `renderFlattened`, `_ensureSamplingBuffer`, live strokes, shapes, text, floats, move), `drawing-app.ts` (`_compositeLayers`, `ExportSource`), `export-dialog.ts`, `navigator-panel.ts`, `symmetry-preview.ts`, `tools/wand.ts`, `layers-panel.ts` (the longer mode list).
+§3.1 to §3.3 and §3.5 without masks' surfaces, companions and adjustment kinds; the renderer handles all of §3.2, adjustments through the registry's interface. Visible: nine blend modes, and any drawing with a blend mode goes through the picture.
+*Tests*: the tree (`flatLayers`, `baseOf`, `isShown`, `repairStack` on broken parents, cycles and orders); the renderer against a small reference written straight from §3.2 in floating point, for every item kind, mode, mask, clipping and nesting on random pixels: within 2 per level of nesting, alpha of clipped and adjusted pixels exact; a neutral adjustment changes nothing; pass-through at 100% equals no group; what goes out of date for each kind of change, undo's in-place ones included; a stroke only marks its region; cancel restores; a flat stack never makes a picture, and its calls are today's.
+*Browser*: canvas before and after release identical within 1 at 100% for strokes (plain, wet, eraser, Multiply, locked, symmetric, limited), shapes, text, stamps, lifted and perspective floats, on a Multiply layer, below others; screen at 100% equals `exportImage` laid on the checkerboard; regions redone equal a full redo; the table of §3.3; dragging a slider at 4096² takes under 33 ms a frame after the first and the full picture follows without a task over 50 ms.
+
+### 2. Groups and clipping: operations, history, storage
+*Files*: `layer-tree.ts` (`placeAt`), new `src/components/layer-commands.ts` and `src/utils/layer-ops.ts` (pure: layers in, layers and entry out), `types.ts`, `drawing-app.ts`, `drawing-context.ts` (`layerCommand(command, ids?)`, `moveLayers(ids, place)`, `setGroupClosed`), `drawing-canvas.ts` (undo, redo, revisions, messages), `history-size.ts`, `storage/types.ts`, `storage-serialization.ts`, `project-service.ts`, `indexeddb-backend.ts` (v11).
+§1.1, §1.2, §1.5's list commands and all merges, `stack` and `props`, §3.7 for **all** fields at once (masks and adjustments too, though nothing makes them yet), so the version rises once; the shortcuts but `Shift+M`. Groups can be made and used by key and menu; rows are indented simply until package 3.
+*Tests*: every operation of §1.5 and every rule of §1.2, each undone and redone to identical pixels, order, parents and active layer; the picture is unchanged by grouping, merging a clipped layer into its base, and merging an isolated group; the last pixel layer; reload with groups, clipping and history on both sides; a version 10 project opens; blobs of dropped entries go and the state's stay, gc and project deletion included; each row of §3.8; a backend that drops fields; `modified` and `markSaved`.
+*Browser*: a drawing made by the live build opened, grouped, undone, reloaded; an older build beside the new one shows its message.
+
+### 3. The layers panel
+*Files*: `layers-panel.ts`, with rows in new `layer-row.ts` and dragging in new `layer-drag.ts`; `drawing-app.ts` (width), `utils/focus-editor.ts` if focus needs it.
+§2.1 but for masks and adjustments: rows, folding, the ↴ button, the bar, menus, marks, dragging in and out, touch, up and down, names and focus.
+*Tests*: drop places for every gap, both levels at a group's end, onto a group, into itself; up and down visit every place and back; marks by click, range and on touch; a list that scrolls and one that doesn't; Escape order (drag, menu, marks, sheet); focus stays on the pressed button; a plain drawing's rows as before but for the bar.
+*Browser*: 40 layers in 6 groups by mouse, keyboard only, and touch at 390 × 844; no overflow at 200 and 256 px; screenshots of a plain drawing beside the old build.
+
+### 4. Masks
+*Files*: new `src/engine/layer-mask.ts`, `mask-surface.ts`; `drawing-canvas.ts` (`_target`, `_paint`, `take` in `_pushDrawHistory`, live masks, chip), `drawing-app.ts`, `drawing-context.ts` (`editMask`, `maskColor`), `layer-commands.ts`, `layer-row.ts`, `tool-settings.ts` (§2.3), `app-toolbar.ts` if the phone's colour button shows there, `selection-controller.ts` (messages), `document-transform.ts` and `_applyCrop`.
+§1.3, §3.4, the mask rows of §3.5 and §3.6, "paint that can't be seen", whole-image commands.
+*Tests*: mask from nothing, from a selection, with Alt, and a selection from a mask, with the selection ended and back on undo; each tool on a mask, with a selection, with symmetry; the eraser's opposite; colours come back after editing, changing layer, undo, reload and a save in between; `take` keeps greys exact, turns holes and colours into grey, and shares untouched tiles; undo and redo of 50 mask strokes give the very masks; a stroke changes no pixel revision and a save after it writes one block and no layer; turning off, inverting, applying (a picture unchanged), deleting; `outside` on growing the canvas, four turns, crop; text and floats on a mask, put away and committed; saving with a float live on a mask; Child Mode; groups and adjustments with masks.
+*Browser*: shade inside a masked shape at 4096² with six layers: frames within 3 ms of the same strokes on the layer; before and after release identical; keyboard only (`Shift+M`, `B`, `E`); on the phone: mask from a selection, paint, bring back, turn off, reload.
+
+### 5. Moving and transforming together
+*Files*: `transform-manager.ts` (companions, `allowPerspective`), `drawing-canvas.ts` (move tool by offset, linked masks, groups), `types.ts`, `history-size.ts`, `storage-serialization.ts` (`move`, `several`).
+§1.5's Move and Transform rows, the rest of §3.5.
+*Tests*: a layer with its mask, without, the mask alone; moved out over the edge and undone gives every pixel back; a group with nested groups and masks moved, scaled, turned, flipped, each one step, undone exactly; the strips' cost; cancel leaves everything as it was; save, reload and crash in the middle of each; arrow keys; a pinch during the drag.
+*Browser*: preview against commit at 100% (within 2) for masked and grouped layers, scaled, turned and in perspective; dragging a group of eight 4096² layers stays under 40 ms a frame.
+
+### 6. Adjustment layers
+*Files*: new `src/engine/adjustments.ts`, `src/components/adjustment-editor.ts`, `curve-editor.ts`; `layer-commands.ts`, `layers-panel.ts` (the menu, the editor's place, the phone's sheet), `drawing-app.ts`, `drawing-context.ts` (`setAdjustment(id, settings, done)`).
+§1.4, §2.2, the histogram.
+*Tests*: each kind against its formula at the ends, the middle and neutral; settings normalised; the memo gives what the formula gives; curves with points at the edges, dragged across each other, removed; one drag is one step; painting with one active paints its mask; clipped, in an isolated and in a pass-through group, masked, at 50%, in Luminosity; merge down works it in; an unknown kind survives load and save.
+*Browser*: every slider live at 4096² with six layers (frames under 40 ms); on the phone the drawing stays visible while a slider moves; the editor by keyboard alone; export equals the screen.
+
+### 7. The whole of it
+*Files*: `docs/performance/profile.js` (a `stack` group), `README.md` (a section "Layers"), `CLAUDE.md` (a section "The layer stack" in place of the flat list's), fixes wherever they fall.
+A drawing as people make them (paper, line art, clipped shades, a masked photo, groups, two adjustments), made from nothing on desktop, tablet and phone, saved, reloaded, exported, embedded, handed to a second tab. Entering and leaving Child Mode with it. The tables of §3.3 measured on the build, plain drawings against the build before the branch, and the results put into this document as §3.10. Memory of the picture, reduced copies and surfaces after closing, switching projects and leaving the page.
+*Tests*: one long scripted session with random operations of all kinds (seeded), after each of which undoing all and redoing all gives the same picture, structure and masks, and a reload the same again.
