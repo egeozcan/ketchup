@@ -175,11 +175,16 @@ describe('a float meeting other operations', () => {
   });
 
   it('lets Undo cancel a selection as soon as it is lifted', () => {
-    const { canvas } = setupCanvas();
-    const notify = vi.spyOn(canvas as any, '_notifyHistory');
-    canvas.selectAllCanvas();
+    const { canvas, layer } = setupCanvas();
+    const pixels = new ImageData(100, 100);
+    pixels.data.fill(255);
+    vi.spyOn(layer.canvas.getContext('2d')!, 'getImageData').mockReturnValue(pixels);
+    const changes: any[] = [];
+    canvas.addEventListener('history-change', e => changes.push((e as CustomEvent).detail));
+    canvas.selectAll();
+    canvas.enterTransformMode();
     expect(canvas.isTransformActive()).toBe(true);
-    expect(notify).toHaveBeenCalled();
+    expect(changes.at(-1)).toMatchObject({ canUndo: true });
   });
 });
 

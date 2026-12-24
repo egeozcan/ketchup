@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DrawingApp } from '../src/components/drawing-app.ts';
-import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import { MASK_TILE_BYTES, Mask } from '../src/engine/mask.ts';
 import { ellipsePoints, rasterise, transformMask } from '../src/engine/mask-ops.ts';
 import { StorageNetworkError } from '../src/storage/errors.ts';
@@ -8,79 +6,21 @@ import { MemoryBackend } from '../src/storage/memory/index.ts';
 import { ProjectService } from '../src/storage/project-service.ts';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import { stateBlobRefs, type BlobRef, type ProjectHistoryRecord, type ProjectStateRecord, type StorageBackend } from '../src/storage/types.ts';
-import type { HistoryEntry, Layer } from '../src/types.ts';
+import type { HistoryEntry } from '../src/types.ts';
 import type { DocumentTransform } from '../src/utils/document-transform.ts';
 import * as historySize from '../src/utils/history-size.ts';
-import { attachCanvasElements, installStreams, makeLayer, makeState } from './helpers.ts';
+import { covers, openEditor, storedEditor } from './editor.ts';
+import { installStreams, makeLayer } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
-
-// The real app and the real canvas on 2D contexts that keep their pixels,
-// saving to and loading from a real backend, neither attached to a page.
 
 const W = 40, H = 20;
 
 /** A soft-edged mask, so one with data of its own. */
 const oval = (x: number, w = 10, width = W, height = H) => rasterise(width, height, ellipsePoints({ x, y: 2, w, h: 12 }), true);
 const box = (x: number) => Mask.rect(W, H, { x, y: 2, w: 5, h: 5 });
-const covers = (mask: Mask | null) => mask && [mask.width, mask.height, ...mask.read(0, 0, mask.width, mask.height)].join();
 
-/** An editor with nothing open, on `backend`. */
-function openEditor(backend: StorageBackend, layers = [makeLayer(W, H, { id: 'l1' })]) {
-  const app = new DrawingApp() as any;
-  const canvas = new DrawingCanvas();
-  app._state = makeState({ layers, activeLayerId: layers[0].id, documentWidth: W, documentHeight: H });
-  app._backend = backend;
-  Object.defineProperty(app, 'canvas', { configurable: true, value: canvas });
-  Object.defineProperty(app, 'updateComplete', { configurable: true, get: () => Promise.resolve(true) });
-  Object.defineProperty(canvas, '_ctx', { value: { get value() { return { state: app._state }; } } });
-  Object.defineProperties(canvas, { _vw: { value: W }, _vh: { value: H } });
-  attachCanvasElements(canvas, W, H);
-  (canvas as any).requestUpdate = vi.fn();
-  canvas.addEventListener('history-change', e => app._onHistoryChange(e));
-  canvas.addEventListener('selection-change', () => app._onSelectionChange());
-  canvas.addEventListener('layer-undo', e => app._onLayerUndo(e));
-  canvas.addEventListener('crop-commit', e => app._onCropCommit(e));
-
-  const layer = (): Layer => app._state.layers[0];
-  return {
-    app, canvas,
-    pixels: () => [...layer().canvas.getContext('2d')!.getImageData(0, 0, layer().canvas.width, layer().canvas.height).data].join(),
-    types: () => canvas.getHistory().map(e => e.type),
-    selected: () => covers(canvas.selection),
-    /** Paints a pixel as a stroke would: an undoable patch. (Not opaque: those are stored as PNG where that is smaller, which nothing here can encode.) */
-    draw(n: number) {
-      (canvas as any)._captureBeforeDraw();
-      layer().canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray([n, 0, 255, 200]), 1, 1), n % W, Math.floor(n / W));
-      (canvas as any)._pushDrawHistory();
-    },
-    /** Saves as the autosave would; nothing if nothing is to be saved. */
-    async save() {
-      if (app._saveTimer) clearTimeout(app._saveTimer);
-      app._saveTimer = null;
-      await app._save(true);
-      expect(app._saveFailed).toBe(false);
-    },
-  };
-}
-
-async function editor(backend: StorageBackend = new MockBackend()) {
-  await backend.init();
-  const project = await backend.projects.create({ name: 'P', thumbnailRef: null });
-  const first = openEditor(backend);
-  first.app._currentProject = project;
-  /** Opens what is stored as a reload would. */
-  const reload = async () => {
-    const next = openEditor(backend);
-    next.app._currentProject = project;
-    const loaded = vi.spyOn(next.canvas, 'setHistory');
-    await next.app._loadProject(project.id);
-    expect(loaded).toHaveBeenCalledTimes(1);
-    return next;
-  };
-  const state = async () => (await backend.state.get(project.id))!;
-  const records = async () => (await backend.history.getEntries(project.id)).sort((a, b) => a.index - b.index);
-  return { ...first, backend, project, reload, state, records };
-}
+const open = (backend: StorageBackend, layers = [makeLayer(W, H, { id: 'l1' })]) => openEditor(backend, layers);
+const editor = (backend?: StorageBackend) => storedEditor(() => [makeLayer(W, H, { id: 'l1' })], backend);
 
 const has = (backend: StorageBackend, ref: BlobRef) => backend.blobs.get(ref).then(() => true, () => false);
 const blobCount = (backend: MockBackend) => (backend.blobs as any)._blobs.size as number;
@@ -617,7 +557,7 @@ describe('storing selections', () => {
     vi.spyOn(backend.blobs, 'get').mockImplementation(ref => (
       ref === blobRef ? Promise.reject(new StorageNetworkError('offline')) : get(ref)));
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const next = openEditor(backend);
+    const next = open(backend);
     next.app._currentProject = project;
     const setHistory = vi.spyOn(next.canvas, 'setHistory');
     vi.spyOn(next.app, '_resetToFreshProject').mockResolvedValue(undefined);

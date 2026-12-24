@@ -1,8 +1,8 @@
-import { LitElement, html, css } from 'lit';
+import { LitElement, html, css, nothing } from 'lit';
 import { customElement, query, state } from 'lit/decorators.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
-import type { Point, HistoryEntry, Layer, LayerSnapshot, ShapeType } from '../types.js';
+import type { Point, HistoryEntry, Layer, LayerSnapshot, SelectionChange, ShapeType } from '../types.js';
 import { isShapeTool } from '../tools/shapes.js';
 import { StampStrokeEngine } from '../engine/stamp-stroke.js';
 import { blendsInMemory, paintStroke } from '../engine/stroke-buffer-pool.js';
@@ -10,20 +10,22 @@ import { stabilizerTimeConstant } from '../engine/stabilizer.js';
 import { symmetryTransforms, NO_SYMMETRY, type SymmetryTransform } from '../engine/symmetry.js';
 import { drawSymmetricShape, symmetricShapeRegion } from '../tools/symmetric-shapes.js';
 import { SymmetryOverlay, usesSymmetry } from './symmetry-overlay.js';
+import { SelectionController } from './selection-controller.js';
+import { SelectionAnts } from './selection-ants.js';
 import { blendModeToCompositeOp } from '../engine/types.js';
 import type { BrushDescriptor } from '../engine/types.js';
 import { tintAlphaMask } from '../engine/canvas-pool.js';
 import { createThrottledScheduler } from '../utils/raf-throttle.js';
 import { normalizePointerPressure, pointerTilt, pointerTwist } from '../utils/pointer-pressure.js';
 import { getDefaultDescriptor } from '../engine/brush-presets.js';
-import type { Mask } from '../engine/mask.js';
-import { transformSelection } from '../engine/mask-ops.js';
+import { Mask } from '../engine/mask.js';
+import { fromImageAt, invert, transformSelection, translate } from '../engine/mask-ops.js';
+import { MaskLimit } from '../engine/mask-limit.js';
 import { planSymmetricFill } from '../tools/symmetric-fill.js';
-import { drawSelectionRect } from '../tools/select.js';
 import { drawCropOverlay, hitTestCropHandle, parseAspectRatio, constrainCropToRatio, type CropRect, type CropHandle } from '../tools/crop.js';
 import { drawText, measureTextBlock, buildFontString, LINE_HEIGHT } from '../tools/text.js';
 import { TransformManager } from '../transform/transform-manager.js';
-import { HANDLE_CONFIG_TOUCH } from '../transform/transform-types.js';
+import { HANDLE_CONFIG_TOUCH, clickSlop, type TransformModifiers, type TransformRect } from '../transform/transform-types.js';
 import { detectContentBounds } from '../transform/transform-math.js';
 import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
 import { createLayerCanvas } from '../utils/canvas-helpers.js';
@@ -54,6 +56,12 @@ function replayPatch(layers: readonly Layer[], entry: Extract<HistoryEntry, { ty
   const ctx = layer.canvas.getContext('2d')!;
   for (const patch of [entry, ...(entry.parts ?? [])]) ctx.putImageData(patch[side], patch.x, patch.y);
 }
+
+/** The modifier keys held at an event; Cmd counts as Ctrl. */
+const modifiersOf = (e: PointerEvent): TransformModifiers => ({ shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey });
+
+const HIDDEN_LAYER = 'This layer is hidden';
+const EMPTY_AREA = 'The selected area of this layer is empty';
 
 /** A pointer release at (clientX, clientY), standing in for one that was missed. */
 function releasedAt(e: PointerEvent, clientX: number, clientY: number): PointerEvent {
@@ -96,6 +104,92 @@ export class DrawingCanvas extends LitElement {
     :host(.drop-target) #main {
       outline: 3px dashed #4a90d9;
       outline-offset: -3px;
+    }
+
+    /* A bitmap pixel for each CSS pixel, so that the dashes are that wide on any screen. */
+    #ants {
+      position: absolute;
+      top: 0;
+      left: 0;
+      transform-origin: 0 0;
+      image-rendering: pixelated;
+      pointer-events: none;
+    }
+
+    .selection-chip {
+      position: absolute;
+      left: 12px;
+      bottom: 12px;
+      z-index: 1;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      box-sizing: border-box;
+      min-height: 30px;
+      max-width: calc(100% - 24px);
+      padding-left: 0.625rem;
+      border: 1px solid #555;
+      border-radius: 0.5rem;
+      background: rgba(30, 30, 30, 0.92);
+      color: #ddd;
+      font-size: 0.8125rem;
+      text-wrap: balance;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .selection-chip > :last-child:not(button) {
+      padding-right: 0.625rem;
+    }
+
+    .selection-chip .mark {
+      flex: none;
+      width: 9px;
+      height: 9px;
+      border: 1px dashed #ddd;
+    }
+
+    .selection-chip button {
+      display: inline-flex;
+      align-items: center;
+      align-self: stretch;
+      gap: 0.375rem;
+      padding: 0 0.625rem;
+      border: none;
+      border-left: 1px solid #555;
+      background: none;
+      color: #8fb8ff;
+      font: inherit;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+
+    .selection-chip button:hover {
+      color: #fff;
+    }
+
+    /* On a phone the hand and the toolbar are at the bottom. */
+    .selection-chip.top {
+      left: 50%;
+      bottom: auto;
+      top: 12px;
+      min-height: 40px;
+      transform: translateX(-50%);
+      width: max-content;
+    }
+
+    :host(.pressed) .selection-chip {
+      opacity: 0.35;
+      pointer-events: none;
+    }
+
+    .visually-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
     }
 
     /* Crop has no keyboard on touch devices, so the commit/cancel actions
@@ -202,9 +296,16 @@ export class DrawingCanvas extends LitElement {
   private _transformManager: TransformManager | null = null;
   /** Inserted content is not present on the layer until commit; lifted content is. */
   private _transformContentMode: 'lifted' | 'inserted' = 'lifted';
+  /**
+   * What becomes of the selection, which stays as it was while there is a
+   * float, when that is committed: it goes along (lifted and duplicated
+   * pixels), ends (pasted ones), or stays (a stamp, or nothing is selected).
+   */
+  private _floatSelection: 'follow' | 'end' | 'stay' = 'stay';
+  /** The press still down lifted the float; if it turns into a pinch, the float goes with it. */
+  private _liftedByPress = false;
   private _clipboard: ImageData | null = null;
   private _clipboardOrigin: Point | null = null;
-  private _clipboardRotation = 0;
   /** Our latest write to the system clipboard: whether it got there, once settled. */
   private _systemClipboardWrite: Promise<boolean> | null = null;
 
@@ -227,8 +328,34 @@ export class DrawingCanvas extends LitElement {
     setCentre: (centre) => this.ctx.setSymmetry?.({ centre }),
     changed: () => { this._renderPreview(); this.requestUpdate(); },
   });
-  /** The view the guides on the preview canvas were drawn for (SymmetryOverlay.key); '' when none are. */
+  /** The view the guides and the selection's handles on the preview canvas were drawn for (_overlayKey); '' when none are. */
   private _guidesKey = '';
+  private _selectionTool = new SelectionController({
+    tool: () => this.ctx.state.activeTool,
+    selection: () => this._shownSelection,
+    view: () => ({
+      zoom: this._zoom, panX: this._panX, panY: this._panY, width: this._vw, height: this._vh,
+      docWidth: this._docWidth, docHeight: this._docHeight,
+    }),
+    editable: () => !this._transformManager && this.ctx.imageEditable !== false,
+    select: mask => this.setSelection(mask),
+    lift: (kind, from, modifiers) => {
+      if (!this._liftSelection()) return false;
+      this._liftedByPress = true;
+      this._transformManager!.grab(kind, from, modifiers);
+      return true;
+    },
+    changed: () => { this._renderPreview(); this.requestUpdate(); },
+  });
+  private _ants = new SelectionAnts({
+    canvas: () => this.renderRoot?.querySelector<HTMLCanvasElement>('#ants') ?? null,
+    mask: () => !this.isConnected || this._floatHidesSelection ? null : this._selectionTool.outlined,
+    view: () => {
+      const { x, y } = this._selectionTool.outlineOffset;
+      return { zoom: this._zoom, panX: this._panX + x * this._zoom, panY: this._panY + y * this._zoom, width: this._vw, height: this._vh };
+    },
+    marching: () => !this._drawing && !this._moveTempCanvas && this._ctx.value?.imageEditable !== false,
+  });
   private _tintPreviewCanvas: HTMLCanvasElement | null = null;
   /** Viewport-size scratch for compositing the active layer with its float merged in. */
   private _transformViewCanvas: HTMLCanvasElement | null = null;
@@ -273,9 +400,6 @@ export class DrawingCanvas extends LitElement {
 
   /** True when the current float was created via paste/drop — Escape discards + deletes layer */
   private _floatIsExternalImage = false;
-
-  // Interaction state
-  private _selectionDrawing = false;
 
   // --- Crop tool state ---
   private _cropRectValue: CropRect | null = null;
@@ -433,36 +557,96 @@ export class DrawingCanvas extends LitElement {
 
   private _redoHeldByText = false;
 
+  /**
+   * Ctrl/Cmd+T: lifts the selected pixels, or without a selection, or with
+   * everything selected, what the layer has on it.
+   */
   enterTransformMode(): void {
     this.finishPendingFill();
     if (this._transformManager) return;
     // The float would hide the crop rectangle, which would stay armed.
     if (this._cropRect) this.cancelCrop();
-    const state = this._ctx.value?.state;
-    if (!state) return;
-    const layer = state.layers.find(l => l.id === state.activeLayerId);
-    if (!layer) return;
+    const selection = this._shownSelection;
+    if (selection && !selection.everything) {
+      this._liftSelection();
+      return;
+    }
+    const layer = this._activeLayer();
+    if (!layer || this._refusesHidden(layer)) return;
     const ctx = layer.canvas.getContext('2d')!;
-
-    // No selection — transform entire layer content bounds
-    const imageData = ctx.getImageData(0, 0, layer.canvas.width, layer.canvas.height);
-    const bounds = detectContentBounds(imageData);
+    const bounds = detectContentBounds(ctx.getImageData(0, 0, layer.canvas.width, layer.canvas.height));
     if (!bounds) return;
     this._captureBeforeDraw();
     const regionData = ctx.getImageData(bounds.x, bounds.y, bounds.w, bounds.h);
     ctx.clearRect(0, 0, layer.canvas.width, layer.canvas.height);
-    this._transformContentMode = 'lifted';
+    this._startFloat(regionData, bounds, 'lifted', selection ? 'end' : 'stay');
+  }
+
+  /**
+   * Makes `image` the float, its corner at `rect`'s: see
+   * `_transformContentMode` and `_floatSelection` for the rest.
+   */
+  private _startFloat(image: ImageData, rect: TransformRect, mode: 'lifted' | 'inserted', selection: 'follow' | 'end' | 'stay') {
+    this._transformContentMode = mode;
+    this._floatSelection = selection;
+    this._floatCommitCache = null;
     this._transformManager = new TransformManager(
-      regionData,
-      bounds,
-      this.previewCanvas,
-      this._zoom,
-      { x: this._panX, y: this._panY },
+      image, rect, this.previewCanvas, this._zoom, { x: this._panX, y: this._panY },
+      { touch: this._selectionTool.touchHandles, handles: this._ctx.value?.state.activeTool !== 'move' },
     );
     this.composite();
     this.requestUpdate();
     this._dispatchTransformChange();
-    this._notifyHistory();
+    // Undo can now cancel it. There is nothing to save yet for pixels only
+    // lifted, which until they are moved are where they were.
+    this._notifyHistory(mode === 'inserted');
+  }
+
+  /**
+   * The active layer's pixels as far as they are selected (its canvas times
+   * the coverage), cropped to the selection's bounds; null, after saying so,
+   * when there is nothing there.
+   */
+  private _takeSelected(layer: Layer, limit: MaskLimit): { canvas: HTMLCanvasElement; image: ImageData } | null {
+    const { x, y, w, h } = limit.bounds;
+    const canvas = createLayerCanvas(w, h);
+    const ctx = canvas.getContext('2d')!;
+    ctx.translate(-x, -y);
+    ctx.drawImage(layer.canvas, 0, 0);
+    // The canvas is just the bounds, all of which a rectangle has.
+    if (!limit.mask.solid) limit.apply(ctx);
+    const image = ctx.getImageData(0, 0, w, h);
+    if (detectContentBounds(image)) return { canvas, image };
+    canvas.width = canvas.height = 0;
+    this._selectionTool.say(EMPTY_AREA);
+    return null;
+  }
+
+  /** Whether `layer` can't be changed as it doesn't show, after saying so. */
+  private _refusesHidden(layer: Layer): boolean {
+    if (!layer.visible) this._selectionTool.say(HIDDEN_LAYER);
+    return !layer.visible;
+  }
+
+  /**
+   * Takes the selected pixels off the layer as the float. Where there are
+   * none, or on a hidden layer, it does nothing but say so, and returns false.
+   */
+  private _liftSelection(): boolean {
+    const selection = this._shownSelection, layer = this._activeLayer();
+    if (!selection || !layer || this._refusesHidden(layer)) return false;
+    const limit = new MaskLimit(selection);
+    try {
+      const taken = this._takeSelected(layer, limit);
+      if (!taken) return false;
+      taken.canvas.width = taken.canvas.height = 0;
+      this._captureBeforeDraw();
+      limit.erase(layer.canvas.getContext('2d')!);
+      this._startFloat(taken.image, limit.bounds, 'lifted', 'follow');
+      return true;
+    } finally {
+      limit.release();
+    }
   }
 
   getTransformValues(): { x: number; y: number; width: number; height: number; rotation: number; skewX: number; skewY: number; flipH: boolean; flipV: boolean } | null {
@@ -494,69 +678,46 @@ export class DrawingCanvas extends LitElement {
     this._dispatchTransformChange();
   }
 
-  commitTransform(): void {
-    if (!this._transformManager) return;
-    const state = this._ctx.value?.state;
-    if (!state) return;
-    const layer = state.layers.find(l => l.id === state.activeLayerId);
+  /**
+   * Puts the float on its layer, and has the selection go with it. With
+   * `deselect` that ends in the same step, as for a click beside the float.
+   */
+  commitTransform({ deselect = false } = {}): void {
+    const tm = this._transformManager;
+    if (!tm) return;
+    const layer = this._activeLayer();
     if (!layer) return;
 
     const layerCtx = layer.canvas.getContext('2d')!;
-    const isInsertion = this._transformContentMode === 'inserted';
     // Worked out already (a save stored the float merged): the same entry,
     // so the stack matches what is stored.
     const cached = this._floatCommitCache && this._floatCommitCache.key === this._floatCommitKey() ? this._floatCommitCache : null;
     this._floatCommitCache = null;
-    let patch: { x: number; y: number; w: number; h: number; before: ImageData } | null = null;
-    if (cached) {
-      // Nothing to read: the entry is known.
-    } else if (isInsertion) {
-      const bounds = this._transformManager.getBounds();
-      const x = Math.max(0, bounds.x);
-      const y = Math.max(0, bounds.y);
-      const right = Math.min(this._docWidth, bounds.x + bounds.w);
-      const bottom = Math.min(this._docHeight, bounds.y + bounds.h);
-      const w = right - x;
-      const h = bottom - y;
-      if (w > 0 && h > 0) {
-        patch = { x, y, w, h, before: layerCtx.getImageData(x, y, w, h) };
-      }
+    let entry: HistoryEntry | null;
+    if (this._isFloatUnmoved()) {
+      this._restoreBeforeDraw(layerCtx);
+      entry = null;
+    } else {
+      const region = cached ? null : this._floatRegion();
+      const before = region && this._readUnderFloat(layerCtx, region);
+      tm.commit(layer.canvas);
+      entry = cached ? cached.entry : this._floatCommitEntry(
+        layer, region, before, region && layerCtx.getImageData(region.x, region.y, region.w, region.h));
+    }
+    deselect &&= this._floatSelection !== 'stay' && this._selection !== null;
+    if (deselect) {
+      const selection = { before: this._selection, after: null };
+      entry = entry?.type === 'patch' ? { ...entry, selection } : { type: 'selection', selection };
     }
 
-    // Always commit the image back to the layer (or add it for an insertion).
-    this._transformManager.commit(layer.canvas);
-
     // The history events below say so: a save may have stored just this.
-    this._committingAsPreviewed = !!cached;
+    this._committingAsPreviewed = !!cached && !deselect;
     try {
-      if (cached) {
-        if (cached.entry) this._pushHistoryEntry(cached.entry);
-      } else if (isInsertion && patch) {
-        const after = layerCtx.getImageData(patch.x, patch.y, patch.w, patch.h);
-        const changed = diffBounds(patch.before, after);
-        if (changed) {
-          this._pushHistoryEntry({
-            type: 'patch',
-            layerId: layer.id,
-            x: patch.x + changed.x,
-            y: patch.y + changed.y,
-            before: cropImageData(patch.before, changed),
-            after: cropImageData(after, changed),
-          });
-        }
-      } else if (this._transformManager.hasChanged() && this._beforeDrawCanvas) {
-        const changed = this._readChangedPatch(layerCtx, undefined, true);
-        if (changed) this._pushHistoryEntry({ type: 'patch', layerId: layer.id, ...changed });
-      }
       this._beforeDrawCanvas = null;
-      this._transformContentMode = 'lifted';
-      this._floatIsExternalImage = false;
-
-      this._transformManager.dispose();
-      this._transformManager = null;
+      this._endFloat();
+      if (entry) this._pushHistoryEntry(entry);
       this._clearPreview();
       this.composite();
-      this.requestUpdate();
       this._dispatchTransformChange();
       // A no-op or fully off-canvas insertion does not push history, but ending
       // the transform still changes whether Undo/Redo should be enabled.
@@ -564,6 +725,76 @@ export class DrawingCanvas extends LitElement {
     } finally {
       this._committingAsPreviewed = false;
     }
+  }
+
+  /** Lets go of the float, wherever its pixels are now. */
+  private _endFloat() {
+    this._transformManager?.dispose();
+    this._transformManager = null;
+    this._transformContentMode = 'lifted';
+    this._floatSelection = 'stay';
+    this._floatIsExternalImage = false;
+    this._floatCommitCache = null;
+    this._liftedByPress = false;
+    this.requestUpdate();
+  }
+
+  /**
+   * Whether the float is lifted pixels where they were lifted from. It is
+   * then shown, saved and committed as the layer was before: with a soft edge
+   * the hole and the float over it don't add up to that.
+   */
+  private _isFloatUnmoved(): boolean {
+    const tm = this._transformManager;
+    return tm !== null && this._transformContentMode === 'lifted' && this._beforeDrawCanvas !== null && !tm.hasChanged();
+  }
+
+  /** The pixels of the document a commit of the float can change: where it is, and where it was lifted from; null for none. */
+  private _floatRegion(): PixelRect | null {
+    const tm = this._transformManager!;
+    const { x, y, w, h } = tm.getBounds();
+    let x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+    if (this._transformContentMode === 'lifted') {
+      const from = tm.getSourceRect();
+      x0 = Math.min(x0, from.x);
+      y0 = Math.min(y0, from.y);
+      x1 = Math.max(x1, from.x + from.w);
+      y1 = Math.max(y1, from.y + from.h);
+    }
+    x0 = Math.max(0, x0);
+    y0 = Math.max(0, y0);
+    x1 = Math.min(this._docWidth, x1);
+    y1 = Math.min(this._docHeight, y1);
+    return x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+  }
+
+  /** `region` of the float's layer as it was before there was a float; null if that isn't known. */
+  private _readUnderFloat(layerCtx: CanvasRenderingContext2D, { x, y, w, h }: PixelRect): ImageData | null {
+    // An inserted float has changed nothing yet.
+    const from = this._transformContentMode === 'inserted' ? layerCtx : this._beforeDrawCanvas?.getContext('2d');
+    return from?.getImageData(x, y, w, h) ?? null;
+  }
+
+  /** The selection as committing the float leaves it. */
+  private _selectionAfterFloat(): Mask | null {
+    const selection = this._selection;
+    if (!selection || this._floatSelection === 'stay') return selection;
+    if (this._floatSelection === 'end') return null;
+    const tm = this._transformManager!, move = tm.wholePixelMove();
+    if (move) {
+      const moved = translate(selection, move.x, move.y);
+      return moved.bounds ? moved : null;
+    }
+    // Drawn as the pixels are, so that its edge comes out where theirs does.
+    const bounds = tm.getBounds();
+    const x = Math.max(0, bounds.x), y = Math.max(0, bounds.y);
+    const w = Math.min(this._docWidth, bounds.x + bounds.w) - x, h = Math.min(this._docHeight, bounds.y + bounds.h) - y;
+    if (w <= 0 || h <= 0) return null;
+    const from = tm.getSourceRect();
+    const coverage = selection.read(from.x, from.y, from.w, from.h), image = new ImageData(from.w, from.h);
+    for (let i = 0; i < coverage.length; i++) image.data[i * 4 + 3] = coverage[i];
+    const drawn = fromImageAt(this._docWidth, this._docHeight, tm.commitCoverage(image, { x, y, w, h }), x, y);
+    return drawn.bounds ? drawn : null;
   }
 
   /** Set while a commit pushes what `previewFloatCommit` worked out (see history-change). */
@@ -593,14 +824,10 @@ export class DrawingCanvas extends LitElement {
       ctx.putImageData(originalData, srcRect.x, srcRect.y);
     }
 
-    this._transformManager.dispose();
-    this._transformManager = null;
-    this._floatCommitCache = null;
+    this._endFloat();
     this._beforeDrawCanvas = null;
-    this._transformContentMode = 'lifted';
     this._clearPreview();
     this.composite();
-    this.requestUpdate();
     this._dispatchTransformChange();
     this._notifyHistory();
   }
@@ -680,7 +907,9 @@ export class DrawingCanvas extends LitElement {
       if (!layer.visible) continue;
       if (stacks && ((i < activeIndex && stacks.below) || (i > activeIndex && stacks.above))) continue;
       displayCtx.globalAlpha = layer.opacity;
-      const transform = this._transformManager && layer.id === activeLayerId ? this._transformManager : null;
+      const floating = this._transformManager && layer.id === activeLayerId ? this._transformManager : null;
+      const asBefore = floating && this._isFloatUnmoved();
+      const transform = asBefore ? null : floating;
       // Commit merges the float onto its layer with source-over. Source-over is
       // associative, so on a normal, opaque layer the float can follow the layer
       // straight onto the display; otherwise the layer's blend mode and opacity
@@ -773,7 +1002,7 @@ export class DrawingCanvas extends LitElement {
           displayCtx.drawImage(this._tintPreviewCanvas, 0, 0);
         }
       } else {
-        displayCtx.drawImage(layer.canvas, 0, 0);
+        displayCtx.drawImage(asBefore ? this._beforeDrawCanvas! : layer.canvas, 0, 0);
       }
 
       if (transform) {
@@ -809,7 +1038,7 @@ export class DrawingCanvas extends LitElement {
 
     displayCtx.restore();
 
-    this._syncSymmetryGuides();
+    this._syncOverlays();
     this.dispatchEvent(new CustomEvent('composited', {
       bubbles: true, composed: true,
       detail: { contentChanged },
@@ -936,20 +1165,28 @@ export class DrawingCanvas extends LitElement {
     return symmetryTransforms(this.ctx.state.symmetry ?? NO_SYMMETRY, this._docWidth, this._docHeight);
   }
 
-  /** Empties the preview canvas but for the symmetry guides, which lie under whatever is drawn on it next. */
+  /** What the guides and the selection's handles on the preview canvas depend on. */
+  private get _overlayKey(): string {
+    const guides = this._symmetryOverlay.key, handles = this._selectionTool.key;
+    return guides || handles ? `${guides}|${handles}` : '';
+  }
+
+  /** Empties the preview canvas but for the symmetry guides and the selection's handles, which lie under whatever is drawn on it next. */
   private _clearPreview() {
     const ctx = this.previewCanvas?.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, this._vw, this._vh);
-    this._guidesKey = this._symmetryOverlay.key;
-    if (this._guidesKey) this._symmetryOverlay.draw(ctx);
+    this._guidesKey = this._overlayKey;
+    if (this._symmetryOverlay.key) this._symmetryOverlay.draw(ctx);
+    if (this._selectionTool.key) this._selectionTool.draw(ctx);
   }
 
-  /** Every pan, zoom and resize composites, so this keeps the guides on the document through them all. */
-  private _syncSymmetryGuides() {
-    // A float's own overlay replaced them.
+  /** Every pan, zoom and resize composites, so this keeps guides, handles and outline on the document through them all. */
+  private _syncOverlays() {
+    // A float's own overlay replaced the ones on the preview canvas.
     if (this._transformManager) this._guidesKey = '';
-    else if (this._symmetryOverlay.key !== this._guidesKey) this._renderPreview();
+    else if (this._overlayKey !== this._guidesKey) this._renderPreview();
+    this._ants.update();
   }
 
   /** The symmetry's centre goes where the next press on the canvas is let go (the settings panel's "Move centre"). */
@@ -1070,19 +1307,13 @@ export class DrawingCanvas extends LitElement {
       }
     }
 
+    // Shown or not, a float's handles go by the tool; so do those of the selection.
+    if (this._transformManager && this._ctx.value) this._transformManager.showHandles = this._ctx.value.state.activeTool !== 'move';
+
     // Update cursor based on active tool. A transform sets its own on pointer
     // moves; ending it requests an update, which restores the tool's.
     if (this.mainCanvas && this._ctx.value && !this._transformManager) {
-      const tool = this._ctx.value.state.activeTool;
-      if (tool === 'hand') {
-        this.mainCanvas.style.cursor = this._panning ? 'grabbing' : 'grab';
-      } else if (tool === 'move') {
-        this.mainCanvas.style.cursor = 'move';
-      } else if (tool === 'text') {
-        this.mainCanvas.style.cursor = 'text';
-      } else {
-        this.mainCanvas.style.cursor = 'crosshair';
-      }
+      this.mainCanvas.style.cursor = this._toolCursor();
 
       // Re-render text preview when context state changes during editing
       // (e.g., user changes font family/size/bold/italic/color mid-edit)
@@ -1102,6 +1333,26 @@ export class DrawingCanvas extends LitElement {
     // Symmetry turned off, or the tool changed, while its centre was being placed.
     if (this._symmetryOverlay.placing && !this._symmetryOverlay.visible) this._symmetryOverlay.cancel(true);
     this._renderPreview();
+  }
+
+  override updated() {
+    this._ants.update();
+    if (this._chipShown !== this._chipWasShown) {
+      this._chipWasShown = this._chipShown;
+      // Heard by drawing-app, whose notices make room for it on a phone; not part of the host API.
+      this.dispatchEvent(new CustomEvent('selection-chip', { detail: { shown: this._chipShown } }));
+    }
+  }
+
+  /** The cursor of the tool in use, where the pointer is, without a float. */
+  private _toolCursor(): string {
+    switch (this.ctx.state.activeTool) {
+      case 'hand': return this._panning ? 'grabbing' : 'grab';
+      case 'move': return 'move';
+      case 'text': return 'text';
+      case 'select': return this._selectionTool.cursorAt({ x: this._lastPointerScreenX, y: this._lastPointerScreenY });
+      default: return 'crosshair';
+    }
   }
 
   override firstUpdated() {
@@ -1381,6 +1632,27 @@ export class DrawingCanvas extends LitElement {
   /** What is selected, or was before the selection ended; null if nothing has been since the document was opened. */
   public get lastSelection(): Mask | null { return this._lastSelection; }
 
+  /**
+   * What is selected as far as anything here shows it or acts on it: nothing
+   * in Child Mode, which has no selection. It is there again on leaving that.
+   */
+  private get _shownSelection(): Mask | null {
+    return this._ctx.value?.state.childMode ? null : this._selection;
+  }
+
+  /** Its pixels are lifted, or pasted ones are about to end it: the float has its own box. A stamp leaves it showing. */
+  private get _floatHidesSelection(): boolean {
+    return this._transformManager !== null && this._floatSelection !== 'stay';
+  }
+
+  /** Whether the chip shows: something is selected, and no work that has buttons of its own hides that, or there is a message. */
+  private get _chipShown(): boolean {
+    if (!this._ctx.value || this._ctx.value.state.childMode || this._ctx.value.imageEditable === false) return false;
+    if (this._cropRect || this._symmetryOverlay.placing || this._floatHidesSelection) return false;
+    return this._selectionTool.message !== null || this._shownSelection !== null;
+  }
+  private _chipWasShown = false;
+
   /** Selects what `mask`, of the document's size, covers, as an undo step of its own; null or an empty mask selects nothing. */
   public setSelection(mask: Mask | null) {
     const after = mask?.bounds ? mask : null;
@@ -1395,6 +1667,7 @@ export class DrawingCanvas extends LitElement {
     if (next === this._selection) return;
     this._selection = next;
     if (next) this._lastSelection = next;
+    this._selectionTool.selectionChanged(next);
     // Heard by drawing-app on this element; not part of the host API.
     this.dispatchEvent(new CustomEvent('selection-change'));
   }
@@ -1434,6 +1707,7 @@ export class DrawingCanvas extends LitElement {
     this._replaceSelection(selection);
     // The other document's isn't one to go back to, even at the same size.
     this._lastSelection = this._selection;
+    this._selectionTool.reset();
     this._notifyHistory();
   }
 
@@ -1481,20 +1755,29 @@ export class DrawingCanvas extends LitElement {
    * Call after a drawing operation completes (pointerup). Records only the
    * rectangle that changed, not the whole layer. `region` bounds where the
    * operation can have drawn, when the caller knows it, so only that much of
-   * the document is read back and compared.
+   * the document is read back and compared. `selection` is what the operation
+   * did to what is selected, for the same step. Returns whether there is one.
    */
-  private _pushDrawHistory(force = false, region?: PixelRect | PixelRect[]) {
+  private _pushDrawHistory(force = false, region?: PixelRect | PixelRect[], selection?: SelectionChange): boolean {
     const state = this._ctx.value?.state;
     const ctx = this._getActiveLayerCtx();
-    if (!ctx || !state || !this._beforeDrawCanvas) return;
+    if (!ctx || !state || !this._beforeDrawCanvas) return false;
     const patches = Array.isArray(region)
       ? readTileChanges(this._beforeDrawCanvas.getContext('2d')!, ctx, region)
       : [this._readChangedPatch(ctx, region, false)].filter(p => p !== null);
     const [first, ...parts] = patches;
-    const patch = first ?? (force ? this._readChangedPatch(ctx, { x: 0, y: 0, w: 1, h: 1 }, true) : null);
+    if (selection?.before === selection?.after) selection = undefined;
+    const patch = first ?? (force && !selection ? this._readChangedPatch(ctx, { x: 0, y: 0, w: 1, h: 1 }, true) : null);
     this._beforeDrawCanvas = null;
-    if (!patch) return;
-    this._pushHistoryEntry({ type: 'patch', layerId: state.activeLayerId, ...patch, ...(parts.length ? { parts } : {}) });
+    if (patch) {
+      this._pushHistoryEntry({
+        type: 'patch', layerId: state.activeLayerId, ...patch,
+        ...(parts.length ? { parts } : {}), ...(selection ? { selection } : {}),
+      });
+    } else if (selection) {
+      this._pushHistoryEntry({ type: 'selection', selection });
+    }
+    return patch !== null || selection !== undefined;
   }
 
   /**
@@ -1621,38 +1904,19 @@ export class DrawingCanvas extends LitElement {
   }
 
   /**
-   * The history entry committing the float would push, given its whole layer
-   * as the commit leaves it (`after`); mirrors `commitTransform`.
+   * The history entry committing the float pushes, null for none: `before`
+   * and `after` are the layer within `region`, all it can change, on either
+   * side of the commit. A lifted float that was changed always makes one.
    */
-  private _floatCommitEntry(layer: Layer, after: ImageData): HistoryEntry | null {
-    const tm = this._transformManager!;
-    if (this._transformContentMode === 'inserted') {
-      const bounds = tm.getBounds();
-      const x = Math.max(0, bounds.x);
-      const y = Math.max(0, bounds.y);
-      const w = Math.min(this._docWidth, bounds.x + bounds.w) - x;
-      const h = Math.min(this._docHeight, bounds.y + bounds.h) - y;
-      if (w <= 0 || h <= 0) return null;
-      // The layer under an inserted float is as it was before it.
-      const before = layer.canvas.getContext('2d')!.getImageData(x, y, w, h);
-      const region = cropImageData(after, { x, y, w, h });
-      const patch = changedPixelPatch(before, region, x, y);
-      return patch && { type: 'patch', layerId: layer.id, ...patch };
-    }
-    const snapshot = this._beforeDrawCanvas;
-    if (!tm.hasChanged() || !snapshot) return null;
-    // As _readChangedPatch(ctx, undefined, true): the whole layer, and a
-    // no-op 1x1 entry when nothing differs.
-    const width = Math.min(snapshot.width, after.width);
-    const height = Math.min(snapshot.height, after.height);
-    if (width <= 0 || height <= 0) return null;
-    const before = snapshot.getContext('2d')!.getImageData(0, 0, width, height);
-    const region = cropImageData(after, { x: 0, y: 0, w: width, h: height });
-    const changed = diffBounds(before, region) ?? { x: 0, y: 0, w: 1, h: 1 };
-    return {
-      type: 'patch', layerId: layer.id, x: changed.x, y: changed.y,
-      before: cropImageData(before, changed), after: cropImageData(region, changed),
-    };
+  private _floatCommitEntry(layer: Layer, region: PixelRect | null, before: ImageData | null, after: ImageData | null): HistoryEntry | null {
+    const patch = region && before && after ? changedPixelPatch(before, after, region.x, region.y) : null;
+    const selected = { before: this._selection, after: this._selectionAfterFloat() };
+    const selection = selected.before === selected.after ? null : selected;
+    if (patch) return { type: 'patch', layerId: layer.id, ...patch, ...(selection ? { selection } : {}) };
+    if (selection) return { type: 'selection', selection };
+    if (this._transformContentMode === 'inserted' || !region || !before || !after) return null;
+    const pixel = { x: 0, y: 0, w: 1, h: 1 };
+    return { type: 'patch', layerId: layer.id, x: region.x, y: region.y, before: cropImageData(before, pixel), after: cropImageData(after, pixel) };
   }
 
   /**
@@ -1662,38 +1926,47 @@ export class DrawingCanvas extends LitElement {
    */
   public previewFloatCommit(): { layerId: string; imageData: ImageData; entry: HistoryEntry | null } | null {
     const key = this._floatCommitKey();
-    const state = this._ctx.value?.state;
-    const layer = state?.layers.find(l => l.id === state.activeLayerId);
+    const layer = this._activeLayer();
     if (!key || !layer) return null;
-    const merged = createLayerCanvas(layer.canvas.width, layer.canvas.height);
+    const { width, height } = layer.canvas;
+    if (this._isFloatUnmoved()) {
+      this._floatCommitCache = { key, entry: null };
+      return { layerId: layer.id, imageData: this._beforeDrawCanvas!.getContext('2d')!.getImageData(0, 0, width, height), entry: null };
+    }
+    const merged = createLayerCanvas(width, height);
     const mergedCtx = merged.getContext('2d')!;
     mergedCtx.drawImage(layer.canvas, 0, 0);
     // The very drawing commitTransform does, so the pixels are the same.
     this._transformManager!.commit(merged);
-    const imageData = mergedCtx.getImageData(0, 0, merged.width, merged.height);
+    const imageData = mergedCtx.getImageData(0, 0, width, height);
     merged.width = merged.height = 0;
-    const entry = this._floatCommitCache?.key === key
-      ? this._floatCommitCache.entry
-      : this._floatCommitEntry(layer, imageData);
+    let entry: HistoryEntry | null;
+    if (this._floatCommitCache?.key === key) {
+      entry = this._floatCommitCache.entry;
+    } else {
+      const region = this._floatRegion();
+      entry = this._floatCommitEntry(
+        layer, region, region && this._readUnderFloat(layer.canvas.getContext('2d')!, region), region && cropImageData(imageData, region));
+    }
     this._floatCommitCache = { key, entry };
     return { layerId: layer.id, imageData, entry };
   }
 
   /**
-   * History and index as committing the float would leave them (as they are,
-   * without a float or when its commit pushes nothing): what a save storing
-   * the float merged into its layer stores, so stored layers and history
-   * agree should the page never get to commit it.
+   * History, index and selection as committing the float would leave them (as
+   * they are, without a float or when its commit pushes nothing): what a save
+   * storing the float merged into its layer stores, so stored layers, history
+   * and selection agree should the page never get to commit it.
    */
-  public getHistoryAsCommitted(): { history: HistoryEntry[]; index: number } {
+  public getHistoryAsCommitted(): { history: HistoryEntry[]; index: number; selection: Mask | null } {
     const key = this._floatCommitKey();
     let entry: HistoryEntry | null | undefined;
     if (key) {
       entry = this._floatCommitCache?.key === key ? this._floatCommitCache.entry : this.previewFloatCommit()?.entry;
     }
-    if (!entry) return { history: this.getHistory(), index: this._historyIndex };
+    if (!entry) return { history: this.getHistory(), index: this._historyIndex, selection: this._selection };
     const { history } = this._historyWith(entry);
-    return { history, index: history.length - 1 };
+    return { history, index: history.length - 1, selection: entry.selection ? entry.selection.after : this._selection };
   }
 
   /** Extract the layer ID referenced by a history entry, or null if not layer-specific. */
@@ -1806,6 +2079,8 @@ export class DrawingCanvas extends LitElement {
 
   public undo() {
     this.finishPendingFill();
+    // What is under way is what it takes back.
+    if (this._selectionTool.cancel()) return;
     // Finalize any in-progress text/brush/shape/move so it becomes its own
     // history entry before we undo. Without this, the undo modifies the
     // layer under the stroke, corrupting _beforeDrawCanvas and the history.
@@ -1849,6 +2124,7 @@ export class DrawingCanvas extends LitElement {
     // Redo waits until the text is done. So for a float holding work (see
     // `_floatHoldsWork`); one that changed nothing just ends below.
     if (this.hasPendingText() || this._floatHoldsWork()) return;
+    this._selectionTool.cancel();
     if (this._textEditing) {
       this._commitText();
     }
@@ -2210,6 +2486,7 @@ export class DrawingCanvas extends LitElement {
    */
   private _layerWithTransform(layer: Layer, activeLayerId: string | null): HTMLCanvasElement {
     if (!this._transformManager || layer.id !== activeLayerId) return layer.canvas;
+    if (this._isFloatUnmoved()) return this._beforeDrawCanvas!;
     const merged = createLayerCanvas(layer.canvas.width, layer.canvas.height);
     const ctx = merged.getContext('2d')!;
     ctx.drawImage(layer.canvas, 0, 0);
@@ -2352,16 +2629,7 @@ export class DrawingCanvas extends LitElement {
       try { this.mainCanvas.releasePointerCapture(pointerId); } catch { /* already released */ }
     }
     // Restore cursor to match the active tool
-    if (this._ctx.value) {
-      const tool = this._ctx.value.state.activeTool;
-      if (tool === 'hand') {
-        this.mainCanvas.style.cursor = 'grab';
-      } else if (tool === 'move') {
-        this.mainCanvas.style.cursor = 'move';
-      } else {
-        this.mainCanvas.style.cursor = 'crosshair';
-      }
-    }
+    if (this._ctx.value) this.mainCanvas.style.cursor = this._toolCursor();
     this._dispatchViewportChange();
   }
 
@@ -2786,9 +3054,9 @@ export class DrawingCanvas extends LitElement {
     return p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h;
   }
 
-  /** On macOS Ctrl+click opens it, and a transform uses Ctrl+drag. */
+  /** On macOS Ctrl+click opens it, and a transform and the selection's handles and outline use Ctrl+drag. */
   private _onContextMenu = (e: Event) => {
-    if (this._transformManager) e.preventDefault();
+    if (this._transformManager || (this._ctx.value?.state.activeTool === 'select' && this._shownSelection)) e.preventDefault();
   };
 
   private _onWindowBlur = () => {
@@ -2917,6 +3185,8 @@ export class DrawingCanvas extends LitElement {
       } else if (!this._drawing) {
         this._renderBrushCursor();
       }
+    } else if (activeTool === 'select') {
+      this._clearPreview();
     } else if (this._guidesKey || this._symmetryOverlay.visible || activeTool === 'fill') {
       // (Fill has its rings to clear even when no guides show.)
       // The guides come and go with the shape tools too, under the shape being drawn.
@@ -3041,6 +3311,9 @@ export class DrawingCanvas extends LitElement {
 
     const tm = this._transformManager;
     const hand = this.ctx.state.activeTool === 'hand';
+    // The selection's handles, where they show, judge the press as they were drawn first.
+    const selects = !tm && (this.ctx.state.activeTool === 'select' || (this.ctx.state.activeTool === 'move' && this._shownSelection !== null));
+    if (!selects) this._selectionTool.touchHandles = e.pointerType === 'touch';
     // Touch gets bigger handles and buttons, laid out differently; a first
     // tap on the ✓/✗ drawn for the mouse still means them.
     if (tm && e.pointerType === 'touch' && !tm.touchMode && !tm.hitTestButton(this._getDocPoint(e))) {
@@ -3063,9 +3336,7 @@ export class DrawingCanvas extends LitElement {
     // TransformManager intercepts all pointer events when active
     if (tm) {
       const p = this._getDocPoint(e);
-      const modifiers = { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey };
-      // A pen tap drifts more than a click.
-      tm.onPointerDown(p, modifiers, e.pointerType === 'pen' ? HANDLE_CONFIG_TOUCH.outsideDragThreshold : undefined);
+      tm.onPointerDown(p, modifiersOf(e), clickSlop(e.pointerType));
       if (!this._replayingTap) this.mainCanvas.setPointerCapture(e.pointerId);
       return;
     }
@@ -3085,14 +3356,9 @@ export class DrawingCanvas extends LitElement {
       || (activeTool === 'text' && (!this._textEditing || !this._isInTextBox(this._getDocPoint(e)))))) {
       // Keeps the text box's textarea focusable, as below.
       if (activeTool === 'text') e.preventDefault();
-      if (activeTool === 'stamp') {
-        // The second press of a double-click on ✓/✗ is judged when it lands,
-        // not when the finger lifts (a held press would outlast the window).
-        const ended = this._floatButtonEnd;
-        this._floatButtonEnd = null;
-        if (ended && e.timeStamp - ended.time < 400
-            && Math.hypot(e.clientX - ended.x, e.clientY - ended.y) < 6) return;
-      }
+      // The second press of a double-click on ✓/✗ is judged when it lands,
+      // not when the finger lifts (a held press would outlast the window).
+      if (activeTool === 'stamp' && this._repeatsFloatButton(e)) return;
       this._pendingTap = { pointerId: e.pointerId, down: e };
       return;
     }
@@ -3127,6 +3393,17 @@ export class DrawingCanvas extends LitElement {
       return;
     }
 
+    // Selecting changes no layer, so it works on a hidden one too; what would
+    // change it (lifting) says why it doesn't.
+    if (selects) {
+      if (activeTool === 'select' && this._repeatsFloatButton(e)) return;
+      // Child Mode shows no selection, so none is made there either.
+      if (this.ctx.state.childMode) return;
+      if (!this._replayingTap) this.mainCanvas.setPointerCapture(e.pointerId);
+      this._selectionTool.pointerDown(this._clientToView(e.clientX, e.clientY), e.pointerType, modifiersOf(e));
+      return;
+    }
+
     // Block drawing on invisible layers — all tools below modify the active layer
     const activeLayer = this.ctx.state.layers.find(l => l.id === this.ctx.state.activeLayerId);
     if (activeLayer && !activeLayer.visible) return;
@@ -3134,7 +3411,6 @@ export class DrawingCanvas extends LitElement {
     // Move tool → translate active layer
     if (activeTool === 'move') {
       this.mainCanvas.setPointerCapture(e.pointerId);
-      if (this._transformManager) this.commitTransform();
       const p = this._getDocPoint(e);
       this._captureBeforeDraw();
       const layerCtx = this._getActiveLayerCtx();
@@ -3149,11 +3425,6 @@ export class DrawingCanvas extends LitElement {
     // A held tap's pointer is gone by the time it is carried out.
     if (!this._replayingTap) this.mainCanvas.setPointerCapture(e.pointerId);
     const p = this._getDocPoint(e);
-
-    if (activeTool === 'select') {
-      this._handleSelectPointerDown(p);
-      return;
-    }
 
     if (activeTool === 'fill') {
       // Apply the fill to the nearest document pixel.
@@ -3172,10 +3443,7 @@ export class DrawingCanvas extends LitElement {
     }
 
     if (activeTool === 'stamp') {
-      const ended = this._floatButtonEnd;
-      this._floatButtonEnd = null;
-      if (ended && e.timeStamp - ended.time < 400
-          && Math.hypot(e.clientX - ended.x, e.clientY - ended.y) < 6) return;
+      if (this._repeatsFloatButton(e)) return;
       // TransformManager intercept above handles active transforms.
       // Commit any active transform, then place a new stamp.
       if (this._transformManager) this.commitTransform();
@@ -3186,7 +3454,6 @@ export class DrawingCanvas extends LitElement {
           p.x,
           p.y,
           this.ctx.state.stampSize,
-          e.pointerType === 'touch',
         );
       }
       return;
@@ -3263,6 +3530,14 @@ export class DrawingCanvas extends LitElement {
     }
   }
 
+  /** Whether a press is the second of a double-click on a float's ✓ or ✗, which means nothing to the tool under it. */
+  private _repeatsFloatButton(e: PointerEvent): boolean {
+    const ended = this._floatButtonEnd;
+    this._floatButtonEnd = null;
+    return ended !== null && e.timeStamp - ended.time < 400
+      && Math.hypot(e.clientX - ended.x, e.clientY - ended.y) < 6;
+  }
+
   private _onPointerMove(e: PointerEvent) {
     if (this._palmPointers.has(e.pointerId)) return;
     // A mouse release never seen (a context menu took it, say) leaves a
@@ -3270,6 +3545,7 @@ export class DrawingCanvas extends LitElement {
     const tracked = this._pointers.get(e.pointerId);
     if (e.pointerType === 'mouse' && e.buttons === 0 && tracked) {
       this._onPointerUp(releasedAt(e, tracked.x, tracked.y));
+      this._pointersChanged();
       return;
     }
 
@@ -3322,10 +3598,13 @@ export class DrawingCanvas extends LitElement {
       return;
     }
 
+    // Once it lifts pixels this very move is the float's.
+    if (this._selectionTool.pressed && this._selectionTool.pointerMove(view, modifiersOf(e))) return;
+
     // TransformManager intercepts all pointer events when active
     if (this._transformManager) {
       const p = this._getDocPoint(e);
-      const modifiers = { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey };
+      const modifiers = modifiersOf(e);
       const before = this.getTransformValues();
       const changed = this._transformManager.onPointerMove(p, modifiers);
       // On the canvas itself, whose own cursor would hide the host's. The
@@ -3418,7 +3697,7 @@ export class DrawingCanvas extends LitElement {
     }
 
     if (activeTool === 'select') {
-      this._handleSelectPointerMove(e);
+      this.mainCanvas.style.cursor = this._selectionTool.cursorAt(view, modifiersOf(e));
       return;
     }
 
@@ -3527,12 +3806,23 @@ export class DrawingCanvas extends LitElement {
       return;
     }
 
+    if (this._selectionTool.pressed) {
+      // Where it was let go of counts, though no move reported it.
+      this._onPointerMove(e);
+      if (this._selectionTool.pressed) {
+        this._selectionTool.pointerUp();
+        this.mainCanvas.style.cursor = this._toolCursor();
+        return;
+      }
+    }
+
     // TransformManager intercepts all pointer events when active
+    this._liftedByPress = false;
     if (this._transformManager) {
       const p = this._getDocPoint(e);
       const result = this._transformManager.onPointerUp(p);
       if (result === 'commit' || result === 'commit-button') {
-        this.commitTransform();
+        this.commitTransform({ deselect: result === 'commit' });
       } else if (result === 'cancel-button') {
         this.cancelTransform();
       }
@@ -3591,11 +3881,6 @@ export class DrawingCanvas extends LitElement {
       // back to the start) changes nothing and records nothing.
       this._pushDrawHistory();
       this.composite();
-      return;
-    }
-
-    if (activeTool === 'select') {
-      this._handleSelectPointerUp(e);
       return;
     }
 
@@ -3709,6 +3994,10 @@ export class DrawingCanvas extends LitElement {
     }
 
     this._symmetryOverlay.cancel();
+    this._selectionTool.cancel();
+    // The pixels a pinch's first finger lifted go back with it.
+    if (this._liftedByPress && revert) this.cancelTransform();
+    this._liftedByPress = false;
 
     // Cancel panning
     if (this._panning) {
@@ -3742,12 +4031,6 @@ export class DrawingCanvas extends LitElement {
         [this._textAreaEl.selectionStart, this._textAreaEl.selectionEnd] = this._textSelectionBeforePress;
         this._renderTextPreview();
       }
-    }
-
-    // Cancel selection drawing (but keep existing float)
-    if (this._selectionDrawing) {
-      this._selectionDrawing = false;
-      this._clearPreview();
     }
 
     // Cancel crop drag (keep existing rect, normalized so it stays committable;
@@ -3857,17 +4140,7 @@ export class DrawingCanvas extends LitElement {
     this._dispatchZoomChange(true);
   }
 
-  // --- Selection helpers ---
-
-  private _handleSelectPointerDown(p: Point) {
-    // If a transform is active, the TransformManager intercept in _onPointerDown
-    // handles it. As a safety net, commit any lingering transform.
-    if (this._transformManager) {
-      this.commitTransform();
-    }
-    this._selectionDrawing = true;
-    this._startPoint = p;
-  }
+  // --- Crop helpers ---
 
   private _handleCropPointerDown(p: Point, touch = false) {
     this._cropRectBeforeNew = null;
@@ -3893,88 +4166,6 @@ export class DrawingCanvas extends LitElement {
     this._cropRect = { x: p.x, y: p.y, w: 0, h: 0 };
     this._cropDragging = true;
     this._cropDragOrigin = { x: p.x, y: p.y };
-  }
-
-  private _handleSelectPointerMove(e: PointerEvent) {
-    // Active transforms are handled by the TransformManager intercept in _onPointerMove.
-    // This method only handles drawing a new selection rectangle.
-    if (this._selectionDrawing && this._startPoint) {
-      const p = this._getDocPoint(e);
-      const previewCtx = this.previewCanvas.getContext('2d')!;
-      previewCtx.clearRect(0, 0, this._vw, this._vh);
-      const x = Math.min(this._startPoint.x, p.x);
-      const y = Math.min(this._startPoint.y, p.y);
-      const w = Math.abs(p.x - this._startPoint.x);
-      const h = Math.abs(p.y - this._startPoint.y);
-      previewCtx.save();
-      previewCtx.translate(this._panX, this._panY);
-      previewCtx.scale(this._zoom, this._zoom);
-      drawSelectionRect(previewCtx, x, y, w, h, 0);
-      previewCtx.restore();
-    }
-  }
-
-  private _handleSelectPointerUp(e: PointerEvent) {
-    if (this._selectionDrawing && this._startPoint) {
-      this._selectionDrawing = false;
-      const p = this._getDocPoint(e);
-      const rawLeft = Math.min(this._startPoint.x, p.x);
-      const rawTop = Math.min(this._startPoint.y, p.y);
-      const rawRight = Math.max(this._startPoint.x, p.x);
-      const rawBottom = Math.max(this._startPoint.y, p.y);
-      this._startPoint = null;
-
-      // Clamp selection bounds to document so getImageData never receives
-      // out-of-range coordinates.
-      const selX = Math.max(0, Math.min(this._docWidth, rawLeft));
-      const selY = Math.max(0, Math.min(this._docHeight, rawTop));
-      const selRight = Math.max(0, Math.min(this._docWidth, rawRight));
-      const selBottom = Math.max(0, Math.min(this._docHeight, rawBottom));
-      const selW = selRight - selX;
-      const selH = selBottom - selY;
-
-      if (selW < 2 || selH < 2) {
-        this._clearPreview();
-        return;
-      }
-
-      // Round endpoints first, then derive dimensions so the lifted region
-      // exactly covers the rounded pixel boundaries.
-      const rx = Math.round(selX);
-      const ry = Math.round(selY);
-      const rw = Math.round(selRight) - rx;
-      const rh = Math.round(selBottom) - ry;
-      if (rw < 1 || rh < 1) {
-        this._clearPreview();
-        return;
-      }
-
-      // Lift selection to TransformManager
-      const state = this._ctx.value?.state;
-      if (!state) return;
-      const layer = state.layers.find(l => l.id === state.activeLayerId);
-      if (layer && rw > 0 && rh > 0) {
-        const ctx = layer.canvas.getContext('2d')!;
-        this._captureBeforeDraw();
-        const regionData = ctx.getImageData(rx, ry, rw, rh);
-        ctx.clearRect(rx, ry, rw, rh);
-        this._transformContentMode = 'lifted';
-        this._transformManager = new TransformManager(
-          regionData,
-          { x: rx, y: ry, w: rw, h: rh },
-          this.previewCanvas,
-          this._zoom,
-          { x: this._panX, y: this._panY },
-        );
-        // Drawn by a finger, it gets finger-sized handles from the start.
-        if (e.pointerType === 'touch') this._transformManager.setTouchMode(true);
-        this.composite();
-        this.requestUpdate();
-        this._dispatchTransformChange();
-        // Undo can now cancel the float (nothing to save yet).
-        this._notifyHistory(false);
-      }
-    }
   }
 
   private _handleCropPointerMove(e: PointerEvent) {
@@ -4233,6 +4424,7 @@ export class DrawingCanvas extends LitElement {
     this._pendingTap = null;
     this._dismissingPress = null;
     this._pinching = false;
+    this._pointersChanged();
   }
 
   /**
@@ -4288,7 +4480,6 @@ export class DrawingCanvas extends LitElement {
     centerX: number,
     centerY: number,
     size: number,
-    touch = false,
   ) {
     if (img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
     const scale = size / Math.max(img.naturalWidth, img.naturalHeight);
@@ -4303,19 +4494,7 @@ export class DrawingCanvas extends LitElement {
     src.getContext('2d')!.drawImage(img, 0, 0, w, h);
     const imageData = src.getContext('2d')!.getImageData(0, 0, w, h);
 
-    this._transformContentMode = 'inserted';
-    this._transformManager = new TransformManager(
-      imageData,
-      { x, y, w, h },
-      this.previewCanvas,
-      this._zoom,
-      { x: this._panX, y: this._panY },
-    );
-    this._transformManager.setTouchMode(touch);
-    this.composite();
-    this.requestUpdate();
-    this._dispatchTransformChange();
-    this._notifyHistory();
+    this._startFloat(imageData, { x, y, w, h }, 'inserted', 'stay');
   }
 
   /**
@@ -4324,7 +4503,7 @@ export class DrawingCanvas extends LitElement {
    * being dragged out, or a resize dialog asking about a dropped image.
    */
   public hasInteractionInProgress(): boolean {
-    return this._cropRect !== null || this._selectionDrawing || !!this._resizeDialog?.asking;
+    return this._cropRect !== null || this._selectionTool.pressed || !!this._resizeDialog?.asking;
   }
 
   /** Closes a resize dialog still asking about a dropped image (the editor went inert). */
@@ -4368,16 +4547,15 @@ export class DrawingCanvas extends LitElement {
       }
     }
 
-    // Create new layer via context
-    this.ctx.addLayer(name);
+    // Create new layer via context. A paste ends the selection, here in the
+    // step that adds the layer, which cancelling the image takes back.
+    this.ctx.addLayer(name, { endsSelection: this._shownSelection !== null });
     await this.updateComplete;
 
     // Preserve the established undo barrier for deleting an uncommitted
     // external-image float. Committing it still stores only a bounded patch.
     this._captureBeforeDraw();
 
-    // Create the TransformManager for the external image
-    this._floatIsExternalImage = true;
     // Centred on the part of the document in view (all of it, when all is),
     // so it lands on screen when zoomed in on a corner.
     const vx0 = Math.max(0, -this._panX / this._zoom), vx1 = Math.min(this._docWidth, (this._vw - this._panX) / this._zoom);
@@ -4396,47 +4574,69 @@ export class DrawingCanvas extends LitElement {
     src.getContext('2d')!.drawImage(img, 0, 0, w, h);
     const imageData = src.getContext('2d')!.getImageData(0, 0, w, h);
 
-    this._transformContentMode = 'inserted';
-    this._transformManager = new TransformManager(
-      imageData,
-      { x, y, w, h },
-      this.previewCanvas,
-      this._zoom,
-      { x: this._panX, y: this._panY },
-    );
-    this.composite();
-    this.requestUpdate();
-    this._dispatchTransformChange();
-    this._notifyHistory();
+    this._floatIsExternalImage = true;
+    this._startFloat(imageData, { x, y, w, h }, 'inserted', 'stay');
   }
 
-  // --- Public selection API (for keyboard shortcuts) ---
+  // --- Public selection API (ctx.selectionCommand) ---
 
   /**
-   * The pixels of the selection (the float) as shown, clipped to the document,
-   * for sampling a brush tip from them. Read only: nothing is committed or
-   * pushed to history. Null when there is no selection or nothing of it is on
-   * the document.
+   * The selected pixels, or the float's as shown and clipped to the document,
+   * for sampling a brush tip from them. Read only: nothing is lifted,
+   * committed or pushed to history. Null when there are none.
    */
-  public getFloatImage(): ImageData | null {
-    if (!this._transformManager) return null;
-    const snapshot = this._clippedFloatSnapshot();
-    if (!snapshot) return null;
+  public getSelectedImage(): ImageData | null {
+    if (this._transformManager) {
+      const snapshot = this._clippedFloatSnapshot();
+      if (!snapshot) return null;
+      try {
+        return snapshot.canvas.getContext('2d')!.getImageData(0, 0, snapshot.w, snapshot.h);
+      } catch (err) {
+        console.error('Reading the selection failed', err);
+        return null;
+      }
+    }
+    return this._copySelected()?.image ?? null;
+  }
+
+  /** A copy of the active layer's selected pixels; null, having said so, where there are none, or when nothing is selected. */
+  private _copySelected(): { canvas: HTMLCanvasElement; image: ImageData; x: number; y: number } | null {
+    const selection = this._shownSelection, layer = this._activeLayer();
+    if (!selection || !layer) return null;
+    const limit = new MaskLimit(selection);
     try {
-      return snapshot.canvas.getContext('2d')!.getImageData(0, 0, snapshot.w, snapshot.h);
+      const taken = this._takeSelected(layer, limit);
+      return taken && { ...taken, x: limit.bounds.x, y: limit.bounds.y };
     } catch (err) {
       console.error('Reading the selection failed', err);
       return null;
+    } finally {
+      limit.release();
     }
   }
 
+  /** Puts the selected pixels on the clipboards. With a float it is that, as shown, which then goes onto its layer. */
   public copySelection() {
-    if (!this._transformManager) return;
+    if (!this._transformManager) {
+      if (!this._shownSelection) return;
+      this.finishWork({ keepCrop: true });
+      this._copySelectedToClipboard();
+      return;
+    }
     this._copyFloatToClipboard();
     // Commit so the document matches what the user copied and the transform
     // remains undoable through the normal history entry.
     this.commitTransform();
     this._notifyHistory();
+  }
+
+  private _copySelectedToClipboard(): boolean {
+    const copy = this._copySelected();
+    if (!copy) return false;
+    this._clipboard = copy.image;
+    this._clipboardOrigin = { x: copy.x, y: copy.y };
+    this._writeToSystemClipboard(copy.canvas);
+    return true;
   }
 
   /** Puts the float, as shown, on the clipboards. */
@@ -4450,7 +4650,6 @@ export class DrawingCanvas extends LitElement {
       return false;
     }
     this._clipboardOrigin = { x: snapshot.x, y: snapshot.y };
-    this._clipboardRotation = 0;
     this._writeToSystemClipboard(snapshot.canvas);
     return true;
   }
@@ -4482,19 +4681,28 @@ export class DrawingCanvas extends LitElement {
       .then(() => true, () => false);
   }
 
+  /** Copies the selected pixels and takes them off, in one step that also ends the selection. */
   public cutSelection() {
-    if (!this._transformManager) return;
+    if (!this._transformManager) {
+      const layer = this._activeLayer();
+      if (!this._shownSelection || !layer) return;
+      this.finishWork({ keepCrop: true });
+      if (!this._refusesHidden(layer) && this._copySelectedToClipboard()) this._eraseSelected(layer, null);
+      return;
+    }
     // Copy, then delete the float rather than commit it: clearing what it
     // covers after a commit would also clear everything else in its bounds
     // (it may be rotated or warped) and whatever it was moved over.
     // Nothing copied (off the document, or too large): keep the float.
     if (!this._copyFloatToClipboard()) return;
-    this.deleteSelection();
+    this._deleteFloat(true);
   }
 
+  /** Makes the copied pixels a float where they were copied from. The selection ends when that is committed. */
   public pasteSelection() {
     this.finishPendingFill();
     if (!this._clipboard || !this._clipboardOrigin) return;
+    this.commitPendingText();
     // The float would hide the crop rectangle, which would stay armed.
     if (this._cropRect) this.cancelCrop();
     if (this._transformManager) this.commitTransform();
@@ -4513,22 +4721,7 @@ export class DrawingCanvas extends LitElement {
       new Uint8ClampedArray(this._clipboard.data),
       w, h,
     );
-
-    this._transformContentMode = 'inserted';
-    this._transformManager = new TransformManager(
-      imageData,
-      { x, y, w, h },
-      this.previewCanvas,
-      this._zoom,
-      { x: this._panX, y: this._panY },
-    );
-    if (this._clipboardRotation) {
-      this._transformManager.rotation = (this._clipboardRotation * 180) / Math.PI;
-    }
-    this.composite();
-    this.requestUpdate();
-    this._dispatchTransformChange();
-    this._notifyHistory();
+    this._startFloat(imageData, { x, y, w, h }, 'inserted', this._shownSelection ? 'end' : 'stay');
   }
 
   public async paste() {
@@ -4591,145 +4784,169 @@ export class DrawingCanvas extends LitElement {
     if ((!read || ours) && !this.isGestureActive()) this.pasteSelection();
   }
 
+  /** Selects the whole document. */
   public selectAll() {
-    this.finishPendingFill();
-    if (this._transformManager) this.commitTransform();
-
-    const state = this._ctx.value?.state;
-    if (!state) return;
-    const layer = state.layers.find(l => l.id === state.activeLayerId);
-    if (!layer) return;
-    const ctx = layer.canvas.getContext('2d')!;
-
-    const w = this._docWidth;
-    const h = this._docHeight;
-    const imageData = ctx.getImageData(0, 0, w, h);
-    const bounds = detectContentBounds(imageData);
-    if (!bounds) return;
-
-    this._captureBeforeDraw();
-    const regionData = ctx.getImageData(bounds.x, bounds.y, bounds.w, bounds.h);
-    ctx.clearRect(bounds.x, bounds.y, bounds.w, bounds.h);
-    this._transformContentMode = 'lifted';
-    this._transformManager = new TransformManager(
-      regionData,
-      bounds,
-      this.previewCanvas,
-      this._zoom,
-      { x: this._panX, y: this._panY },
-    );
-    this.composite();
-    this.requestUpdate();
-    this._dispatchTransformChange();
-    // Undo can now cancel the float (nothing to save yet).
-    this._notifyHistory(false);
+    if (this.ctx.state.childMode) return;
+    this.finishWork();
+    if (this._selection?.everything) return;
+    const w = this._docWidth, h = this._docHeight;
+    this.setSelection(Mask.rect(w, h, { x: 0, y: 0, w, h }));
   }
 
-  public selectAllCanvas() {
-    this.finishPendingFill();
-    if (this._transformManager) this.commitTransform();
-
-    const state = this._ctx.value?.state;
-    if (!state) return;
-    const layer = state.layers.find(l => l.id === state.activeLayerId);
-    if (!layer) return;
-    const ctx = layer.canvas.getContext('2d')!;
-
-    const w = this._docWidth;
-    const h = this._docHeight;
-    this._captureBeforeDraw();
-    const regionData = ctx.getImageData(0, 0, w, h);
-    ctx.clearRect(0, 0, w, h);
-    this._transformContentMode = 'lifted';
-    this._transformManager = new TransformManager(
-      regionData,
-      { x: 0, y: 0, w, h },
-      this.previewCanvas,
-      this._zoom,
-      { x: this._panX, y: this._panY },
-    );
-    this.composite();
-    this.requestUpdate();
-    this._dispatchTransformChange();
-    // Undo can now cancel the float (nothing to save yet).
-    this._notifyHistory(false);
+  /**
+   * Ends the selection. Lifted or pasted pixels are put down with it, in one
+   * step; a text box or a placed stamp stays open as it is.
+   */
+  public deselect() {
+    if (this._floatHidesSelection) this.commitTransform({ deselect: true });
+    else if (this._shownSelection) this.setSelection(null);
   }
 
+  /** Selects again what was selected last, if the document still has the size it was made for. */
+  public reselect() {
+    const last = this._lastSelection;
+    if (this.ctx.state.childMode || this._selection || last?.width !== this._docWidth || last.height !== this._docHeight) return;
+    this.finishWork();
+    this.setSelection(last);
+  }
+
+  /** Selects what isn't selected; everything, if nothing is. */
+  public invertSelection() {
+    if (this.ctx.state.childMode) return;
+    this.finishWork();
+    if (this._selection) this.setSelection(invert(this._selection));
+    else this.selectAll();
+  }
+
+  /** Whether there is something for the arrow keys to move: selected pixels, or a float. */
+  public get canNudge(): boolean {
+    return this._transformManager !== null || this._shownSelection !== null;
+  }
+
+  /** Moves the float by whole pixels, lifting the selected ones first if there is none. */
+  public nudgeSelection(dx: number, dy: number) {
+    if (!this.canNudge) return;
+    if (!this._transformManager) {
+      this.finishWork();
+      if (!this._liftSelection()) return;
+    }
+    this._transformManager!.nudge(dx, dy);
+    this.invalidateSamplingBuffer();
+    this.scheduleComposite(false);
+    this._dispatchTransformChange();
+  }
+
+  /** Has a copy of the selected pixels float in place, or of the float; without either it pastes. */
   public duplicateInPlace() {
-    if (this._transformManager) {
-      const snapshot = this._clippedFloatSnapshot();
-      if (!snapshot) return;
-      let imageData: ImageData;
-      try {
-        imageData = snapshot.canvas.getContext('2d')!.getImageData(0, 0, snapshot.w, snapshot.h);
-      } catch (err) {
-        console.error('Duplicate failed', err);
+    if (!this._transformManager) {
+      this.finishWork();
+      const layer = this._activeLayer();
+      if (!this._shownSelection || !layer) {
+        this.pasteSelection();
         return;
       }
-
-      // Store the transformed result in the clipboard. Neither the clipboard
-      // nor a TransformManager writes to its ImageData, so the duplicate below
-      // shares this one rather than each copying a possibly huge buffer.
-      this._clipboard = imageData;
-      this._clipboardOrigin = { x: snapshot.x, y: snapshot.y };
-      this._clipboardRotation = 0;
-      this._writeToSystemClipboard(snapshot.canvas);
-
-      // Commit the first copy back to the layer, then create a new active
-      // transform for the duplicate using the rasterized transformed content.
-      this.commitTransform();
+      const copy = this._refusesHidden(layer) ? null : this._copySelected();
+      if (!copy) return;
+      copy.canvas.width = copy.canvas.height = 0;
       // Deleting the duplicate is an explicit undo step, matching paste.
       this._captureBeforeDraw();
-      this._transformContentMode = 'inserted';
-      this._transformManager = new TransformManager(
-        imageData,
-        { x: snapshot.x, y: snapshot.y, w: snapshot.w, h: snapshot.h },
-        this.previewCanvas,
-        this._zoom,
-        { x: this._panX, y: this._panY },
-      );
-      this.composite();
-      this.requestUpdate();
-      this._dispatchTransformChange();
-      this._notifyHistory();
-    } else {
-      // No active transform — paste from internal clipboard if available
-      this.pasteSelection();
+      this._startFloat(copy.image, this._shownSelection.bounds!, 'inserted', 'follow');
+      return;
     }
+    const snapshot = this._clippedFloatSnapshot();
+    if (!snapshot) return;
+    let imageData: ImageData;
+    try {
+      imageData = snapshot.canvas.getContext('2d')!.getImageData(0, 0, snapshot.w, snapshot.h);
+    } catch (err) {
+      console.error('Duplicate failed', err);
+      return;
+    }
+
+    // Store the transformed result in the clipboard. Neither the clipboard
+    // nor a TransformManager writes to its ImageData, so the duplicate below
+    // shares this one rather than each copying a possibly huge buffer.
+    this._clipboard = imageData;
+    this._clipboardOrigin = { x: snapshot.x, y: snapshot.y };
+    this._writeToSystemClipboard(snapshot.canvas);
+
+    // Commit the first copy back to the layer, then create a new active
+    // transform for the duplicate using the rasterized transformed content.
+    // What was selected of the first is selected of the second.
+    const follows = this._floatSelection === 'follow';
+    this.commitTransform();
+    // Deleting the duplicate is an explicit undo step, matching paste.
+    this._captureBeforeDraw();
+    this._startFloat(
+      imageData, { x: snapshot.x, y: snapshot.y, w: snapshot.w, h: snapshot.h },
+      'inserted', follows && this._selection ? 'follow' : 'stay');
   }
 
+  /** Takes the float off, or the selected pixels, whose area stays selected. */
   public deleteSelection() {
     this.finishPendingFill();
-    if (!this._transformManager) return;
+    if (this._transformManager) {
+      this._deleteFloat();
+      return;
+    }
+    const layer = this._activeLayer();
+    if (!this._shownSelection || !layer) return;
+    this.finishWork({ keepCrop: true });
+    if (this._refusesHidden(layer)) return;
+    if (!this._eraseSelected(layer, this._selection)) this._selectionTool.say(EMPTY_AREA);
+  }
+
+  /** Takes the selected pixels off `layer`, as a step after which `after` is selected; false if that changes nothing. */
+  private _eraseSelected(layer: Layer, after: Mask | null): boolean {
+    const limit = new MaskLimit(this._selection!);
+    this._captureBeforeDraw();
+    limit.erase(layer.canvas.getContext('2d')!);
+    const changed = this._pushDrawHistory(false, limit.bounds, { before: this._selection, after });
+    limit.release();
+    if (changed) this.composite();
+    return changed;
+  }
+
+  /** Drops the float for good, as a step of its own. The selection is where its commit would leave it, or ends. */
+  private _deleteFloat(deselect = false) {
     // A pasted or dropped image goes with the layer it came on, as with Escape.
     if (this._floatIsExternalImage) {
       this.cancelExternalFloat();
       return;
     }
+    const inserted = this._transformContentMode === 'inserted';
     // A newly inserted stamp has no pre-existing layer mutation, so Delete is
     // equivalent to cancelling it. Pasted floats retain a before snapshot so
     // their deletion stays as an explicit undo step.
-    if (this._transformContentMode === 'inserted' && !this._beforeDrawCanvas) {
+    if (inserted && !this._beforeDrawCanvas) {
       this.cancelTransform();
       return;
     }
-    // Cancel the transform (discards the lifted content, restoring before-draw state
-    // if available). Then push a history entry for the deletion.
-    if (!this._beforeDrawCanvas) {
-      this._captureBeforeDraw();
-    }
+    // A paste taken off again hasn't ended the selection.
+    const kept = inserted && this._floatSelection === 'end';
+    const after = kept ? this._selection : deselect && this._floatSelection === 'follow' ? null : this._selectionAfterFloat();
+    // The hole is all that changed on the layer; nothing under pixels only inserted.
+    const region = inserted ? { x: 0, y: 0, w: 1, h: 1 } : this._transformManager!.getSourceRect();
+    if (!this._beforeDrawCanvas) this._captureBeforeDraw();
     // Discard the transform content by NOT putting it back on the layer.
-    this._transformManager.dispose();
-    this._transformManager = null;
-    this._floatCommitCache = null;
-    this._transformContentMode = 'lifted';
+    this._endFloat();
     // Push history so the deletion is undoable.
-    this._pushDrawHistory(true);
+    this._pushDrawHistory(true, region, { before: this._selection, after });
     this._clearPreview();
     this.composite();
-    this.requestUpdate();
     this._dispatchTransformChange();
     this._notifyHistory();
+  }
+
+  /**
+   * Escape with nothing else to call off: ends the selection, or a drag that
+   * is changing it. False when there was neither.
+   */
+  public escapeSelection(): boolean {
+    if (this._selectionTool.cancel()) return true;
+    if (this.isGestureActive() || !this._shownSelection || this._transformManager) return false;
+    this.setSelection(null);
+    return true;
   }
 
   /**
@@ -4771,12 +4988,8 @@ export class DrawingCanvas extends LitElement {
       this._pushDrawHistory();
       this.composite();
     }
-    // Cancel any in-progress selection drag (before a float is created)
-    if (this._selectionDrawing) {
-      this._selectionDrawing = false;
-      this._startPoint = null;
-      this._clearPreview();
-    }
+    // A drag that hasn't selected anything yet doesn't.
+    this._selectionTool.cancel();
     if (this._transformManager) this.commitTransform();
   }
 
@@ -4789,12 +5002,7 @@ export class DrawingCanvas extends LitElement {
   public cancelExternalFloat() {
     if (!this._floatIsExternalImage || !this._transformManager) return;
     const layerId = this.ctx.state.activeLayerId;
-    this._transformManager.dispose();
-    this._transformManager = null;
-    this._floatCommitCache = null;
-    this._floatIsExternalImage = false;
-    this._transformContentMode = 'lifted';
-    this._selectionDrawing = false;
+    this._endFloat();
     this._beforeDrawCanvas = null;
     this._clearPreview();
     this._dispatchTransformChange();
@@ -4820,6 +5028,9 @@ export class DrawingCanvas extends LitElement {
         });
         this._history = [...before, ...kept];
         this._historyIndex = this._history.length - 1;
+        // What was selected when it came is again.
+        const { selection } = inspected[0];
+        if (selection) this._replaceSelection(selection.before);
       }
     }
 
@@ -4936,6 +5147,7 @@ export class DrawingCanvas extends LitElement {
       // A composite scheduled before it left was dropped as it went.
       this.scheduleComposite(false);
       if (this._cropRect) this._drawCropPreview();
+      this._ants.update();
     }
   }
 
@@ -4961,16 +5173,16 @@ export class DrawingCanvas extends LitElement {
     this._viewportChangeScheduler.cancel();
     this._viewportChangePending = false;
     if (this._transformManager) {
-      this._transformManager.dispose();
-      this._transformManager = null;
-      this._transformContentMode = 'lifted';
-      this._floatIsExternalImage = false;
+      this._endFloat();
     }
+    this._ants.stop();
+    this._selectionTool.cancel();
     if (this._transformViewCanvas) {
       this._transformViewCanvas.width = this._transformViewCanvas.height = 0;
       this._transformViewCanvas = null;
     }
     this._pointers.clear();
+    this._pointersChanged();
     this._pendingTap = null;
     this._dismissingPress = null;
     this._pinching = false;
@@ -5259,18 +5471,51 @@ export class DrawingCanvas extends LitElement {
     this._clearPreview();
   }
 
+  /** Says that something is selected, which may be out of view, and is the way out without a keyboard. */
+  private _renderChip() {
+    const { message } = this._selectionTool;
+    return html`
+      <div class="selection-chip ${this.ctx.isMobile ? 'top' : ''}" role="group" aria-label="Selection">
+        <span class="mark" aria-hidden="true"></span>
+        <span>${message ?? 'Selection'}</span>
+        ${this._shownSelection ? html`
+          <button type="button" title="Deselect (Esc)" @mousedown=${this._keepFocus} @click=${this._onChipDeselect}>
+            Deselect<span aria-hidden="true">\u2715</span>
+          </button>
+        ` : nothing}
+      </div>
+    `;
+  }
+
+  /** A press on the chip leaves the keyboard where it is: in text being typed, say. */
+  private _keepFocus = (e: Event) => e.preventDefault();
+
+  private _onChipDeselect = (e: Event) => {
+    // Pressed by key, the button had the keyboard, and goes.
+    const focused = this.shadowRoot?.activeElement === e.currentTarget;
+    this.ctx.selectionCommand('deselect');
+    if (focused) focusEditor(this);
+  };
+
+  /** A pointer went down or up: meanwhile the chip is out of its way, and the outline stands still under a stroke. */
+  private _pointersChanged() {
+    this.classList.toggle('pressed', this._pointers.size > 0);
+    this._ants.update();
+  }
+
   override render() {
     return html`
       <canvas
         id="main"
         @pointerenter=${this._onPointerEnter}
-        @pointerdown=${this._onPointerDown}
+        @pointerdown=${(e: PointerEvent) => { this._onPointerDown(e); this._pointersChanged(); }}
         @pointermove=${this._onPointerMove}
-        @pointerup=${this._onPointerUp}
-        @pointerleave=${this._onPointerLeave}
-        @pointercancel=${this._onPointerCancel}
+        @pointerup=${(e: PointerEvent) => { this._onPointerUp(e); this._pointersChanged(); }}
+        @pointerleave=${(e: PointerEvent) => { this._onPointerLeave(e); this._pointersChanged(); }}
+        @pointercancel=${(e: PointerEvent) => { this._onPointerCancel(e); this._pointersChanged(); }}
         @contextmenu=${this._onContextMenu}
       ></canvas>
+      ${this._shownSelection ? html`<canvas id="ants"></canvas>` : nothing}
       <canvas
         id="preview"
         @warp-ready=${() => this.scheduleComposite(false)}
@@ -5297,6 +5542,8 @@ export class DrawingCanvas extends LitElement {
           <button type="button" title="Leave the centre where it was (Esc)" @click=${() => this._symmetryOverlay.cancel(true)}>Cancel</button>
         </div>
       ` : ''}
+      ${this._chipShown ? this._renderChip() : nothing}
+      <span class="visually-hidden" role="status">${this._selectionTool.status}</span>
       <resize-dialog></resize-dialog>
     `;
   }

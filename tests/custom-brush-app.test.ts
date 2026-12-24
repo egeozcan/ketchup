@@ -16,12 +16,12 @@ function image(width: number, height: number, paint: (x: number, y: number) => b
   return { width, height, data, colorSpace: 'srgb' } as ImageData;
 }
 
-function makeApp(getFloatImage: () => ImageData | null = () => null) {
+function makeApp(getSelectedImage: () => ImageData | null = () => null) {
   const app = new DrawingApp();
   const backend = new MemoryBackend();
   (app as any)._autosave = false;
   (app as any)._library = new BrushLibrary(backend.brushes, () => {});
-  Object.defineProperty(app, 'canvas', { configurable: true, value: makeAppCanvasStub({ getFloatImage }) });
+  Object.defineProperty(app, 'canvas', { configurable: true, value: makeAppCanvasStub({ getSelectedImage }) });
   return { app, ctx: () => (app as any)._buildContextValue(), backend };
 }
 
@@ -106,7 +106,7 @@ describe('custom brushes in the app', () => {
 
   it('has no custom brushes on a backend without a library', async () => {
     const app = new DrawingApp();
-    Object.defineProperty(app, 'canvas', { configurable: true, value: makeAppCanvasStub({ getFloatImage: () => image(4, 4, () => true) }) });
+    Object.defineProperty(app, 'canvas', { configurable: true, value: makeAppCanvasStub({ getSelectedImage: () => image(4, 4, () => true) }) });
     const ctx = (app as any)._buildContextValue();
     expect(ctx.userTips).toEqual([]);
     expect(await ctx.defineBrushFromSelection()).toMatch(/not available/);

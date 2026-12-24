@@ -1645,9 +1645,9 @@ describe('a newer build', () => {
     (canvas as any)._cropRectValue = { x: 0, y: 0, w: 5, h: 5 };
     expect(canvas.hasInteractionInProgress()).toBe(true);
     (canvas as any)._cropRectValue = null;
-    (canvas as any)._selectionDrawing = true;
+    Object.defineProperty((canvas as any)._selectionTool, 'pressed', { configurable: true, value: true });
     expect(canvas.hasInteractionInProgress()).toBe(true);
-    (canvas as any)._selectionDrawing = false;
+    delete (canvas as any)._selectionTool.pressed;
     const answer = dialog.show(100, 100, 10, 10);
     expect(canvas.hasInteractionInProgress()).toBe(true);
     dialog.dismiss();

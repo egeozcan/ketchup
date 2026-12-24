@@ -895,7 +895,8 @@ export class ToolSettings extends LitElement {
       align-items: center;
       justify-content: center;
       width: 1.75rem;
-      height: 1.75rem;
+      /* Any higher makes the bar higher, and lifting pixels would shift the canvas under the drag. */
+      height: 1.625rem;
       background: #444;
       color: #ddd;
       border: 1px solid #555;
@@ -2105,6 +2106,13 @@ export class ToolSettings extends LitElement {
         </div>
       </div>
       <div class="separator"></div>
+      ${this._renderDefineBrush()}
+    `;
+  }
+
+  /** For the selected pixels, lifted or not. */
+  private _renderDefineBrush() {
+    return html`
       <div class="transform-section">
         <label>Brush</label>
         <div class="transform-row">
@@ -2666,12 +2674,10 @@ export class ToolSettings extends LitElement {
       if (this._ctx.value.transformActive) {
         return html`${imageMenu}${this._renderTransformSettings()}`;
       }
-      return html`
+      return this._ctx.value.selection ? html`${imageMenu}${this._renderDefineBrush()}` : html`
         ${imageMenu}
         <div class="section" style="padding:16px;color:#888;font-size:12px;text-align:center;line-height:1.5;">
-          Draw a selection to transform, or press
-          <kbd style="background:#333;padding:1px 5px;border-radius:3px;font-size:11px;">${navigator.platform?.startsWith('Mac') ? '⌘' : 'Ctrl'}+T</kbd>
-          to transform the entire layer.
+          Drag to select, then drag inside to move
         </div>
       `;
     }

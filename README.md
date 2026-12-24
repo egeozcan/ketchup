@@ -9,6 +9,17 @@ On browsers that support Progressive Web Apps, use the browser's install action 
 
 With the brush, the eraser, a shape or the fill, open **Symmetry** in the top bar (on a phone, in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show guides* hides the lines while the mirroring carries on. The guides are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
 
+## Selecting and moving
+
+With the select tool, drag to select an area; its outline marches and stays until you deselect, with any tool. Then:
+
+- Drag inside the outline to move the pixels, or drag a handle to resize or turn them; the ✓ and ✗ beside them, Enter and Escape, or a click outside finish or call it off. The outline goes along, and pixels and outline are one undo step. Ctrl/Cmd+drag moves only the outline.
+- The arrow keys move the pixels by 1, with Shift by 10. With the move tool, a drag from anywhere moves them.
+- Ctrl/Cmd+C, X, V and D copy, cut, paste and duplicate, Delete clears the area, and Ctrl/Cmd+T shows the transform's settings.
+- Ctrl/Cmd+A selects all and Shift+I inverts. A click outside, Escape, or *Deselect* on the canvas ends the selection, and Shift+D ends it or brings back the last one.
+
+What is selected is undone, redone and saved with the project.
+
 ## Changing the whole image
 
 Click **Image** (the picture and the size) in the top bar (on a phone: More, then "Whole image") to resize the image, resize the canvas around it, or rotate and flip it. *Resize image* stretches or shrinks the drawing, smoothly or pixel by pixel. *Resize canvas* adds or trims space around it, with a preview; the arrows between width and height turn the size on its side. Each applies to every layer and is one undo step. `Shift+H` flips the image left to right, handy for checking a drawing, `Shift+V` flips it upside down, and `Shift+L` and `Shift+R` turn it left and right.
