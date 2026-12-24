@@ -469,6 +469,8 @@ export class DrawingCanvas extends LitElement {
   private _compositeContentPending = false;
   /** Cached mainCanvas bounding rect — avoids a forced layout on every pointer move. */
   private _canvasRect: DOMRect | null = null;
+  /** What that was when it was last dropped. */
+  private _canvasRectBefore: DOMRect | null = null;
   /** Set when a new stroke starts so the stroke tint scratch canvas is fully cleared once. */
   private _strokeTintNeedsClear = true;
   /** `_tintPreviewCanvas` needs a full copy of the layer before this stroke's first merged frame. */
@@ -1697,8 +1699,21 @@ export class DrawingCanvas extends LitElement {
     // drifting a pixel each time; any other pan change drops it.
     const exactX = this._panX + (this._panX === this._resizePan.x ? this._resizePan.dx : 0) + (newWidth - oldWidth) / 2;
     const exactY = this._panY + (this._panY === this._resizePan.y ? this._resizePan.dy : 0) + (newHeight - oldHeight) / 2;
-    this._panX = Math.round(exactX);
-    this._panY = Math.round(exactY);
+    if (this.isGestureActive()) {
+      // Under a finger or a button held, the document stays where it is on the
+      // screen, or a drag would carry things off by as much as the layout
+      // moves it: the bar may take a second line as a drag lifts pixels. The
+      // centre is carried to the next resize too, when that line goes again.
+      const { left, top } = this._canvasRectBefore ?? this._getCanvasRect(), rect = this._getCanvasRect(), k = this._clientScale(rect);
+      const dx = Math.round((left - rect.left) * k.x), dy = Math.round((top - rect.top) * k.y);
+      this._panX += dx;
+      this._panY += dy;
+      this._panStartOffsetX += dx;
+      this._panStartOffsetY += dy;
+    } else {
+      this._panX = Math.round(exactX);
+      this._panY = Math.round(exactY);
+    }
     this._resizePan = { x: this._panX, y: this._panY, dx: exactX - this._panX, dy: exactY - this._panY };
     if (whole) {
       this._wholeView = { zoom: this._zoom, x: this._panX, y: this._panY };
@@ -2855,7 +2870,10 @@ export class DrawingCanvas extends LitElement {
     return this._canvasRect;
   }
 
-  private _invalidateCanvasRect = () => { this._canvasRect = null; };
+  private _invalidateCanvasRect = () => {
+    if (this._canvasRect) this._canvasRectBefore = this._canvasRect;
+    this._canvasRect = null;
+  };
 
   /** Convert viewport pointer position to document coordinates */
   private _getDocPoint(e: PointerEvent): Point {
