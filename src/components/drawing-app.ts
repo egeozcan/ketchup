@@ -22,10 +22,11 @@ import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectM
 import { stateBlobRefs } from '../storage/types.js';
 import { createLayerCanvas, canvasToBlob, hasPaper } from '../utils/canvas-helpers.js';
 import {
-  addCopy, addLayer, addMask, applyMask, clearLayers, deleteLayers, deleteMask, duplicateLayers, flattenLayers, groupLayers, invertMask,
-  mergeLayers, mergeVisible, moveLayers, toggleClipping, toggleMask, toggleMaskLink, ungroupLayers, type StackChange,
+  addAdjustment, addCopy, addLayer, addMask, applyMask, clearLayers, deleteLayers, deleteMask, duplicateLayers, flattenLayers, groupLayers,
+  invertMask, mergeLayers, mergeVisible, moveLayers, toggleClipping, toggleMask, toggleMaskLink, ungroupLayers, type StackChange,
 } from '../utils/layer-ops.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
+import { ADJUSTMENTS, sameAdjustment, type Adjustment } from '../engine/adjustments.js';
 import { descendants, paintPlace, repairStack, stackTree, whiteAround, type Place } from '../engine/layer-tree.js';
 import { planLayerPatches } from '../utils/layer-patches.js';
 import { hashImageData } from '../utils/image-diff.js';
@@ -51,6 +52,7 @@ import { containsAcrossShadows } from '../utils/focus-editor.js';
 import './drawing-canvas.js';
 import './layers-panel.js';
 import type { LayersPanel } from './layers-panel.js';
+import { AdjustmentEditor } from './adjustment-editor.js';
 import './navigator-panel.js';
 import './confirm-dialog.js';
 import './new-project-dialog.js';
@@ -312,6 +314,15 @@ export class DrawingApp extends LitElement {
       flex: 1;
     }
 
+    /* The canvas with the editor of adjustments over its top right corner. */
+    .canvas-area {
+      position: relative;
+      display: flex;
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+    }
+
     .right-sidebar {
       display: flex;
       flex-direction: column;
@@ -554,6 +565,23 @@ export class DrawingApp extends LitElement {
    * Null when not in the mobile layout.
    */
   private _desktopLayersPanelOpen: boolean | null = null;
+
+  /**
+   * Whether the editor of adjustments is open; it shows the active layer, if
+   * that is one. On a phone, where it takes much of the screen, it is closed
+   * to begin with and opened for each.
+   */
+  @state() private _adjusting = true;
+  private _desktopAdjusting: boolean | null = null;
+  /** It was opened by key, so the icon that does that gets the focus back. */
+  private _adjustingByKey = false;
+  /** It is about to go, and had the focus. */
+  private _editorLeaves = false;
+  @query('adjustment-editor') private _adjustmentEditor!: AdjustmentEditor | null;
+  /** In a window this low a sheet at the bottom would leave the drawing no room. */
+  private _lowWindow = typeof window.matchMedia === 'function' ? window.matchMedia('(max-height: 500px)') : null;
+  @state() private _isLow = this._lowWindow?.matches ?? false;
+  private _onLowWindow = () => { this._isLow = this._lowWindow!.matches; };
 
   @query('drawing-canvas') canvas!: DrawingCanvas;
   @query('layers-panel') private _layersPanel!: LayersPanel | null;
@@ -1922,8 +1950,8 @@ export class DrawingApp extends LitElement {
   private async _renderThumbnail(): Promise<Blob | null> {
     const source = this.canvas?.mainCanvas;
     if (!source) return null;
-    // That shows no drawing while it shows a mask alone.
-    const drawn = !this.canvas.showsMaskAlone, { documentWidth, documentHeight } = this._state;
+    // That isn't the drawing while it shows a mask alone, or all but one layer.
+    const drawn = !this.canvas.showsMaskAlone && !this.canvas.isComparing, { documentWidth, documentHeight } = this._state;
     const { width, height } = drawn ? source : { width: documentWidth, height: documentHeight };
     const scale = Math.min(1, DrawingApp.THUMBNAIL_SIZE / Math.max(width, height, 1));
     const thumb = document.createElement('canvas');
@@ -2138,8 +2166,8 @@ export class DrawingApp extends LitElement {
           // With a float, as its commit would leave the stack (redo entries
           // gone, its entry on top) and the selection; the next save after it
           // is committed, moved or dropped replaces that entry like any other
-          // change.
-          const committed = float ? this.canvas!.getHistoryAsCommitted() : null;
+          // change. So with a slider still held, whose value is in the layers.
+          const committed = float || this.canvas?.openStep ? this.canvas!.getHistoryAsCommitted() : null;
           const snapshotSelection = (committed ? committed.selection : this.canvas?.selection) ?? null;
           const historySnapshot = committed?.history ?? this.canvas?.getHistory() ?? [];
           const historyIndex = committed?.index ?? this.canvas?.getHistoryIndex() ?? -1;
@@ -3502,6 +3530,64 @@ export class DrawingApp extends LitElement {
    * Does something with layers: the marked ones, or else the active one. Mid-
    * gesture it does nothing, nor in Child Mode, which shows no layers.
    */
+  // --- Adjustments ---
+
+  /** The adjustment whose editor is shown. One of a kind not known here has none. */
+  private get _adjusted(): string | null {
+    const { layers, activeLayerId, childMode } = this._state;
+    if (!this._adjusting || childMode || this._readOnly || this._switching) return null;
+    const layer = layers.find(l => l.id === activeLayerId);
+    return layer?.kind === 'adjustment' && ADJUSTMENTS.has(layer.adjustment.type) ? layer.id : null;
+  }
+
+  private _addAdjustment(type: string, byKey = false) {
+    if (!this._imageEditable || this._state.childMode || this.canvas?.isGestureActive?.()) return;
+    this._whenSettled(() => {
+      this.canvas?.finishWork();
+      const selection = this.canvas?.selection ?? null;
+      if (!this._changeStack(({ layers, activeLayerId, documentWidth, documentHeight }) => (
+        addAdjustment(layers, activeLayerId, type, { width: documentWidth, height: documentHeight }, selection)))) return;
+      // As with any new mask.
+      this._state = { ...this._state, maskColor: selection ? '#ffffff' : '#000000' };
+      this._editAdjustment(this._state.activeLayerId, byKey);
+    });
+  }
+
+  /** While a slider is held every change is seen but none recorded: the step it will be is kept by the canvas (`openStep`). */
+  private _setAdjustment(id: string, settings: Adjustment['settings'], done: boolean) {
+    const layer = this._state.layers.find(l => l.id === id);
+    if (layer?.kind !== 'adjustment' || !this._imageEditable || this._state.childMode) return;
+    let open = this.canvas?.openStep;
+    if (open && (open.type !== 'props' || open.layerId !== id)) {
+      // Of another one, with another finger.
+      this.canvas.recordOpenStep();
+      open = null;
+    }
+    const before = open?.type === 'props' && open.before.adjustment ? open.before.adjustment : layer.adjustment;
+    const set = { ...before, settings }, after = sameAdjustment(before, set) ? before : set;
+    if (after !== layer.adjustment) {
+      this._state = { ...this._state, layers: this._state.layers.map(l => (l === layer ? { ...layer, adjustment: after } : l)) };
+      this._markDirty();
+    }
+    this.canvas?.holdStep(after === before ? null : { type: 'props', layerId: id, before: { adjustment: before }, after: { adjustment: after } });
+    if (done) this.canvas?.recordOpenStep();
+  }
+
+  private _editAdjustment(id: string | null, byKey = false) {
+    if (id === null) {
+      // A slider that is held goes with it.
+      this.canvas?.recordOpenStep();
+      this._adjusting = false;
+      return;
+    }
+    if (id !== this._state.activeLayerId) this._editMask(id, false);
+    this._adjusting = true;
+    this._adjustingByKey = byKey;
+    // The phone's sheet with the list would cover it.
+    if (this._isMobile && this._state.layersPanelOpen) this._state = { ...this._state, layersPanelOpen: false };
+    if (byKey) void this.updateComplete.then(() => this._adjustmentEditor?.focusFirst());
+  }
+
   private _layerCommand(command: LayerCommand, ids: readonly string[] = [this._state.activeLayerId]) {
     if (!this._imageEditable || this._state.childMode || this.canvas?.isGestureActive?.()) return;
     const refusal = layerCommandRefusal(command, this._state.layers, ids);
@@ -3649,6 +3735,12 @@ export class DrawingApp extends LitElement {
         if (id !== this._state.activeLayerId) this._editMask(id, false);
       },
       editMask: (id: string, onMask: boolean) => this._editMask(id, onMask),
+      addAdjustment: (type: string, byKey?: boolean) => this._addAdjustment(type, byKey),
+      setAdjustment: (id: string, settings: Adjustment['settings'], done: boolean) => this._setAdjustment(id, settings, done),
+      adjusting: this._adjusted,
+      editAdjustment: (id: string | null, byKey?: boolean) => this._editAdjustment(id, byKey),
+      showWithout: (id: string | null) => this.canvas?.showWithout(id),
+      histogramBelow: (id: string) => this.canvas?.histogramBelow(id) ?? null,
       setMaskColor: (maskColor: string) => { this._state = { ...this._state, maskColor }; },
       selectMask: (layerId: string, how: SelectMode) => {
         if (this._selectionEditable) this._whenSettled(() => this.canvas.selectMask(layerId, how));
@@ -4017,6 +4109,11 @@ export class DrawingApp extends LitElement {
   }
 
   override updated(changed: PropertyValues) {
+    if (this._editorLeaves) {
+      // The keyboard goes back to where it came from, or else to the drawing.
+      this._editorLeaves = false;
+      if (!this._adjustingByKey || !this._layersPanel?.focusAdjustment(this._state.activeLayerId)) this.focus({ preventScroll: true });
+    }
     // A dialog left open over an editor that is now inert (read-only, or
     // switching) would answer for a document this tab no longer edits.
     // A hand-over may yet keep the project here (its save fails, or no one
@@ -4053,6 +4150,9 @@ export class DrawingApp extends LitElement {
     }
     if (this._erasesNothing) this._state = { ...this._state, activeTool: 'pencil' };
     this._structured ||= this._state.layers.some(layer => layer.kind || layer.parent !== undefined || layer.clipped || layer.mask);
+    // On a phone it doesn't come back by itself with the next one.
+    if (this._isMobile && this._adjusting && this._state.layers.find(l => l.id === this._state.activeLayerId)?.kind !== 'adjustment') this._adjusting = false;
+    this._editorLeaves = !this._adjusted && !!this._adjustmentEditor && this.shadowRoot!.activeElement === this._adjustmentEditor;
     this._provider.setValue(this._buildContextValue());
     this.toggleAttribute('mobile', this._isMobile);
     // The overlay's project list belongs to one showing of the overlay.
@@ -4230,6 +4330,8 @@ export class DrawingApp extends LitElement {
     this._dismissForms();
     this._documentGeneration++;
     this._structured = false;
+    this._adjusting = !this._isMobile;
+    if (this._isMobile) this._desktopAdjusting = true;
     this._activeBeforeChild = null;
     this._savedDocument = this._markDocument();
     this._exportedDocument = null;
@@ -4633,9 +4735,15 @@ export class DrawingApp extends LitElement {
     if (useMobileLayout) {
       this._desktopLayersPanelOpen = this._state.layersPanelOpen;
       this._state = { ...this._state, layersPanelOpen: false };
+      this._desktopAdjusting = this._adjusting;
+      this._adjusting = false;
     } else if (this._desktopLayersPanelOpen !== null) {
       this._state = { ...this._state, layersPanelOpen: this._desktopLayersPanelOpen };
       this._desktopLayersPanelOpen = null;
+    }
+    if (!useMobileLayout && this._desktopAdjusting !== null) {
+      this._adjusting = this._desktopAdjusting;
+      this._desktopAdjusting = null;
     }
   }
 
@@ -4677,6 +4785,8 @@ export class DrawingApp extends LitElement {
     this._mobileObserver.observe(this);
     this.addEventListener('keydown', this._onKeyDownCapture, true);
     this.addEventListener('keydown', this._onKeyDown);
+    this._lowWindow?.addEventListener('change', this._onLowWindow);
+    if (this._lowWindow) this._onLowWindow();
     document.addEventListener('focusin', this._onDocumentFocusIn);
     document.addEventListener('keydown', this._onStrayKeyDown);
     document.addEventListener('pointerdown', this._onDocumentPointerDown, true);
@@ -4809,6 +4919,7 @@ export class DrawingApp extends LitElement {
     this._mobileObserver = null;
     this.removeEventListener('keydown', this._onKeyDownCapture, true);
     this.removeEventListener('keydown', this._onKeyDown);
+    this._lowWindow?.removeEventListener('change', this._onLowWindow);
     document.removeEventListener('focusin', this._onDocumentFocusIn);
     document.removeEventListener('keydown', this._onStrayKeyDown);
     document.removeEventListener('pointerdown', this._onDocumentPointerDown, true);
@@ -5063,6 +5174,7 @@ export class DrawingApp extends LitElement {
         <p style="font-size:0.85em;color:#999;">${this._storageError}</p>
       </div>`;
     }
+    const adjusted = this._adjusted, isSheet = this._isMobile && !this._isLow;
     return html`<div class="app">
       ${this._isMobile ? '' : this._renderSaveBanner()}
       ${!this._isMobile ? html`<tool-settings ?inert=${this._stranded || this._updateRequired || (this._switching && !this._opening)}></tool-settings>` : ''}
@@ -5132,19 +5244,25 @@ export class DrawingApp extends LitElement {
           </div>
         ` : ''}
         <app-toolbar ?inert=${this._readOnly || this._switching || this._replacing}></app-toolbar>
-        <drawing-canvas
-          ?inert=${this._readOnly || this._switching || this._replacing}
-          @history-change=${this._onHistoryChange}
-          @selection-change=${this._onSelectionChange}
-          @selection-chip=${(e: CustomEvent<{ bottom: number }>) => { this._chipBottom = e.detail.bottom; }}
-          @layer-undo=${this._onLayerUndo}
-          @out-of-memory=${this._onOutOfMemory}
-          @crop-commit=${this._onCropCommit}
-          @transform-change=${this._onTransformChange}
-          @pending-text-change=${this._reportModified}
-          @fill-pending-change=${this._reportModified}
-          @viewport-change=${this._onViewportChange}
-        ></drawing-canvas>
+        <div class="canvas-area">
+          <drawing-canvas
+            .covered=${adjusted && !isSheet ? AdjustmentEditor.COVERS : 0}
+            ?inert=${this._readOnly || this._switching || this._replacing}
+            @history-change=${this._onHistoryChange}
+            @selection-change=${this._onSelectionChange}
+            @selection-chip=${(e: CustomEvent<{ bottom: number }>) => { this._chipBottom = e.detail.bottom; }}
+            @layer-undo=${this._onLayerUndo}
+            @out-of-memory=${this._onOutOfMemory}
+            @crop-commit=${this._onCropCommit}
+            @transform-change=${this._onTransformChange}
+            @pending-text-change=${this._reportModified}
+            @fill-pending-change=${this._reportModified}
+            @viewport-change=${this._onViewportChange}
+          ></drawing-canvas>
+          ${adjusted ? html`
+            <adjustment-editor .layerId=${adjusted} ?sheet=${isSheet} ?inert=${this._replacing} @dragover=${this._ignoreDrop} @drop=${this._ignoreDrop}
+            ></adjustment-editor>` : ''}
+        </div>
         ${!this._isMobile ? html`
           <div class="right-sidebar ${this._structured ? 'structured' : ''} ${this._state.layersPanelOpen ? '' : 'collapsed'}" ?inert=${this._readOnly || this._switching}>
             <navigator-panel

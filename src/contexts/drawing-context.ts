@@ -6,6 +6,8 @@ import type { ConfirmOptions } from '../components/confirm-dialog.js';
 import type { ImageCommand } from '../components/image-commands.js';
 import type { LayerCommand } from '../components/layer-commands.js';
 import type { SelectionCommand } from '../components/selection-commands.js';
+import type { Adjustment } from '../engine/adjustments.js';
+import type { Histogram } from '../engine/histogram.js';
 import type { Place } from '../engine/layer-tree.js';
 import type { SelectMode, SelectOptions } from '../tools/selection-options.js';
 import type { PixelRect } from '../utils/image-diff.js';
@@ -89,6 +91,22 @@ export interface DrawingContextValue {
   setMaskColor: (color: string) => void;
   /** Selects what a layer's mask shows, or combines that with the selection, without making it the active layer. */
   selectMask: (layerId: string, how: SelectMode) => void;
+  /**
+   * Adds an adjustment layer of a kind (`ADJUSTMENTS`), where a new layer goes
+   * and with a mask, of what is selected if anything is, and opens its editor.
+   * That takes the keyboard's focus if this was done `byKey`.
+   */
+  addAdjustment: (type: string, byKey?: boolean) => void;
+  /** Changes an adjustment's settings: again and again while a slider is held, and `done` once it is let go of, which makes one undo step of it all. */
+  setAdjustment: (id: string, settings: Adjustment['settings'], done: boolean) => void;
+  /** The adjustment whose editor is open. */
+  adjusting: string | null;
+  /** Opens the editor of an adjustment, which becomes the active layer, or closes it (null). */
+  editAdjustment: (id: string | null, byKey?: boolean) => void;
+  /** Has the canvas show the drawing without this layer, to compare, until null is given. */
+  showWithout: (id: string | null) => void;
+  /** How much there is of each value in what an adjustment works on; null where there is nothing. */
+  histogramBelow: (id: string) => Histogram | null;
   setLayerVisibility: (id: string, visible: boolean) => void;
   setLayerOpacity: (id: string, opacity: number) => void;
   renameLayer: (id: string, name: string) => void;

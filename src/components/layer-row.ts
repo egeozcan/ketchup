@@ -4,6 +4,7 @@
 
 import { css, html, nothing, svg, type TemplateResult } from 'lit';
 import type { DrawingContextValue } from '../contexts/drawing-context.js';
+import { ADJUSTMENTS, adjustmentLabel } from '../engine/adjustments.js';
 import { depthOf, isAtEnd, isShown, itemOf } from '../engine/layer-tree.js';
 import { BLEND_MODE_LABELS, type GroupBlendMode } from '../engine/types.js';
 import { isPixelLayer, type Layer } from '../types.js';
@@ -266,9 +267,21 @@ export const layerRowStyles = css`
       linear-gradient(to bottom right, transparent calc(50% - 1.5px), #e5484d calc(50% - 1.5px) calc(50% + 1.5px), transparent calc(50% + 1.5px));
   }
 
-  .layer-icon svg {
+  .layer-icon svg,
+  .adjust-btn svg {
     width: 20px;
     height: 20px;
+  }
+
+  .adjust-btn[aria-expanded='true'] {
+    color: #8fb0ff;
+  }
+
+  /* What there is to know of a layer that nothing can be done with. */
+  .layer-note {
+    padding-left: 26px;
+    color: #e0b060;
+    font-size: 0.6875rem;
   }
 
   .lock-badge {
@@ -403,6 +416,12 @@ export const layerRowStyles = css`
     font-size: 0.75rem;
   }
 
+  .touch .adjust-btn {
+    width: 32px;
+    height: 44px;
+    margin: -4px 0;
+  }
+
   .touch .rename-btn {
     width: 28px;
     height: 28px;
@@ -530,7 +549,16 @@ function renderPicture(layer: Layer, host: LayerRowHost, withBadge: boolean) {
       >${layer.closed ? '\u25b8' : '\u25be'}</button>
       ${pictureButton(layer, host, html`<span class="layer-icon" data-pixels title=${PICTURE_TITLE}>${folder}</span>`)}`;
   }
-  if (layer.kind === 'adjustment') return html`<span class="layer-icon">${adjustment}</span>`;
+  if (layer.kind === 'adjustment') {
+    const label = adjustmentLabel(layer.adjustment), open = ctx.adjusting === layer.id;
+    // Settings of a kind that isn't known can't be shown.
+    if (!ADJUSTMENTS.has(layer.adjustment.type)) return html`<span class="layer-icon" title=${label}>${adjustment}</span>`;
+    return html`
+      <button class="row-btn adjust-btn" aria-label=${`Settings of ${layer.name}`} aria-expanded=${open ? 'true' : 'false'}
+        title=${`${label}: ${open ? 'hide' : 'show'} the settings`}
+        @click=${(e: MouseEvent) => ctx.editAdjustment(open ? null : layer.id, e.detail === 0)}
+      >${adjustment}</button>`;
+  }
   return html`
     ${pictureButton(layer, host, html`<canvas class="layer-thumb" data-pixels width="48" height="36" title=${PICTURE_TITLE}></canvas>`)}
     ${withBadge && layer.alphaLocked ? html`<span class="lock-badge" title="Transparent pixels are locked">${lockClosed}</span>` : nothing}`;
@@ -586,6 +614,8 @@ export function renderLayerRow(layer: Layer, layers: readonly Layer[], host: Lay
           <button class="row-btn rename-btn" title="Rename" aria-label=${`Rename ${name}`} @click=${() => host.startRename(id)}>${pen}</button>` : nothing}
         ${compact ? nothing : html`${lock}${steps()}`}
       </div>
+      ${layer.kind === 'adjustment' && !ADJUSTMENTS.has(layer.adjustment.type) ? html`
+        <div class="layer-note" title="It was made by a newer Ketchup. It is kept, but changes nothing here.">${adjustmentLabel(layer.adjustment)}</div>` : nothing}
       ${isActive ? html`
         <div class="opacity-row">
           <select class="blend-mode-select" aria-label=${`Blend mode of ${name}`}

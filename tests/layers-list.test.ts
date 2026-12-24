@@ -53,7 +53,7 @@ async function list(text: string, { mobile = false, ...options }: { mobile?: boo
     press: (id: string, held?: MouseEventInit) => click(row(id).querySelector('.layer-name')!, held),
     button: (what: string) => root.querySelector<HTMLButtonElement>(`.action-bar [data-command="${what}"], .action-bar [title="${what}"]`)!,
     bar: () => [...root.querySelectorAll('.action-bar .caption')].map(c => c.textContent).join(' '),
-    item: (label: string) => [...root.querySelectorAll<HTMLButtonElement>('.menu button')].find(b => b.querySelector('span')!.textContent === label)!,
+    item: (label: string) => [...root.querySelectorAll<HTMLButtonElement>('.menu button')].find(b => (b.querySelector('span') ?? b).textContent!.trim() === label)!,
     heading: () => root.querySelector('.header-title')!.textContent,
     said: () => root.querySelector('.sr-only[role=status]')!.textContent,
     /** A key where the focus is, and whether the panel used it. */
@@ -81,7 +81,7 @@ describe('the rows', () => {
     const below = [...s.row('b').querySelectorAll('.opacity-row')].map(r => [...r.children].map(el => (el.classList[1] ?? el.classList[0] ?? el.localName)));
     expect(below).toEqual([['blend-mode-select', 'clip-btn'], ['input', 'opacity-value']]);
     expect(s.root.querySelectorAll('.opacity-row')).toHaveLength(2);
-    expect(s.bar()).toBe('Add Group Mask Delete More');
+    expect(s.bar()).toBe('Add Group Mask Adjust Delete More');
   });
 
   it('are small from the first structure on, with lock and arrows in the active one, until another document opens', async () => {
@@ -301,7 +301,7 @@ describe('marking several layers', () => {
 
   it('is by touch once "Select layers" was chosen, with buttons for it until done', async () => {
     const s = await list('a b c d', { active: 'a', mobile: true });
-    expect(s.bar()).toBe('Add Group Mask Delete More');
+    expect(s.bar()).toBe('Add Group Mask Adjust Delete More');
     await s.click(s.button('More actions'));
     await s.click(s.item('Select layers'));
     expect([s.marked(), s.bar()]).toEqual(['a', 'Group Merge Duplicate Delete Done']);
@@ -318,11 +318,11 @@ describe('marking several layers', () => {
     await s.press('b');
     await s.press('c');
     await s.click(s.button('group'));
-    expect([s.names(), s.bar(), s.root.querySelector('.refusal')]).toEqual(['a Group 1[b c] d (Group 1)', 'Add Group Mask Delete More', null]);
+    expect([s.names(), s.bar(), s.root.querySelector('.refusal')]).toEqual(['a Group 1[b c] d (Group 1)', 'Add Group Mask Adjust Delete More', null]);
     await s.click(s.button('More actions'));
     await s.click(s.item('Select layers'));
     await s.click(s.button('done'));
-    expect([s.marked(), s.bar()]).toEqual(['', 'Add Group Mask Delete More']);
+    expect([s.marked(), s.bar()]).toEqual(['', 'Add Group Mask Adjust Delete More']);
   });
 });
 
@@ -377,6 +377,26 @@ describe('the menus', () => {
     expect([s.names(), s.focused()]).toEqual(['a b c (c)', 'editor']);
   });
 
+  it('list the adjustments there are, by mouse and by keyboard, each of which adds a layer of its kind', async () => {
+    const s = await list('a b', { active: 'a' }), adjust = s.button('Add adjustment layer');
+    await s.click(adjust);
+    const kinds = [...s.root.querySelectorAll('.menu [role="menuitem"]')].map(b => b.textContent!.trim());
+    expect(kinds).toEqual(['Brightness and contrast', 'Levels', 'Curves', 'Hue and saturation', 'Colour balance', 'Invert']);
+    await s.click(s.item('Curves'));
+    expect([s.root.querySelector('.menu'), s.names(), s.focused()]).toEqual([null, 'a Curves b (Curves)', 'editor']);
+    adjust.focus();
+    await s.type('ArrowDown');
+    expect([adjust.getAttribute('aria-expanded'), s.button('More actions').getAttribute('aria-expanded')]).toEqual(['true', 'false']);
+    await s.type('End');
+    await s.click(s.root.activeElement!, { detail: 0 });
+    expect(s.names()).toBe('a Curves Invert b (Invert)');
+    // The other menu ends this one.
+    await s.click(adjust);
+    await s.click(s.button('More actions'));
+    expect(s.root.querySelector('.menu')!.getAttribute('aria-label')).toBe('Layer commands');
+    expect(adjust.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('say why a command can\'t be used, and keep the shortcuts they show', async () => {
     const s = await list('a b', { active: 'a' });
     await s.click(s.button('More actions'));
@@ -390,6 +410,23 @@ describe('the menus', () => {
     expect(await s.type('g', { ctrlKey: true })).toBe(false);
     expect(s.root.querySelector('.menu')).toBeNull();
   });
+});
+
+it('draws no picture of a layer anew with the steps of an adjustment\'s sliders', async () => {
+  const s = await list('a b adj', { active: 'adj' }), draw = vi.spyOn(s.panel as any, '_updateThumbnails');
+  s.ctx().setAdjustment('adj', { much: 1 }, false);
+  s.ctx().addAdjustment('levels');
+  await s.shown();
+  expect(draw).toHaveBeenCalledTimes(1);
+  draw.mockClear();
+  for (const black of [10, 20, 30]) {
+    s.ctx().setAdjustment(s.app._state.activeLayerId, { rgb: { black } }, false);
+    await s.shown();
+  }
+  expect(draw).not.toHaveBeenCalled();
+  s.ctx().setLayerOpacity('a', 0.5);
+  await s.shown();
+  expect(draw).toHaveBeenCalledTimes(1);
 });
 
 describe('Escape', () => {
@@ -524,5 +561,5 @@ it('leaves the stack of a document that has just opened alone', async () => {
   await s.click(s.item('Select layers'));
   s.app._state = { ...makeState({ layers: s.app._state.layers.map((l: Layer) => ({ ...l, id: `${l.id}2` })) }) };
   await s.shown();
-  expect([s.marked(), s.bar()]).toEqual(['', 'Add Group Mask Delete More']);
+  expect([s.marked(), s.bar()]).toEqual(['', 'Add Group Mask Adjust Delete More']);
 });

@@ -5,6 +5,7 @@ import { repeat } from 'lit/directives/repeat.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
 import { isPixelLayer, type Layer } from '../types.js';
+import { ADJUSTMENTS } from '../engine/adjustments.js';
 import { maskPicture } from '../engine/layer-mask.js';
 import { itemOf, stepPlace, type Place } from '../engine/layer-tree.js';
 import type { Mask } from '../engine/mask.js';
@@ -24,6 +25,7 @@ const icon = (body: ReturnType<typeof svg>) => svg`
 
 const more = icon(svg`<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>`);
 const done = icon(svg`<path d="M5 12.5l5 5 9-11"/>`);
+const adjustment = icon(svg`<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>`);
 
 /** The commands that have a button below the list: with a word under it on the phone, where there are no tooltips. */
 const BUTTONS: Partial<Record<LayerCommand, { word: string; icon: ReturnType<typeof icon> }>> = {
@@ -35,7 +37,7 @@ const BUTTONS: Partial<Record<LayerCommand, { word: string; icon: ReturnType<typ
   'delete': { word: 'Delete', icon: icon(svg`<path d="M3 6h18M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>`) },
 };
 
-/** The bar's buttons, and those it has while layers are being chosen. */
+/** The bar's buttons, but for that with the adjustments, and those it has while layers are being chosen. */
 const BAR: readonly LayerCommand[] = ['add', 'group', 'add-mask', 'delete'];
 const CHOOSING_BAR: readonly LayerCommand[] = ['group', 'merge', 'duplicate', 'delete'];
 
@@ -205,7 +207,7 @@ export class LayersPanel extends LitElement {
     .action-bar {
       display: flex;
       justify-content: space-evenly;
-      padding: 4px;
+      padding: 4px 2px;
       border-top: 1px solid #444;
       flex-shrink: 0;
     }
@@ -276,7 +278,7 @@ export class LayersPanel extends LitElement {
     }
 
     /* ── Menus ─────────────────────────────────── */
-    /* The context menu and that of the ⋯ button, put in place by _fitMenu. */
+    /* The context menu and those of the bar's buttons, put in place by _fitMenu. */
     .menu {
       position: fixed;
       z-index: 300;
@@ -521,6 +523,7 @@ export class LayersPanel extends LitElement {
   @state() private _contextMenuX = 0;
   @state() private _contextMenuY = 0;
   @state() private _dropdownOpen = false;
+  @state() private _adjustmentsOpen = false;
 
   /** The layer id currently in rename mode */
   @state() private _editingLayerId: string | null = null;
@@ -806,7 +809,7 @@ export class LayersPanel extends LitElement {
   // ── Menus ──────────────────────────────────
 
   private get _menuOpen(): boolean {
-    return this._contextMenuOpen || this._dropdownOpen;
+    return this._contextMenuOpen || this._dropdownOpen || this._adjustmentsOpen;
   }
 
   /** Whether the open menu was opened by key: the focus goes back to where that was. */
@@ -825,9 +828,10 @@ export class LayersPanel extends LitElement {
     this._showMenu('context', e.button !== 2 && !e.ctrlKey);
   }
 
-  private _showMenu(which: 'context' | 'dropdown', byKey: boolean) {
+  private _showMenu(which: 'context' | 'dropdown' | 'adjustments', byKey: boolean) {
     this._contextMenuOpen = which === 'context';
     this._dropdownOpen = which === 'dropdown';
+    this._adjustmentsOpen = which === 'adjustments';
     this._menuByKey = byKey;
     void this.updateComplete.then(() => this._menuItems[0]?.focus({ preventScroll: true }));
   }
@@ -838,10 +842,11 @@ export class LayersPanel extends LitElement {
 
   private _closeMenus(restoreFocus = false) {
     if (!this._menuOpen) return;
-    const back = this._dropdownOpen ? '.more-btn' : '.active .layer-name';
-    this._contextMenuOpen = this._dropdownOpen = false;
+    const back = this._contextMenuOpen ? '.active .layer-name' : '.action-bar [aria-expanded="true"]';
+    const from = this.shadowRoot?.querySelector<HTMLElement>(back);
+    this._contextMenuOpen = this._dropdownOpen = this._adjustmentsOpen = false;
     if (!restoreFocus) return;
-    if (this._menuByKey) this.shadowRoot?.querySelector<HTMLElement>(back)?.focus();
+    if (this._menuByKey) from?.focus();
     else focusEditor(this);
   }
 
@@ -857,12 +862,6 @@ export class LayersPanel extends LitElement {
     else moveInMenu(e, this._menuItems);
   };
 
-  private _onMoreKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (!this._dropdownOpen) this._showMenu('dropdown', true);
-  };
 
   /** Puts the open menu where it belongs, by the pointer or above its button, but inside the window. */
   private _fitMenu() {
@@ -876,7 +875,8 @@ export class LayersPanel extends LitElement {
     let x = this._contextMenuX, y = this._contextMenuY;
     if (!this._contextMenuOpen) {
       const bar = this.shadowRoot!.querySelector('.action-bar')!.getBoundingClientRect();
-      x = bar.right - width;
+      const button = this.shadowRoot!.querySelector('.action-bar [aria-expanded="true"]')?.getBoundingClientRect();
+      x = this._adjustmentsOpen && button ? (button.left + button.right - width) / 2 : bar.right - width;
       y = bar.top - 4 - height;
     }
     menu.style.left = `${Math.max(0, Math.min(x, window.innerWidth - width)) - left}px`;
@@ -957,6 +957,13 @@ export class LayersPanel extends LitElement {
     if (id !== undefined) this._rowOf(id)?.querySelector<HTMLElement>('.layer-name')?.focus();
   }
 
+  /** Has the button that opens an adjustment's editor take the keyboard's focus, if it is there. */
+  focusAdjustment(id: string): boolean {
+    const button = this._rowOf(id)?.querySelector<HTMLElement>('.adjust-btn');
+    button?.focus();
+    return !!button && this.shadowRoot!.activeElement === button;
+  }
+
   /** A press on a name or a picture, buttons for the keyboard's sake, leaves the keys with the drawing. */
   private _leaveName() {
     if (this.shadowRoot?.activeElement?.matches(ROW_BUTTONS)) focusEditor(this);
@@ -983,6 +990,9 @@ export class LayersPanel extends LitElement {
       this._endMarking();
       if (control?.matches('.pic-btn')) this.ctx.editMask(id, onMask);
       else this._selectLayer(id);
+      // On a phone, where there is no room beside the list, its settings come in place of that.
+      const layer = this._getLayerById(id);
+      if (this.ctx.isMobile && layer?.kind === 'adjustment' && ADJUSTMENTS.has(layer.adjustment.type)) this.ctx.editAdjustment(id, e.detail === 0);
     }
   }
 
@@ -1137,11 +1147,11 @@ export class LayersPanel extends LitElement {
       </div>
 
       ${this._menuOpen ? html`
-        <div class="menu ${this._contextMenuOpen ? 'context-menu' : 'dropdown-menu'}" role="menu" aria-label="Layer commands"
+        <div class="menu ${this._contextMenuOpen ? 'context-menu' : 'dropdown-menu'}" role="menu" aria-label=${this._adjustmentsOpen ? 'Add adjustment layer' : 'Layer commands'}
           @click=${(e: Event) => e.stopPropagation()}
           @contextmenu=${(e: Event) => e.preventDefault()}
           @keydown=${this._onMenuKeyDown}
-        >${this._renderCommands()}</div>
+        >${this._adjustmentsOpen ? this._renderAdjustments() : this._renderCommands()}</div>
       ` : nothing}
       ${this._refusal ? html`<div class="refusal" aria-hidden="true">${this._refusal}</div>` : nothing}
       <div class="action-bar" role="group" aria-label="Layer commands">${this._renderBar()}</div>
@@ -1170,26 +1180,47 @@ export class LayersPanel extends LitElement {
           @click=${(e: MouseEvent) => this._stopChoosing(e.detail === 0)}
         >${done}<span class="caption">Done</span></button>`;
     }
+    const menuButton = (which: 'dropdown' | 'adjustments', name: string, title: string, word: string, picture: ReturnType<typeof icon>) => {
+      const open = which === 'dropdown' ? this._dropdownOpen : this._adjustmentsOpen;
+      return html`
+        <button class="action-btn ${name}" title=${title} aria-label=${title} aria-haspopup="menu" aria-expanded=${open ? 'true' : 'false'}
+          @keydown=${(e: KeyboardEvent) => {
+            if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (!open) this._showMenu(which, true);
+          }}
+          @click=${(e: MouseEvent) => {
+            e.stopPropagation();
+            if (open) this._closeMenus(true);
+            else this._showMenu(which, e.detail === 0);
+          }}
+        >${picture}<span class="caption">${word}</span></button>`;
+    };
     return html`
-      ${BAR.map(button)}
-      <button class="action-btn more-btn" title="More actions" aria-label="More actions" aria-haspopup="menu" aria-expanded=${this._dropdownOpen ? 'true' : 'false'}
-        @keydown=${this._onMoreKeyDown}
-        @click=${(e: MouseEvent) => {
-          e.stopPropagation();
-          if (this._dropdownOpen) this._closeMenus(true);
-          else this._showMenu('dropdown', e.detail === 0);
-        }}
-      >${more}<span class="caption">More</span></button>`;
+      ${BAR.slice(0, -1).map(button)}
+      ${menuButton('adjustments', 'adjustments-btn', 'Add adjustment layer', 'Adjust', adjustment)}
+      ${BAR.slice(-1).map(button)}
+      ${menuButton('dropdown', 'more-btn', 'More actions', 'More', more)}`;
+  }
+
+  /** What an item of a menu does, once that is closed. */
+  private _fromMenu(e: MouseEvent, then: () => void) {
+    if (e.detail === 0) this._menuByKey = true;
+    this._closeMenus(true);
+    then();
+  }
+
+  private _renderAdjustments() {
+    return [...ADJUSTMENTS].map(([type, { label }]) => html`
+      <button role="menuitem" tabindex="-1" data-adjustment=${type}
+        @click=${(e: MouseEvent) => this._fromMenu(e, () => this.ctx.addAdjustment(type, e.detail === 0))}
+      >${label}</button>`);
   }
 
   /** The commands for the marked layers or the active one, as a menu has them. */
   private _renderCommands() {
     const { layers } = this.ctx.state, ids = this._commandIds;
-    const close = (e: MouseEvent, then: () => void) => {
-      if (e.detail === 0) this._menuByKey = true;
-      this._closeMenus(true);
-      then();
-    };
     // Only a group can be ungrouped, and that says so.
     const shown = (command: LayerCommand) => command !== 'ungroup' || layerCommandRefusal(command, layers, ids) === null;
     return html`
@@ -1199,14 +1230,14 @@ export class LayersPanel extends LitElement {
           <button role="menuitem" tabindex="-1"
             title=${layerCommandRefusal(command, layers, ids) ?? nothing}
             aria-disabled=${layerCommandRefusal(command, layers, ids) === null ? 'false' : 'true'}
-            @click=${(e: MouseEvent) => close(e, () => this._run(command))}
+            @click=${(e: MouseEvent) => this._fromMenu(e, () => this._run(command))}
           ><span>${layerCommandLabel(command, layers, ids)}</span>${
             LAYER_COMMANDS[command].keys && !this.ctx.isMobile ? html`<kbd>${LAYER_COMMANDS[command].keys}</kbd>` : nothing}</button>
         `)}
       `)}
       ${this._dropdownOpen ? html`
         <button role="menuitem" tabindex="-1" title="Press the layers that a command or a drag is for"
-          @click=${(e: MouseEvent) => close(e, () => this._startChoosing(e.detail === 0))}
+          @click=${(e: MouseEvent) => this._fromMenu(e, () => this._startChoosing(e.detail === 0))}
         ><span>Select layers</span></button>` : nothing}
     `;
   }
@@ -1253,7 +1284,7 @@ export class LayersPanel extends LitElement {
   override updated(changed: Map<string, unknown>) {
     super.updated(changed);
     if (!this._ctx.value) return;
-    if (['_contextMenuOpen', '_contextMenuX', '_contextMenuY', '_dropdownOpen'].some(k => changed.has(k))) this._fitMenu();
+    if (['_contextMenuOpen', '_contextMenuX', '_contextMenuY', '_dropdownOpen', '_adjustmentsOpen'].some(k => changed.has(k))) this._fitMenu();
     if (changed.has('_editingLayerId')) {
       const input = this.shadowRoot!.querySelector<HTMLInputElement>('.layer-name-input');
       input?.focus();
@@ -1267,7 +1298,10 @@ export class LayersPanel extends LitElement {
     // removed, reordered, or rendered for the first time) needs them here, and
     // unfolding a group those of the rows that came;
     // content changes come through the throttled `composited` path instead.
-    const { layers, activeLayerId } = this.ctx.state, restacked = layers !== this._lastThumbLayers;
+    // (An adjustment, which has no picture, is another layer with each step of its sliders.)
+    const { layers, activeLayerId } = this.ctx.state, last = this._lastThumbLayers;
+    const restacked = layers.length !== last?.length
+      || layers.some((layer, i) => layer !== last[i] && !(layer.kind === 'adjustment' && layer.id === last[i].id));
     if (restacked) this._updateThumbnails(true);
     else if ([...this.shadowRoot!.querySelectorAll<HTMLCanvasElement>('.layer-thumb')].some(thumb => !this._thumbDrawn.has(thumb))) this._updateThumbnails();
     else this._updateMaskThumbnails();
@@ -1291,7 +1325,7 @@ export class LayersPanel extends LitElement {
   /** The active layer that the list was last scrolled to, and whether it had a mask. */
   private _shownActive: string | undefined;
 
-  private _lastThumbLayers: readonly unknown[] | null = null;
+  private _lastThumbLayers: readonly Layer[] | null = null;
 
   /**
    * Draws the layer thumbnails. Each is a downscale of a full-size layer, so

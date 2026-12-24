@@ -41,6 +41,17 @@ A linked mask goes along when its layer, or the group around that, is moved or t
 
 If a stroke doesn't show because a mask, a group or the layer below hides it, the canvas tells you which.
 
+## Adjustment layers
+
+An adjustment changes the colours of everything below it without touching a pixel, so it can be altered or deleted at any time. The half-filled circle below the layers list adds one: *Brightness and contrast*, *Levels*, *Curves*, *Hue and saturation*, *Colour balance* or *Invert*.
+
+- **Set it** in the box that opens beside the list (on a phone, a sheet at the bottom). The drawing changes as you drag, and each drag is one undo step. Hold *Compare* to see the drawing without it; *Reset* starts over. The icon in its row opens and closes the box.
+- **On a curve**, press to add a point, drag to bend, drag a point out or press Delete to remove it. The arrow keys move the chosen point by 1, with Shift by 10.
+- **Use it on a part.** With something selected, a new adjustment works only there. It always has a mask, so painting while it is active hides it from where you paint.
+- **Use it on some layers.** Clip it to the layer below, or put it in a group whose blend mode is *Normal* instead of *Pass through*. *Merge down* works it into the layer below.
+
+Opacity makes it weaker, and Curves in *Luminosity* change light and dark but not the colours.
+
 ## Symmetry drawing
 
 With the brush, the eraser, a shape or the fill, open **Symmetry** in the top bar (on a phone, in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show guides* hides the lines while the mirroring carries on. The guides are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.

@@ -1,5 +1,5 @@
 import { LitElement, html, css, nothing } from 'lit';
-import { customElement, query, state } from 'lit/decorators.js';
+import { customElement, property, query, state } from 'lit/decorators.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue, type TransformValues } from '../contexts/drawing-context.js';
 import {
@@ -26,7 +26,8 @@ import { fromImageAt, greyCoverage, invert, transformSelection, translate, type 
 import { MaskLimit, drawLimited, lands, paintLimited, removePixels, takenPixels, type Painted } from '../engine/mask-limit.js';
 import { editedMask, maskBox, maskContent, patchMask, sameMask, transformLayerMask, translateMask, uniformMask, withMask } from '../engine/layer-mask.js';
 import { MaskSurface, takeMask } from '../engine/mask-surface.js';
-import { flatLayers, insideOf, isShown, itemOf, lookOf, numberOf, paintPlace } from '../engine/layer-tree.js';
+import { histogramOf, type Histogram } from '../engine/histogram.js';
+import { flatLayers, insideOf, isShown, itemOf, layersBelow, lookOf, numberOf, paintPlace } from '../engine/layer-tree.js';
 import { remakeLayers, restoreStack, withProps } from '../utils/layer-ops.js';
 import { goingWith, movedLive, prepareMove, shiftLayers } from '../utils/move-layers.js';
 import { contentBox } from '../utils/content-box.js';
@@ -154,6 +155,10 @@ const UNPLACED = {
 
 /** How far from the edges of the view the chip stands, in CSS pixels. */
 const CHIP_MARGIN = 12;
+/** The largest part of a document that is shown in its own pixels when a layer is compared: as many as take a tenth of a second or two. */
+const FULL_LOOK_PIXELS = 1 << 22;
+/** How large a picture a histogram is counted from. */
+const HISTOGRAM_SIDE = 256;
 
 /** How much shows of the part of a shape, text or stamp that the selection will cut off. */
 const CUT_OFF_ALPHA = 0.25;
@@ -251,7 +256,7 @@ export class DrawingCanvas extends LitElement {
       gap: 0.5rem;
       box-sizing: border-box;
       min-height: 30px;
-      max-width: calc(100% - 24px);
+      max-width: calc(100% - 24px - var(--covered, 0px));
       padding-left: 0.625rem;
       border: 1px solid #555;
       border-radius: 0.5rem;
@@ -311,7 +316,7 @@ export class DrawingCanvas extends LitElement {
 
     /* On a phone the hand and the toolbar are at the bottom. */
     .selection-chip.top {
-      left: 50%;
+      left: calc(50% - var(--covered, 0px) / 2);
       bottom: auto;
       top: 12px;
       min-height: 40px;
@@ -369,7 +374,7 @@ export class DrawingCanvas extends LitElement {
        live on the canvas instead of behind Enter/Escape. */
     .crop-actions {
       position: absolute;
-      left: 50%;
+      left: calc(50% - var(--covered, 0px) / 2);
       bottom: 1rem;
       transform: translateX(-50%);
       display: flex;
@@ -417,6 +422,9 @@ export class DrawingCanvas extends LitElement {
     context: drawingContext,
     subscribe: true,
   });
+
+  /** How far the editor of an adjustment reaches over the view from its right edge, in CSS pixels. What the canvas shows besides the drawing keeps clear of it. */
+  @property({ attribute: false }) covered = 0;
 
   private get ctx(): DrawingContextValue {
     return this._ctx.value!;
@@ -1456,6 +1464,67 @@ export class DrawingCanvas extends LitElement {
 
   public get showsMaskAlone(): boolean { return this._alone() !== null; }
 
+  /** The layer without which the picture is shown just now, to compare, and how it looks then. */
+  private _without: string | null = null;
+  private _viewWithout: { canvas: HTMLCanvasElement; key: string } | null = null;
+
+  /** Shows the picture without this layer for as long as it is compared with that, until null is given. It is but a look: nothing else has the layer gone. */
+  public showWithout(layerId: string | null) {
+    if (layerId === this._without) return;
+    this._without = layerId;
+    if (layerId === null) this._freeViewWithout();
+    if (this.hasUpdated) this.scheduleComposite(false);
+  }
+
+  public get isComparing(): boolean { return this._without !== null; }
+
+  private _freeViewWithout() {
+    if (this._viewWithout) this._viewWithout.canvas.width = this._viewWithout.canvas.height = 0;
+    this._viewWithout = null;
+  }
+
+  /** What is visible of the document without that layer, made for the one look, so that the picture stays as it is for afterwards. */
+  private _drawWithout(displayCtx: CanvasRenderingContext2D, visible: PixelRect) {
+    const { layers } = this.ctx.state, { x, y, w, h } = visible;
+    if (!w || !h) return;
+    // Its own pixels, unless they are so many that it would take a while.
+    const scale = w * h <= FULL_LOOK_PIXELS ? 1 : Math.min(1, displayCtx.getTransform().a);
+    const key = [this._without, numberOf(layers), x, y, w, h, scale, ...layers.map(({ id }) => this.getLayerRevision(id))].join(' ');
+    if (this._viewWithout?.key !== key) {
+      this._freeViewWithout();
+      const canvas = createLayerCanvas(Math.ceil(w * scale), Math.ceil(h * scale)), ctx = canvas.getContext('2d')!;
+      const others = layers.map(layer => (layer.id === this._without ? { ...layer, visible: false } : layer));
+      ctx.translate(-x * scale, -y * scale);
+      if (scale === 1) this._stackView.drawPart(ctx, visible, others);
+      else this._stackView.drawReduced(ctx, this._docWidth * scale, this._docHeight * scale, others);
+      this._viewWithout = { canvas, key };
+    }
+    const { canvas } = this._viewWithout!;
+    displayCtx.drawImage(canvas, x, y, canvas.width / scale, canvas.height / scale);
+  }
+
+  private _histogram: { key: string; made: Histogram | null } | null = null;
+
+  /** How much there is of each value in what an adjustment works on, by a small picture of that; null where there is nothing. */
+  public histogramBelow(layerId: string): Histogram | null {
+    const below = layersBelow(this._ctx.value?.state.layers ?? [], layerId);
+    const key = [layerId, this._docWidth, this._docHeight, ...below.map(layer => `${lookOf(layer)} ${this.getLayerRevision(layer.id)}`)].join('|');
+    if (this._histogram?.key !== key) {
+      const reduce = Math.min(1, HISTOGRAM_SIDE / Math.max(this._docWidth, this._docHeight));
+      const w = Math.max(1, Math.round(this._docWidth * reduce)), h = Math.max(1, Math.round(this._docHeight * reduce));
+      let made: Histogram | null = null;
+      if (below.some(layer => layer.visible)) {
+        const canvas = createLayerCanvas(w, h), ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+        if (reduce < 1) this._stackView.drawReduced(ctx, w, h, below);
+        else this._stackView.drawPart(ctx, { x: 0, y: 0, w, h }, below);
+        made = histogramOf(ctx.getImageData(0, 0, w, h).data);
+        canvas.width = canvas.height = 0;
+      }
+      this._histogram = { key, made: made?.rgb.some(count => count > 0) ? made : null };
+    }
+    return this._histogram.made;
+  }
+
   /** Whether what is under way shows in the stack's picture, and not over layers that are drawn one on the other. */
   private get _showsPicture(): boolean { return !this._alone() && !this._flat(); }
 
@@ -1488,7 +1557,7 @@ export class DrawingCanvas extends LitElement {
     displayCtx.translate(this._panX, this._panY);
     displayCtx.scale(this._zoom, this._zoom);
 
-    const alone = this._alone(), flat = alone ?? this._flat();
+    const alone = this._without === null ? this._alone() : null, flat = alone ?? this._flat();
     if (flat) this._compositeFlat(displayCtx, flat, contentChanged);
     else this._compositeStack(displayCtx);
     if (alone && this._paintsInColour) {
@@ -1661,7 +1730,8 @@ export class DrawingCanvas extends LitElement {
     const { layers, activeLayerId } = this.ctx.state, tm = this._float, zoom = this._zoom;
     const shown = roundOut({ x: -this._panX / zoom, y: -this._panY / zoom, w: this._vw / zoom, h: this._vh / zoom });
     const visible = intersectRect(shown, { x: 0, y: 0, w: this._docWidth, h: this._docHeight }) ?? { x: 0, y: 0, w: 0, h: 0 };
-    this._stackView.draw(displayCtx, displayCtx.getTransform().a, visible);
+    if (layers.some(layer => layer.id === this._without)) this._drawWithout(displayCtx, visible);
+    else this._stackView.draw(displayCtx, displayCtx.getTransform().a, visible);
     this._liveShown = this._livePart()?.key ?? '';
     const edited = this._edited();
     if (tm && edited && !edited.mask && !this._floatLimit && !this._isFloatUnmoved() && isShown(layers, activeLayerId)) {
@@ -2063,7 +2133,8 @@ export class DrawingCanvas extends LitElement {
     return this._checkerboardPattern;
   }
 
-  override willUpdate() {
+  override willUpdate(changed: Map<string, unknown>) {
+    if (changed.has('covered')) this.style.setProperty('--covered', `${this.covered}px`);
     const layers = this._ctx.value?.state.layers ?? null;
     if (layers && layers !== this._lastLayers) {
       this._lastLayers = layers;
@@ -2133,7 +2204,7 @@ export class DrawingCanvas extends LitElement {
     let bottom = 0;
     if (chip) {
       const down = this.ctx.isMobile, { offsetWidth: w, offsetHeight: h } = chip;
-      const x = down ? (this._vw - w) / 2 : CHIP_MARGIN, last = this._vh - CHIP_MARGIN - h, home = down ? CHIP_MARGIN : last;
+      const x = down ? (this._vw - this.covered - w) / 2 : CHIP_MARGIN, last = this._vh - CHIP_MARGIN - h, home = down ? CHIP_MARGIN : last;
       const grips = [...this._selectionTool.grips(), ...this._symmetryOverlay.grips(), ...(this._transformManager?.grips() ?? [])]
         .filter(at => at.x > x - at.r && at.x < x + w + at.r);
       let y = home;
@@ -2667,6 +2738,8 @@ export class DrawingCanvas extends LitElement {
     this._stackView.free();
     this._maskLimit?.release();
     this._limitPreparedFor = null;
+    this._openStep = null;
+    this._histogram = null;
     this._history = entries;
     this._historyIndex = Math.max(-1, Math.min(index, entries.length - 1));
     this._replaceSelection(selection);
@@ -2864,7 +2937,26 @@ export class DrawingCanvas extends LitElement {
     this._pushHistoryEntry(entry);
   }
 
+  /**
+   * The step that something still being set, by a slider that is held, will be
+   * once it is let go of. Whatever comes before that records it first: another
+   * step, Undo, the end of all work.
+   */
+  private _openStep: HistoryEntry | null = null;
+
+  public get openStep(): HistoryEntry | null { return this._openStep; }
+
+  /** Says what that step is by now; null: nothing has changed after all. */
+  public holdStep(entry: HistoryEntry | null) { this._openStep = entry; }
+
+  public recordOpenStep() {
+    const entry = this._openStep;
+    this._openStep = null;
+    if (entry) this.pushLayerOperation(entry);
+  }
+
   private _pushHistoryEntry(entry: HistoryEntry) {
+    this.recordOpenStep();
     const { history, trimmed } = this._historyWith(entry);
     this._history = history;
     this._bumpLayerRevisions(entry);
@@ -2883,8 +2975,8 @@ export class DrawingCanvas extends LitElement {
    * so the last change can be undone. `trimmed` counts those that changed the
    * drawing.
    */
-  private _historyWith(entry: HistoryEntry): { history: HistoryEntry[]; trimmed: number } {
-    const stack = [...this._history.slice(0, this._historyIndex + 1), entry];
+  private _historyWith(entry: HistoryEntry, after = this._history.slice(0, this._historyIndex + 1)): { history: HistoryEntry[]; trimmed: number } {
+    const stack = [...after, entry];
     const fits = historyThatFits(stack.map(historyCost), stack.length - 1, historyByteBudget());
     return {
       history: stack.filter((_, i) => fits[i]),
@@ -2986,20 +3078,22 @@ export class DrawingCanvas extends LitElement {
   }
 
   /**
-   * History, index and selection as committing the float would leave them (as
-   * they are, without a float or when its commit pushes nothing): what a save
-   * storing the float merged into its layer stores, so stored layers, history
-   * and selection agree should the page never get to commit it.
+   * History, index and selection as committing the float, and recording what
+   * is just being set (`openStep`), would leave them (as they are, without
+   * either or when the commit pushes nothing): what a save storing the float
+   * merged into its layer stores, so stored layers, history and selection
+   * agree should the page never get to commit it.
    */
   public getHistoryAsCommitted(): { history: HistoryEntry[]; index: number; selection: Mask | null } {
+    const stack = this._openStep ? this._historyWith(this._openStep).history : this._history.slice(0, this._historyIndex + 1);
     const key = this._floatCommitKey();
     let entry: HistoryEntry | null | undefined;
     if (key) {
       entry = this._floatCommitCache?.key === key ? this._floatCommitCache.entry : this.previewFloatCommit()?.entry;
     }
-    if (!entry) return { history: this.getHistory(), index: this._historyIndex, selection: this._selection };
-    const { history } = this._historyWith(entry);
-    return { history, index: history.length - 1, selection: entry.selection ? entry.selection.after : this._selection };
+    if (!entry && !this._openStep) return { history: this.getHistory(), index: this._historyIndex, selection: this._selection };
+    const { history } = entry ? this._historyWith(entry, stack) : { history: stack };
+    return { history, index: history.length - 1, selection: entry?.selection ? entry.selection.after : this._selection };
   }
 
   /** Extract the layer ID referenced by a history entry, or null if not layer-specific. */
@@ -3119,6 +3213,7 @@ export class DrawingCanvas extends LitElement {
 
   public undo() {
     this.finishPendingFill();
+    this.recordOpenStep();
     // What is under way is what it takes back.
     if (this._selectionTool.jobs.cancel() || this._selectionTool.cancel()) return;
     if (this._selectionTool.corners) {
@@ -3155,6 +3250,7 @@ export class DrawingCanvas extends LitElement {
 
   public redo() {
     this.finishPendingFill();
+    this.recordOpenStep();
     // Committing typed text would be a new step, which ends the redo stack:
     // Redo waits until the text is done. So for a float holding work (see
     // `_floatHoldsWork`); one that changed nothing just ends below. And while
@@ -6472,6 +6568,7 @@ export class DrawingCanvas extends LitElement {
    */
   public finishWork({ keepCrop = false, final = false } = {}) {
     this.finishPendingFill();
+    this.recordOpenStep();
     this._symmetryOverlay.cancel(true);
     if (this._textEditing) {
       this._commitText();
@@ -6700,6 +6797,7 @@ export class DrawingCanvas extends LitElement {
     this._freeLimitedView();
     this._freeSurface();
     this._stackView.free();
+    this._freeViewWithout();
     this._maskLimit?.release();
     this._ants.stop();
     this._selectionTool.jobs.cancel();
