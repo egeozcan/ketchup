@@ -152,6 +152,8 @@ class KeptPicture {
     // Regions that touch, as the copies of a stroke or the two boxes of a shape do, are made as one where that is no more.
     const regions: PixelRect[] = [];
     for (let region of this._regions) {
+      // One in blocks that have to be made as a whole, since something larger changed after it, is made with those.
+      if ([...this._blocksIn(region)].every(i => this._blocks[i] === STALE)) continue;
       for (let i = regions.length - 1; i >= 0; i--) {
         const both = unionRect(regions[i], region);
         if (both.w * both.h > regions[i].w * regions[i].h + region.w * region.h) continue;

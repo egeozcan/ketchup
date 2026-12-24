@@ -329,6 +329,17 @@ describe('what is live', () => {
   });
 });
 
+it('forgets nothing of a change that lies within a larger one only as far as can be seen', () => {
+  const v = view([makeLayer(1, 1, { id: 'a' }), makeLayer(1, 1, { id: 'b', ...multiply })], { visible: at(0, 0, 512, 1024) });
+  v.draw();
+  v.finish();
+  const small = at(400, 10, 200, 10);
+  v.edit('b', [small, at(0, 0, 512, 600)]);
+  expect(v.redone()).toContainEqual(small);
+  v.edit('b', [at(400, 10, 100, 10), at(0, 0, 512, 600)]);
+  expect(area(v.redone())).toBe(512 * 768);
+});
+
 describe('layers that go together', () => {
   const matrix = (x: number) => new DOMMatrix([1, 0, 0, 1, x, 0]);
   /** A group of two layers and what lies on it, as large as is said. */
@@ -367,6 +378,16 @@ describe('layers that go together', () => {
     // The next change is one of its own.
     v.edit('b', [at(5, 5)]);
     expect(v.redone()).toEqual([at(5, 5)]);
+  });
+
+  it('are made once for a frame, though each names where it was and is', () => {
+    const v = group(1024), part = (x: number): LivePart => ({ key: String(x), region: [at(100, 100, 300, 300), at(100 + x, 100, 300, 300)], offset: { x, y: 0 } });
+    v.draw();
+    for (const x of [30, 60]) {
+      v.host.parts = { b: { pixels: part(x) }, c: { pixels: part(x) } };
+      v.host.whole = { id: 'g', matrix: matrix(x) };
+      expect(area(v.redone())).toBe(1024 * 1024);
+    }
   });
 
   it('are made again if they were let go of elsewhere than they showed', () => {
