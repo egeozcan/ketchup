@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { MemoryBackend } from '../src/storage/memory/index.ts';
 import { IndexedDBBackend } from '../src/storage/indexeddb/index.ts';
+import { Mask } from '../src/engine/mask.ts';
 import type { HistoryEntry } from '../src/types.ts';
 import { makeAppCanvasStub, makeCanvas } from './helpers.ts';
 
@@ -361,12 +362,15 @@ describe('embedded host API', () => {
     const stub = makeAppCanvasStub({
       getHistory: vi.fn(() => [...history]),
       getHistoryIndex: vi.fn(() => index),
-      setHistory: vi.fn((entries: HistoryEntry[], i: number) => { history = [...entries]; index = i; }),
+      setHistory: vi.fn((entries: HistoryEntry[], i: number, selection: Mask | null) => {
+        history = [...entries]; index = i; stub.selection = selection;
+      }),
     });
     Object.defineProperty(app, 'canvas', { configurable: true, value: stub });
     document.body.append(app);
     await app.whenReady();
     await app.newDocument(64, 32, { name: 'Keep' });
+    const selected = stub.selection = Mask.rect(64, 32, { x: 4, y: 4, w: 9, h: 9 });
     vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (cb, type) {
       cb(new Blob(['x'], { type: type ?? 'image/png' }));
     });
@@ -385,7 +389,7 @@ describe('embedded host API', () => {
 
     // The attempt cleared it; the way back put it back as it was.
     expect(stub.setHistory).toHaveBeenCalledWith([], -1);
-    expect(stub.setHistory).toHaveBeenLastCalledWith([a, b, c], 2);
+    expect(stub.setHistory).toHaveBeenLastCalledWith([a, b, c], 2, selected);
     expect(app.modified).toBe(true);
     // The export from before the attempt is of this document still: once it
     // lands, undoing to what it rendered is unmodified.

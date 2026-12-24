@@ -1,14 +1,19 @@
 // src/utils/storage-serialization.ts
-import type { Layer, LayerSnapshot, HistoryEntry } from '../types.js';
+import type { Layer, LayerSnapshot, HistoryEntry, SelectionChange } from '../types.js';
 import type { BlendMode } from '../engine/types.js';
+import type { Mask } from '../engine/mask.js';
 import type {
   BlobStore,
   SerializedLayer,
   SerializedImageData,
   SerializedLayerSnapshot,
   SerializedHistoryEntry,
+  SerializedMask,
+  SerializedSelectionChange,
 } from '../storage/types.js';
-import { blobToCanvas, imageDataToBlob, blobToImageData } from './canvas-helpers.js';
+import { StorageNotFoundError } from '../storage/errors.js';
+import { PixelDecodeError, blobToCanvas, imageDataToBlob, blobToImageData } from './canvas-helpers.js';
+import { decodeMask, encodeMask } from './mask-codec.js';
 
 const MAX_STORED_DIMENSION = 16384; // the app's largest canvas side
 
@@ -20,6 +25,19 @@ const MAX_STORED_DIMENSION = 16384; // the app's largest canvas side
  */
 export class MalformedRecordError extends Error {
   override name = 'MalformedRecordError';
+}
+
+/**
+ * Whether what is stored is itself the trouble (undecodable pixels, a
+ * malformed record, a blob that is gone), so that it is lost and loading goes
+ * on without it. A storage or resource failure (a transient read error, out
+ * of memory for the pixels) isn't: it may pass, and nothing stored may go for
+ * a hiccup.
+ */
+export function isCorruptRecord(err: unknown): boolean {
+  const name = (err as { name?: string } | null)?.name;
+  return err instanceof PixelDecodeError || err instanceof MalformedRecordError || err instanceof StorageNotFoundError ||
+    name === 'StorageNotFoundError' || name === 'NotFoundError' || name === 'NotReadableError';
 }
 
 function malformed(what: string): never {
@@ -103,6 +121,7 @@ function checkHistoryRecord(entry: unknown): asserts entry is SerializedHistoryE
     case 'rename':
     case 'blend-mode':
     case 'alpha-lock':
+    case 'selection':
       return;
     default:
       malformed(`unknown type ${String(entry.type)}`);
@@ -202,6 +221,47 @@ async function deserializeSnapshot(s: SerializedLayerSnapshot, blobs: BlobStore)
 }
 
 // ---------------------------------------------------------------------------
+// Mask ↔ SerializedMask
+// ---------------------------------------------------------------------------
+
+/**
+ * The masks read in one load, by id: records that share a mask get one object
+ * back, so what a selection was before one step still is what it was after the
+ * step under it, and takes memory once.
+ */
+export type LoadedMasks = Map<string, Promise<Mask>>;
+
+export async function serializeMask(mask: Mask, blobs: BlobStore): Promise<SerializedMask> {
+  const { blob, ...stored } = await encodeMask(mask);
+  return blob ? { ...stored, blobRef: await blobs.put(blob) } : stored;
+}
+
+export async function deserializeMask(stored: SerializedMask, blobs: BlobStore, loaded: LoadedMasks): Promise<Mask> {
+  // As stored, it may be anything.
+  if (!isObject(stored) || typeof stored.id !== 'string') malformed('missing mask');
+  const known = loaded.get(stored.id);
+  if (known) return known;
+  const { blobRef, ...rest } = stored;
+  const read = (async () => decodeMask(typeof blobRef === 'string' ? { ...rest, blob: await blobs.get(blobRef) } : rest))();
+  loaded.set(stored.id, read);
+  // Every record has a blob of its own, so another's may still be good.
+  read.catch(() => loaded.delete(stored.id));
+  return read;
+}
+
+async function serializeSelection({ before, after }: SelectionChange, blobs: BlobStore): Promise<SerializedSelectionChange> {
+  const [b, a] = await Promise.all([before, after].map(mask => mask && serializeMask(mask, blobs)));
+  return { before: b, after: a };
+}
+
+async function deserializeSelection(stored: unknown, blobs: BlobStore, loaded: LoadedMasks): Promise<SelectionChange> {
+  if (!isObject(stored)) malformed('missing selection');
+  const [before, after] = await Promise.all([stored.before, stored.after].map(mask => (
+    mask === null ? null : deserializeMask(mask as SerializedMask, blobs, loaded))));
+  return { before, after };
+}
+
+// ---------------------------------------------------------------------------
 // Layer ↔ SerializedLayer
 // ---------------------------------------------------------------------------
 
@@ -243,10 +303,25 @@ export async function deserializeLayer(
 // HistoryEntry ↔ SerializedHistoryEntry
 // ---------------------------------------------------------------------------
 
+/** A step's own part, without what it did to the selection. */
+type OwnPart<T extends { type: string }> = T extends { type: 'selection' } ? never : Omit<T, 'selection'>;
+type DrawingStep = OwnPart<HistoryEntry>;
+type SerializedDrawingStep = OwnPart<SerializedHistoryEntry>;
+
 export async function serializeHistoryEntry(
   entry: HistoryEntry,
   blobs: BlobStore,
 ): Promise<SerializedHistoryEntry> {
+  if (entry.type === 'selection') return { type: 'selection', selection: await serializeSelection(entry.selection, blobs) };
+  const { selection, ...drawing } = entry;
+  const [stored, change] = await Promise.all([
+    serializeDrawingStep(drawing, blobs),
+    selection && serializeSelection(selection, blobs),
+  ]);
+  return change ? { ...stored, selection: change } : stored;
+}
+
+async function serializeDrawingStep(entry: DrawingStep, blobs: BlobStore): Promise<SerializedDrawingStep> {
   switch (entry.type) {
     case 'draw': {
       const [before, after] = await Promise.all([
@@ -303,11 +378,30 @@ export async function serializeHistoryEntry(
   }
 }
 
+/**
+ * `masks` are those read so far in this load. What a step did to the selection
+ * can be lost on its own: no pixels depend on it, so the step loads without.
+ */
 export async function deserializeHistoryEntry(
   entry: SerializedHistoryEntry,
   blobs: BlobStore,
+  masks: LoadedMasks = new Map(),
 ): Promise<HistoryEntry> {
   checkHistoryRecord(entry);
+  if (entry.type === 'selection') return { type: 'selection', selection: await deserializeSelection(entry.selection, blobs, masks) };
+  const { selection: stored, ...drawing } = entry;
+  const step = await deserializeDrawingStep(drawing, blobs);
+  if (!stored) return step;
+  try {
+    return { ...step, selection: await deserializeSelection(stored, blobs, masks) };
+  } catch (err) {
+    if (!isCorruptRecord(err)) throw err;
+    console.error('Loading an undo step without what it did to the selection:', err);
+    return step;
+  }
+}
+
+async function deserializeDrawingStep(entry: SerializedDrawingStep, blobs: BlobStore): Promise<DrawingStep> {
   switch (entry.type) {
     case 'draw': {
       const [before, after] = await Promise.all([

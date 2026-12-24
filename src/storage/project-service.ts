@@ -1,5 +1,5 @@
 // src/storage/project-service.ts
-import { layerBlobRefs } from './types.js';
+import { stateBlobRefs } from './types.js';
 import type {
   BlobRef,
   StorageBackend,
@@ -39,7 +39,7 @@ export class ProjectService {
     ]);
 
     if (project?.thumbnailRef) blobRefs.add(project.thumbnailRef);
-    state?.layers.forEach(l => layerBlobRefs(l).forEach(ref => blobRefs.add(ref)));
+    if (state) stateBlobRefs(state).forEach(ref => blobRefs.add(ref));
     for (const h of history) collectBlobRefsFromEntry(h?.entry, blobRefs);
     stamps.forEach((s) => blobRefs.add(s.blobRef));
 
@@ -90,7 +90,7 @@ export class ProjectService {
         this._storage.stamps.list(p.id),
       ]);
       if (p.thumbnailRef) activeRefs.add(p.thumbnailRef);
-      state?.layers.forEach(l => layerBlobRefs(l).forEach(ref => activeRefs.add(ref)));
+      if (state) stateBlobRefs(state).forEach(ref => activeRefs.add(ref));
       history.forEach((h) => collectBlobRefsFromEntry(h?.entry, activeRefs));
       stamps.forEach((s) => activeRefs.add(s.blobRef));
 
@@ -120,6 +120,11 @@ export function collectBlobRefsFromEntry(
   const addLayer = (layer: unknown) => {
     if (isObject(layer)) addRef(layer.imageData);
   };
+  // Any step may have changed the selection as well.
+  if (isObject(e.selection)) {
+    addRef(e.selection.before);
+    addRef(e.selection.after);
+  }
   switch (e.type) {
     case 'patch':
       if (Array.isArray(e.parts)) for (const p of e.parts) {
@@ -140,7 +145,7 @@ export function collectBlobRefsFromEntry(
       if (Array.isArray(e.beforeLayers)) e.beforeLayers.forEach(addLayer);
       if (Array.isArray(e.afterLayers)) e.afterLayers.forEach(addLayer);
       break;
-    // reorder, visibility, opacity, rename, blend-mode, alpha-lock — no blobs
+    // reorder, visibility, opacity, rename, blend-mode, alpha-lock, selection — no blobs of their own
   }
 }
 

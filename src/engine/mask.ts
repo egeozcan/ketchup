@@ -146,6 +146,8 @@ export class Mask {
    * presses: 128, or where a soft mask has no pixel of that, half its peak.
    */
   readonly level: number;
+  /** What its tile arrays take in memory, one that stands in several places once. */
+  readonly bytes: number;
 
   private constructor(width: number, height: number, tiles: readonly MaskTile[]) {
     this.width = width;
@@ -179,6 +181,7 @@ export class Mask {
     this.solid = solid;
     this.everything = solid && x1 - x0 === width && y1 - y0 === height;
     this.level = peak === 0 || peak >= 128 ? 128 : Math.ceil(peak / 2);
+    this.bytes = new Set(tiles.filter(tile => typeof tile !== 'number')).size * MASK_TILE_BYTES;
   }
 
   private _eachTile(visit: (tile: MaskTile, x: number, y: number, w: number, h: number) => void) {
@@ -265,10 +268,5 @@ export class Mask {
       }
     }
     return false;
-  }
-
-  /** What its tile arrays take in memory, one that stands in several places once. */
-  get bytes(): number {
-    return new Set(this.tiles.filter(tile => typeof tile !== 'number')).size * MASK_TILE_BYTES;
   }
 }

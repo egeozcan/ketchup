@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 import { getDefaultDescriptor } from '../src/engine/brush-presets.ts';
+import type { Mask } from '../src/engine/mask.ts';
 import { NO_SYMMETRY } from '../src/engine/symmetry.ts';
 import type { BrushDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, InkDescriptor, TipDescriptor } from '../src/engine/types.ts';
 import type { DrawingState, Layer } from '../src/types.ts';
@@ -199,6 +200,8 @@ export function makeAppCanvasStub(overrides: Record<string, unknown> = {}) {
     getHistory: vi.fn(() => []),
     getHistoryIndex: vi.fn(() => -1),
     getHistoryTrimmedCount: vi.fn(() => 0),
+    selection: null as Mask | null,
+    setSelection: vi.fn(),
     getLayerRevision: vi.fn(() => 0),
     cancelGesture: vi.fn(),
     isGestureActive: vi.fn(() => false),

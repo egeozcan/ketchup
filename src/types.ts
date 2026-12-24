@@ -1,4 +1,5 @@
 import type { BlendMode, BrushDescriptor } from './engine/types.js';
+import type { Mask } from './engine/mask.js';
 import type { DocumentTransform } from './utils/document-transform.js';
 import type { SymmetryChange } from './utils/document-symmetry.js';
 import type { SymmetrySettings } from './engine/symmetry.js';
@@ -97,7 +98,17 @@ export interface DrawingState {
   childMode: boolean;
 }
 
-export type HistoryEntry =
+/**
+ * What was selected before a step and after it; null for nothing. Each side is
+ * all of it rather than a difference, so undo stays right when steps around
+ * this one are gone.
+ */
+export interface SelectionChange {
+  before: Mask | null;
+  after: Mask | null;
+}
+
+export type HistoryEntry = (
   | { type: 'draw'; layerId: string; before: ImageData; after: ImageData }
   | { type: 'patch'; layerId: string; parts?: { x: number; y: number; before: ImageData; after: ImageData }[]; x: number; y: number; before: ImageData; after: ImageData }
   | { type: 'add-layer'; layer: LayerSnapshot; index: number }
@@ -133,4 +144,10 @@ export type HistoryEntry =
     }
   | { type: 'alpha-lock'; layerId: string; before: boolean; after: boolean }
   | { type: 'blend-mode'; layerId: string; before: BlendMode; after: BlendMode }
-  | { type: 'transform'; layerId: string; before: ImageData; after: ImageData };
+  | { type: 'transform'; layerId: string; before: ImageData; after: ImageData }
+  /** Only what is selected changed; the drawing is as it was. */
+  | { type: 'selection'; selection: SelectionChange }
+) & {
+  /** What the step did to the selection besides, which undo and redo put back after its own part. */
+  selection?: SelectionChange;
+};

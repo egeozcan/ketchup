@@ -96,7 +96,7 @@ describe('incremental history persistence', () => {
     // stack still describes the abandoned branch, even at the same length.
     Object.defineProperty(app, 'updateComplete', { configurable: true, get: () => Promise.resolve(true) });
     await (app as any)._loadProject(project.id);
-    expect(canvas.setHistory).toHaveBeenLastCalledWith([], -1);
+    expect(canvas.setHistory).toHaveBeenLastCalledWith([], -1, null);
     expect((app as any)._state.layers[0].id).toBe('l1');
     await save([]);
     expect(await backend.history.getEntries(project.id)).toEqual([]);

@@ -7,22 +7,25 @@ import { copyDescriptor, getDefaultDescriptor, getPresetById, normalizeBrushDesc
 import { BrushLibrary, toBrushPreset } from '../engine/brush-library.js';
 import { AbrParseError } from '../engine/abr/errors.js';
 import type { TipMask } from '../engine/tip-mask.js';
+import type { Mask } from '../engine/mask.js';
+import { transformSelection } from '../engine/mask-ops.js';
 import { hasTipMask } from '../engine/tip-images.js';
 import { getDefaultTipDescriptor } from '../engine/brush-capabilities.js';
 import { maskFromImageData, maskFromImageFile } from '../utils/tip-from-image.js';
 import type { DrawingState, HistoryEntry, Layer, LayerSnapshot, ToolType } from '../types.js';
 import type { DrawingCanvas } from './drawing-canvas.js';
-import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageNotFoundError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
-import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, SerializedLayer, StampEntry } from '../storage/types.js';
-import { layerBlobRefs } from '../storage/types.js';
-import { createLayerCanvas, canvasToBlob, hasPaper, PixelDecodeError } from '../utils/canvas-helpers.js';
+import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
+import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, ProjectStateRecord, SerializedLayer, SerializedMask, StampEntry } from '../storage/types.js';
+import { stateBlobRefs } from '../storage/types.js';
+import { createLayerCanvas, canvasToBlob, hasPaper } from '../utils/canvas-helpers.js';
 import { planLayerPatches } from '../utils/layer-patches.js';
 import { hashImageData } from '../utils/image-diff.js';
 import { hashImageDataOffThread } from '../utils/hash-worker.js';
-import { historyByteBudget, serializedHistoryEntryBytes } from '../utils/history-size.js';
+import { historyByteBudget, historyThatFits, serializedHistoryCost } from '../utils/history-size.js';
 import {
   serializeLayerFromImageData, deserializeLayer, serializeImages,
-  serializeHistoryEntry, deserializeHistoryEntry, MalformedRecordError,
+  serializeHistoryEntry, deserializeHistoryEntry, serializeMask, deserializeMask,
+  isCorruptRecord, MalformedRecordError, type LoadedMasks,
 } from '../utils/storage-serialization.js';
 import { toolForShortcut, CHILD_TOOL_SET } from './tool-icons.js';
 import { DEFAULT_STAMP_SIZE, normalizeStampSize } from '../tools/stamp-size.js';
@@ -365,6 +368,8 @@ export class DrawingApp extends LitElement {
   @state() private _state!: DrawingState;
   @state() private _canUndo = false;
   @state() private _canRedo = false;
+  /** What is selected, as the canvas last reported it. */
+  @state() private _selection: DrawingContextValue['selection'] = null;
   @state() private _saving = false;
   /** The view as last reported by the canvas; provided on its own context, so pan and zoom don't re-render the app. */
   private _viewport: ViewportValue = { zoom: 1, panX: 0, panY: 0, viewportWidth: 800, viewportHeight: 600 };
@@ -509,6 +514,8 @@ export class DrawingApp extends LitElement {
    * the others keep their stored PNG instead of being re-encoded.
    */
   private _savedLayerBlobs = new Map<string, SavedLayerBlob>();
+  /** The selection as of the last save and its stored record, which the next one keeps while that is still what is selected. */
+  private _savedSelection: { mask: Mask; stored: SerializedMask } | null = null;
   /** Project the bookkeeping above describes; a save to any other project rewrites its history. */
   private _trackedProjectId: string | null = null;
   /** Bumped whenever the bookkeeping is reset for a newly loaded project. */
@@ -997,6 +1004,7 @@ export class DrawingApp extends LitElement {
       const layer = this._state.layers.find(l => l.id === id);
       return [id, { ...saved, rev: layer ? this.canvas?.getLayerRevision(id) ?? null : null, canvas: layer?.canvas }];
     }));
+    this._savedSelection = null;
     // The first save after a load always reads the layers back.
     this._savedContentVersion = -1;
     this._storedContentVersion = this._contentVersion;
@@ -1828,6 +1836,7 @@ export class DrawingApp extends LitElement {
       this._savedHistory = new Map();
       this._nextHistoryRecordIndex = 0;
       this._savedLayerBlobs = new Map();
+      this._savedSelection = null;
       this._savedContentVersion = -1;
       this._savedThumbKey = null;
       this._projectGone = false;
@@ -2082,6 +2091,8 @@ export class DrawingApp extends LitElement {
             });
           });
           for (const job of layerHashJobs) if (typeof job !== 'string') job.catch(() => {});
+          const snapshotSelection = this.canvas?.selection ?? null;
+          const savedSelection = this._trackedProjectId === projectId ? this._savedSelection : null;
           const viewport = this.canvas?.getViewport() ?? { zoom: 1, panX: 0, panY: 0 };
           const viewportSize = this.canvas?.getViewportSize() ?? null;
           // With a float, as its commit would leave the stack (redo entries
@@ -2147,7 +2158,9 @@ export class DrawingApp extends LitElement {
           }
 
           const layerHashes = await Promise.all(layerHashJobs);
-          const oldLayerRefs = oldState?.layers.flatMap(layerBlobRefs) ?? [];
+          const oldStateRefs = oldState ? stateBlobRefs(oldState) : [];
+          // With a backend that drops the field, only this knows of its blob.
+          if (savedSelection?.stored.blobRef) oldStateRefs.push(savedSelection.stored.blobRef);
           const oldThumbRef = oldProject.thumbnailRef ?? null;
 
           if (!oldThumbRef && !thumbnailPromise) thumbnailPromise = this._renderThumbnail().catch(() => null);
@@ -2178,10 +2191,17 @@ export class DrawingApp extends LitElement {
           // Async serialization from snapshots (not live canvas).
           // Uses trackingBlobs so every blobs.put() is recorded.
           let serializedLayers: (SerializedLayer | null)[];
+          let selection: SerializedMask | null;
           let serializedEntries: ProjectHistoryRecord[];
           let restart = false;
           try {
-            serializedLayers = await Promise.all(
+            // Like a layer, it keeps its record while it is the same and still stored.
+            const selectionStored = savedSelection?.mask === snapshotSelection
+              && oldState?.selection?.id === savedSelection?.stored.id
+              && oldState?.selection?.blobRef === savedSelection?.stored.blobRef;
+            const selectionJob = selectionStored ? savedSelection!.stored
+              : snapshotSelection && serializeMask(snapshotSelection, trackingBlobs);
+            const layerJobs = Promise.all(
               layerSnapshots.map(async (snap, i) => {
                 // Unchanged since the last save and still referenced by the
                 // stored state: keep the stored PNG rather than re-encoding it.
@@ -2233,6 +2253,7 @@ export class DrawingApp extends LitElement {
                 return { ...await serializeLayerFromImageData(snap, imageData, trackingBlobs), pixelHash: layerHashes[i] };
               }),
             );
+            [serializedLayers, selection] = await Promise.all([layerJobs, selectionJob]);
 
             serializedEntries = await Promise.all(
               historyPlan.add.map(async (entry, i) => ({
@@ -2261,13 +2282,14 @@ export class DrawingApp extends LitElement {
           }
           const layers = serializedLayers as SerializedLayer[];
 
-          const stateRecord = {
+          const stateRecord: ProjectStateRecord = {
             projectId,
             toolSettings: snapshotToolSettings,
             canvasWidth: snapshotWidth,
             canvasHeight: snapshotHeight,
             layers,
             activeLayerId: snapshotActiveLayerId,
+            ...(selection ? { selection } : {}),
             layersPanelOpen: snapshotLayersPanelOpen,
             historyIndex,
             historyKeys: [...retainedKeys, ...serializedEntries.map(r => r.entryKey!)],
@@ -2308,12 +2330,12 @@ export class DrawingApp extends LitElement {
               }
             }
 
-            // Reclaim superseded blob refs (layers + thumbnail + replaced history).
+            // Reclaim superseded blob refs (layers + selection + thumbnail + replaced history).
             // Best-effort: state and history are already stored, so nothing
             // here (a malformed stored record, say) may fail the save.
             try {
-              const newLayerRefs = new Set(layers.flatMap(layerBlobRefs));
-              const staleRefs: BlobRef[] = oldLayerRefs.filter(r => !newLayerRefs.has(r));
+              const newStateRefs = new Set(stateBlobRefs(stateRecord));
+              const staleRefs: BlobRef[] = oldStateRefs.filter(r => !newStateRefs.has(r));
               if (oldThumbRef && oldThumbRef !== newThumbRef) {
                 staleRefs.push(oldThumbRef);
               }
@@ -2413,6 +2435,7 @@ export class DrawingApp extends LitElement {
                 canvas: layerCanvases[i],
               }]
             )));
+            this._savedSelection = snapshotSelection && selection && { mask: snapshotSelection, stored: selection };
             this._savedContentVersion = snapshotTrusted ? contentVersionAtSnapshot : -1;
             this._storedContentVersion = contentVersionAtSnapshot;
             this._storedHistoryTop = historySnapshot[historyIndex] ?? null;
@@ -2595,10 +2618,12 @@ export class DrawingApp extends LitElement {
     if (!canAllocateCanvas(width, height)) return tooLarge;
     this.canvas.finishWork();
     const layers = this._state.layers;
-    let beforeLayers: LayerSnapshot[], after: ReturnType<typeof transformLayers>;
+    const selected = this.canvas.selection;
+    let beforeLayers: LayerSnapshot[], after: ReturnType<typeof transformLayers>, stillSelected: Mask | null;
     try {
       beforeLayers = this._snapshotAllLayers();
       after = transformLayers(layers, beforeLayers.map(l => l.imageData), t);
+      stillSelected = transformSelection(selected, t);
     } catch (err) {
       console.error('Could not change the image:', err);
       return tooLarge;
@@ -2616,6 +2641,7 @@ export class DrawingApp extends LitElement {
       afterWidth: width,
       afterHeight: height,
       change: t,
+      selection: { before: selected, after: stillSelected },
       symmetry: symmetryChange(symmetry, this._state.symmetry),
     });
     this._markDirty();
@@ -2951,12 +2977,6 @@ export class DrawingApp extends LitElement {
       }
 
       const allHistoryRecords = await this._backend!.history.getEntries(projectId);
-      // Decode only the entries that fit the undo memory budget (at least the
-      // one under the index), one at a time so decoded pixels don't pile up
-      // beyond it. Entries are kept from the index downward, then redo entries
-      // upward while they fit, so redo never skips over a dropped one. What
-      // isn't decoded is dropped from the stack, so the first save replaces
-      // stored history rather than appending to it.
       // An interrupted save or failed rollback can leave the new pixels
       // paired with an old undo branch. Keep the pixels but never replay that
       // branch. The next successful save removes its records and blobs.
@@ -2967,55 +2987,53 @@ export class DrawingApp extends LitElement {
       const total = matchingHistory ? allHistoryRecords.length : 0;
       // The stored index counts from the oldest stored entry, kept or not.
       const storedIndex = Math.max(-1, Math.min(record.historyIndex ?? (total - 1), total - 1));
-      const budget = historyByteBudget();
-      let bytes = 0;
-      let keepFrom = storedIndex + 1;
-      while (keepFrom > 0) {
-        const size = serializedHistoryEntryBytes(allHistoryRecords[keepFrom - 1].entry);
-        if (bytes + size > budget && keepFrom < storedIndex + 1) break;
-        bytes += size;
-        keepFrom--;
-      }
-      let keepTo = storedIndex + 1;
-      while (keepTo < total) {
-        const size = serializedHistoryEntryBytes(allHistoryRecords[keepTo].entry);
-        if (bytes + size > budget) break;
-        bytes += size;
-        keepTo++;
-      }
-      const candidates = allHistoryRecords.slice(keepFrom, keepTo);
-      let history: HistoryEntry[] = [];
-      let firstKept = keepFrom;
-      for (let i = 0; i < candidates.length; i++) {
+      // Decode only what the undo stack has room for, by the very limits it
+      // was built under, one entry at a time so decoded pixels don't pile up
+      // beyond them. What isn't decoded is dropped from the stack, so the
+      // first save deletes it from storage too.
+      const fits = historyThatFits(
+        allHistoryRecords.slice(0, total).map(r => serializedHistoryCost(r.entry)), storedIndex, historyByteBudget());
+      const masks: LoadedMasks = new Map();
+      let loaded: { record: ProjectHistoryRecord; entry: HistoryEntry }[] = [];
+      let loadedIndex = -1;
+      for (let i = 0; i < total; i++) {
+        if (!fits[i]) continue;
+        const historyRecord = allHistoryRecords[i];
         try {
-          history.push(await deserializeHistoryEntry(candidates[i].entry, blobs));
+          loaded.push({ record: historyRecord, entry: await deserializeHistoryEntry(historyRecord.entry, blobs, masks) });
+          if (i <= storedIndex) loadedIndex = loaded.length - 1;
         } catch (err) {
           if (superseded()) return;
-          // Only corrupt data is dropped (undecodable pixels, a malformed
-          // record, a blob that is gone); a storage or resource failure
-          // (transient read error, out of memory for the pixels) fails the
-          // load, so history isn't deleted by a hiccup.
-          const name = (err as { name?: string } | null)?.name;
-          const missing = err instanceof StorageNotFoundError || name === 'StorageNotFoundError' ||
-            name === 'NotFoundError' || name === 'NotReadableError';
-          if (!(err instanceof PixelDecodeError || err instanceof MalformedRecordError || missing)) throw err;
+          // Only corrupt data is dropped; any other failure fails the load,
+          // so history isn't deleted by a hiccup.
+          if (!isCorruptRecord(err)) throw err;
+          console.error('Dropping undecodable history entry:', err);
+          // Only what was selected: every other step is right without it.
+          if (historyRecord.entry?.type === 'selection') continue;
           // An undecodable entry costs the history, not the project: drop it
           // and everything older (or, for a redo entry, it and what follows).
-          console.error('Dropping undecodable history entry:', err);
-          const abs = keepFrom + i;
-          if (abs <= storedIndex) {
-            history = [];
-            firstKept = abs + 1;
-          } else {
-            keepTo = abs;
-            break;
-          }
+          if (i > storedIndex) break;
+          loaded = [];
+          loadedIndex = -1;
         }
         if (superseded()) return;
       }
-      if (superseded()) return;
-      keepFrom = firstKept;
-      const historyRecords = allHistoryRecords.slice(keepFrom, keepTo);
+      const history = loaded.map(l => l.entry);
+      const historyRecords = loaded.map(l => l.record);
+      let selection: Mask | null = null;
+      if (record.selection) {
+        try {
+          const mask = await deserializeMask(record.selection, blobs, masks);
+          if (mask.width !== record.canvasWidth || mask.height !== record.canvasHeight) {
+            throw new MalformedRecordError(`The selection is ${mask.width}\u00d7${mask.height} in size`);
+          }
+          selection = mask;
+        } catch (err) {
+          // Whatever the reason, an outline isn't worth the project.
+          console.error('Opening the project without its selection:', err);
+        }
+        if (superseded()) return;
+      }
       // Revisions identify an unedited decoded canvas even for legacy blobs without hashes.
       const layerBlobs = new Map(record.layers.map(layer => [layer.id, {
         hash: layer.pixelHash ?? '', blobRef: layer.imageBlobRef, patches: layer.patches,
@@ -3091,11 +3109,12 @@ export class DrawingApp extends LitElement {
       if (this._isMobile) this._desktopLayersPanelOpen = record.layersPanelOpen;
       await this.updateComplete;
       if (superseded()) return;
-      const loadedIndex = Math.max(-1, Math.min(storedIndex - keepFrom, history.length - 1));
-      this.canvas?.setHistory(history, loadedIndex);
+      this.canvas?.setHistory(history, loadedIndex, selection);
       this._dirty = false;
+      const kept = new Set(historyRecords);
       this._trackLoadedProject(projectId, history, historyRecords, layerBlobs,
-        [...allHistoryRecords.slice(0, keepFrom), ...allHistoryRecords.slice(keepTo)], loadedIndex);
+        allHistoryRecords.filter(r => !kept.has(r)), loadedIndex);
+      this._savedSelection = selection && { mask: selection, stored: record.selection! };
       // Loaded after all: what is stored is in, and saves go on over it.
       if (this._unsavableProjectId === projectId) this._unsavableProjectId = null;
       // Restore saved viewport or fall back to centering for legacy records
@@ -3760,6 +3779,7 @@ export class DrawingApp extends LitElement {
         };
         doRename().catch(err => console.error('Rename project failed:', err));
       },
+      selection: this._selection,
       transformActive: this.canvas?.isTransformActive() ?? false,
       getTransformValues: () => this.canvas?.getTransformValues() ?? null,
       setTransformValue: (key: string, value: number | boolean) => this.canvas?.setTransformValue(key, value),
@@ -3832,10 +3852,16 @@ export class DrawingApp extends LitElement {
       const top = history?.[this.canvas!.getHistoryIndex()];
       const stored = !!history && this._storedContentVersion === this._contentVersion
         && (top ?? null) === this._storedHistoryTop;
-      this._markDirty();
+      // What is selected is saved, but isn't work that leaving would ask about.
+      this._markDirty(e.detail.selectionOnly ? 'setting' : 'work');
       if (stored) this._storedContentVersion = this._contentVersion;
     }
     this._reportModified();
+  }
+
+  private _onSelectionChange() {
+    const mask = this.canvas?.selection;
+    this._selection = mask ? { bounds: mask.bounds!, everything: mask.everything } : null;
   }
 
   // ── Host API ──────────────────────────────────────────────
@@ -3959,9 +3985,13 @@ export class DrawingApp extends LitElement {
     canvas.resetView();
   }
 
+  /** The last step that changed the drawing: selecting something doesn't modify a document. */
   private _historyTop(): HistoryEntry | null {
-    const index = this.canvas?.getHistoryIndex() ?? -1;
-    return index >= 0 ? this.canvas.getHistory()[index] ?? null : null;
+    const history = this.canvas?.getHistory() ?? [];
+    for (let i = this.canvas?.getHistoryIndex() ?? -1; i >= 0; i--) {
+      if (history[i] && history[i].type !== 'selection') return history[i];
+    }
+    return null;
   }
 
   private _markDocument(): DocumentMark {
@@ -4116,6 +4146,7 @@ export class DrawingApp extends LitElement {
         state: this._state,
         history: this.canvas.getHistory(),
         index: this.canvas.getHistoryIndex(),
+        selection: this.canvas.selection,
         counter: this._layerCounter,
         saved: this._savedDocument,
         generation: this._documentGeneration,
@@ -4160,7 +4191,7 @@ export class DrawingApp extends LitElement {
               if (this._layoutWidth > 0) this._updateMobileLayout(this._layoutWidth);
               await this.updateComplete;
               await this.canvas?.updateComplete;
-              this.canvas?.setHistory(keep.history, keep.index);
+              this.canvas?.setHistory(keep.history, keep.index, keep.selection);
               this.canvas?.composite();
               this.canvas?.restoreViewport(keep.viewport.zoom, keep.viewport.panX, keep.viewport.panY,
                 keep.viewportSize ?? undefined);
@@ -4895,6 +4926,7 @@ export class DrawingApp extends LitElement {
         <drawing-canvas
           ?inert=${this._readOnly || this._switching || this._replacing}
           @history-change=${this._onHistoryChange}
+          @selection-change=${this._onSelectionChange}
           @layer-undo=${this._onLayerUndo}
           @crop-commit=${this._onCropCommit}
           @transform-change=${this._onTransformChange}

@@ -213,6 +213,12 @@ export function transformMask(mask: Mask, change: DocumentTransform): Mask {
   }
 }
 
+/** What is selected once the document has been changed so: null where nothing of it is left. */
+export function transformSelection(selection: Mask | null, change: DocumentTransform): Mask | null {
+  const mask = selection && transformMask(selection, change);
+  return mask?.bounds ? mask : null;
+}
+
 /** Scaled by the very steps a layer's canvas is, as its alpha, so both stay in step. */
 function scaleSmoothly(mask: Mask, width: number, height: number): Mask {
   if (mask.everything) return Mask.rect(width, height, { x: 0, y: 0, w: width, h: height });

@@ -7,6 +7,8 @@ export type {
   SerializedImageData,
   SerializedLayerSnapshot,
   SerializedHistoryEntry,
+  SerializedMask,
+  SerializedSelectionChange,
   SerializedLayer,
   ProjectMeta,
   ProjectStateRecord,

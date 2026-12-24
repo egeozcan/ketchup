@@ -4,6 +4,7 @@ import type { ProjectMeta, BrushTipMeta } from '../storage/types.js';
 import type { SymmetrySettings } from '../engine/symmetry.js';
 import type { ConfirmOptions } from '../components/confirm-dialog.js';
 import type { ImageCommand } from '../components/image-commands.js';
+import type { PixelRect } from '../utils/image-diff.js';
 import type { BlendMode, BrushDescriptor, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from '../engine/types.js';
 
 export interface DrawingContextValue {
@@ -102,6 +103,8 @@ export interface DrawingContextValue {
   openNewProject: () => void;
   deleteProject: (id: string) => void;
   renameProject: (id: string, name: string) => void;
+  /** What is selected: the box round it in document pixels, and whether that is the whole document in full. Null when nothing is. */
+  selection: { bounds: PixelRect; everything: boolean } | null;
   /** True when the TransformManager is active */
   transformActive: boolean;
   /** Get current transform values for numeric panel, or null if not in transform mode */

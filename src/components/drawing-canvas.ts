@@ -16,6 +16,8 @@ import { tintAlphaMask } from '../engine/canvas-pool.js';
 import { createThrottledScheduler } from '../utils/raf-throttle.js';
 import { normalizePointerPressure, pointerTilt, pointerTwist } from '../utils/pointer-pressure.js';
 import { getDefaultDescriptor } from '../engine/brush-presets.js';
+import type { Mask } from '../engine/mask.js';
+import { transformSelection } from '../engine/mask-ops.js';
 import { planSymmetricFill } from '../tools/symmetric-fill.js';
 import { drawSelectionRect } from '../tools/select.js';
 import { drawCropOverlay, hitTestCropHandle, parseAspectRatio, constrainCropToRatio, type CropRect, type CropHandle } from '../tools/crop.js';
@@ -26,7 +28,7 @@ import { detectContentBounds } from '../transform/transform-math.js';
 import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
 import { createLayerCanvas } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, type PixelRect } from '../utils/image-diff.js';
-import { historyEntryBytes, historyByteBudget } from '../utils/history-size.js';
+import { historyByteBudget, historyCost, historyThatFits } from '../utils/history-size.js';
 import { focusEditor } from '../utils/focus-editor.js';
 import { takeDismissingPress } from '../utils/dismissing-press.js';
 import type { DocumentTransform } from '../utils/document-transform.js';
@@ -160,6 +162,7 @@ export class DrawingCanvas extends LitElement {
   private _checkerboardPattern: CanvasPattern | null = null;
   private _resizeObserver: ResizeObserver | null = null;
   private _lastLayers: Layer[] | null = null;
+  private _inChildMode = false;
   private _drawing = false;
   private _lastPoint: Point | null = null;
   private _startPoint: Point | null = null;
@@ -1088,6 +1091,14 @@ export class DrawingCanvas extends LitElement {
       }
     }
 
+    // Child Mode passes over steps that only changed the selection, so what
+    // Undo and Redo have left to do changes with it.
+    const childMode = this._ctx.value?.state.childMode === true;
+    if (childMode !== this._inChildMode) {
+      this._inChildMode = childMode;
+      this._notifyHistory(false);
+    }
+
     // Symmetry turned off, or the tool changed, while its centre was being placed.
     if (this._symmetryOverlay.placing && !this._symmetryOverlay.visible) this._symmetryOverlay.cancel(true);
     this._renderPreview();
@@ -1272,8 +1283,11 @@ export class DrawingCanvas extends LitElement {
   /** Bumped by `setHistory`, as each document is opened or started. */
   private _documentGeneration = 0;
   private _historyIndex = -1;
-  private _maxHistory = 50;
-  /** Entries dropped off the bottom of the stack at the cap, ever; the states before them can no longer be undone to. */
+  /**
+   * Entries dropped off the bottom of the stack at its limits, ever; the
+   * states before them can no longer be undone to. Ones that only changed the
+   * selection don't count: the drawing was the same before them.
+   */
   private _historyTrimmed = 0;
 
   // --- Public history access for persistence ---
@@ -1346,12 +1360,60 @@ export class DrawingCanvas extends LitElement {
           this._layerRevisions.set(id, (this._layerRevisions.get(id) ?? 0) + 1);
         }
         break;
-      default:
+      case 'crop':
         this._recentEdits.clear();
         this._revisionEpoch++;
+        break;
+      case 'selection':
+        break;
+      default:
+        // A new kind of entry has to say here which layers' pixels it changes.
+        entry satisfies never;
     }
   }
-  public setHistory(entries: HistoryEntry[], index: number) {
+
+  /** What is selected: all of the document's coverage, or null for nothing (never an empty mask). */
+  private _selection: Mask | null = null;
+  /** The last selection there was in this document. */
+  private _lastSelection: Mask | null = null;
+
+  public get selection(): Mask | null { return this._selection; }
+  /** What is selected, or was before the selection ended; null if nothing has been since the document was opened. */
+  public get lastSelection(): Mask | null { return this._lastSelection; }
+
+  /** Selects what `mask`, of the document's size, covers, as an undo step of its own; null or an empty mask selects nothing. */
+  public setSelection(mask: Mask | null) {
+    const after = mask?.bounds ? mask : null;
+    this.finishPendingFill();
+    if (after === this._selection) return;
+    this._pushHistoryEntry({ type: 'selection', selection: { before: this._selection, after } });
+  }
+
+  /** Makes `mask` what is selected; the caller sees to history. */
+  private _replaceSelection(mask: Mask | null) {
+    const next = mask?.bounds ? mask : null;
+    if (next === this._selection) return;
+    this._selection = next;
+    if (next) this._lastSelection = next;
+    // Heard by drawing-app on this element; not part of the host API.
+    this.dispatchEvent(new CustomEvent('selection-change'));
+  }
+
+  /** The selection as it was on one side of `entry`, just undone or redone. */
+  private _restoreSelection(entry: HistoryEntry, side: 'before' | 'after') {
+    let mask = entry.selection ? entry.selection[side] : this._selection;
+    if (entry.type === 'crop' && mask) {
+      // A crop stored without its selection, or with one that makes no sense:
+      // what is selected mustn't outlive the size it was made for. That is the
+      // entry's, as the context has the new one only after the app's next update.
+      const [width, height] = side === 'before' ? [entry.beforeWidth, entry.beforeHeight] : [entry.afterWidth, entry.afterHeight];
+      if (mask.width !== width || mask.height !== height) mask = null;
+    }
+    this._replaceSelection(mask);
+  }
+
+  /** Takes over a document's undo stack, with `index` its current entry and `selection` what is selected in it. */
+  public setHistory(entries: HistoryEntry[], index: number, selection: Mask | null = null) {
     this.finishPendingFill();
     // A document was opened or started: a drop still asking how to fit the
     // old one is dropped.
@@ -1369,6 +1431,9 @@ export class DrawingCanvas extends LitElement {
     }
     this._history = entries;
     this._historyIndex = Math.max(-1, Math.min(index, entries.length - 1));
+    this._replaceSelection(selection);
+    // The other document's isn't one to go back to, even at the same size.
+    this._lastSelection = this._selection;
     this._notifyHistory();
   }
 
@@ -1509,7 +1574,7 @@ export class DrawingCanvas extends LitElement {
     this._airbrushFrame = requestAnimationFrame(this._onAirbrushFrame);
   };
 
-  /** Called by drawing-app for layer structural operations */
+  /** Called by drawing-app for changes it has made to the layers or the whole document; a selection the entry carries becomes the current one. */
   public pushLayerOperation(entry: HistoryEntry) {
     this.finishPendingFill();
     this._pushHistoryEntry(entry);
@@ -1521,25 +1586,23 @@ export class DrawingCanvas extends LitElement {
     this._bumpLayerRevisions(entry);
     this._historyIndex = history.length - 1;
     this._historyTrimmed += trimmed;
-    this._notifyHistory();
+    if (entry.selection) this._replaceSelection(entry.selection.after);
+    this._notifyHistory(true, entry.type === 'selection');
   }
 
   /**
    * The stack as pushing `entry` leaves it: redo entries go, and the oldest
-   * past the count cap or the pixel-memory budget, always keeping the newest
-   * so the last change can be undone.
+   * there is no more room for (`historyThatFits`), always keeping the newest
+   * so the last change can be undone. `trimmed` counts those that changed the
+   * drawing.
    */
   private _historyWith(entry: HistoryEntry): { history: HistoryEntry[]; trimmed: number } {
-    const history = this._history.slice(0, this._historyIndex + 1);
-    history.push(entry);
-    let bytes = history.reduce((n, e) => n + historyEntryBytes(e), 0);
-    const budget = historyByteBudget();
-    let trimmed = 0;
-    while (history.length > 1 && (history.length > this._maxHistory || bytes > budget)) {
-      bytes -= historyEntryBytes(history.shift()!);
-      trimmed++;
-    }
-    return { history, trimmed };
+    const stack = [...this._history.slice(0, this._historyIndex + 1), entry];
+    const fits = historyThatFits(stack.map(historyCost), stack.length - 1, historyByteBudget());
+    return {
+      history: stack.filter((_, i) => fits[i]),
+      trimmed: stack.filter((e, i) => !fits[i] && e.type !== 'selection').length,
+    };
   }
 
   /**
@@ -1649,6 +1712,7 @@ export class DrawingCanvas extends LitElement {
       case 'delete-layer':
         return entry.layer.id;
       case 'reorder':
+      case 'selection':
         return null;
       case 'crop':
       case 'merge':
@@ -1656,16 +1720,38 @@ export class DrawingCanvas extends LitElement {
     }
   }
 
-  /** `stackChanged = false`: only whether Undo applies changed (a float started). */
-  private _notifyHistory(stackChanged = true) {
+  /**
+   * The entries Undo takes back now, newest first, or with `forward` those
+   * Redo brings back. That is one, except in Child Mode, where nothing shows
+   * what is selected: there a step has to change the drawing, and goes past
+   * ones that only changed the selection to get to it. Redo takes along those
+   * that follow too, so that it leaves everything as Undo found it.
+   */
+  private _nextStep(forward: boolean): HistoryEntry[] {
+    const at = this._historyIndex + 1;
+    const ahead = forward ? this._history.slice(at) : this._history.slice(0, at).reverse();
+    if (!this._ctx.value?.state.childMode) return ahead.slice(0, 1);
+    const drawn = ahead.findIndex(e => e.type !== 'selection');
+    if (drawn < 0) return [];
+    let end = drawn + 1;
+    while (forward && ahead[end]?.type === 'selection') end++;
+    return ahead.slice(0, end);
+  }
+
+  /**
+   * `stackChanged = false`: only whether Undo applies changed (a float
+   * started). `selectionOnly`: it did change, but the drawing didn't.
+   */
+  private _notifyHistory(stackChanged = true, selectionOnly = false) {
     this.dispatchEvent(
       new CustomEvent('history-change', {
         bubbles: true,
         composed: true,
         detail: {
-          canUndo: this._historyIndex >= 0 || this._transformManager !== null,
-          canRedo: this._historyIndex < this._history.length - 1 && !this.hasPendingText() && !this._floatHoldsWork(),
+          canUndo: this._nextStep(false).length > 0 || this._transformManager !== null,
+          canRedo: this._nextStep(true).length > 0 && !this.hasPendingText() && !this._floatHoldsWork(),
           stackChanged,
+          selectionOnly,
           // The float was committed exactly as previewFloatCommit merged it,
           // its entry (if any) the one getHistoryAsCommitted gave.
           committedAsPreviewed: this._committingAsPreviewed,
@@ -1752,15 +1838,9 @@ export class DrawingCanvas extends LitElement {
       this.commitTransform();
       if (this._history === before) return;
     }
-    if (this._historyIndex < 0) return;
-    const entry = this._history[this._historyIndex];
-    this._historyIndex--;
-    this._applyUndo(entry);
-    this._bumpLayerRevisions(entry);
-    // A crop rectangle drawn on the other size of document no longer fits it.
-    if (entry.type === 'crop' && this._cropRect) this.cancelCrop();
-    this.composite();
-    this._notifyHistory();
+    const step = this._nextStep(false);
+    this._historyIndex -= step.length;
+    this._replay(step, 'before');
   }
 
   public redo() {
@@ -1790,17 +1870,29 @@ export class DrawingCanvas extends LitElement {
       this._pushDrawHistory();
       this.composite();
     }
-    if (this._historyIndex >= this._history.length - 1) return;
+    const step = this._nextStep(true);
+    if (!step.length) return;
     if (this._transformManager) {
       this.cancelTransform();
     }
-    this._historyIndex++;
-    const entry = this._history[this._historyIndex];
-    this._applyRedo(entry);
-    this._bumpLayerRevisions(entry);
-    if (entry.type === 'crop' && this._cropRect) this.cancelCrop();
-    this.composite();
-    this._notifyHistory();
+    this._historyIndex += step.length;
+    this._replay(step, 'after');
+  }
+
+  /** Takes the document to one side of each of `entries` in turn. */
+  private _replay(entries: HistoryEntry[], side: 'before' | 'after') {
+    if (!entries.length) return;
+    for (const entry of entries) {
+      if (side === 'before') this._applyUndo(entry);
+      else this._applyRedo(entry);
+      this._restoreSelection(entry, side);
+      this._bumpLayerRevisions(entry);
+      // A crop rectangle drawn on the other size of document no longer fits it.
+      if (entry.type === 'crop' && this._cropRect) this.cancelCrop();
+    }
+    const selectionOnly = entries.every(e => e.type === 'selection');
+    if (!selectionOnly) this.composite();
+    this._notifyHistory(true, selectionOnly);
   }
 
   private _applyUndo(entry: HistoryEntry) {
@@ -1921,6 +2013,7 @@ export class DrawingCanvas extends LitElement {
         }));
         break;
       }
+      case 'selection': break; // (see _restoreSelection)
     }
   }
 
@@ -2042,6 +2135,7 @@ export class DrawingCanvas extends LitElement {
         }));
         break;
       }
+      case 'selection': break; // (see _restoreSelection)
     }
   }
 
@@ -4065,6 +4159,10 @@ export class DrawingCanvas extends LitElement {
     // hole there, which the crop's undo snapshot would otherwise keep.
     if (this._transformManager) this.commitTransform();
     if (this._textEditing) this._commitText();
+    const change: DocumentTransform = {
+      type: 'canvas', width: rect.w, height: rect.h, x: 0 - rect.x, y: 0 - rect.y, fill: 'transparent',
+    };
+    const selection = { before: this._selection, after: transformSelection(this._selection, change) };
 
     // Snapshot before-state
     const beforeWidth = this._docWidth;
@@ -4096,9 +4194,6 @@ export class DrawingCanvas extends LitElement {
     });
 
     // Dispatch dimension change to drawing-app (also triggers layers array refresh)
-    const change: DocumentTransform = {
-      type: 'canvas', width: rect.w, height: rect.h, x: 0 - rect.x, y: 0 - rect.y, fill: 'transparent',
-    };
     this.dispatchEvent(new CustomEvent('crop-commit', {
       bubbles: true, composed: true,
       detail: { width: rect.w, height: rect.h, change },
@@ -4114,6 +4209,7 @@ export class DrawingCanvas extends LitElement {
       afterWidth: rect.w,
       afterHeight: rect.h,
       change,
+      selection,
       keepView: true,
       ...(state.symmetry && { symmetry: symmetryChange(state.symmetry, transformSymmetry(state.symmetry, beforeWidth, beforeHeight, change)) }),
     };
