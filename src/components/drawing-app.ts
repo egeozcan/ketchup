@@ -12,15 +12,18 @@ import { transformSelection } from '../engine/mask-ops.js';
 import { hasTipMask } from '../engine/tip-images.js';
 import { getDefaultTipDescriptor } from '../engine/brush-capabilities.js';
 import { maskFromImageData, maskFromImageFile } from '../utils/tip-from-image.js';
-import { isPixelLayer, type DrawingState, type HistoryEntry, type Layer, type PixelLayer, type PixelLayerSnapshot, type ToolType } from '../types.js';
+import {
+  isPixelLayer, NO_MASK_EDITED, type DrawingState, type HistoryEntry, type Layer, type LayerMask, type LayerSnapshot, type PixelLayer,
+  type PixelLayerSnapshot, type ToolType,
+} from '../types.js';
 import type { DrawingCanvas } from './drawing-canvas.js';
 import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
 import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, ProjectStateRecord, SerializedLayer, SerializedLayerMask, SerializedMask, StampEntry } from '../storage/types.js';
 import { stateBlobRefs } from '../storage/types.js';
 import { createLayerCanvas, canvasToBlob, hasPaper } from '../utils/canvas-helpers.js';
 import {
-  addCopy, addLayer, clearLayers, deleteLayers, duplicateLayers, flattenLayers, groupLayers, mergeLayers, mergeVisible,
-  moveLayers, toggleClipping, ungroupLayers, type StackChange,
+  addCopy, addLayer, addMask, applyMask, clearLayers, deleteLayers, deleteMask, duplicateLayers, flattenLayers, groupLayers, invertMask,
+  mergeLayers, mergeVisible, moveLayers, toggleClipping, toggleMask, ungroupLayers, type StackChange,
 } from '../utils/layer-ops.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
 import { descendants, paintPlace, repairStack, stackTree, whiteAround, type Place } from '../engine/layer-tree.js';
@@ -58,7 +61,8 @@ import { freeProjectName, screenSize } from './document-presets.js';
 import type { ResizeImageDialog } from './resize-image-dialog.js';
 import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
 import { IMMEDIATE_TRANSFORMS, imageCommandForKey, type ImageCommand } from './image-commands.js';
-import { layerCommandForKey, layerCommandRefusal, type LayerCommand } from './layer-commands.js';
+import { layerCommandForKey, layerCommandRefusal, type LayerCommand, type MaskCommand } from './layer-commands.js';
+import { editedMask, transformLayerMask } from '../engine/layer-mask.js';
 import { SELECTION_COMMANDS, nudgeForKey, selectionCommandForKey, type SelectionCommand } from './selection-commands.js';
 import { keepsFloat } from '../transform/transform-types.js';
 import {
@@ -602,6 +606,7 @@ export class DrawingApp extends LitElement {
       selectMode: 'new',
       layers: [layer],
       activeLayerId: layer.id,
+      ...NO_MASK_EDITED,
       layersPanelOpen: true,
       documentWidth: 800,
       documentHeight: 600,
@@ -1913,15 +1918,25 @@ export class DrawingApp extends LitElement {
     return locks ? locks.request(`ketchup-save:${id}`, {}, write) as Promise<T> : write();
   }
 
-  /** Downscale the display canvas to a project thumbnail; encoding the full viewport each save is wasted work. */
+  /** Downscale the display canvas, or the drawing where that shows something else, to a project thumbnail; encoding the full viewport each save is wasted work. */
   private async _renderThumbnail(): Promise<Blob | null> {
     const source = this.canvas?.mainCanvas;
     if (!source) return null;
-    const scale = Math.min(1, DrawingApp.THUMBNAIL_SIZE / Math.max(source.width, source.height, 1));
+    // That shows no drawing while it shows a mask alone.
+    const drawn = !this.canvas.showsMaskAlone, { documentWidth, documentHeight } = this._state;
+    const { width, height } = drawn ? source : { width: documentWidth, height: documentHeight };
+    const scale = Math.min(1, DrawingApp.THUMBNAIL_SIZE / Math.max(width, height, 1));
     const thumb = document.createElement('canvas');
-    thumb.width = Math.max(1, Math.round(source.width * scale));
-    thumb.height = Math.max(1, Math.round(source.height * scale));
-    thumb.getContext('2d')!.drawImage(source, 0, 0, thumb.width, thumb.height);
+    thumb.width = Math.max(1, Math.round(width * scale));
+    thumb.height = Math.max(1, Math.round(height * scale));
+    const ctx = thumb.getContext('2d')!;
+    if (drawn) {
+      ctx.drawImage(source, 0, 0, thumb.width, thumb.height);
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, thumb.width, thumb.height);
+      this.canvas.drawSmall(ctx, thumb.width, thumb.height);
+    }
     return canvasToBlob(thumb);
   }
 
@@ -2028,7 +2043,6 @@ export class DrawingApp extends LitElement {
           // Groups and adjustments are only what their records say, and a
           // mask never changes: another one takes its place.
           const layerMetas = this._state.layers.map(serializeLayerMeta);
-          const layerMasks = this._state.layers.map(layer => layer.mask);
           const pixelLayers = this._state.layers.filter(isPixelLayer);
           const snapshotWidth = this._state.documentWidth;
           const snapshotHeight = this._state.documentHeight;
@@ -2039,10 +2053,14 @@ export class DrawingApp extends LitElement {
           // its layer, and history with the entry that commit would push
           // (getHistoryAsCommitted), so stored layers and history agree even
           // if the page goes before the float is committed.
-          const floatKey = this.canvas?.getFloatKey() ?? null;
+          const float = this.canvas?.getFloatKey() ?? null;
+          // One on a mask leaves its layer's pixels as they are.
+          const floatOnMask = float?.onMask ? this.canvas!.previewFloatCommit()! : null;
+          const floatKey = float?.onMask ? null : float;
+          const layerMasks = this._state.layers.map(layer => (floatOnMask?.layerId === layer.id ? floatOnMask.mask : layer.mask));
           // Only the viewport moved since the last save and every layer still has
           // its stored blob: skip the full-canvas readback and hashing.
-          const reuseSaved = !floatKey
+          const reuseSaved = !float
             && contentVersionAtSnapshot === this._savedContentVersion
             && this._trackedProjectId === projectId
             && pixelLayers.every(l => this._savedLayerBlobs.has(l.id));
@@ -2052,7 +2070,7 @@ export class DrawingApp extends LitElement {
           // so an autosave of an unmoved huge float reads nothing back.
           const currentLayerRev = (id: string, float = this.canvas?.getFloatKey() ?? null) => {
             const rev = this.canvas?.getLayerRevision(id) ?? null;
-            return float && id === float.layerId && rev !== null ? `${rev}|float:${float.key}` : rev;
+            return float && !float.onMask && id === float.layerId && rev !== null ? `${rev}|float:${float.key}` : rev;
           };
           const layerRevs = pixelLayers.map(l => currentLayerRev(l.id, floatKey));
           // A layer whose revision is the one it was stored under, on the same
@@ -2069,7 +2087,7 @@ export class DrawingApp extends LitElement {
           // rather than storing the layer with a hole.
           const readLayerWithFloat = (layerId: string): ImageData => {
             const preview = this.canvas?.previewFloatCommit() ?? null;
-            if (!preview || preview.layerId !== layerId) throw new Error(`Could not read the float on layer ${layerId}`);
+            if (!preview?.imageData || preview.layerId !== layerId) throw new Error(`Could not read the float on layer ${layerId}`);
             return preview.imageData;
           };
           const deltas = pixelLayers.map((layer, i) => {
@@ -2120,7 +2138,7 @@ export class DrawingApp extends LitElement {
           // gone, its entry on top) and the selection; the next save after it
           // is committed, moved or dropped replaces that entry like any other
           // change.
-          const committed = floatKey ? this.canvas!.getHistoryAsCommitted() : null;
+          const committed = float ? this.canvas!.getHistoryAsCommitted() : null;
           const snapshotSelection = (committed ? committed.selection : this.canvas?.selection) ?? null;
           const historySnapshot = committed?.history ?? this.canvas?.getHistory() ?? [];
           const historyIndex = committed?.index ?? this.canvas?.getHistoryIndex() ?? -1;
@@ -2157,7 +2175,7 @@ export class DrawingApp extends LitElement {
           // delay writing the drawing and undo.
           const thumbKey = `${contentVersionAtSnapshot}|${viewport.zoom},${viewport.panX},${viewport.panY}`
             + `|${viewportSize?.width}x${viewportSize?.height}`;
-          let thumbnailPromise = floatKey || thumbKey !== this._savedThumbKey
+          let thumbnailPromise = float || thumbKey !== this._savedThumbKey
             ? this._renderThumbnail().catch(() => null) : null;
 
           // Capture old blob refs before serializing new ones, so we can reclaim them after save.
@@ -2259,12 +2277,12 @@ export class DrawingApp extends LitElement {
                   const floatNow = this.canvas?.getFloatKey() ?? null;
                   const same = live === layerCanvases[i] && (layerRevs[i] !== null
                     ? currentLayerRev(snap.id, floatNow) === layerRevs[i]
-                    : this._contentVersion === contentVersionAtSnapshot && floatNow?.layerId !== snap.id);
+                    : this._contentVersion === contentVersionAtSnapshot && (floatNow?.onMask || floatNow?.layerId !== snap.id));
                   if (!same) {
                     restart = true;
                     return null;
                   }
-                  imageData = floatNow?.layerId === snap.id
+                  imageData = floatNow?.layerId === snap.id && !floatNow.onMask
                     ? readLayerWithFloat(snap.id)
                     : live.getContext('2d')!.getImageData(0, 0, live.width, live.height);
                   // Record the hash of what is actually stored, so a later save
@@ -2664,8 +2682,9 @@ export class DrawingApp extends LitElement {
     this.canvas.finishWork();
     const layers = this._state.layers.filter(isPixelLayer);
     const selected = this.canvas.selection;
-    let beforeLayers: PixelLayerSnapshot[], after: ReturnType<typeof transformLayers>, stillSelected: Mask | null;
+    let beforeLayers: PixelLayerSnapshot[], after: ReturnType<typeof transformLayers>, masks: Map<string, LayerMask>, stillSelected: Mask | null;
     try {
+      masks = new Map(this._state.layers.flatMap(({ id, mask }) => (mask ? [[id, transformLayerMask(mask, t)] as const] : [])));
       beforeLayers = layers.map(layer => snapshotLayer(layer));
       after = transformLayers(layers, beforeLayers.map(l => l.imageData), t);
       stillSelected = transformSelection(selected, t);
@@ -2677,14 +2696,19 @@ export class DrawingApp extends LitElement {
     this._applyDocumentDimensions(width, height, transformSymmetry(symmetry, beforeWidth, beforeHeight, t));
     if (this._lastSymmetryMode) this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, t);
     const canvases = new Map(layers.map(({ id }, i) => [id, after[i].canvas]));
+    // Groups and adjustments change by their masks alone.
+    const masked = this._state.layers.filter(layer => !isPixelLayer(layer) && layer.mask);
+    const withNewMask = <L extends Layer | LayerSnapshot>(layer: L): L => (layer.mask ? { ...layer, mask: masks.get(layer.id)! } : layer);
     this._state = {
       ...this._state,
-      layers: this._state.layers.map(layer => (isPixelLayer(layer) ? { ...layer, canvas: canvases.get(layer.id)! } : layer)),
+      layers: this._state.layers.map(layer => withNewMask(isPixelLayer(layer) ? { ...layer, canvas: canvases.get(layer.id)! } : layer)),
     };
     this.canvas.pushLayerOperation({
       type: 'crop',
-      beforeLayers,
-      afterLayers: beforeLayers.map((l, i) => ({ ...l, imageData: after[i].imageData })),
+      beforeLayers: [...beforeLayers, ...masked.map(layer => snapshotLayer(layer))],
+      afterLayers: [
+        ...beforeLayers.map((l, i) => withNewMask({ ...l, imageData: after[i].imageData })), ...masked.map(layer => withNewMask(snapshotLayer(layer))),
+      ],
       beforeWidth,
       beforeHeight,
       afterWidth: width,
@@ -2802,6 +2826,7 @@ export class DrawingApp extends LitElement {
       if (!this.canvas.isGestureActive()) this._whenSettled(() => this.canvas.nudgeSelection(nudge.x, nudge.y), { onLayer: true });
       return;
     }
+    const on = this._layersPanel?.markedLayers ?? [this._state.activeLayerId], layerCommand = layerCommandForKey(e, this._state.layers, on);
     if (ctrl && key === 'z' && !e.shiftKey) {
       e.preventDefault();
       this.canvas?.undo();
@@ -2811,10 +2836,10 @@ export class DrawingApp extends LitElement {
     } else if (ctrl && e.shiftKey && !e.altKey && key === 'e' && !this.embedded && !this._state.childMode) {
       e.preventDefault();
       if (!e.repeat) this._requestSave();
-    } else if (layerCommandForKey(e)) {
+    } else if (layerCommand) {
       if (this._state.childMode) return;
       e.preventDefault();
-      if (!e.repeat) this._layerCommand(layerCommandForKey(e)!, this._layersPanel?.markedLayers ?? undefined);
+      if (!e.repeat) this._layerCommand(layerCommand, on);
     } else if (e.key === 'Enter' && this._state.activeTool === 'crop' && this.canvas?.hasCropRect) {
       e.preventDefault();
       this.canvas.commitCrop();
@@ -3021,6 +3046,7 @@ export class DrawingApp extends LitElement {
       selectMode: this._state.selectMode,
       layers: [layer],
       activeLayerId: layer.id,
+      ...NO_MASK_EDITED,
       // On phones the layers sheet would cover the toolbar, so start it closed.
       layersPanelOpen: !this._isMobile,
       documentWidth: w,
@@ -3204,6 +3230,7 @@ export class DrawingApp extends LitElement {
         selectMode: this._state.selectMode,
         layers,
         activeLayerId: validActiveId,
+        ...NO_MASK_EDITED,
         layersPanelOpen: record.layersPanelOpen && !this._isMobile,
         documentWidth: record.canvasWidth,
         documentHeight: record.canvasHeight,
@@ -3360,10 +3387,65 @@ export class DrawingApp extends LitElement {
       return false;
     }
     if (!change) return false;
-    this._state = { ...this._state, layers: change.layers, activeLayerId: change.activeLayerId };
+    this._state = this._withRing({ ...this._state, layers: change.layers, activeLayerId: change.activeLayerId });
     this.canvas?.pushLayerOperation(change.entry);
     this._markDirty();
     return true;
+  }
+
+  /** `state` with its layer edited and not its mask, if another layer is active than now or that mask is gone. */
+  private _withRing(state: DrawingState): DrawingState {
+    const { layers, activeLayerId } = state;
+    const stays = activeLayerId === this._state.activeLayerId && layers.some(l => l.id === activeLayerId && l.mask);
+    return stays ? state : { ...state, editMask: false, maskAlone: false };
+  }
+
+  /** Makes a layer active, with what is painted on next its mask or itself. */
+  private _editMask(id: string, onMask: boolean, alone = false) {
+    const layer = this._state.layers.find(l => l.id === id), { activeLayerId, editMask, maskAlone } = this._state;
+    if (!layer) return;
+    onMask &&= !!layer.mask && !this._state.childMode;
+    if (id === activeLayerId && onMask === editMask && alone === maskAlone) return;
+    if (id !== activeLayerId || onMask !== editMask) this.canvas?.finishWork();
+    this._state = { ...this._state, activeLayerId: id, editMask: onMask, maskAlone: alone && onMask };
+    if (id !== activeLayerId) this._markDirty('setting');
+  }
+
+  /** Does something with a layer's mask. */
+  private _maskCommand(command: MaskCommand, id: string) {
+    const layer = this._state.layers.find(l => l.id === id)!, { activeLayerId, editMask, maskAlone, documentWidth, documentHeight } = this._state;
+    const size = { width: documentWidth, height: documentHeight }, active = id === activeLayerId;
+    switch (command) {
+      case 'add-mask':
+      case 'add-hiding-mask':
+        this._whenSettled(() => {
+          this.canvas?.finishWork();
+          const selection = this.canvas?.selection ?? null, hides = command === 'add-hiding-mask';
+          if (!this._changeStack(({ layers }) => addMask(layers, id, size, selection, hides))) return;
+          // A group's paint goes there as it is; what is moved is still the group.
+          if (layer.kind !== 'group') this._state = { ...this._state, editMask: true };
+          this._state = { ...this._state, maskColor: hides || selection ? '#ffffff' : '#000000' };
+        });
+        return;
+      case 'switch-mask':
+        this._editMask(id, !(active && editMask));
+        return;
+      case 'show-mask':
+        if (active && maskAlone) {
+          this._editMask(id, true);
+          return;
+        }
+        this._editMask(id, true, true);
+        this._provider.setValue(this._buildContextValue());
+        if (this.canvas && !this.canvas.canShowMask()) this._editMask(id, true);
+        return;
+      case 'select-mask':
+        this._whenSettled(() => this.canvas.selectMask(id, 'new'));
+        return;
+    }
+    this.canvas?.finishWork();
+    const make = { 'toggle-mask': toggleMask, 'invert-mask': invertMask, 'apply-mask': applyMask, 'delete-mask': deleteMask }[command];
+    this._changeStack(({ layers }) => make(layers, id));
   }
 
   private _onOutOfMemory() {
@@ -3406,7 +3488,7 @@ export class DrawingApp extends LitElement {
     this._activeBeforeChild ??= activeLayerId;
     if (place !== null) {
       this.canvas?.finishWork();
-      this._state = { ...this._state, activeLayerId: place };
+      this._state = { ...this._state, activeLayerId: place, editMask: false, maskAlone: false };
       this._markDirty('setting');
       this._provider.setValue(this._buildContextValue());
     }
@@ -3437,6 +3519,17 @@ export class DrawingApp extends LitElement {
           this.canvas?.finishWork();
           this._duplicate(ids);
         });
+        return;
+      case 'add-mask':
+      case 'add-hiding-mask':
+      case 'switch-mask':
+      case 'select-mask':
+      case 'toggle-mask':
+      case 'show-mask':
+      case 'invert-mask':
+      case 'apply-mask':
+      case 'delete-mask':
+        this._maskCommand(command, ids[0]);
         return;
       case 'delete': {
         this._acceptPastedImage();
@@ -3549,10 +3642,12 @@ export class DrawingApp extends LitElement {
       },
       setActiveLayer: (id: string) => {
         if (!this._state.layers.some(l => l.id === id)) return;
-        if (id === this._state.activeLayerId) return;
-        this.canvas?.finishWork();
-        this._state = { ...this._state, activeLayerId: id };
-        this._markDirty('setting');
+        if (id !== this._state.activeLayerId) this._editMask(id, false);
+      },
+      editMask: (id: string, onMask: boolean) => this._editMask(id, onMask),
+      setMaskColor: (maskColor: string) => { this._state = { ...this._state, maskColor }; },
+      selectMask: (layerId: string, how: SelectMode) => {
+        if (this._selectionEditable) this._whenSettled(() => this.canvas.selectMask(layerId, how));
       },
       setLayerVisibility: (id: string, visible: boolean) => {
         const layer = this._state.layers.find(l => l.id === id);
@@ -3894,6 +3989,9 @@ export class DrawingApp extends LitElement {
             this._state = { ...this._state, activeLayerId: back! };
           }
           this._activeBeforeChild = null;
+          // What is under way on a mask ends there: none is edited in Child Mode.
+          if (on && editedMask(this._state)) this.canvas?.finishWork();
+          this._state = { ...this._state, editMask: false, maskAlone: false };
         }
         this._state = { ...this._state, childMode: on };
         this.canvas?.shadeSelection?.(false);
@@ -4432,15 +4530,15 @@ export class DrawingApp extends LitElement {
   }
 
   private _onLayerUndo(e: CustomEvent) {
-    const detail = e.detail;
+    const detail = e.detail, before = this._state;
     switch (detail.action) {
       case 'remove-layer': {
         const removedIdx = this._state.layers.findIndex(l => l.id === detail.layerId);
         const newLayers = [...repairStack(this._state.layers.filter(l => l.id !== detail.layerId))];
         if (newLayers.length === 0) return;
         // What was active before it came, or else the one below it.
-        const before = newLayers.find(l => l.id === detail.active) ?? newLayers[Math.min(Math.max(0, removedIdx - 1), newLayers.length - 1)];
-        const newActiveId = this._state.activeLayerId === detail.layerId ? before.id : this._state.activeLayerId;
+        const next = newLayers.find(l => l.id === detail.active) ?? newLayers[Math.min(Math.max(0, removedIdx - 1), newLayers.length - 1)];
+        const newActiveId = this._state.activeLayerId === detail.layerId ? next.id : this._state.activeLayerId;
         this._state = { ...this._state, layers: newLayers, activeLayerId: newActiveId };
         break;
       }
@@ -4509,6 +4607,9 @@ export class DrawingApp extends LitElement {
         this._state = { ...this._state, layers, activeLayerId: active ?? layers.at(-1)?.id ?? '' };
         break;
       }
+    }
+    if (this._state.activeLayerId !== before.activeLayerId || !this._state.layers.some(l => l.id === before.activeLayerId && l.mask)) {
+      this._state = { ...this._state, editMask: false, maskAlone: false };
     }
     this._markDirty();
     // The step is drawn before the next update hands the layers on: with these, not with those it was made from.

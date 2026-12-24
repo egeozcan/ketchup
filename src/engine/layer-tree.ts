@@ -83,7 +83,7 @@ const numbers = new WeakMap<object, number>();
 let numbered = 0;
 
 /** A number for something that is replaced rather than changed, so that it can be told from another in text. */
-function numberOf(value: object): number {
+export function numberOf(value: object): number {
   let number = numbers.get(value);
   if (number === undefined) numbers.set(value, number = ++numbered);
   return number;

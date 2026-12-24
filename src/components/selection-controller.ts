@@ -28,8 +28,8 @@ const DOUBLE_CLICK_MS = 500;
 const CLOSING_REACH = 8;
 const CLOSING_REACH_TOUCH = 22;
 
-const HIDDEN_LAYER = 'This layer is hidden';
 const EMPTY_LAYER = 'This layer is empty';
+const EMPTY_MASK = 'This mask shows nothing';
 const NOTHING_LEFT = 'Nothing is selected any more';
 const NO_MODIFIERS: TransformModifiers = { shift: false, ctrl: false, alt: false };
 
@@ -54,8 +54,8 @@ export interface SelectionHost {
   /** What is selected, as far as this editor shows it: null in Child Mode. */
   selection(): Mask | null;
   view(): SelectionView;
-  /** The active layer. */
-  layer(): { id: string; visible: boolean } | null;
+  /** The active layer, if it has pixels, and why it doesn't show, if it doesn't. */
+  layer(): { id: string; hidden: string | null } | null;
   /** A layer's pixels, hidden or not, or with null those of all that is visible, as it looks together. Null if there is no such layer. */
   pixels(layerId: string | null): SelectionPixels | null;
   /** Whether the selection's handles may show: nothing else is being worked on, and there is someone to press them. */
@@ -654,7 +654,7 @@ export class SelectionController {
     if (x < 0 || y < 0 || x >= docWidth || y >= docHeight) return this._apply(null, how);
     // Where the active layer has no pixels, a group's say, it looks at the picture.
     const options = this._host.options(), layer = options.allLayers ? null : this._host.layer();
-    if (layer && !layer.visible) return this.say(HIDDEN_LAYER);
+    if (layer?.hidden) return this.say(layer.hidden);
     this._find(layer?.id ?? null, source => selectAlike(source, x, y, options), mask => this._apply(mask, how));
   }
 
@@ -664,6 +664,13 @@ export class SelectionController {
       if (mask.bounds) this._apply(mask, this._mode(how));
       else this.say(EMPTY_LAYER);
     });
+  }
+
+  /** Selects what a mask of the document's size covers. */
+  selectMask(mask: Mask, how: SelectMode) {
+    if (!mask.bounds) return this.say(EMPTY_MASK);
+    const steps = function* () { return mask; };
+    this.jobs.start({ begin: () => ({ steps: this._withOutline(steps()) }), done: () => this._apply(mask, this._mode(how)) });
   }
 
   private _find(layerId: string | null, find: (source: PixelSource) => Generator<void, Mask>, done: (mask: Mask) => void) {

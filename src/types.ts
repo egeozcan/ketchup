@@ -151,6 +151,17 @@ export interface DrawingState {
    */
   layers: Layer[];
   activeLayerId: string;
+  /**
+   * The active layer's mask is being edited, not the layer (`editedMask` in
+   * `engine/layer-mask.ts` says where paint goes); for a group only what moves
+   * or takes pixels asks. Every way of choosing a layer but its mask's picture
+   * ends it. Not stored, nor are the next two.
+   */
+  editMask: boolean;
+  /** What is painted on masks, a grey: black hides, white shows. */
+  maskColor: string;
+  /** The canvas shows the mask being edited in place of the drawing. */
+  maskAlone: boolean;
   layersPanelOpen: boolean;
   documentWidth: number;
   documentHeight: number;
@@ -177,9 +188,24 @@ export interface SelectionChange {
   after: Mask | null;
 }
 
+/** What is so of the masks as a drawing opens, or once another layer is chosen. */
+export const NO_MASK_EDITED = { editMask: false, maskColor: '#000000', maskAlone: false } satisfies Partial<DrawingState>;
+
+/** A layer's mask before a step and after it; null for none. */
+export interface MaskChange {
+  before: LayerMask | null;
+  after: LayerMask | null;
+}
+
 export type HistoryEntry = (
   | { type: 'draw'; layerId: string; before: ImageData; after: ImageData }
-  | { type: 'patch'; layerId: string; parts?: { x: number; y: number; before: ImageData; after: ImageData }[]; x: number; y: number; before: ImageData; after: ImageData }
+  | {
+      type: 'patch'; layerId: string; parts?: { x: number; y: number; before: ImageData; after: ImageData }[]; x: number; y: number; before: ImageData; after: ImageData;
+      /** The pixels are the layer's mask's, in grey, and not its own. */
+      onMask?: true;
+      /** The layer's mask, where the step changes that too. */
+      mask?: MaskChange;
+    }
   /** `active`: what was active before, where that isn't the layer below it. */
   | { type: 'add-layer'; layer: LayerSnapshot; index: number; active?: string }
   | { type: 'delete-layer'; layer: LayerSnapshot; index: number }
@@ -214,6 +240,8 @@ export type HistoryEntry = (
     }
   | { type: 'alpha-lock'; layerId: string; before: boolean; after: boolean }
   | { type: 'blend-mode'; layerId: string; before: GroupBlendMode; after: GroupBlendMode }
+  /** The layer gets a mask or loses it, or has another one: the pixels stay as they are. */
+  | ({ type: 'mask'; layerId: string } & MaskChange)
   /** Both sides name the same properties. */
   | { type: 'props'; layerId: string; before: LayerProps; after: LayerProps }
   | {

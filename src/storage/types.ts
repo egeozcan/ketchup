@@ -107,11 +107,20 @@ export interface SerializedLayerMaskMeta {
   linked: boolean;
 }
 
+/** A layer's mask as history holds it, in one piece. */
+export type SerializedWholeMask = SerializedLayerMaskMeta & { mask: SerializedMask };
+
+/** A layer's mask before a step and after it; null for none. */
+export type SerializedMaskChange = {
+  before: SerializedWholeMask | null;
+  after: SerializedWholeMask | null;
+};
+
 /** A layer as history holds it. */
 export interface SerializedLayerSnapshot extends SerializedLayerMeta {
   /** There for a layer with pixels, and only for one. */
   imageData?: SerializedImageData;
-  mask?: SerializedLayerMaskMeta & { mask: SerializedMask };
+  mask?: SerializedWholeMask;
 }
 
 /** A copy of the layer `copyOf`, which holds no pixels: redone, that one is copied again. */
@@ -141,7 +150,12 @@ export interface SerializedSelectionChange {
 
 export type SerializedHistoryEntry = (
   | { type: 'draw'; layerId: string; before: SerializedImageData; after: SerializedImageData }
-  | { type: 'patch'; layerId: string; parts?: { x: number; y: number; before: SerializedImageData; after: SerializedImageData }[]; x: number; y: number; before: SerializedImageData; after: SerializedImageData }
+  | {
+      type: 'patch'; layerId: string; parts?: { x: number; y: number; before: SerializedImageData; after: SerializedImageData }[]; x: number; y: number; before: SerializedImageData; after: SerializedImageData;
+      /** The pixels are the layer's mask's, in grey. */
+      onMask?: true;
+      mask?: SerializedMaskChange;
+    }
   | { type: 'add-layer'; layer: SerializedLayerSnapshot; index: number; active?: string }
   | { type: 'delete-layer'; layer: SerializedLayerSnapshot; index: number }
   | { type: 'reorder'; fromIndex: number; toIndex: number }
@@ -172,6 +186,7 @@ export type SerializedHistoryEntry = (
     }
   | { type: 'blend-mode'; layerId: string; before: string; after: string }
   | { type: 'alpha-lock'; layerId: string; before: boolean; after: boolean }
+  | ({ type: 'mask'; layerId: string } & SerializedMaskChange)
   | { type: 'props'; layerId: string; before: LayerProps; after: LayerProps }
   | {
       type: 'stack';

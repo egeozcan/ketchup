@@ -125,6 +125,11 @@ export function collectBlobRefsFromEntry(
   const addLayers = (layers: unknown) => {
     if (Array.isArray(layers)) layers.forEach(addLayer);
   };
+  /** The masks before and after a step. */
+  const addMasks = (change: unknown) => {
+    if (!isObject(change)) return;
+    for (const mask of [change.before, change.after]) if (isObject(mask)) addRef(mask.mask);
+  };
   // Any step may have changed the selection as well.
   if (isObject(e.selection)) {
     addRef(e.selection.before);
@@ -135,6 +140,7 @@ export function collectBlobRefsFromEntry(
       if (Array.isArray(e.parts)) for (const p of e.parts) {
         if (isObject(p)) { addRef(p.before); addRef(p.after); }
       }
+      addMasks(e.mask);
       // fall through
     case 'draw':
     case 'transform':
@@ -149,6 +155,9 @@ export function collectBlobRefsFromEntry(
     case 'merge':
       addLayers(e.beforeLayers);
       addLayers(e.afterLayers);
+      break;
+    case 'mask':
+      addMasks(e);
       break;
     case 'stack':
       addLayers(e.removed);

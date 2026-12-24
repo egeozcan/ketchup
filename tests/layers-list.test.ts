@@ -81,7 +81,7 @@ describe('the rows', () => {
     const below = [...s.row('b').querySelectorAll('.opacity-row')].map(r => [...r.children].map(el => (el.classList[1] ?? el.classList[0] ?? el.localName)));
     expect(below).toEqual([['blend-mode-select', 'clip-btn'], ['input', 'opacity-value']]);
     expect(s.root.querySelectorAll('.opacity-row')).toHaveLength(2);
-    expect(s.bar()).toBe('Add Group Delete More');
+    expect(s.bar()).toBe('Add Group Mask Delete More');
   });
 
   it('are small from the first structure on, with lock and arrows in the active one, until another document opens', async () => {
@@ -172,6 +172,10 @@ describe('the rows', () => {
     scrollTop = 0;
     await s.shown();
     expect(scrollTop).toBe(0);
+    // A mask, whose buttons make the row a higher one, brings all of it in view.
+    s.ctx().layerCommand('add-mask');
+    await s.shown();
+    expect(scrollTop).toBe(50);
   });
 });
 
@@ -297,7 +301,7 @@ describe('marking several layers', () => {
 
   it('is by touch once "Select layers" was chosen, with buttons for it until done', async () => {
     const s = await list('a b c d', { active: 'a', mobile: true });
-    expect(s.bar()).toBe('Add Group Delete More');
+    expect(s.bar()).toBe('Add Group Mask Delete More');
     await s.click(s.button('More actions'));
     await s.click(s.item('Select layers'));
     expect([s.marked(), s.bar()]).toEqual(['a', 'Group Merge Duplicate Delete Done']);
@@ -314,11 +318,11 @@ describe('marking several layers', () => {
     await s.press('b');
     await s.press('c');
     await s.click(s.button('group'));
-    expect([s.names(), s.bar(), s.root.querySelector('.refusal')]).toEqual(['a Group 1[b c] d (Group 1)', 'Add Group Delete More', null]);
+    expect([s.names(), s.bar(), s.root.querySelector('.refusal')]).toEqual(['a Group 1[b c] d (Group 1)', 'Add Group Mask Delete More', null]);
     await s.click(s.button('More actions'));
     await s.click(s.item('Select layers'));
     await s.click(s.button('done'));
-    expect([s.marked(), s.bar()]).toEqual(['', 'Add Group Delete More']);
+    expect([s.marked(), s.bar()]).toEqual(['', 'Add Group Mask Delete More']);
   });
 });
 
@@ -520,5 +524,5 @@ it('leaves the stack of a document that has just opened alone', async () => {
   await s.click(s.item('Select layers'));
   s.app._state = { ...makeState({ layers: s.app._state.layers.map((l: Layer) => ({ ...l, id: `${l.id}2` })) }) };
   await s.shown();
-  expect([s.marked(), s.bar()]).toEqual(['', 'Add Group Delete More']);
+  expect([s.marked(), s.bar()]).toEqual(['', 'Add Group Mask Delete More']);
 });

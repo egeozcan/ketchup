@@ -108,6 +108,9 @@ const OPEN_MS = 600;
 const EDGE = 32;
 const SCROLL_SPEED = 600;
 
+/** What in a row is a button only for the keyboard's sake: a press on it is one on the row. */
+export const ROW_BUTTONS = '.layer-name, .pic-btn';
+
 /** Whether there is more in the list than it has room for. */
 export const listScrolls = (list: HTMLElement): boolean => list.scrollHeight > list.clientHeight + 1;
 
@@ -147,9 +150,9 @@ export class LayerDrag {
     this._forget();
     if (e.button !== 0) return;
     const path = e.composedPath().filter((node): node is Element => node instanceof Element);
-    // A control in the row (the opacity slider, say) has a drag of its own; the name, a button too, hasn't.
+    // A control in the row (the opacity slider, say) has a drag of its own; the name and the pictures, buttons too, haven't.
     const control = path[0]?.closest('input, select, button, textarea');
-    if (control && !control.classList.contains('layer-name')) return;
+    if (control && !control.matches(ROW_BUTTONS)) return;
     const id = path.find((el): el is HTMLElement => el.classList.contains('layer-row'))?.dataset.layerId;
     const list = this._host.list();
     if (id === undefined || !list) return;

@@ -468,7 +468,7 @@ describe('a stamp in a selection', () => {
       stamp(s, 60, 30, 40, 30);
       s.c._composite(false);
       const merged = s.c._layerWithTransform(s.layer(), 'l1');
-      const sampled = data(merged).slice(), stored = s.canvas.previewFloatCommit()!.imageData.data;
+      const sampled = data(merged).slice(), stored = s.canvas.previewFloatCommit()!.imageData!.data;
       // One at half its opacity is merged with the stamp for the view, one with a blend mode for the stack's picture.
       const merge = layer.blendMode ? s.c._stackView._full.canvas : s.c._transformViewCanvas;
       const view = merge ? data(merge).slice() : null;

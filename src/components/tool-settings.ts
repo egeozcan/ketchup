@@ -9,6 +9,7 @@ import type { PressureCurveName, TipShape, OrientationMode, BrushDescriptor, Bru
 import { BRUSH_BLEND_MODE_LABELS, TEXTURE_MODE_LABELS } from '../engine/types.js';
 import { BRUSH_PRESETS, MAX_SCATTER, MAX_SCATTER_COUNT, colorDynamicsActive, copyDescriptor, MIN_AIRBRUSH_RATE, MAX_AIRBRUSH_RATE, normalizeAirbrushRate } from '../engine/brush-presets.js';
 import { texturePatternList } from '../engine/brush-texture.js';
+import { editedMask } from '../engine/layer-mask.js';
 import { getDefaultTipDescriptor, getTipCapabilities } from '../engine/brush-capabilities.js';
 import { isTipMissing, tipMaskRevision } from '../engine/tip-images.js';
 import { tipFootprint, tipGenerators } from '../engine/tip-generators.js';
@@ -980,6 +981,40 @@ export class ToolSettings extends LitElement {
       color: #888;
     }
 
+    .mask-ends {
+      display: flex;
+    }
+
+    .mask-ends button {
+      padding: 0.25rem 0.5rem;
+      border: 1px solid #555;
+      background: #444;
+      color: #ddd;
+      font: inherit;
+      font-size: 0.8125rem;
+      cursor: pointer;
+    }
+
+    .mask-ends button:first-child {
+      border-radius: 0.25rem 0 0 0.25rem;
+    }
+
+    .mask-ends button:last-child {
+      margin-left: -1px;
+      border-radius: 0 0.25rem 0.25rem 0;
+    }
+
+    .mask-ends button:hover {
+      background: #555;
+    }
+
+    .mask-ends button.active {
+      position: relative;
+      border-color: #5b8cf7;
+      background: #5b8cf7;
+      color: #fff;
+    }
+
     .color-chip {
       width: 1.25rem;
       height: 1.25rem;
@@ -1158,6 +1193,16 @@ export class ToolSettings extends LitElement {
       :host(:not([mobile])) .transform-input {
         width: 3rem;
       }
+
+      /* The paint of a mask needs more room than a colour, which this gives it. */
+      .mask-paint ~ .panel-wrap .symmetry-trigger-label {
+        display: none;
+      }
+    }
+
+    /* It takes the place of one small button. */
+    :host(:not([mobile])) .mask-paint > input[type="range"] {
+      width: 4rem;
     }
 
     @media (max-width: 1160px) {
@@ -1189,6 +1234,14 @@ export class ToolSettings extends LitElement {
 
       :host(:not([mobile])) .section > input[type="range"] {
         width: 3.5rem;
+      }
+
+      :host(:not([mobile])) .mask-paint .size-value {
+        display: none;
+      }
+
+      :host(:not([mobile])) .mask-ends button {
+        padding: 0.25rem 0.375rem;
       }
     }
 
@@ -1924,6 +1977,26 @@ export class ToolSettings extends LitElement {
     `;
   }
 
+  /** What a mask is painted with, in place of the colours: a grey, as how much it lets show. */
+  private _renderMaskPaint() {
+    const shows = parseInt(this.ctx.state.maskColor.slice(1, 3), 16);
+    const set = (level: number) => this.ctx.setMaskColor(`#${level.toString(16).padStart(2, '0').repeat(3)}`);
+    const button = (label: string, level: number, title: string) => html`
+      <button class=${shows === level ? 'active' : ''} aria-pressed=${String(shows === level)} title=${title} @click=${() => set(level)}>${label}</button>`;
+    return html`
+      <div class="section mask-paint" role="group" aria-label="Paint on the mask">
+        <div class="mask-ends">
+          ${button('Hide', 0, 'Paint hides the layer (the eraser brings it back)')}
+          ${button('Show', 255, 'Paint brings the layer back (the eraser hides it)')}
+        </div>
+        <input type="range" min="0" max="100" aria-label="How much of the layer shows where you paint"
+          title=${`Shows ${Math.round(shows / 2.55)}% of the layer where you paint`}
+          .value=${String(Math.round(shows / 2.55))}
+          @input=${(e: Event) => set(Math.round(Number((e.target as HTMLInputElement).value) * 2.55))} />
+        <span class="size-value">${Math.round(shows / 2.55)}%</span>
+      </div>`;
+  }
+
   /**
    * Symmetry: a button with a panel on the desktop bar; on a phone its tiles,
    * straight in the tool's sheet, which "Move centre" closes to show the canvas.
@@ -2615,12 +2688,14 @@ export class ToolSettings extends LitElement {
       ${colorSlider('Saturation', 'saturation', 'How much more or less colourful each dab can randomly be.')}
       ${colorSlider('Brightness', 'brightness', 'How much lighter or darker each dab can randomly be.')}
       ${colorSlider('Purity', 'purity', 'Makes the whole stroke less colourful (toward grey at -100%) or more.', -100)}
-      ${colorSlider('FG/BG', 'fgBg', 'How far each dab can randomly move from the stroke colour toward the fill colour.')}
-      <div class="section">
-        <label title="The colour FG/BG moves each dab toward; it is also the fill colour of shapes.">Fill colour</label>
-        <input type="color" aria-label="Fill colour" .value=${this.ctx.state.fillColor} @input=${(e: Event) => this._onFillColor(e)} />
-      </div>
-      ${colorSwitch('Pressure', 'fgBgPressure', 'Let pen pressure set the mix instead of chance: light pressure goes toward the fill colour. A mouse always presses fully.')}
+      ${editedMask(this.ctx.state) ? nothing : html`
+        ${colorSlider('FG/BG', 'fgBg', 'How far each dab can randomly move from the stroke colour toward the fill colour.')}
+        <div class="section">
+          <label title="The colour FG/BG moves each dab toward; it is also the fill colour of shapes.">Fill colour</label>
+          <input type="color" aria-label="Fill colour" .value=${this.ctx.state.fillColor} @input=${(e: Event) => this._onFillColor(e)} />
+        </div>
+        ${colorSwitch('Pressure', 'fgBgPressure', 'Let pen pressure set the mix instead of chance: light pressure goes toward the fill colour. A mouse always presses fully.')}
+      `}
       ${colorSwitch('Per tip', 'perTip', 'Vary the colour at every dab. Off picks one variation for the whole stroke.')}
       `,
       texture: () => html`
@@ -2730,7 +2805,7 @@ export class ToolSettings extends LitElement {
     }
     const brushSize = brush.size;
 
-    const isMobile = this.ctx.isMobile;
+    const isMobile = this.ctx.isMobile, onMask = editedMask(state) !== null;
 
     return html`
       ${!isMobile ? html`
@@ -2803,7 +2878,7 @@ export class ToolSettings extends LitElement {
       ` : nothing}
 
       ${activeTool !== 'eraser' && activeTool !== 'stamp' ? html`
-      ${isMobile ? html`
+      ${onMask ? this._renderMaskPaint() : isMobile ? html`
         <div class="section">
           <label>Color</label>
           ${this._renderColorControls(strokeColor)}
@@ -2951,7 +3026,7 @@ export class ToolSettings extends LitElement {
                 <input type="checkbox" .checked=${useFill} @change=${this._onUseFill} />
                 Fill
               </label>
-              ${useFill
+              ${useFill && !onMask
             ? html`
                     <input
                       type="color"

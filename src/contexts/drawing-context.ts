@@ -68,6 +68,12 @@ export interface DrawingContextValue {
   /** Folds a group in the list, or opens it. No undo step. */
   setGroupClosed: (id: string, closed: boolean) => void;
   setActiveLayer: (id: string) => void;
+  /** Chooses a layer and whether its mask is edited or itself; for a group that is what Move and Transform take. */
+  editMask: (id: string, onMask: boolean) => void;
+  /** What is painted on masks, a grey. */
+  setMaskColor: (color: string) => void;
+  /** Selects what a layer's mask shows, or combines that with the selection, without making it the active layer. */
+  selectMask: (layerId: string, how: SelectMode) => void;
   setLayerVisibility: (id: string, visible: boolean) => void;
   setLayerOpacity: (id: string, opacity: number) => void;
   renameLayer: (id: string, name: string) => void;

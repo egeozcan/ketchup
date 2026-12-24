@@ -24,7 +24,18 @@ The buttons below the layers panel's list add, group and delete layers; all comm
 
 **By keyboard**, Tab to a layer's name: the arrow keys go from name to name and fold groups, Enter chooses, Shift+Enter marks up to there, F2 renames, and the menu key opens the menu.
 
-To paint or move pixels, choose a layer: a group has none of its own. In Child Mode, a layer that paint wouldn't show on is left alone, and what is painted goes on the topmost layer or on a new one above everything.
+To paint or move pixels, choose a layer: a group has none of its own, though it may have a mask (below). In Child Mode, a layer that paint wouldn't show on is left alone, and what is painted goes on the topmost layer or on a new one above everything.
+
+## Masks
+
+A mask hides parts of a layer, or of a whole group, without deleting anything: paint on it to hide, and paint again to bring back.
+
+- **Make one** with the mask button below the layers list or Shift+M. It shows everything at first, or with something selected only that. With Alt (or *Add mask that hides* in ⋯) it is the other way round.
+- **Paint on it.** The mask's picture beside the layer's own has a ring while it is the one being edited, and the canvas says so. In place of the colours there are *Hide*, *Show* and a slider for anything between. The eraser does the opposite, so `B` hides and `E` brings back. Everything else works on a mask too: shapes, fill, text, stamps, selections, symmetry.
+- **Go back to the layer** with *Edit layer* on the canvas, a press on its picture, or Shift+M, which switches between the two. A group has no pixels, so with a group chosen paint always goes to its mask.
+- **The buttons under the layer** turn its mask off and on, show it alone in black and white, invert it, select what it shows (also Ctrl/Cmd+click on its picture), apply it, which deletes what it hides, or delete it.
+
+If a stroke doesn't show because a mask, a group or the layer below hides it, the canvas tells you which.
 
 ## Symmetry drawing
 

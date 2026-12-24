@@ -467,7 +467,7 @@ describe('the wand', () => {
   it('looks at the active layer, or at all that shows', () => {
     const s = wand();
     s.pixels.set('visible', { source: pixels(() => [9, 9, 9, 255]), key: () => '1' });
-    s.host.layer.mockReturnValue({ id: 'l1', visible: false });
+    s.host.layer.mockReturnValue({ id: 'l1', hidden: 'This layer is hidden' });
     s.press('mouse', 50, 50);
     expect(s.host.select).not.toHaveBeenCalled();
     expect(s.controller.message).toBe('This layer is hidden');

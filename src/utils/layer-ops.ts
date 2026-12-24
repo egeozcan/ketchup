@@ -9,14 +9,17 @@
 import {
   descendants, flatLayers, insideOf, isList, isShown, itemOf, newPlace, placeAt, repairStack, stackTree, type Place,
 } from '../engine/layer-tree.js';
+import { invertLayerMask, newLayerMask, withMask } from '../engine/layer-mask.js';
+import type { Mask } from '../engine/mask.js';
 import { placed, StackDraft, type Draft } from '../engine/stack-draft.js';
 import { renderStack } from '../engine/stack-renderer.js';
 import { liveSource } from '../engine/stack-source.js';
 import {
-  isPixelLayer, type HistoryEntry, type Layer, type LayerCopy, type LayerProps, type LayerSnapshot, type PixelLayer,
+  isPixelLayer, type HistoryEntry, type Layer, type LayerCopy, type LayerMask, type LayerProps, type LayerSnapshot, type PixelLayer,
   type StackPlace,
 } from '../types.js';
 import { allocateLayerCanvas } from './document-transform.js';
+import { changedPixelPatch } from './image-diff.js';
 import { layerFromSnapshot, snapshotLayer } from './layer-snapshot.js';
 import { generateUUID } from './uuid.js';
 
@@ -256,6 +259,64 @@ export function withProps(layer: Layer, { clipped, maskEnabled, maskLinked, adju
   }
   return adjustment && next.kind === 'adjustment' ? { ...next, adjustment } : next;
 }
+
+// ── Masks ─────────────────────────────────────────────────
+
+/** `layers` with `id` made active, whose layer becomes `make`'s; null if there is no such layer, or that is as it was. */
+function changeLayer(
+  layers: readonly Layer[], id: string, make: (layer: Layer) => { layer: Layer; entry: HistoryEntry } | null,
+): StackChange | null {
+  const layer = layers.find(l => l.id === id), made = layer && make(layer);
+  return made ? { layers: layers.map(l => (l === layer ? made.layer : l)), activeLayerId: id, entry: made.entry } : null;
+}
+
+const maskChange = (layer: Layer, after: LayerMask | null) => (
+  { layer: withMask(layer, after), entry: { type: 'mask' as const, layerId: layer.id, before: layer.mask ?? null, after } });
+
+/**
+ * Gives a layer a mask (`newLayerMask`), of what is selected if anything is,
+ * and makes it active. The selection ends with that, or painting on the mask
+ * would be limited to it unasked.
+ */
+export function addMask(layers: readonly Layer[], id: string, { width, height }: Size, selection: Mask | null, hides: boolean): StackChange | null {
+  return changeLayer(layers, id, layer => {
+    if (layer.mask) return null;
+    const { entry, ...changed } = maskChange(layer, newLayerMask(width, height, selection, hides));
+    return { ...changed, entry: selection ? { ...entry, selection: { before: selection, after: null } } : entry };
+  });
+}
+
+/** Shows what the layer's mask hid, and hides what it showed. */
+export const invertMask = (layers: readonly Layer[], id: string): StackChange | null => (
+  changeLayer(layers, id, layer => layer.mask ? maskChange(layer, invertLayerMask(layer.mask)) : null));
+
+export const deleteMask = (layers: readonly Layer[], id: string): StackChange | null => (
+  changeLayer(layers, id, layer => layer.mask ? maskChange(layer, null) : null));
+
+/** Turns the layer's mask off, or on again. */
+export const toggleMask = (layers: readonly Layer[], id: string): StackChange | null => changeLayer(layers, id, layer => {
+  if (!layer.mask) return null;
+  const before = { maskEnabled: layer.mask.enabled }, after = { maskEnabled: !layer.mask.enabled };
+  return { layer: withProps(layer, after), entry: { type: 'props', layerId: id, before, after } };
+});
+
+/**
+ * Deletes what the mask of a layer with pixels hides, and the mask, so that
+ * it looks as it did. The pixels come on another canvas, which is given up
+ * with no harm done if there is no memory for all this.
+ */
+export const applyMask = (layers: readonly Layer[], id: string): StackChange | null => changeLayer(layers, id, layer => {
+  if (!layer.mask || !isPixelLayer(layer)) return null;
+  const { canvas, mask } = layer, page = { x: 0, y: 0, w: canvas.width, h: canvas.height };
+  const applied = allocateLayerCanvas(page.w, page.h), ctx = applied.getContext('2d')!;
+  // What is drawn on nothing at its full opacity with its mask and no more.
+  renderStack(ctx, stackTree([{ ...layer, visible: true, opacity: 1, blendMode: 'normal', clipped: false, parent: undefined }]), page, liveSource(page.w, page.h, null));
+  const patch = changedPixelPatch(
+    canvas.getContext('2d')!.getImageData(0, 0, page.w, page.h), ctx.getImageData(0, 0, page.w, page.h), 0, 0);
+  const { layer: bare, entry } = maskChange({ ...layer, canvas: applied }, null);
+  if (!patch) return { layer: withMask(layer, null), entry };
+  return { layer: bare, entry: { type: 'patch', layerId: id, ...patch, mask: { before: mask, after: null } } };
+});
 
 // ── Duplicating ───────────────────────────────────────────
 

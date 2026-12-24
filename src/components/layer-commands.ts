@@ -4,7 +4,12 @@ import { MOD_KEY } from '../utils/platform.js';
 
 /** What can be done to the layers list, or with the layers that are marked in it (`ctx.layerCommand`). */
 export type LayerCommand =
-  | 'add' | 'duplicate' | 'delete' | 'group' | 'ungroup' | 'clip' | 'merge' | 'merge-visible' | 'flatten' | 'select-pixels';
+  | 'add' | 'duplicate' | 'delete' | 'group' | 'ungroup' | 'clip' | 'merge' | 'merge-visible' | 'flatten' | 'select-pixels'
+  | MaskCommand;
+
+/** What can be done with a single layer's mask. */
+export type MaskCommand =
+  | 'add-mask' | 'add-hiding-mask' | 'switch-mask' | 'select-mask' | 'toggle-mask' | 'show-mask' | 'invert-mask' | 'apply-mask' | 'delete-mask';
 
 const MERGE_LABELS: Record<Merge['kind'], string> = {
   down: 'Merge down', clipped: 'Merge clipped layers', group: 'Merge group', marked: 'Merge marked layers',
@@ -12,6 +17,12 @@ const MERGE_LABELS: Record<Merge['kind'], string> = {
 
 /** The layers there are, and the ids of those a command is for: the marked ones, or else the active one. */
 type For = [layers: readonly Layer[], ids: readonly string[]];
+
+const theOne = (...[layers, ids]: For) => (ids.length === 1 ? layers.find(({ id }) => id === ids[0]) : undefined);
+const ONE_LAYER = 'Choose a single layer for this';
+/** Why a command that needs a layer's mask can't be used, or null. */
+const needsMask = (...on: For) => (on[1].length > 1 ? ONE_LAYER : theOne(...on)?.mask ? null : 'This layer has no mask');
+const needsNone = (...on: For) => (on[1].length > 1 ? ONE_LAYER : theOne(...on)?.mask ? 'This layer has a mask already' : null);
 
 /**
  * How the commands are shown, in the layers list's menus and wherever else one
@@ -54,14 +65,37 @@ export const LAYER_COMMANDS: Record<LayerCommand, {
   'select-pixels': {
     label: 'Select pixels',
     refusal: (layers, ids) => (
-      ids.length > 1 ? 'Choose a single layer for this'
+      ids.length > 1 ? ONE_LAYER
         : layers.some(layer => ids.includes(layer.id) && (isPixelLayer(layer) || layer.kind === 'group')) ? null : 'An adjustment has no pixels'),
   },
+  'add-mask': { label: 'Add mask', keys: 'Shift+M', refusal: needsNone },
+  'add-hiding-mask': { label: 'Add mask that hides', keys: 'Alt+Shift+M', refusal: needsNone },
+  'switch-mask': {
+    label: 'Switch between layer and mask', keys: 'Shift+M',
+    refusal: (...on) => needsMask(...on) ?? (theOne(...on)?.kind === 'adjustment' ? 'An adjustment has only its mask to paint on' : null),
+  },
+  'select-mask': { label: 'Select from mask', refusal: needsMask },
+  'toggle-mask': { label: (...on) => (theOne(...on)?.mask?.enabled === false ? 'Turn mask on' : 'Turn mask off'), refusal: needsMask },
+  'show-mask': { label: 'Show mask alone', refusal: needsMask },
+  'invert-mask': { label: 'Invert mask', refusal: needsMask },
+  'apply-mask': {
+    label: 'Apply mask',
+    refusal: (...on) => {
+      const layer = theOne(...on);
+      return needsMask(...on) ?? (layer?.kind ? 'Only a layer with pixels can take its mask in' : layer?.mask?.enabled ? null : 'Turn the mask on first');
+    },
+  },
+  'delete-mask': { label: 'Delete mask', refusal: needsMask },
 };
+
+/** The mask button's command, or `Shift+M`'s: a layer that has a mask already is asked which of the two to edit. */
+export const maskCommandFor = (layers: readonly Layer[], ids: readonly string[], hides: boolean): MaskCommand => (
+  theOne(layers, ids)?.mask ? 'switch-mask' : hides ? 'add-hiding-mask' : 'add-mask');
 
 /** The menus' commands, in order; a line goes between the lists. */
 export const LAYER_MENU: readonly LayerCommand[][] = [
   ['duplicate', 'group', 'ungroup', 'clip'],
+  ['add-mask', 'add-hiding-mask', 'select-mask'],
   ['merge', 'merge-visible', 'flatten'],
   ['select-pixels'],
 ];
@@ -84,9 +118,11 @@ export function layerCommandTitle(command: LayerCommand, ...on: For): string {
   return layerCommandRefusal(command, ...on) ?? (keys ? `${label} (${keys})` : label);
 }
 
-/** The command a key press is the shortcut of. */
-export function layerCommandForKey(e: KeyboardEvent): LayerCommand | undefined {
-  if (!e.ctrlKey && !e.metaKey) return undefined;
+/** The command a key press is the shortcut of, for these layers. */
+export function layerCommandForKey(e: KeyboardEvent, ...on: For): LayerCommand | undefined {
+  if (!e.ctrlKey && !e.metaKey) {
+    return e.shiftKey && (e.altKey ? e.code === 'KeyM' : e.key.toLowerCase() === 'm') ? maskCommandFor(...on, e.altKey) : undefined;
+  }
   // With Alt a Mac types a sign with the key, so it is told by where it is.
   if (e.altKey) return !e.shiftKey && e.code === 'KeyG' ? 'clip' : undefined;
   const key = e.key.toLowerCase();

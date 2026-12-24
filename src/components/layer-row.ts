@@ -8,7 +8,7 @@ import { depthOf, isAtEnd, isShown, itemOf } from '../engine/layer-tree.js';
 import { BLEND_MODE_LABELS, type GroupBlendMode } from '../engine/types.js';
 import { isPixelLayer, type Layer } from '../types.js';
 import { MOD_KEY } from '../utils/platform.js';
-import { layerCommandRefusal, layerCommandTitle, type LayerCommand } from './layer-commands.js';
+import { layerCommandRefusal, layerCommandTitle, type LayerCommand, type MaskCommand } from './layer-commands.js';
 
 const icon = (body: ReturnType<typeof svg>) => svg`
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
@@ -19,6 +19,15 @@ const lockOpen = icon(svg`<rect x="4" y="11" width="16" height="10" rx="2"/><pat
 const lockClosed = icon(svg`<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>`);
 const folder = icon(svg`<path d="M3 6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/>`);
 const adjustment = icon(svg`<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>`);
+/** The mask's own buttons, and one that is turned off crossed out. */
+const maskIcons = {
+  toggle: icon(svg`<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3.5"/>`),
+  alone: icon(svg`<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-7z" fill="currentColor"/>`),
+  invert: icon(svg`<path d="M7 4v14M3.5 14.5L7 18l3.5-3.5M17 20V6M13.5 9.5L17 6l3.5 3.5"/>`),
+  select: icon(svg`<rect x="4" y="5" width="16" height="14" rx="1" stroke-dasharray="3.4 2.6"/>`),
+  apply: icon(svg`<path d="M5 12.5l5 5 9-11"/>`),
+  delete: icon(svg`<path d="M4 6h16M18 6l-1 14H7L6 6M9 6V3h6v3"/>`),
+};
 const pen = icon(svg`<path d="M17 3l4 4L8 20H4v-4z"/>`);
 const marked = icon(svg`<circle cx="12" cy="12" r="10" fill="#5b8cf7" stroke="#5b8cf7"/><path d="M7.5 12.5l3 3 6-6.5" stroke="#fff" stroke-width="2.5"/>`);
 const unmarked = icon(svg`<circle cx="12" cy="12" r="10"/>`);
@@ -201,7 +210,8 @@ export const layerRowStyles = css`
     color: #bbb;
   }
 
-  .layer-thumb {
+  .layer-thumb,
+  .mask-thumb {
     display: block;
     width: 48px;
     height: 36px;
@@ -209,13 +219,50 @@ export const layerRowStyles = css`
     border: 1px solid #555;
   }
 
-  .compact .layer-thumb {
+  .compact .layer-thumb,
+  .compact .mask-thumb {
     width: 32px;
     height: 24px;
   }
 
   .layer-icon {
     display: flex;
+  }
+
+  /* With a mask, a layer's picture and that of its mask are buttons, and the one being edited has the ring. */
+  .pic-btn {
+    position: relative;
+    display: flex;
+    flex: none;
+    padding: 0;
+    border: none;
+    border-radius: 3px;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .pic-btn + .pic-btn {
+    margin-left: 4px;
+  }
+
+  .pic-btn.edited {
+    box-shadow: 0 0 0 2px #fff;
+  }
+
+  .pic-btn:focus-visible {
+    outline: 2px solid #5b8cf7;
+    outline-offset: 2px;
+  }
+
+  .mask-off::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 3px;
+    background:
+      linear-gradient(to top right, transparent calc(50% - 1.5px), #e5484d calc(50% - 1.5px) calc(50% + 1.5px), transparent calc(50% + 1.5px)),
+      linear-gradient(to bottom right, transparent calc(50% - 1.5px), #e5484d calc(50% - 1.5px) calc(50% + 1.5px), transparent calc(50% + 1.5px));
   }
 
   .layer-icon svg {
@@ -317,6 +364,24 @@ export const layerRowStyles = css`
     text-align: right;
   }
 
+  .mask-btns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+    padding-left: 26px;
+  }
+
+  .mask-btns .row-btn {
+    border: 1px solid #555;
+  }
+
+  .mask-btns [aria-pressed='true'] {
+    border-color: #5b8cf7;
+    background: #5b8cf7;
+    color: #fff;
+  }
+
   .blend-mode-select {
     flex: 1;
     min-width: 0;
@@ -342,7 +407,8 @@ export const layerRowStyles = css`
     height: 28px;
   }
 
-  .touch .clip-btn {
+  .touch .clip-btn,
+  .touch .mask-btns .row-btn {
     width: 36px;
     height: 32px;
   }
@@ -359,6 +425,8 @@ export interface LayerRowHost {
   idsFor(id: string): readonly string[];
   /** Does a command with those. */
   run(command: LayerCommand, id: string): void;
+  /** Does one with this layer alone, whatever is marked. */
+  runHere(command: LayerCommand, id: string): void;
   /** A press on the row or its name, and on anything in it that isn't a control. */
   onRowClick(id: string, e: MouseEvent): void;
   onNameKeyDown(id: string, e: KeyboardEvent): void;
@@ -401,19 +469,68 @@ function renderModes(layer: Layer, layers: readonly Layer[]) {
 }
 
 const PICTURE_TITLE = `${MOD_KEY}click selects this layer's pixels. With Shift it adds them, with Alt it subtracts them.`;
+const MASK_TITLE = `Edit the mask (Shift+M). ${MOD_KEY}click selects what it shows; with Shift that is added, with Alt subtracted.`;
 
-function renderPicture(layer: Layer, { ctx }: LayerRowHost, withBadge: boolean) {
+/** What of a layer is edited: of the active one with a mask, which of its two pictures has the ring. */
+function ringOf(layer: Layer, { ctx }: LayerRowHost): 'layer' | 'mask' | null {
+  const { activeLayerId, editMask } = ctx.state;
+  if (layer.id !== activeLayerId || !layer.mask) return null;
+  return editMask || layer.kind === 'adjustment' ? 'mask' : 'layer';
+}
+
+/** A layer's picture, a button if there is a mask to choose instead of it. */
+function pictureButton(layer: Layer, host: LayerRowHost, picture: TemplateResult) {
+  if (!layer.mask || layer.kind === 'adjustment') return picture;
+  const edited = ringOf(layer, host) === 'layer';
+  return html`
+    <button class="pic-btn ${edited ? 'edited' : ''}" aria-pressed=${String(edited)}
+      aria-label=${`${layer.kind === 'group' ? 'Whole group' : 'Edit layer'} ${layer.name}`}
+    >${picture}</button>`;
+}
+
+function renderMask(layer: Layer, host: LayerRowHost) {
+  if (!layer.mask) return nothing;
+  const edited = ringOf(layer, host) === 'mask', { enabled } = layer.mask;
+  return html`
+    <button class="pic-btn mask-pic ${edited ? 'edited' : ''} ${enabled ? '' : 'mask-off'}" data-mask aria-pressed=${String(edited)}
+      aria-label=${`Edit mask of ${layer.name}${enabled ? '' : ', turned off'}`} title=${MASK_TITLE}
+    ><canvas class="mask-thumb" width="48" height="36"></canvas></button>`;
+}
+
+/** What can be done with the active layer's mask. */
+function renderMaskCommands(layer: Layer, host: LayerRowHost) {
+  if (!layer.mask) return nothing;
+  const button = (command: MaskCommand, picture: ReturnType<typeof icon>, label: string, pressed?: boolean, title = label) => html`
+    <button class="row-btn" data-command=${command} aria-label=${label} aria-pressed=${pressed === undefined ? nothing : String(pressed)}
+      title=${layerCommandRefusal(command, host.ctx.state.layers, [layer.id]) ?? title}
+      aria-disabled=${layerCommandRefusal(command, host.ctx.state.layers, [layer.id]) === null ? 'false' : 'true'}
+      @click=${() => host.runHere(command, layer.id)}
+    >${picture}</button>`;
+  const { enabled } = layer.mask, { maskAlone } = host.ctx.state;
+  return html`
+    <div class="mask-btns" role="group" aria-label=${`Mask of ${layer.name}`}>
+      ${button('toggle-mask', maskIcons.toggle, 'Use mask', enabled, enabled ? 'Turn mask off' : 'Turn mask on')}
+      ${button('show-mask', maskIcons.alone, 'Show mask alone', maskAlone, maskAlone ? 'Show the drawing again' : 'Show mask alone')}
+      ${button('invert-mask', maskIcons.invert, 'Invert mask')}
+      ${button('select-mask', maskIcons.select, 'Select from mask')}
+      ${layer.kind ? nothing : button('apply-mask', maskIcons.apply, 'Apply mask', undefined, 'Apply mask: delete what it hides')}
+      ${button('delete-mask', maskIcons.delete, 'Delete mask')}
+    </div>`;
+}
+
+function renderPicture(layer: Layer, host: LayerRowHost, withBadge: boolean) {
+  const { ctx } = host;
   if (layer.kind === 'group') {
     return html`
       <button class="row-btn fold-btn" aria-label=${`Layers in ${layer.name}`} aria-expanded=${layer.closed ? 'false' : 'true'}
         title=${layer.closed ? 'Show what is in this group' : 'Fold this group'}
         @click=${() => ctx.setGroupClosed(layer.id, !layer.closed)}
       >${layer.closed ? '\u25b8' : '\u25be'}</button>
-      <span class="layer-icon" data-pixels title=${PICTURE_TITLE}>${folder}</span>`;
+      ${pictureButton(layer, host, html`<span class="layer-icon" data-pixels title=${PICTURE_TITLE}>${folder}</span>`)}`;
   }
   if (layer.kind === 'adjustment') return html`<span class="layer-icon">${adjustment}</span>`;
   return html`
-    <canvas class="layer-thumb" data-pixels width="48" height="36" title=${PICTURE_TITLE}></canvas>
+    ${pictureButton(layer, host, html`<canvas class="layer-thumb" data-pixels width="48" height="36" title=${PICTURE_TITLE}></canvas>`)}
     ${withBadge && layer.alphaLocked ? html`<span class="lock-badge" title="Transparent pixels are locked">${lockClosed}</span>` : nothing}`;
 }
 
@@ -454,13 +571,14 @@ export function renderLayerRow(layer: Layer, layers: readonly Layer[], host: Lay
             @click=${() => ctx.setLayerVisibility(id, !layer.visible)}
           >${layer.visible ? eyeOpen : eyeClosed}</button>`}
         ${base ? html`<span class="clip-mark" title=${`Clipped to ${base.name}`}>${clip}</span>` : nothing}
-        <span class="layer-pic">${renderPicture(layer, host, compact && !isActive)}</span>
+        <span class="layer-pic">${renderPicture(layer, host, compact && !isActive)}${renderMask(layer, host)}</span>
         ${look.renaming === id ? host.renderRename(layer) : html`
           <button class="layer-name" title=${name} aria-current=${isActive ? 'true' : nothing} aria-pressed=${marks ? String(isMarked) : nothing}
             aria-keyshortcuts="F2"
             @keydown=${(e: KeyboardEvent) => host.onNameKeyDown(id, e)}
             @dblclick=${() => host.startRename(id)}
           >${name}<span class="sr-only">${group ? `, in ${group.name}` : ''}${base ? `, clipped to ${base.name}` : ''}${
+            ringOf(layer, host) === 'mask' ? ', mask being edited' : ''}${
             compact && !isActive && isPixelLayer(layer) && layer.alphaLocked ? ', transparent pixels locked' : ''}</span></button>`}
         ${ctx.isMobile ? html`
           <button class="row-btn rename-btn" title="Rename" aria-label=${`Rename ${name}`} @click=${() => host.startRename(id)}>${pen}</button>` : nothing}
@@ -486,6 +604,7 @@ export function renderLayerRow(layer: Layer, layers: readonly Layer[], host: Lay
           <span class="opacity-value">${Math.round(layer.opacity * 100)}%</span>
           ${compact ? steps() : nothing}
         </div>
+        ${renderMaskCommands(layer, host)}
       ` : nothing}
     </div>
   `;

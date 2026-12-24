@@ -110,7 +110,7 @@ describe('a command of the layers list', () => {
   });
 
   it('has no key that another has', () => {
-    const e = (key: string, held = {}) => layerCommandForKey(new KeyboardEvent('keydown', { key, code: `Key${key.toUpperCase()}`, ...held }));
+    const e = (key: string, held = {}) => layerCommandForKey(new KeyboardEvent('keydown', { key, code: `Key${key.toUpperCase()}`, ...held }), [], []);
     expect([e('g'), e('e', { ctrlKey: true, shiftKey: true }), e('j', { ctrlKey: true, shiftKey: true }), e('a', { ctrlKey: true })]).toEqual([undefined, undefined, undefined, undefined]);
   });
 
@@ -403,7 +403,7 @@ describe('what takes pixels, with a group active', () => {
   it('is as with a hidden layer where its group is hidden', async () => {
     const s = await stackEditor('a g[b]', { active: 'b', tool: 'pencil', change: { g: { visible: false } } });
     s.drag(20, 20, 10, 10);
-    expect([s.message(), s.steps()]).toEqual(['This layer is hidden', 0]);
+    expect([s.message(), s.steps()]).toEqual(['This layer is in "g", which is hidden', 0]);
   });
 });
 
@@ -411,7 +411,7 @@ describe('what a layer\'s pixels are, of a group', () => {
   it('is what its layers show together', async () => {
     const s = await stackEditor('a g[b c]+d', { active: 'a', change: { c: { visible: false } } });
     s.ctx().selectLayerPixels('g', 'new');
-    while (s.canvas.selectionBusy) await new Promise(done => setTimeout(done));
+    await s.canvas.selectionSettled();
     // Only b, which is where the second layer is painted.
     expect(s.bounds()).toEqual([22, 16, 50, 40]);
   });

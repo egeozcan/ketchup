@@ -6,6 +6,7 @@ import type { ToolType } from '../types.js';
 import { toolIcons, selectionShapeIcons, toolLabels, toolShortcuts, actionIcons, CHILD_TOOLS, shapesIcon } from './tool-icons.js';
 import { MOD_KEY } from '../utils/platform.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
+import { editedMask } from '../engine/layer-mask.js';
 import { paintPlace } from '../engine/layer-tree.js';
 import { IMAGE_COMMANDS } from './image-commands.js';
 import './tool-settings.js';
@@ -537,6 +538,8 @@ export class AppToolbar extends LitElement {
   }
 
   private get _clearLabel(): string {
+    // On a mask nothing goes, but it hides.
+    if (editedMask(this.ctx.state)) return this.ctx.selection ? 'Hide what is selected on the mask' : 'Hide everything on the mask';
     return this.ctx.selection ? 'Clear selected pixels' : 'Clear layer';
   }
 

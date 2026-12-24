@@ -414,17 +414,18 @@ describe('LayersPanel groups and clipping', () => {
       s.done();
       return more.texts;
     };
+    const NO_MASK = ['Add mask', 'Add mask that hides', 'Select from mask: This layer has no mask'];
     expect(await menu('a b+c', 'b')).toEqual([
-      'Duplicate', 'Group', 'Clip to layer below', 'Merge clipped layers', 'Merge visible', 'Flatten image', 'Select pixels',
+      'Duplicate', 'Group', 'Clip to layer below', ...NO_MASK, 'Merge clipped layers', 'Merge visible', 'Flatten image', 'Select pixels',
     ]);
     expect(await menu('a b+c', 'c')).toEqual([
-      'Duplicate', 'Group', 'Release from layer below', 'Merge down', 'Merge visible', 'Flatten image', 'Select pixels',
+      'Duplicate', 'Group', 'Release from layer below', ...NO_MASK, 'Merge down', 'Merge visible', 'Flatten image', 'Select pixels',
     ]);
     expect(await menu('adj g[b]', 'g')).toEqual([
-      'Duplicate', 'Group', 'Ungroup', 'Clip to layer below: There is no layer below to clip to', 'Merge group', 'Merge visible', 'Flatten image', 'Select pixels',
+      'Duplicate', 'Group', 'Ungroup', 'Clip to layer below: There is no layer below to clip to', ...NO_MASK, 'Merge group', 'Merge visible', 'Flatten image', 'Select pixels',
     ]);
     expect(await menu('a', 'a')).toEqual([
-      'Duplicate', 'Group', 'Clip to layer below: There is no layer below to clip to', 'Merge down: There is no layer below to merge with',
+      'Duplicate', 'Group', 'Clip to layer below: There is no layer below to clip to', ...NO_MASK, 'Merge down: There is no layer below to merge with',
       'Merge visible: At least two layers have to be visible', 'Flatten image: There is only one layer', 'Select pixels',
     ]);
   });

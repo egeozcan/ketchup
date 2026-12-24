@@ -6,6 +6,7 @@
 
 import { inLoops, coveragePicture, drawPicture, giveSurface, maskCoverage, passesThrough, renderStack, takeSurface, tilesOf, uniformWithin, STACK_TILE, type Picture, type StackSource } from './stack-renderer.js';
 import { MASK_TILE, type Mask } from './mask.js';
+import { greyCoverage } from './mask-ops.js';
 import type { StackItem } from './layer-tree.js';
 import { intersectRect, type PixelRect } from '../utils/image-diff.js';
 import { isPixelLayer, type Layer, type LayerMask, type PixelLayer, type Point } from '../types.js';
@@ -23,6 +24,8 @@ export interface LivePart {
   fresh?(): PixelRect[];
   /** Whole pixels: the layer is read as if it had been moved by this. */
   offset?: Point;
+  /** On a mask: what it is under what is live, where that isn't the layer's own any more, as something was lifted out of it. */
+  under?: Mask;
   /** `draw` starts from nothing (a mask: from its `outside`), not from the layer as it is. */
   replaces?: boolean;
   /** `draw` reads back what is on the canvas it is given. */
@@ -65,15 +68,6 @@ function livePixels(image: HTMLCanvasElement, part: LivePart, rect: PixelRect, s
   if (!part.replaces) drawPicture(made.ctx, own, rect);
   drawLive(made.ctx, part, rect, scale);
   return { image: made.canvas, x: rect.x, y: rect.y, done: () => giveSurface(made) };
-}
-
-/** How much a pixel drawn on a mask in any colour lets through: as much as it is bright, and nothing where there is none. */
-function greyCoverage({ data }: ImageData): Uint8Array {
-  const coverage = new Uint8Array(data.length / 4);
-  for (let i = 0, p = 0; i < coverage.length; i++, p += 4) {
-    coverage[i] = Math.round((0.3 * data[p] + 0.59 * data[p + 1] + 0.11 * data[p + 2]) * data[p + 3] / 255);
-  }
-  return coverage;
 }
 
 /**
@@ -123,7 +117,7 @@ export function liveSource(width: number, height: number, live: LiveContent | nu
     coverage(layer, rect) {
       const { mask } = layer;
       if (!mask?.enabled) return 255;
-      const part = live?.of(layer)?.mask, read = (rect: PixelRect) => maskCoverage(mask.mask, rect);
+      const part = live?.of(layer)?.mask, read = (rect: PixelRect) => maskCoverage(part?.under ?? mask.mask, rect);
       return part ? liveCoverage(mask, part, rect, 1, this, read) : read(rect);
     },
   };
@@ -214,7 +208,7 @@ export class ReducedCopies implements StackSource {
   coverage(layer: Layer, rect: PixelRect): 0 | 255 | Picture {
     const { mask } = layer;
     if (!mask?.enabled) return 255;
-    const part = this._live?.of(layer)?.mask, read = (rect: PixelRect) => this._coverage(layer.id, mask.mask, rect);
+    const part = this._live?.of(layer)?.mask, read = (rect: PixelRect) => this._coverage(layer.id, part?.under ?? mask.mask, rect);
     return part ? liveCoverage(mask, part, rect, this.scale, this, read) : read(rect);
   }
 

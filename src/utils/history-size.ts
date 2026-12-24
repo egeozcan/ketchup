@@ -1,6 +1,6 @@
-import type { HistoryEntry, LayerCopy, LayerSnapshot, SelectionChange } from '../types.js';
+import type { HistoryEntry, LayerCopy, LayerMask, LayerSnapshot, SelectionChange } from '../types.js';
 import type {
-  SerializedHistoryEntry, SerializedImageData, SerializedLayerCopy, SerializedLayerSnapshot, SerializedMask, SerializedSelectionChange,
+  SerializedHistoryEntry, SerializedImageData, SerializedLayerCopy, SerializedLayerSnapshot, SerializedMask, SerializedSelectionChange, SerializedWholeMask,
 } from '../storage/types.js';
 import { MASK_TILE_BYTES } from '../engine/mask.js';
 
@@ -87,9 +87,8 @@ export function historyCost(entry: HistoryEntry): HistoryCost {
   const masks = new Map<unknown, number>();
   for (const mask of [entry.selection?.before, entry.selection?.after]) if (mask) masks.set(mask, mask.bytes);
   const layerMasks = new Map<unknown, number>();
-  for (const layer of layersIn(entry)) {
-    if ('copyOf' in layer) continue;
-    for (const tile of layer.mask?.mask.tiles ?? []) if (typeof tile !== 'number') layerMasks.set(tile, MASK_TILE_BYTES);
+  for (const { mask } of layerMasksIn(entry)) {
+    for (const tile of mask.tiles) if (typeof tile !== 'number') layerMasks.set(tile, MASK_TILE_BYTES);
   }
   return { selectionOnly: entry.type === 'selection', bytes: historyEntryBytes(entry), masks, layerMasks };
 }
@@ -120,12 +119,23 @@ function layersIn(entry: HistoryEntry | SerializedHistoryEntry): (LayerSnapshot 
     case 'blend-mode':
     case 'alpha-lock':
     case 'props':
+    case 'mask':
     case 'selection':
       return [];
     default:
       entry satisfies never;
       return [];
   }
+}
+
+/** The layers' masks that a step holds, live or stored: its layers', or what one was and is after it. */
+function layerMasksIn(entry: HistoryEntry): LayerMask[];
+function layerMasksIn(entry: SerializedHistoryEntry): SerializedWholeMask[];
+function layerMasksIn(entry: HistoryEntry | SerializedHistoryEntry): (LayerMask | SerializedWholeMask)[] {
+  const change = entry.type === 'mask' ? entry : entry.type === 'patch' ? entry.mask : null;
+  const masks = change ? [change.before, change.after]
+    : layersIn(entry as HistoryEntry).map(layer => ('copyOf' in layer ? null : layer.mask));
+  return masks.filter(mask => !!mask);
 }
 
 /** Bytes of decoded pixels, and of what was selected, that a history entry holds in memory. */
@@ -162,9 +172,7 @@ export function serializedHistoryCost(entry: SerializedHistoryEntry): HistoryCos
   for (const mask of [entry?.selection?.before, entry?.selection?.after]) if (mask) masks.set(mask.id, serializedMaskBytes(mask));
   const layerMasks = new Map<unknown, number>();
   try {
-    for (const layer of layersIn(entry)) {
-      if ('mask' in layer && layer.mask) layerMasks.set(layer.mask.mask.id, serializedMaskBytes(layer.mask.mask));
-    }
+    for (const { mask } of layerMasksIn(entry)) layerMasks.set(mask.id, serializedMaskBytes(mask));
   } catch { /* malformed: as below */ }
   return { selectionOnly: entry?.type === 'selection', bytes: serializedHistoryEntryBytes(entry), masks, layerMasks };
 }

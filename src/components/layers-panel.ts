@@ -5,16 +5,18 @@ import { repeat } from 'lit/directives/repeat.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
 import { isPixelLayer, type Layer } from '../types.js';
+import { maskPicture } from '../engine/layer-mask.js';
 import { itemOf, stepPlace, type Place } from '../engine/layer-tree.js';
+import type { Mask } from '../engine/mask.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import { moveInMenu } from '../utils/menu-keys.js';
 import { IS_MAC } from '../utils/platform.js';
 import { modeForKeys } from '../tools/selection-options.js';
 import {
-  LAYER_COMMANDS, LAYER_MENU, layerCommandForKey, layerCommandLabel, layerCommandRefusal, layerCommandTitle, type LayerCommand,
+  LAYER_COMMANDS, LAYER_MENU, layerCommandForKey, layerCommandLabel, layerCommandRefusal, layerCommandTitle, maskCommandFor, type LayerCommand,
 } from './layer-commands.js';
-import { LayerDrag, listScrolls, type Drop } from './layer-drag.js';
+import { LayerDrag, listScrolls, ROW_BUTTONS, type Drop } from './layer-drag.js';
 import { insetOf, layerRowStyles, renderLayerRow, type LayerListLook, type LayerRowHost } from './layer-row.js';
 
 const icon = (body: ReturnType<typeof svg>) => svg`
@@ -27,13 +29,14 @@ const done = icon(svg`<path d="M5 12.5l5 5 9-11"/>`);
 const BUTTONS: Partial<Record<LayerCommand, { word: string; icon: ReturnType<typeof icon> }>> = {
   'add': { word: 'Add', icon: icon(svg`<path d="M12 5v14M5 12h14"/>`) },
   'group': { word: 'Group', icon: icon(svg`<path d="M3 6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/>`) },
+  'add-mask': { word: 'Mask', icon: icon(svg`<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3.5"/>`) },
   'merge': { word: 'Merge', icon: icon(svg`<path d="M12 3v11M7 9.5l5 5 5-5M5 20h14"/>`) },
   'duplicate': { word: 'Duplicate', icon: icon(svg`<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>`) },
   'delete': { word: 'Delete', icon: icon(svg`<path d="M3 6h18M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>`) },
 };
 
 /** The bar's buttons, and those it has while layers are being chosen. */
-const BAR: readonly LayerCommand[] = ['add', 'group', 'delete'];
+const BAR: readonly LayerCommand[] = ['add', 'group', 'add-mask', 'delete'];
 const CHOOSING_BAR: readonly LayerCommand[] = ['group', 'merge', 'duplicate', 'delete'];
 
 /** What is said when layers have been moved: where they are now. */
@@ -850,7 +853,7 @@ export class LayersPanel extends LitElement {
       return;
     }
     // The shortcuts it shows are the app's, and work in it too.
-    if (layerCommandForKey(e)) this._closeMenus(true);
+    if (layerCommandForKey(e, [], [])) this._closeMenus(true);
     else moveInMenu(e, this._menuItems);
   };
 
@@ -954,28 +957,32 @@ export class LayersPanel extends LitElement {
     if (id !== undefined) this._rowOf(id)?.querySelector<HTMLElement>('.layer-name')?.focus();
   }
 
-  /** A press on a name, which is a button for the keyboard's sake, leaves the keys with the drawing. */
+  /** A press on a name or a picture, buttons for the keyboard's sake, leaves the keys with the drawing. */
   private _leaveName() {
-    if (this.shadowRoot?.activeElement?.classList.contains('layer-name')) focusEditor(this);
+    if (this.shadowRoot?.activeElement?.matches(ROW_BUTTONS)) focusEditor(this);
   }
 
   /**
-   * Makes the layer the active one. With Ctrl or Cmd it is marked besides that,
-   * or on its picture its pixels are selected; with Shift all rows up to it are
-   * marked. (On a Mac, Ctrl opens the menu.)
+   * Makes the layer the active one, and on one of the two pictures of a layer
+   * with a mask that the one being edited. With Ctrl or Cmd it is marked
+   * besides that, or on a picture what that shows is selected; with Shift all
+   * rows up to it are marked. (On a Mac, Ctrl opens the menu.)
    */
   private _onRowClick(id: string, e: MouseEvent) {
     const target = e.composedPath()[0] as Element, control = target.closest?.('button, input, select');
-    if (control && !control.classList.contains('layer-name')) return;
+    if (control && !control.matches(ROW_BUTTONS)) return;
     // (By key it has no number of clicks.)
     if (e.detail > 0) this._leaveName();
-    const held = IS_MAC ? e.metaKey : e.ctrlKey;
-    if (held && target.closest?.('[data-pixels]')) this.ctx.selectLayerPixels(id, modeForKeys({ shift: e.shiftKey, alt: e.altKey }) ?? 'new');
+    const held = IS_MAC ? e.metaKey : e.ctrlKey, onMask = !!control?.matches('[data-mask]');
+    const how = modeForKeys({ shift: e.shiftKey, alt: e.altKey }) ?? 'new';
+    if (held && onMask) this.ctx.selectMask(id, how);
+    else if (held && target.closest?.('[data-pixels]')) this.ctx.selectLayerPixels(id, how);
     else if (e.shiftKey) this._markTo(id, held || this._choosing ? this._marks ?? [] : []);
     else if (held || this._choosing) this._toggleMark(id);
     else {
       this._endMarking();
-      this._selectLayer(id);
+      if (control?.matches('.pic-btn')) this.ctx.editMask(id, onMask);
+      else this._selectLayer(id);
     }
   }
 
@@ -1076,6 +1083,7 @@ export class LayersPanel extends LitElement {
       ctx: this.ctx,
       idsFor: id => this._idsFor(id),
       run: (command, id) => this._run(command, this._idsFor(id)),
+      runHere: (command, id) => this._run(command, [id]),
       onRowClick: (id, e) => this._onRowClick(id, e),
       onNameKeyDown: (id, e) => this._onNameKeyDown(id, e),
       onContextMenu: (id, e) => this._onContextMenu(id, e),
@@ -1143,12 +1151,18 @@ export class LayersPanel extends LitElement {
 
   private _renderBar() {
     const { layers } = this.ctx.state, ids = this._commandIds;
-    const button = (command: LayerCommand) => html`
-      <button class="action-btn" data-command=${command} title=${layerCommandTitle(command, layers, ids)}
-        aria-label=${layerCommandLabel(command, layers, ids)}
-        aria-disabled=${layerCommandRefusal(command, layers, ids) === null ? 'false' : 'true'}
-        @click=${() => this._run(command)}
-      >${BUTTONS[command]!.icon}<span class="caption">${BUTTONS[command]!.word}</span></button>`;
+    // The mask's button does what its key does: the layer may have one already.
+    const commandOf = (shown: LayerCommand, alt = false) => (shown === 'add-mask' ? maskCommandFor(layers, ids, alt) : shown);
+    const button = (shown: LayerCommand) => {
+      const command = commandOf(shown);
+      return html`
+        <button class="action-btn" data-command=${shown}
+          title=${layerCommandTitle(command, layers, ids) + (command === 'add-mask' && !layerCommandRefusal(command, layers, ids) ? '. With Alt it hides.' : '')}
+          aria-label=${layerCommandLabel(command, layers, ids)}
+          aria-disabled=${layerCommandRefusal(command, layers, ids) === null ? 'false' : 'true'}
+          @click=${(e: MouseEvent) => this._run(commandOf(shown, e.altKey))}
+        >${BUTTONS[shown]!.icon}<span class="caption">${BUTTONS[shown]!.word}</span></button>`;
+    };
     if (this._choosing) {
       return html`
         ${CHOOSING_BAR.map(button)}
@@ -1207,7 +1221,7 @@ export class LayersPanel extends LitElement {
 
   // ── Around each update ─────────────────────
 
-  /** The layer whose name had the keyboard's focus before this update. */
+  /** The layer whose name, or what of its mask may go, had the keyboard's focus before this update. */
   private _focusedName: string | undefined;
 
   override willUpdate() {
@@ -1233,7 +1247,7 @@ export class LayersPanel extends LitElement {
     }
     if (this._moved && layers !== this._moved.before) this._status = whereMoved(this._moved.before, layers, this._moved.ids);
     const focused = this.shadowRoot?.activeElement;
-    this._focusedName = focused?.classList.contains('layer-name') ? focused.closest<HTMLElement>('.layer-row')?.dataset.layerId : undefined;
+    this._focusedName = focused?.matches('.layer-name, .pic-btn:focus-visible, .mask-btns :focus-visible') ? focused.closest<HTMLElement>('.layer-row')?.dataset.layerId : undefined;
   }
 
   override updated(changed: Map<string, unknown>) {
@@ -1256,12 +1270,15 @@ export class LayersPanel extends LitElement {
     const { layers, activeLayerId } = this.ctx.state, restacked = layers !== this._lastThumbLayers;
     if (restacked) this._updateThumbnails(true);
     else if ([...this.shadowRoot!.querySelectorAll<HTMLCanvasElement>('.layer-thumb')].some(thumb => !this._thumbDrawn.has(thumb))) this._updateThumbnails();
+    else this._updateMaskThumbnails();
     this._lastThumbLayers = layers;
 
-    if (activeLayerId !== this._shownActive) {
+    // (A mask that comes puts its buttons in the row.)
+    const shown = activeLayerId + (this._getLayerById(activeLayerId)?.mask ? ' masked' : '');
+    if (shown !== this._shownActive) {
       const row = this._rowOf(activeLayerId);
       if (row) this._scrollTo(row);
-      this._shownActive = row && activeLayerId;
+      this._shownActive = row && shown;
     }
     this._afterMove();
     // A row that moves in the list, or goes, takes the focus along.
@@ -1271,7 +1288,7 @@ export class LayersPanel extends LitElement {
     if (restacked) this._drag.aim();
   }
 
-  /** The active layer that the list was last scrolled to. */
+  /** The active layer that the list was last scrolled to, and whether it had a mask. */
   private _shownActive: string | undefined;
 
   private _lastThumbLayers: readonly unknown[] | null = null;
@@ -1283,6 +1300,7 @@ export class LayersPanel extends LitElement {
    * canvas, size, opacity or pixel revision is not what was last drawn.
    */
   private _updateThumbnails(all = false) {
+    this._updateMaskThumbnails();
     const layers = this._ctx.value?.state.layers ?? [];
     const thumbnails = this.shadowRoot?.querySelectorAll<HTMLCanvasElement>('.layer-thumb');
     if (!thumbnails) return;
@@ -1306,6 +1324,19 @@ export class LayersPanel extends LitElement {
       ctx.drawImage(layer.canvas, 0, 0, thumb.width, thumb.height);
       ctx.globalAlpha = 1.0;
     });
+  }
+
+  /** What each picture of a mask was last drawn from. */
+  private _maskDrawn = new WeakMap<HTMLCanvasElement, Mask>();
+
+  /** Draws the pictures of those masks that are others than they show: all that is read of one is a few thousand pixels. */
+  private _updateMaskThumbnails() {
+    for (const thumb of this.shadowRoot?.querySelectorAll<HTMLCanvasElement>('.mask-thumb') ?? []) {
+      const mask = this._getLayerById(thumb.closest<HTMLElement>('[data-layer-id]')?.dataset.layerId ?? '')?.mask?.mask;
+      if (!mask || this._maskDrawn.get(thumb) === mask) continue;
+      this._maskDrawn.set(thumb, mask);
+      thumb.getContext('2d')!.putImageData(maskPicture(mask, thumb.width, thumb.height), 0, 0);
+    }
   }
 
   private _miniCheckerboardPattern: CanvasPattern | null = null;
