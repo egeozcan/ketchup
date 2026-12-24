@@ -126,7 +126,7 @@ describe('DrawingCanvas', () => {
     const { canvas, activeLayer } = setupCanvas();
     const handler = vi.fn();
     canvas.addEventListener('transform-change', handler);
-    const erase = vi.spyOn(activeLayer.canvas.getContext('2d')!, 'fillRect');
+    const erase = vi.spyOn(activeLayer.canvas.getContext('2d')!, 'clearRect');
 
     drag(canvas, [10, 10], [40, 50]);
     // Selecting takes nothing off the layer.
@@ -134,7 +134,7 @@ describe('DrawingCanvas', () => {
     expect(handler).not.toHaveBeenCalled();
     expect(erase).not.toHaveBeenCalled();
 
-    vi.spyOn(canvas as any, '_takeSelected').mockReturnValue({ canvas: makeCanvas(30, 40), image: new ImageData(30, 40) });
+    vi.spyOn(canvas as any, '_takeSelected').mockReturnValue(new ImageData(30, 40));
     drag(canvas, [25, 30], [35, 32]);
 
     expect(erase.mock.calls).toEqual([[10, 10, 30, 40]]);

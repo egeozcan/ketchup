@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MASK_TILE, MASK_TILE_BYTES, Mask } from '../src/engine/mask.ts';
 import { combine, ellipsePoints, invert, rasterise } from '../src/engine/mask-ops.ts';
-import { MaskLimit, drawLimited, limitPixels } from '../src/engine/mask-limit.ts';
+import { MaskLimit, drawLimited, limitPixels, removePixels, takenPixels } from '../src/engine/mask-limit.ts';
 import { makeCanvas } from './helpers.ts';
+import { installPixelCanvas } from './pixel-canvas.ts';
 
 /** What is drawn on any canvas made from now on, in order, with the state that matters. (jsdom's canvas draws nothing; pixels are checked in the browser.) */
 function recordDrawing() {
@@ -233,5 +234,33 @@ describe('limitPixels', () => {
     const job = limitPixels(before, after, 5, 5, Mask.rect(MASK_TILE, MASK_TILE, { x: 6, y: 5, w: 1, h: 1 }));
     while (!job.next().done);
     expect(Array.from(after.data)).toEqual([10, 10, 10, 10]);
+  });
+});
+
+describe('takenPixels and removePixels', () => {
+  it('divide each pixel between them: as much of it as is covered, and the rest', () => {
+    installPixelCanvas();
+    const ctx = makeCanvas(S, S).getContext('2d')!;
+    const before = ctx.getImageData(0, 0, S, S);
+    for (let i = 0; i < S * S; i++) before.data.set([i % 251, i % 13, i % 7, (i * 31) % 256], i * 4);
+    ctx.putImageData(before, 0, 0);
+    for (const mask of [round(), Mask.rect(S, S, box), combine(round(), Mask.rect(S, S, { x: 0, y: 0, w: S, h: 340 }), 'subtract')]) {
+      const { x, y, w, h } = mask.bounds!;
+      const taken = takenPixels(ctx, mask);
+      expect([taken.width, taken.height]).toEqual([w, h]);
+      removePixels(ctx, mask);
+      const left = ctx.getImageData(0, 0, S, S).data;
+      let wrong = 0;
+      for (let py = 0; py < S; py++) {
+        for (let px = 0; px < S; px++) {
+          const i = (py * S + px) * 4, a = before.data[i + 3], t = Math.min(a, mask.at(px, py));
+          const inside = px >= x && px < x + w && py >= y && py < y + h, k = ((py - y) * w + px - x) * 4;
+          if (inside && (taken.data[k + 3] !== t || (t && taken.data[k] !== before.data[i]))) wrong++;
+          if (left[i + 3] !== a - t || (a > t && left[i] !== before.data[i])) wrong++;
+        }
+      }
+      expect(wrong).toBe(0);
+      ctx.putImageData(before, 0, 0);
+    }
   });
 });

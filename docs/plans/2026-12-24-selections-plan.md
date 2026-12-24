@@ -99,7 +99,7 @@ Escape does one thing per press: closes a menu or panel; calls off a running com
 
 ### 1.4 Copy, cut, paste, duplicate
 
-- **Copy** takes `layer × coverage` cropped to the selection's bounds, to the internal and system clipboard, and changes nothing. Transparent pixels only: nothing is copied, and the chip says so (§1.2). Without a selection or float it does nothing, as today; with a float it copies that and puts it down, as today.
+- **Copy** takes the selected pixels, cropped to the selection's bounds, to the internal and system clipboard, and changes nothing. Of a pixel partly selected it takes that much, up to all there is of it: `min(alpha, coverage)`, as lifting, Cut and Delete do. (First built as `alpha × coverage`: of what *Layer's pixels* selects, a pixel half there would then be taken by a quarter, and a ghost of the drawing stayed where it had been.) Transparent pixels only: nothing is copied, and the chip says so (§1.2). Without a selection or float it does nothing, as today; with a float it copies that and puts it down, as today.
 - **Cut** is copy and delete, and ends the selection, in one step, of a float too.
 - **Delete** of lifted pixels leaves the outline where they were.
 - **Paste** makes a float where it was copied from, as today, not limited by the selection. The selection ends with it, in the same step (an image from outside: with the step that adds its layer). Cancelling or deleting the float brings the selection back.
@@ -204,7 +204,7 @@ export class MaskLimit {
   prepare(): void;              // makes the canvas ahead of time
   /** Multiplies what is on `ctx` (whose transform maps document pixels) by the mask: inside `region`, or all of it. */
   apply(ctx: Ctx2D, region?: PixelRect): void;
-  /** Takes what the mask covers off `ctx`: Delete, a lift's hole, the part of a preview that will stay. */
+  /** Takes what the mask covers off a preview on `ctx`: the part that will stay, which is drawn over it. (Pixels are taken off a layer by `removePixels`.) */
   erase(ctx: Ctx2D): void;
   update(mask: Mask): void;     // another mask: rewrites only tiles that differ if the frame is the same
   release(): void;
@@ -219,12 +219,16 @@ export function drawLimited(target, region, limit: MaskLimit | null, draw: (ctx)
 export function lands(region, limit: MaskLimit, draw: (ctx) => void): boolean;
 /** For results made in memory: after := before + (after − before) × coverage. Yields after each tile it had to copy or mix. */
 export function* limitPixels(before: ImageData, after: ImageData, x: number, y: number, mask: Mask): Generator<void, void>;
+/** What `mask` takes of a layer's pixels, in its bounds; and the layer without them. */
+export function takenPixels(layer: Ctx2D, mask: Mask): ImageData;
+export function removePixels(layer: Ctx2D, mask: Mask): void;
 ```
 
-Two rules, and nothing else in the app may do it another way:
+Three rules, and nothing else in the app may do it another way:
 
 1. **What is painted is multiplied by coverage before it is laid down.** For every operation used here (source-over, source-atop, destination-out, destination-over, the canvas blend modes and `blendKeepingAlpha`) the result is linear in the source's alpha, so laying `source × m` *is* the mix `before × (1−m) + after × m`. Measured on random pixels with the 15 brush modes, eraser, *behind* and *clear* among them, at opacity 1 and 0.6: nothing changes where m = 0, nothing differs from an unlimited stroke where m = 255, at most 2 to 4 levels of 255 (premultiplied) from the ideal mix between, and alpha on a locked layer changes by exactly 0. The one exception is colour burn, colour dodge and hue, whose formulas divide by nearly nothing for some colours at the very end of a channel, so that rounding to 8 bits shows: up to 60 levels off between on random colours, under 4 with an ordinary soft stroke.
 2. **What is computed from the layer** (the fill's patch; filters later) goes through `limitPixels`: premultiplied mix, `before` byte for byte at 0, `after` at 255, and the same alpha where both have the same. It goes tile by tile (one of 255 is skipped, one of 0 gets its rows copied from `before`) and is driven in the caller's slices. A whole 4096 × 4096 page takes 70 ms under the lasso softened by 64 px and 230 to 300 ms if every pixel is partly selected, no tile over 4 ms.
+3. **What is taken off a layer** (lifting, Copy, Cut, Delete, Clear) is `min(alpha, coverage)` of each pixel, and the rest stays: coverage says how much of the pixel is selected, not what part of what is there. So what is selected by its own alpha goes whole, and so does a part with a soft edge that is moved a second time. It is worked out in memory, a tile at a time, but for tiles of 255, which are cleared.
 
 `apply` is `destination-in` under a clip to `region` (without the clip it would clear the rest), `erase` is `destination-out`. A `solid` mask is a `fillRect` and needs no canvas; with `everything`, `apply` returns at once, and with an empty mask it clears. The alpha canvas covers the mask's bounds rounded out to tiles; uniform tiles are `fillRect`, others `putImageData`: 30 ms for the lasso, so it is made in idle time (`prepare`) once a selection changes while a limited tool is active or such a tool is chosen, else at the press. The canvas belongs to the `MaskLimit`, never to the `Mask`, or 50 history steps would each keep one. A layer mask will own a `MaskLimit` and apply it to its layer when compositing; a gradient is a `drawLimited`.
 
@@ -241,7 +245,7 @@ Two rules, and nothing else in the app may do it another way:
 - **Text that can't land**: text without a character that isn't white space is none, in `_commitText()` and `hasPendingText()` alike. `_commitText()` draws other text limited; if that changes no pixel and `lands` finds nothing let through, it returns false and leaves the box open (on Escape the canvas then deselects: `escapeText`). `finishWork` and `undo` go on past such a box; `finishWork({ final: true })`, where the project goes to another tab or build (lost lock, deleted project, closing storage), closes it whatever; a hand-over does only once it has let go of the project, which it may yet keep. When the tool changes, a float starts or the editor leaves the page's DOM, `_textAway` keeps text, position and caret until Text is active in the page again; `_moveText` takes them along with a `crop` entry, its undo and its redo. `setHistory` drops both. While typing, the message goes by `mask.touches` of the box of each line that isn't blank (a stamp's: of the float's bounds), worked out when the text, its place or the selection changes; a commit that finds nothing landing lights it in any case.
 - **What such text holds up**: the open box is what typed text is today, so Redo waits and `_hasUnsavedWork()` is true. Put-away text does neither: Redo can't touch it, and as unsaved work it would keep an editor out of the page from ever letting go of its project. Either one (`hasUnplacedText()`) makes `_onBeforeUnload` ask even with nothing `_dirty`, makes `_beginSwitch` ask (in the words of §1.5 if nothing else is unsaved; deleting the open project closes the text first), counts in `modified`, and holds back an update's reload (through `hasInteractionInProgress`).
 - **Stamp**: `_drawFloatInView` replaces the direct calls of `renderTransformed` in `_composite` and `_drawLayerWithTransformInView`, and `_layFloat` those of `commit` in `commitTransform` and `previewFloatCommit`. In the document a limited float is a `drawLimited` over its bounds (in `_layerWithTransform` too). In the view it goes through `_limitedViewCanvas` (`_drawLimitedInView`, which shapes and text use too), never `_transformViewCanvas`, which `_drawLayerWithTransformInView` is drawing on at that moment. A stamp, a text box and a shape under way exclude one another, so they share that canvas; it is released (0 × 0) when the one it was made for ends, in `setHistory` and on disconnect. The part cut off is drawn on `#preview`, under the handles (`TransformManager` gets an `underlay` callback), as the float at 25% of its layer's opacity and then `limit.erase`; not on a hidden layer. `_floatCommitKey` and `getFloatKey` include the revision of the selection (`_floatStateKey`), or deselecting under a resting stamp would find the old commit cached and its layer "unchanged" in the next save.
-- **Clear, Delete**: `limit.erase(layerCtx)`. **Fill command**: `drawLimited` with a `fillRect` of the colour, source-over, or source-atop on a locked layer.
+- **Clear, Delete**: `removePixels`. **Fill command**: `drawLimited` with a `fillRect` of the colour, source-over, or source-atop on a locked layer.
 
 ### 3.4 The float
 

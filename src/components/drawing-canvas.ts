@@ -21,7 +21,7 @@ import { normalizePointerPressure, pointerTilt, pointerTwist } from '../utils/po
 import { getDefaultDescriptor } from '../engine/brush-presets.js';
 import { Mask } from '../engine/mask.js';
 import { fromImageAt, invert, transformSelection, translate } from '../engine/mask-ops.js';
-import { MaskLimit, drawLimited, lands } from '../engine/mask-limit.js';
+import { MaskLimit, drawLimited, lands, removePixels, takenPixels } from '../engine/mask-limit.js';
 import { DEFAULT_FILL_TOLERANCE, layerPixels } from '../tools/fill.js';
 import type { SelectMode } from '../tools/selection-options.js';
 import { flattenedPixels } from '../tools/wand.js';
@@ -778,22 +778,10 @@ export class DrawingCanvas extends LitElement {
     limit.erase(ctx);
   };
 
-  /**
-   * The active layer's pixels as far as they are selected (its canvas times
-   * the coverage), cropped to the selection's bounds; null, after saying so,
-   * when there is nothing there.
-   */
-  private _takeSelected(layer: Layer, limit: MaskLimit): { canvas: HTMLCanvasElement; image: ImageData } | null {
-    const { x, y, w, h } = limit.bounds;
-    const canvas = createLayerCanvas(w, h);
-    const ctx = canvas.getContext('2d')!;
-    ctx.translate(-x, -y);
-    ctx.drawImage(layer.canvas, 0, 0);
-    // The canvas is just the bounds, all of which a rectangle has.
-    if (!limit.mask.solid) limit.apply(ctx);
-    const image = ctx.getImageData(0, 0, w, h);
-    if (detectContentBounds(image)) return { canvas, image };
-    canvas.width = canvas.height = 0;
+  /** What is selected of a layer's pixels, cropped to the selection's bounds; null, after saying so, when there is nothing there. */
+  private _takeSelected(layer: Layer, selection: Mask): ImageData | null {
+    const image = takenPixels(layer.canvas.getContext('2d')!, selection);
+    if (detectContentBounds(image)) return image;
     this._selectionTool.say(EMPTY_AREA);
     return null;
   }
@@ -811,18 +799,12 @@ export class DrawingCanvas extends LitElement {
   private _liftSelection(): boolean {
     const selection = this._shownSelection, layer = this._activeLayer();
     if (!selection || !layer || this._refusesHidden(layer)) return false;
-    const limit = new MaskLimit(selection);
-    try {
-      const taken = this._takeSelected(layer, limit);
-      if (!taken) return false;
-      taken.canvas.width = taken.canvas.height = 0;
-      this._captureBeforeDraw();
-      limit.erase(layer.canvas.getContext('2d')!);
-      this._startFloat(taken.image, limit.bounds, 'lifted', 'follow');
-      return true;
-    } finally {
-      limit.release();
-    }
+    const image = this._takeSelected(layer, selection);
+    if (!image) return false;
+    this._captureBeforeDraw();
+    removePixels(layer.canvas.getContext('2d')!, selection);
+    this._startFloat(image, selection.bounds!, 'lifted', 'follow');
+    return true;
   }
 
   getTransformValues(): { x: number; y: number; width: number; height: number; rotation: number; skewX: number; skewY: number; flipH: boolean; flipV: boolean } | null {
@@ -5127,18 +5109,15 @@ export class DrawingCanvas extends LitElement {
   }
 
   /** A copy of the active layer's selected pixels; null, having said so, where there are none, or when nothing is selected. */
-  private _copySelected(): { canvas: HTMLCanvasElement; image: ImageData; x: number; y: number } | null {
+  private _copySelected(): { image: ImageData; x: number; y: number } | null {
     const selection = this._shownSelection, layer = this._activeLayer();
     if (!selection || !layer) return null;
-    const limit = new MaskLimit(selection);
     try {
-      const taken = this._takeSelected(layer, limit);
-      return taken && { ...taken, x: limit.bounds.x, y: limit.bounds.y };
+      const image = this._takeSelected(layer, selection);
+      return image && { image, x: selection.bounds!.x, y: selection.bounds!.y };
     } catch (err) {
       console.error('Reading the selection failed', err);
       return null;
-    } finally {
-      limit.release();
     }
   }
 
@@ -5162,7 +5141,9 @@ export class DrawingCanvas extends LitElement {
     if (!copy) return false;
     this._clipboard = copy.image;
     this._clipboardOrigin = { x: copy.x, y: copy.y };
-    this._writeToSystemClipboard(copy.canvas);
+    const canvas = createLayerCanvas(copy.image.width, copy.image.height);
+    canvas.getContext('2d')!.putImageData(copy.image, 0, 0);
+    this._writeToSystemClipboard(canvas);
     return true;
   }
 
@@ -5475,7 +5456,6 @@ export class DrawingCanvas extends LitElement {
       }
       const copy = this._refusesHidden(layer) ? null : this._copySelected();
       if (!copy) return;
-      copy.canvas.width = copy.canvas.height = 0;
       // Deleting the duplicate is an explicit undo step, matching paste.
       this._captureBeforeDraw();
       this._startFloat(copy.image, this._shownSelection.bounds!, 'inserted', 'follow');
@@ -5541,19 +5521,16 @@ export class DrawingCanvas extends LitElement {
       this.composite();
     } else if (layer.alphaLocked) {
       // Of that colour already, or nothing there that the lock would let it colour, which this says.
-      const limit = new MaskLimit(selection), taken = this._takeSelected(layer, limit);
-      if (taken) taken.canvas.width = taken.canvas.height = 0;
-      limit.release();
+      this._takeSelected(layer, selection);
     }
   }
 
   /** Takes the selected pixels off `layer`, as a step after which `after` is selected; false if that changes nothing. */
   private _eraseSelected(layer: Layer, after: Mask | null): boolean {
-    const limit = new MaskLimit(this._selection!);
+    const selection = this._selection!;
     this._captureBeforeDraw();
-    limit.erase(layer.canvas.getContext('2d')!);
-    const changed = this._pushDrawHistory(false, limit.bounds, { before: this._selection, after });
-    limit.release();
+    removePixels(layer.canvas.getContext('2d')!, selection);
+    const changed = this._pushDrawHistory(false, selection.bounds!, { before: selection, after });
     if (changed) this.composite();
     return changed;
   }

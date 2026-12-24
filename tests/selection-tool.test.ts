@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Mask } from '../src/engine/mask.ts';
+import { MASK_TILE, MASK_TILE_BYTES, Mask } from '../src/engine/mask.ts';
 import { ellipsePoints, rasterise, translate } from '../src/engine/mask-ops.ts';
 import { covers } from './editor.ts';
 import { installStreams } from './helpers.ts';
@@ -532,6 +532,61 @@ describe('Undo during a drag', () => {
   });
 });
 
+describe('pixels that are half there', () => {
+  /** A block of every alpha from 1 to 255, selected by it as "Layer's pixels" does. */
+  const ownPixels = async () => {
+    const s = await setup();
+    s.c._captureBeforeDraw();
+    const image = new ImageData(15, 17);
+    for (let i = 0; i < 255; i++) image.data.set([200, 10, 20, i + 1], i * 4);
+    s.layer().canvas.getContext('2d')!.putImageData(image, 10, 10);
+    s.c._pushDrawHistory();
+    const tile = new Uint8Array(MASK_TILE_BYTES);
+    for (let i = 0; i < 255; i++) tile[(10 + Math.floor(i / 15)) * MASK_TILE + 10 + i % 15] = i + 1;
+    s.canvas.setSelection(Mask.tiles(W, H, [tile]));
+    return { ...s, block: (x: number, y: number) => [...s.layer().canvas.getContext('2d')!.getImageData(x, y, 15, 17).data].join(), empty: String(new Array(255 * 4).fill(0)) };
+  };
+
+  it('come off whole when they are selected by their own alpha, and leave nothing behind', async () => {
+    const s = await ownPixels();
+    const painted = s.block(10, 10);
+    s.drag(20, 24, 40, 20);
+    s.key('Enter');
+    expect(s.block(10, 10)).toBe(s.empty);
+    expect(s.block(50, 30)).toBe(painted);
+    // The selection went along, so they do again.
+    s.drag(60, 44, 20, 30);
+    s.key('Enter');
+    expect(s.block(50, 30)).toBe(s.empty);
+    expect(s.block(70, 60)).toBe(painted);
+
+    s.key('c', { ctrlKey: true });
+    expect([...(s.c._clipboard as ImageData).data].join()).toBe(painted);
+    s.key('Delete');
+    expect(s.block(70, 60)).toBe(s.empty);
+    s.canvas.undo();
+    s.key('x', { ctrlKey: true });
+    expect(s.block(70, 60)).toBe(s.empty);
+    expect([...(s.c._clipboard as ImageData).data].join()).toBe(painted);
+  });
+
+  it('go on whole when a part with a soft edge that was moved is moved again', async () => {
+    const s = await setup();
+    s.fill(0, 0, 60, 60, [200, 10, 20, 255]);
+    s.canvas.setSelection(oval(10, 10, 30, 20));
+    s.drag(25, 20, 60, 0);
+    s.key('Enter');
+    const there = () => [...s.layer().canvas.getContext('2d')!.getImageData(65, 0, 40, 40).data].join();
+    const moved = there();
+    s.drag(85, 20, 0, 45);
+    s.key('Enter');
+    expect(there()).toBe(String(new Array(40 * 40 * 4).fill(0)));
+    s.drag(85, 65, 0, -45);
+    s.key('Enter');
+    expect(there()).toBe(moved);
+  });
+});
+
 describe('commands by key', () => {
   it('select all, deselect, reselect and invert, each a step', async () => {
     const s = await setup({ tool: 'pencil' });
@@ -600,7 +655,7 @@ describe('commands by key', () => {
     unchanged();
   });
 
-  it('deletes the selected pixels with any tool, in proportion, and leaves the area selected', async () => {
+  it('deletes the selected pixels with any tool, as much of each as is selected, and leaves the area selected', async () => {
     const s = await setup({ tool: 'pencil' });
     s.fill(0, 0, 60, 60, RED);
     const painted = s.pixels();
@@ -609,7 +664,7 @@ describe('commands by key', () => {
     s.key('Delete');
     expect(s.at(25, 20)).toEqual([0, 0, 0, 0]);
     expect(s.at(5, 5)).toEqual(RED);
-    for (let x = 10; x < 40; x++) expect(Math.abs(s.at(x, 12)[3] - 200 * (1 - mask.at(x, 12) / 255))).toBeLessThanOrEqual(1);
+    for (let x = 10; x < 40; x++) expect(s.at(x, 12)[3]).toBe(Math.max(0, 200 - mask.at(x, 12)));
     expect(s.canvas.selection).toBe(mask);
     expect(s.types()).toEqual(['patch', 'selection', 'patch']);
     s.canvas.undo();
@@ -695,7 +750,7 @@ describe('the outline of a float that was reshaped', () => {
 });
 
 describe('copying, cutting and pasting', () => {
-  it('copies the pixels in proportion to coverage, and changes nothing', async () => {
+  it('copies as much of each pixel as is selected, up to all there is, and changes nothing', async () => {
     const s = await setup();
     s.fill(0, 0, 60, 60, RED);
     const mask = oval(10, 10, 30, 20);
@@ -704,7 +759,7 @@ describe('copying, cutting and pasting', () => {
     s.key('c', { ctrlKey: true });
     const { width, height, data } = s.c._clipboard as ImageData;
     expect([width, height, s.c._clipboardOrigin]).toEqual([30, 20, { x: 10, y: 10 }]);
-    for (let x = 0; x < 30; x++) expect(Math.abs(data[(2 * 30 + x) * 4 + 3] - 200 * mask.at(10 + x, 12) / 255)).toBeLessThanOrEqual(1);
+    for (let x = 0; x < 30; x++) expect(data[(2 * 30 + x) * 4 + 3]).toBe(Math.min(200, mask.at(10 + x, 12)));
     expect(s.c._writeToSystemClipboard).toHaveBeenCalledTimes(1);
     expect(s.pixels()).toBe(before);
     expect(s.canvas.selection).toBe(mask);

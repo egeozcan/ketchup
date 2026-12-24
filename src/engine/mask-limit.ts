@@ -1,6 +1,6 @@
 // src/engine/mask-limit.ts
 //
-// The one place where a mask limits a change of pixels. There are two rules:
+// The one place where a mask limits a change of pixels. There are three rules:
 //
 // 1. What is painted is multiplied by coverage before it is laid down
 //    (MaskLimit.apply, drawLimited). For every operation used here the result
@@ -8,6 +8,8 @@
 //    without and with the change, whatever the blend mode.
 // 2. What is computed from the layer's own pixels (a fill's patch) is mixed
 //    with them pixel by pixel (limitPixels).
+// 3. What is taken off a layer is as much of each pixel as is covered, up to
+//    all there is of it (takenPixels, removePixels).
 
 import { intersectRect, type PixelRect } from '../utils/image-diff.js';
 import { createOffscreenCanvas, get2dContext, drawImageSafe, type AnyCanvas, type Ctx2D } from './canvas-pool.js';
@@ -79,7 +81,7 @@ export class MaskLimit {
     ctx.restore();
   }
 
-  /** Takes off `ctx` what the mask covers, in the measure it does: Delete, the hole a lift leaves, the part of a preview that will stay. */
+  /** Takes off `ctx`, a preview, the part of what is drawn there that will stay. */
   erase(ctx: Ctx2D) {
     const { bounds } = this._mask;
     if (!bounds) return;
@@ -190,6 +192,73 @@ export function limitedAlpha(canvas: AnyCanvas, region: PixelRect, limit: MaskLi
   const { data } = get2dContext(canvas).getImageData(box.x, box.y, box.w, box.h);
   for (let i = 3; i < data.length; i += 4) if (data[i]) return true;
   return false;
+}
+
+/** Calls `each` for the tiles of `mask` in which anything is covered, with their box on the document. */
+function forTiles(mask: Mask, each: (tile: 255 | Uint8Array, box: PixelRect) => void) {
+  mask.tiles.forEach((tile, i) => {
+    if (tile === 0) return;
+    const x = (i % mask.cols) * MASK_TILE, y = Math.floor(i / mask.cols) * MASK_TILE;
+    each(tile, { x, y, w: Math.min(MASK_TILE, mask.width - x), h: Math.min(MASK_TILE, mask.height - y) });
+  });
+}
+
+/**
+ * What `mask` takes of a layer, cropped to its bounds: of each pixel as much
+ * as is covered, so min(alpha, coverage). Were it that share of what there is,
+ * as for paint, nothing half there could ever be taken whole: an edge that is
+ * selected by its own alpha (a layer's pixels, or softly selected ones that
+ * were moved) would come off fainter, and leave its ghost. On an opaque pixel
+ * both are the same. The mask must cover something.
+ */
+export function takenPixels(layer: Ctx2D, mask: Mask): ImageData {
+  const bounds = mask.bounds!;
+  const image = layer.getImageData(bounds.x, bounds.y, bounds.w, bounds.h);
+  if (mask.solid) return image;
+  const out = new ImageData(bounds.w, bounds.h);
+  const from = new Uint32Array(image.data.buffer, image.data.byteOffset, bounds.w * bounds.h);
+  const to = new Uint32Array(out.data.buffer, out.data.byteOffset, bounds.w * bounds.h);
+  forTiles(mask, (tile, box) => {
+    const { x, y, w, h } = intersectRect(box, bounds)!;
+    for (let py = y; py < y + h; py++) {
+      const at = (py - bounds.y) * bounds.w + x - bounds.x;
+      if (tile === 255) {
+        to.set(from.subarray(at, at + w), at);
+        continue;
+      }
+      const inTile = (py - box.y) * MASK_TILE + x - box.x;
+      for (let i = 0; i < w; i++) {
+        const m = tile[inTile + i], alpha = (at + i) * 4 + 3;
+        if (m === 0 || image.data[alpha] === 0) continue;
+        to[at + i] = from[at + i];
+        if (m < image.data[alpha]) out.data[alpha] = m;
+      }
+    }
+  });
+  return out;
+}
+
+/** Leaves on a layer what `takenPixels` doesn't take: Delete, and the hole under what is lifted. */
+export function removePixels(layer: Ctx2D, mask: Mask) {
+  if (mask.solid) {
+    const { x, y, w, h } = mask.bounds!;
+    layer.clearRect(x, y, w, h);
+    return;
+  }
+  forTiles(mask, (tile, { x, y, w, h }) => {
+    if (tile === 255) {
+      layer.clearRect(x, y, w, h);
+      return;
+    }
+    const image = layer.getImageData(x, y, w, h), { data } = image;
+    const pixels = new Uint32Array(data.buffer, data.byteOffset, w * h);
+    for (let i = 0; i < pixels.length; i++) {
+      const m = tile[Math.floor(i / w) * MASK_TILE + i % w], alpha = i * 4 + 3;
+      if (m >= data[alpha]) pixels[i] = 0;
+      else data[alpha] -= m;
+    }
+    layer.putImageData(image, x, y);
+  });
 }
 
 /**
