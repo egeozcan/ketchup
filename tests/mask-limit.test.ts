@@ -161,7 +161,7 @@ describe('drawLimited', () => {
     // Rounded out to whole pixels, and only what is on the document.
     expect(size).toEqual([501, 700]);
     expect(calls.map(c => [c.on === ctx.canvas, c.what, c.args, c.op])).toEqual([
-      [false, 'translate', [-99, -0], 'source-over'],
+      [false, 'setTransform', [1, 0, 0, 1, -99, -0], 'source-over'],
       [false, 'translate', [7, 7], 'source-over'],
       [false, 'fillRect', [100, 100, 500, 500], 'source-over'],
       [false, 'fillRect', [300, 320, 400, 200], 'destination-in'],

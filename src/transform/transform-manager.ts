@@ -779,6 +779,11 @@ export class TransformManager {
     return `${this._id}:${s.x},${s.y},${s.width},${s.height},${s.rotation},${s.skewX},${s.skewY},${s.scaleX},${s.scaleY}:${corners}`;
   }
 
+  /** The share of its full resolution at which `renderTransformed` draws a preview just now: less than 1 for a warp that is being made. */
+  getPreviewScale(): number {
+    return (this._perspectiveActive && this._getWarp(null, this._warpPixelBudget())?.scale) || 1;
+  }
+
   // --- Lifecycle ---
 
   commit(layerCanvas: HTMLCanvasElement): void {
