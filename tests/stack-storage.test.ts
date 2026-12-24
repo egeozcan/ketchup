@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ADJUSTMENTS } from '../src/engine/adjustments.ts';
 import { Mask, MASK_TILE_BYTES } from '../src/engine/mask.ts';
 import { ellipsePoints, rasterise } from '../src/engine/mask-ops.ts';
 import { StorageNotFoundError } from '../src/storage/errors.ts';
@@ -24,7 +23,6 @@ beforeEach(() => {
   vi.stubGlobal('cancelAnimationFrame', () => undefined);
 });
 afterEach(() => {
-  ADJUSTMENTS.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });

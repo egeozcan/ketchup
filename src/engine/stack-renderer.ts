@@ -19,7 +19,7 @@ import { blendModeToCompositeOp, type BlendMode, type GroupBlendMode } from './t
 import { compileAdjustment } from './adjustments.js';
 import { blendKeepingAlpha } from './blend-math.js';
 import { MASK_TILE, type Mask } from './mask.js';
-import type { StackItem } from './layer-tree.js';
+import { passesThrough, type StackItem } from './layer-tree.js';
 import { sourceUnder, type Affine } from '../transform/transform-math.js';
 import { intersectRect, type PixelRect } from '../utils/image-diff.js';
 import type { AdjustmentLayer, Layer, PixelLayer } from '../types.js';
@@ -212,10 +212,6 @@ export function coveragePicture(coverage: Uint8Array, { x, y, w, h }: PixelRect)
 }
 
 // ── The picture ─────────────────────────────────────────────
-
-/** Whether a group isn't made on its own first. With something clipped to it, or itself clipped, it is. */
-export const passesThrough = ({ layer, clipped, base }: StackItem) => (
-  layer.blendMode === 'pass-through' && !base && !clipped.some(over => over.layer.visible));
 
 const shows = ({ layer }: StackItem) => layer.visible && layer.opacity > 0;
 

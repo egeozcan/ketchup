@@ -4,9 +4,9 @@ import { repairStack, stackTree } from '../src/engine/layer-tree.ts';
 import { Mask, MASK_TILE_BYTES } from '../src/engine/mask.ts';
 import { renderStack } from '../src/engine/stack-renderer.ts';
 import { liveSource } from '../src/engine/stack-source.ts';
-import type { HistoryEntry, Layer, LayerMask, PixelLayer } from '../src/types.ts';
+import type { AdjustmentLayer, HistoryEntry, Layer, LayerMask, PixelLayer } from '../src/types.ts';
 import {
-  addCopy, addLayer, canDelete, canGroup, clearLayers, clippingOf, deleteLayers, duplicateLayers, flattenLayers, groupLayers,
+  addAdjustment, addCopy, addLayer, canDelete, canGroup, clearLayers, clippingOf, deleteLayers, duplicateLayers, flattenLayers, groupLayers,
   mergeLayers, mergeOf, mergeVisible, cantMergeVisible, moveLayers, remakeLayers, restoreStack, toggleClipping, toggleMask, toggleMaskLink, ungroupLayers, type StackChange,
 } from '../src/utils/layer-ops.ts';
 import { makeAdjustment, makeCanvas, makeLayer } from './helpers.ts';
@@ -84,7 +84,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
-  ADJUSTMENTS.clear();
+  ADJUSTMENTS.delete('negative');
   vi.restoreAllMocks();
 });
 
@@ -107,6 +107,52 @@ describe('adding a layer', () => {
     expect(snapshot).toEqual(layer);
     expect([...imageData.data]).toEqual([...read(canvas)]);
   });
+});
+
+describe('adding an adjustment', () => {
+  const add = (layers: Layer[], active: string, type = 'curves', selection: Mask | null = null) => addAdjustment(layers, active, type, SIZE, selection)!;
+  const made = ({ layers, activeLayerId }: StackChange) => layers.find(({ id }) => id === activeLayerId)! as AdjustmentLayer;
+
+  it.each([
+    ['above the active one', 'a b', 'a', 'a new b'],
+    ['above it in its group', 'g[a b] c', 'a', 'g[a new b] c'],
+    ['clipped only where it would else come between', 'a+b', 'a', 'a+new+b'],
+  ])('puts it %s, active, and back', (_, text, active, after) => {
+    const layers = stack(text), change = roundTrip(layers, add(layers, active), active), renamed = change.layers.map(layer => (layer.id === change.activeLayerId ? { ...layer, id: 'new' } : layer));
+    expect(textOf(renamed)).toBe(after);
+    expect(change.entry.type).toBe('stack');
+    expect(change.entry.selection).toBeUndefined();
+  });
+
+  it.each([...ADJUSTMENTS.keys()])('starts %s with what changes nothing, and with a mask that shows all of it', type => {
+    const before = stack('a b'), change = add(before, 'b', type), layer = made(change);
+    expect(layer).toMatchObject({ kind: 'adjustment', visible: true, opacity: 1, blendMode: 'normal', adjustment: { type, settings: ADJUSTMENTS.get(type)!.neutral } });
+    expect(layer.mask).toMatchObject({ enabled: true, outside: 255 });
+    expect([...layer.mask!.mask.read(0, 0, W, H)].every(v => v === 255)).toBe(true);
+    // Invert has nothing that could be neutral.
+    if (type === 'invert') expect(apart(picture(change.layers), picture(before))).toBeGreaterThan(100);
+    else expect([...picture(change.layers)]).toEqual([...picture(before)]);
+  });
+
+  it('has the mask of what was selected, which ends in the same step', () => {
+    const selection = Mask.rect(W, H, { x: 2, y: 3, w: 4, h: 5 }), change = add(stack('a'), 'a', 'levels', selection), { mask } = made(change);
+    expect(mask!.outside).toBe(0);
+    expect(mask!.mask.bounds).toEqual({ x: 2, y: 3, w: 4, h: 5 });
+    expect(change.entry.selection).toEqual({ before: selection, after: null });
+  });
+
+  it('is called by its kind, with a number from the second on', () => {
+    let layers = stack('a');
+    for (const name of ['Curves', 'Curves 2', 'Curves 3']) {
+      const change = add(layers, layers.at(-1)!.id);
+      expect(made(change).name).toBe(name);
+      layers = change.layers;
+    }
+    expect(made(add(layers, 'a', 'levels')).name).toBe('Levels');
+    expect(made(add(layers.filter(({ name }) => name !== 'Curves'), 'a')).name).toBe('Curves');
+  });
+
+  it('is nothing of a kind there isn\'t', () => expect(addAdjustment(stack('a'), 'a', 'toString', SIZE, null)).toBeNull());
 });
 
 describe('deleting', () => {

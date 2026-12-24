@@ -4,11 +4,11 @@
 // being done to them: a layer with what is live on it in its place, at the
 // document's size or from reduced copies.
 
-import { inLoops, coveragePicture, drawPicture, giveSurface, maskCoverage, passesThrough, renderStack, takeSurface, tilesOf, uniformWithin, STACK_TILE, type Picture, type StackSource } from './stack-renderer.js';
+import { inLoops, coveragePicture, drawPicture, giveSurface, maskCoverage, renderStack, takeSurface, tilesOf, uniformWithin, STACK_TILE, type Picture, type StackSource } from './stack-renderer.js';
 import { MASK_TILE, type Mask } from './mask.js';
 import { greyCoverage } from './mask-ops.js';
 import { coverageUnder, uniformUnder } from './mask-transform.js';
-import type { StackItem } from './layer-tree.js';
+import { passesThrough, type StackItem } from './layer-tree.js';
 import { boundsUnder, type Affine } from '../transform/transform-math.js';
 import { intersectRect, type PixelRect } from '../utils/image-diff.js';
 import { isPixelLayer, type Layer, type LayerMask, type PixelLayer, type Point } from '../types.js';

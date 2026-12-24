@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseOf, descendants, flatLayers, insideOf, isList, isShown, itemOf, newPlace, paintPlace, placeAt, repairStack, stackTree, stepPlace, whiteAround } from '../src/engine/layer-tree.ts';
+import { baseOf, descendants, flatLayers, insideOf, isList, isShown, itemOf, layersBelow, newPlace, paintPlace, placeAt, repairStack, stackTree, stepPlace, whiteAround } from '../src/engine/layer-tree.ts';
 import { Mask } from '../src/engine/mask.ts';
 import type { Layer } from '../src/types.ts';
 import { makeAdjustment, makeGroup, makeLayer } from './helpers.ts';
@@ -251,6 +251,36 @@ describe('what is in a group', () => {
     // The layers themselves stay where they are.
     expect(textOf(layers)).toBe('a g[b+c h[d]]+e');
     expect(insideOf(layers, 'a')).toEqual([]);
+  });
+});
+
+describe('what an adjustment works on', () => {
+  const one = (id: string) => (id === 'adj' ? makeAdjustment(id, nothing) : pixels(id));
+  const below = (text: string, change: Record<string, Partial<Layer>> = {}) => (
+    textOf(layersBelow(stackOf(text, one).map(layer => ({ ...layer, ...change[layer.id] }) as Layer), 'adj')));
+
+  it.each([
+    ['all that is below it', 'a b+c g[d+e] adj f', 'a b+c g[d+e]'],
+    ['what it is on in a group, and what that lies on', 'a g[b adj c] d', 'a b'],
+    ['through several of them', 'a g[b h[c+d i[adj]] e] f', 'a b c+d'],
+    ['its base, with what is clipped to that before it', 'a b+c+adj+d e', 'b+c'],
+    ['a group it is clipped to', 'a g[b+c d]+adj', 'g[b+c d]'],
+    ['nothing at the bottom', 'adj a', ''],
+  ])('is %s', (_, text, expected) => expect(below(text)).toBe(expected));
+
+  it('is no more than what is with it in a group that is made on its own', () => {
+    expect(below('a g[b adj] d', { g: { blendMode: 'normal' } })).toBe('b');
+    // As one is that has something clipped to it, if that is shown.
+    expect(below('a g[b adj]+c')).toBe('b');
+    expect(below('a g[b adj]+c', { c: { visible: false } })).toBe('a b');
+    expect(below('a h[b g[c adj]] d', { h: { blendMode: 'multiply' } })).toBe('b c');
+  });
+
+  it('is a base by itself, whatever is set for that', () => {
+    const [base, over] = layersBelow(stackOf('a+b+adj', one).map(layer => (
+      layer.id === 'a' ? { ...layer, opacity: 0.4, blendMode: 'multiply', visible: false } : layer.id === 'b' ? { ...layer, opacity: 0.5 } : layer) as Layer), 'adj');
+    expect(base).toMatchObject({ id: 'a', opacity: 1, blendMode: 'normal', visible: true });
+    expect(over).toMatchObject({ id: 'b', opacity: 0.5, clipped: true });
   });
 });
 

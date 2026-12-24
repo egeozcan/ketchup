@@ -9,6 +9,7 @@
 import {
   descendants, flatLayers, insideOf, isList, isShown, itemOf, newPlace, placeAt, repairStack, stackTree, type Place,
 } from '../engine/layer-tree.js';
+import { ADJUSTMENTS } from '../engine/adjustments.js';
 import { invertLayerMask, newLayerMask, withMask } from '../engine/layer-mask.js';
 import type { Mask } from '../engine/mask.js';
 import { placed, StackDraft, type Draft } from '../engine/stack-draft.js';
@@ -111,11 +112,20 @@ function settled(layer: PixelLayer, canvas: HTMLCanvasElement): PixelLayer {
 
 // ── Adding, deleting, moving ──────────────────────────────
 
+/** The first number past those that layers called `word` and a number have. */
+const numberPast = (layers: readonly Layer[], word: string): number => 1 + Math.max(0, ...layers.map(
+  ({ name }) => (name.startsWith(`${word} `) && /^\d+$/.test(name.slice(word.length + 1)) ? Number(name.slice(word.length + 1)) : 0)));
+
+/** Puts a new layer into a stack (`newPlace`, unless told where), between a base and what is clipped to it clipped to that. */
+function withNew(layers: readonly Layer[], activeId: string, layer: Layer, place = newPlace(layers, activeId)): Layer[] {
+  const draft = new StackDraft(layers), at = (id: string | null) => (id !== null && draft.get(id)) || null;
+  draft.put([draft.make(layer)], at(place.parent), at(place.above), new Map());
+  return draft.layers();
+}
+
 /** Adds an empty layer (`newPlace`, unless told where), and makes it the active one. */
-export function addLayer(layers: readonly Layer[], activeId: string, layer: PixelLayer, place = newPlace(layers, activeId)): StackChange {
-  const draft = new StackDraft(layers);
-  draft.put([draft.make(layer)], (place.parent !== null && draft.get(place.parent)) || null, (place.above !== null && draft.get(place.above)) || null, new Map());
-  const after = draft.layers(), index = after.findIndex(({ id }) => id === layer.id);
+export function addLayer(layers: readonly Layer[], activeId: string, layer: PixelLayer, place?: Place): StackChange {
+  const after = withNew(layers, activeId, layer, place), index = after.findIndex(({ id }) => id === layer.id);
   return {
     layers: after, activeLayerId: layer.id,
     entry: {
@@ -123,6 +133,25 @@ export function addLayer(layers: readonly Layer[], activeId: string, layer: Pixe
       ...(index > 0 && after[index - 1].id !== activeId ? { active: activeId } : {}),
     },
   };
+}
+
+/**
+ * Adds an adjustment of a kind there is, and makes it the active layer. It
+ * starts with settings that change nothing and comes with a mask, of what is
+ * selected if anything is; the selection ends then, as in `addMask`.
+ */
+export function addAdjustment(layers: readonly Layer[], activeId: string, type: string, { width, height }: Size, selection: Mask | null): StackChange | null {
+  const kind = ADJUSTMENTS.get(type);
+  if (!kind) return null;
+  const { label, neutral } = kind, id = generateUUID();
+  // The first goes by the name of its kind alone.
+  const number = layers.some(({ name }) => name === label) ? Math.max(2, numberPast(layers, label)) : 1;
+  const after = withNew(layers, activeId, {
+    id, kind: 'adjustment', name: number > 1 ? `${label} ${number}` : label, visible: true, opacity: 1, blendMode: 'normal',
+    adjustment: { type, settings: neutral }, mask: newLayerMask(width, height, selection, false),
+  });
+  const { entry, ...change } = stackChange(layers, activeId, after, id, { added: [snapshotLayer(after.find(layer => layer.id === id)!)] });
+  return { ...change, entry: selection ? { ...entry, selection: { before: selection, after: null } } : entry };
 }
 
 /** Whether a pixel layer stays when these go with all that is in them. */
@@ -173,10 +202,7 @@ export function moveLayers(layers: readonly Layer[], activeId: string, ids: read
 // ── Groups ────────────────────────────────────────────────
 
 /** The first name "Group N" past all there are. */
-function groupName(layers: readonly Layer[]): string {
-  const numbers = layers.map(layer => Number(/^Group (\d+)$/.exec(layer.name)?.[1] ?? 0));
-  return `Group ${Math.max(0, ...numbers) + 1}`;
-}
+const groupName = (layers: readonly Layer[]): string => `Group ${numberPast(layers, 'Group')}`;
 
 /** The topmost of those marked that stands for itself among `all` that goes with them, and isn't in a group there. */
 const topOf = (marked: readonly Draft[], all: readonly Draft[]) => marked.filter(draft => all.includes(draft)).at(-1);

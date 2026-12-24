@@ -5,7 +5,7 @@ import { BLEND_MODE_LABELS, type BlendMode } from '../src/engine/types.ts';
 import { Mask, MASK_TILE_BYTES } from '../src/engine/mask.ts';
 import { drawInTiles, renderStack, stackCost, STACK_TILE, type StackSource } from '../src/engine/stack-renderer.ts';
 import { liveSource } from '../src/engine/stack-source.ts';
-import type { Layer, LayerMask } from '../src/types.ts';
+import type { AdjustmentLayer, Layer, LayerMask } from '../src/types.ts';
 import { makeAdjustment, makeCanvas, makeGroup, makeLayer } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { referencePixel } from './stack-reference.ts';
@@ -79,7 +79,7 @@ beforeEach(() => {
   ADJUSTMENTS.set('neutral', { label: 'Neutral', neutral: {}, normalize: () => ({}), reach: () => 0, compile: () => () => {} });
 });
 afterEach(() => {
-  ADJUSTMENTS.clear();
+  for (const type of ['negative', 'neutral']) ADJUSTMENTS.delete(type);
   vi.restoreAllMocks();
 });
 
@@ -150,6 +150,30 @@ describe('renderStack', () => {
     const [a, b, c] = [noise('a'), noise('b', { blendMode: 'multiply' }), noise('c', { opacity: 0.5 })];
     const inside = [a, { ...b, parent: 'g' }, { ...c, parent: 'g' }, makeGroup('g')];
     expect(picture(inside)).toEqual(picture([a, b, c]));
+  });
+
+  // Gentle ones, that don't make more of a value being off by one. All of those there are.
+  const SOME: Record<string, Adjustment['settings']> = {
+    'brightness-contrast': { brightness: -30, contrast: -20 },
+    levels: { rgb: { black: 0, gamma: 1.1, white: 255, outBlack: 40, outWhite: 220 }, blue: { outWhite: 200 } },
+    curves: { rgb: [[0, 20], [128, 140], [255, 240]], red: [[0, 60], [255, 200]] },
+    'hue-saturation': { hue: 0, saturation: -60, lightness: 10 },
+    'color-balance': { midtones: [20, 0, -20], keepBrightness: false },
+    invert: {},
+  };
+
+  it.each([...ADJUSTMENTS.keys()])('adjusts by the kind that is stored as %s wherever that is in the stack', type => {
+    const { normalize } = ADJUSTMENTS.get(type)!, of = (rest: Partial<AdjustmentLayer> = {}) => makeAdjustment('c', { type, settings: normalize(SOME[type]) }, rest);
+    // Where alpha is low its rounding is in the colours, and they are what is adjusted.
+    const below = () => [noise('a', {}, 200), noise('b', { opacity: 0.8 }, 200)], within = { parent: 'g' };
+    expect(distance([...below(), of()]).colour).toBeLessThanOrEqual(3);
+    expect(distance([...below(), of({ opacity: 0.5, mask: coverage() })]).colour).toBeLessThanOrEqual(3);
+    expect(distance([...below(), of({ clipped: true })]).colour).toBeLessThanOrEqual(3);
+    expect(distance([...below(), of({ blendMode: 'luminosity', opacity: 0.5 })]).colour).toBeLessThanOrEqual(3);
+    for (const blendMode of ['pass-through', 'normal'] as const) {
+      const [a, b] = below();
+      expect(distance([a, { ...b, ...within }, of(within), makeGroup('g', { blendMode, opacity: 0.7 }), noise('d', { opacity: 0.4 })]).colour).toBeLessThanOrEqual(4);
+    }
   });
 
   it('changes no pixel by an adjustment that is neutral, of a kind not known here, or masked off', () => {

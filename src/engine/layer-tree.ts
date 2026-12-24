@@ -119,6 +119,34 @@ export function descendants(layers: readonly Layer[], id: string): Layer[] {
 export const insideOf = (layers: readonly Layer[], id: string): Layer[] => descendants(layers, id).map(layer => (
   layer.parent === id ? placed(layer, undefined, layer.clipped === true) : layer));
 
+/** Whether a group isn't made on its own first. With something clipped to it, or itself clipped, it is. */
+export const passesThrough = ({ layer, clipped, base }: StackItem) => (
+  layer.blendMode === 'pass-through' && !base && !clipped.some(over => over.layer.visible));
+
+/**
+ * What an adjustment works on, as a stack of its own: all that lies below it
+ * and in its group, and below that too as far as the groups are passed
+ * through; or, clipped, its base with what is clipped to that before it.
+ */
+export function layersBelow(layers: readonly Layer[], id: string): Layer[] {
+  const item = itemOf(layers, id), top = new Map<Layer, Layer>();
+  if (item?.base) {
+    // Whatever is set for the base comes after.
+    const { layer, clipped } = item.base;
+    top.set(layer, placed({ ...layer, visible: true, opacity: 1, blendMode: 'normal' }, undefined, false));
+    for (const { layer: over } of clipped.slice(0, clipped.indexOf(item))) top.set(over, placed(over, undefined, true));
+  } else {
+    for (let at = item; at; at = at.parent && passesThrough(at.parent) ? at.parent : undefined) {
+      const beside = at.parent?.children ?? stackTree(layers);
+      for (const { layer, clipped } of beside.slice(0, beside.indexOf(at))) {
+        for (const each of [layer, ...clipped.map(over => over.layer)]) top.set(each, placed(each, undefined, each.clipped === true));
+      }
+    }
+  }
+  const inside = new Set([...top.keys()].flatMap(layer => descendants(layers, layer.id)));
+  return layers.flatMap(layer => top.get(layer) ?? (inside.has(layer) ? layer : []));
+}
+
 const plain = ({ layer, clipped }: StackItem) => (
   layer.opacity === 1 && !layer.mask?.enabled && !clipped.some(over => over.layer.visible));
 
