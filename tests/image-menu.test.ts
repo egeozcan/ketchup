@@ -500,7 +500,7 @@ describe('the app\'s size dialogs', () => {
     for (const name of ['_newProjectDialog', '_resizeImageDialog', '_resizeCanvasDialog']) {
       Object.defineProperty(app, name, { value: dialog(name) });
     }
-    Object.defineProperty(app, 'canvas', { value: { getHistoryTrimmedCount: () => 0, isTransformActive: () => false, hasPendingText: () => false } });
+    Object.defineProperty(app, 'canvas', { value: { getHistoryTrimmedCount: () => 0, isTransformActive: () => false, hasUnplacedText: () => false } });
     app._historyTop = () => null;
     app._state = makeState({ documentWidth: 800, documentHeight: 600 });
     const transform = vi.spyOn(app, '_transformDocument').mockReturnValue(null);

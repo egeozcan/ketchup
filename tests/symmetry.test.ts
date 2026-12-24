@@ -5,7 +5,7 @@ import {
 } from '../src/engine/symmetry.ts';
 import { StampStrokeEngine } from '../src/engine/stamp-stroke.ts';
 import { SymmetryOverlay } from '../src/components/symmetry-overlay.ts';
-import { drawSymmetricShape, symmetricShapeRegion } from '../src/tools/symmetric-shapes.ts';
+import { drawSymmetricShape, symmetricShapeBoxes, symmetricShapeRegion } from '../src/tools/symmetric-shapes.ts';
 import { planSymmetricFill } from '../src/tools/symmetric-fill.ts';
 import { restoreSymmetry, symmetryChange, transformSymmetry } from '../src/utils/document-symmetry.ts';
 import { transformPoint, transformedSize, type DocumentTransform } from '../src/utils/document-transform.ts';
@@ -419,6 +419,15 @@ describe('symmetric shapes', () => {
     for (const [x, y] of [[10, 10], [20, 20], [190, 10], [180, 20]]) {
       expect(boxes.some(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h)).toBe(true);
     }
+  });
+});
+
+describe('the boxes round symmetric shapes', () => {
+  it('go on beyond the page, where the undo region ends', () => {
+    const at = [{ x: -40, y: 10 }, { x: 20, y: 30 }] as const, copies = symmetryTransforms(sym('horizontal'), W, H);
+    expect(symmetricShapeBoxes(copies, ...at, 2)).toEqual([{ x: -43, y: 7, w: 66, h: 26 }, { x: W - 23, y: 7, w: 66, h: 26 }]);
+    expect(symmetricShapeRegion(copies, ...at, 2, W, H)).toEqual([{ x: 0, y: 7, w: 23, h: 26 }, { x: W - 23, y: 7, w: 23, h: 26 }]);
+    expect(symmetricShapeBoxes(symmetryTransforms(sym('off'), W, H), ...at, 2)).toEqual([{ x: -43, y: 7, w: 66, h: 26 }]);
   });
 });
 

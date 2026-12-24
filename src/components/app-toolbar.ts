@@ -537,6 +537,10 @@ export class AppToolbar extends LitElement {
     return this.ctx.state.childMode ? 'Export as PNG' : 'Export…';
   }
 
+  private get _clearLabel(): string {
+    return this.ctx.selection ? 'Clear selected pixels' : 'Clear layer';
+  }
+
   private _onFullscreenChange = () => {
     this._isFullscreen = !!document.fullscreenElement;
   };
@@ -685,7 +689,7 @@ export class AppToolbar extends LitElement {
         >
           ${actionIcons.save}
         </button>
-        <button title="Clear layer" aria-label="Clear layer" @click=${() => this.ctx.clearCanvas()}>
+        <button title=${this._clearLabel} aria-label=${this._clearLabel} @click=${() => this.ctx.clearCanvas()}>
           ${actionIcons.clear}
         </button>
       </div>
@@ -946,7 +950,7 @@ export class AppToolbar extends LitElement {
         <div class="popover-divider"></div>
         ` : ''}
         <button class="menu-btn" @click=${() => { this.ctx.saveCanvas(); this._closePopover(); }}>${actionIcons.save} ${this._saveLabel}</button>
-        <button class="menu-btn" @click=${() => { this.ctx.clearCanvas(); this._closePopover(); }}>${actionIcons.clear} Clear layer</button>
+        <button class="menu-btn" @click=${() => { this.ctx.clearCanvas(); this._closePopover(); }}>${actionIcons.clear} ${this._clearLabel}</button>
         <div class="popover-divider"></div>
         <button class="menu-btn" @click=${this._toggleFullscreen}>
           ${this._isFullscreen

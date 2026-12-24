@@ -130,7 +130,7 @@ describe('a float meeting other operations', () => {
     Object.defineProperty(canvas, 'shadowRoot', { value: root });
     vi.spyOn(canvas, 'getRootNode').mockReturnValue(root);
 
-    (canvas as any)._cancelText();
+    (canvas as any)._endTextEditing();
 
     expect(document.activeElement).toBe(host);
     expect(root.activeElement).toBeNull();
@@ -735,7 +735,7 @@ describe('app shortcuts and layer changes with a float', () => {
     (app as any)._state = { ...(app as any)._state, activeTool: 'text' };
     const esc = { ...key('Escape'), ctrlKey: false };
     (app as any)._onKeyDown(esc);
-    expect(canvas.finishWork).toHaveBeenCalled();
+    expect(canvas.escapeText).toHaveBeenCalled();
     expect(esc.preventDefault).toHaveBeenCalled();
   });
 

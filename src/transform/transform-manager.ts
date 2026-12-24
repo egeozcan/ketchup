@@ -75,6 +75,7 @@ export class TransformManager {
   // --- Interaction ---
   private _interaction: TransformInteraction = { type: 'idle' };
   private _handleConfig: HandleConfig;
+  private _underlay: ((ctx: CanvasRenderingContext2D, float: TransformManager) => void) | undefined;
   private _showHandles: boolean;
 
   // --- Rendering ---
@@ -88,9 +89,14 @@ export class TransformManager {
     previewCanvas: HTMLCanvasElement,
     zoom: number,
     pan: Point,
-    /** `touch`: laid out for a finger from the start; `handles`: see `showHandles`. */
-    { touch = false, handles = true }: { touch?: boolean; handles?: boolean } = {},
+    /**
+     * `touch`: laid out for a finger from the start; `handles`: see
+     * `showHandles`; `underlay` draws, in document pixels, what goes under the
+     * box and handles (also as this is constructed).
+     */
+    { touch = false, handles = true, underlay }: { touch?: boolean; handles?: boolean; underlay?: (ctx: CanvasRenderingContext2D, float: TransformManager) => void } = {},
   ) {
+    this._underlay = underlay;
     this._handleConfig = touch ? HANDLE_CONFIG_TOUCH : HANDLE_CONFIG_DESKTOP;
     this._showHandles = handles;
     this._sourceImageData = source;
@@ -533,6 +539,7 @@ export class TransformManager {
     ctx.translate(this._pan.x, this._pan.y);
     ctx.scale(this._zoom, this._zoom);
 
+    this._underlay?.(ctx, this);
     const corners = this._getCorners();
 
     ctx.save();

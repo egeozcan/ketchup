@@ -27,6 +27,7 @@ export interface ToolSettings {
   useFill: boolean;
   brushSize: number;
   stampSize?: number;
+  fillTolerance?: number;
   opacity?: number;
   flow?: number;
   hardness?: number;

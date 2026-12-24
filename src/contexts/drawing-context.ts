@@ -16,6 +16,7 @@ export interface DrawingContextValue {
   setUseFill: (useFill: boolean) => void;
   setBrushSize: (size: number) => void;
   setStampSize: (size: number) => void;
+  setFillTolerance: (tolerance: number) => void;
   setStampImage: (img: HTMLImageElement | null, stampId?: string | null) => void;
   undo: () => void;
   redo: () => void;

@@ -57,6 +57,23 @@ describe('ToolSettings keyboard handling', () => {
   });
 });
 
+describe('ToolSettings of the fill tool', () => {
+  it('has a tolerance in place of a size, on the desktop and the phone', () => {
+    for (const isMobile of [false, true]) {
+      const setFillTolerance = vi.fn(), settings = new ToolSettings();
+      (settings as any)._ctx = { value: { state: makeState({ activeTool: 'fill', fillTolerance: 90 }), isMobile, setFillTolerance } };
+      const container = document.createElement('div');
+      render(settings.render(), container, { host: settings });
+      const sliders = [...container.querySelectorAll<HTMLInputElement>('input[type=range]')];
+      expect(sliders.map(i => [i.ariaLabel ?? i.getAttribute('aria-label'), i.min, i.max, i.value])).toEqual([['Fill tolerance', '0', '255', '90']]);
+      expect(container.textContent).not.toMatch(/\bSize\b/);
+      sliders[0].value = '12';
+      sliders[0].dispatchEvent(new Event('input'));
+      expect(setFillTolerance).toHaveBeenCalledWith(12);
+    }
+  });
+});
+
 describe('ToolSettings brush controls', () => {
   it('sets scatter from its controls once the group is opened', () => {
     const setBrushScatter = vi.fn();

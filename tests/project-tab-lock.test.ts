@@ -851,6 +851,21 @@ describe('one tab edits a project at a time', () => {
     });
   });
 
+  it('lets go of its project out of the page though typed text is put away, which only this editor has', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const locks = fakeLocks();
+    const { app, canvas } = makeApp();
+    app.storageBackend = new MockBackend();
+    document.body.append(app);
+    await app.whenReady();
+    await settle();
+    const name = `ketchup-project:${(app as any)._currentProject.id}`;
+    expect(locks.held.has(name)).toBe(true);
+    canvas.hasUnplacedText = vi.fn(() => true);
+    app.remove();
+    await vi.waitFor(() => expect(locks.held.has(name)).toBe(false));
+  });
+
   it('keeps the project while out of the page if its work could not be stored', async () => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     const locks = fakeLocks();
@@ -1013,8 +1028,9 @@ describe('one tab edits a project at a time', () => {
     expect(flush).toHaveBeenCalledTimes(1);
     expect(answers).toContainEqual({ type: 'kept', id: 'p', asks: ['a'] });
     expect((editing as any)._readOnly).toBe(false);
-    // A dialog over the editor stays: the tab kept the project.
+    // A dialog over the editor stays, and typed text that couldn't land: the tab kept the project.
     expect(canvas.dismissResizeDialog).not.toHaveBeenCalled();
+    expect(canvas.discardText).not.toHaveBeenCalled();
 
     answers.length = 0;
     other.postMessage({ type: 'release', id: 'p', ask: 'a' });
@@ -1058,6 +1074,8 @@ describe('one tab edits a project at a time', () => {
     expect((editing as any)._readOnly).toBe(true);
     expect((editing as any)._projectLock).toBeNull();
     expect(canvas.dismissResizeDialog).toHaveBeenCalled();
+    // The project went elsewhere, without text that lay outside the selection.
+    expect(canvas.discardText).toHaveBeenCalledTimes(1);
   });
 
   it('answers an open yes/no question no as soon as a hand-over starts, and clears nothing after', async () => {

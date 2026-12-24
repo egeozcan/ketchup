@@ -30,6 +30,7 @@ import {
 import { toolForShortcut, CHILD_TOOL_SET } from './tool-icons.js';
 import { DEFAULT_STAMP_SIZE, normalizeStampSize } from '../tools/stamp-size.js';
 import { normalizeStabilizer } from '../engine/stabilizer.js';
+import { DEFAULT_FILL_TOLERANCE, normalizeFillTolerance } from '../tools/fill.js';
 import { NO_SYMMETRY, normalizeSymmetry, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
 import { restoreSymmetry, symmetryChange, transformSymmetry, turnedMode } from '../utils/document-symmetry.js';
 import { SYMMETRY_SHORTCUT, usesSymmetry } from './symmetry-overlay.js';
@@ -339,6 +340,10 @@ export class DrawingApp extends LitElement {
       top: 60px;
     }
 
+    :host([mobile]) .notices.below-long-chip {
+      top: 96px;
+    }
+
     :host([mobile]) .notices .save-banner {
       position: static;
       transform: none;
@@ -376,8 +381,8 @@ export class DrawingApp extends LitElement {
   @state() private _canRedo = false;
   /** What is selected, as the canvas last reported it. */
   @state() private _selection: DrawingContextValue['selection'] = null;
-  /** The canvas shows its chip about the selection, at the top on a phone. */
-  @state() private _chipShown = false;
+  /** How many lines the canvas's chip about the selection takes, at the top on a phone; 0 while there is none. */
+  @state() private _chipLines = 0;
   @state() private _saving = false;
   /** The view as last reported by the canvas; provided on its own context, so pan and zoom don't re-render the app. */
   private _viewport: ViewportValue = { zoom: 1, panX: 0, panY: 0, viewportWidth: 800, viewportHeight: 600 };
@@ -586,6 +591,7 @@ export class DrawingApp extends LitElement {
       stampImage: null,
       activeStampId: null,
       stampSize: DEFAULT_STAMP_SIZE,
+      fillTolerance: DEFAULT_FILL_TOLERANCE,
       layers: [layer],
       activeLayerId: layer.id,
       layersPanelOpen: true,
@@ -681,6 +687,8 @@ export class DrawingApp extends LitElement {
       // (restoreViewport after a load marks dirty) isn't worth a prompt.
       if (unsaved) e.preventDefault();
     }
+    // Typed text that lies outside the selection is nowhere but here.
+    if (this.canvas?.hasUnplacedText?.()) e.preventDefault();
   };
 
   /** Page going away (also fires where beforeunload doesn't, e.g. mobile): write at once. */
@@ -1208,8 +1216,10 @@ export class DrawingApp extends LitElement {
    * Starts opening a project from a click: the editor goes inert and any
    * gesture under way is cancelled, then pending work is saved. Resolves true
    * if this is still the latest request (otherwise a newer one carries on).
+   * `dropText`: typed text that couldn't land goes unasked, with a project
+   * being deleted.
    */
-  private async _beginSwitch(request: number): Promise<boolean> {
+  private async _beginSwitch(request: number, dropText = false): Promise<boolean> {
     this._switching = true;
     // What happened to the last project isn't news about the next.
     this._notice = '';
@@ -1217,7 +1227,7 @@ export class DrawingApp extends LitElement {
     this.canvas?.cancelGesture();
     // Commit any float so the save captures the layer with
     // the float content (no hole from a pending selection lift).
-    this.canvas?.finishWork();
+    this.canvas?.finishWork({ final: dropText });
     if (this._savePromise || this._dirty) await this._flushPendingSaveAndWait();
     // Unsaved work would be lost by going on: ask first.
     // Work held on screen after a lost lock stays: its own screen offers to keep or drop it.
@@ -1225,9 +1235,12 @@ export class DrawingApp extends LitElement {
       this._endSwitch(request);
       return false;
     }
-    if (this._hasUnsavedWork() && request === this._switchRequest) {
+    const text = this.canvas?.hasUnplacedText?.() ?? false;
+    if ((this._hasUnsavedWork() || text) && request === this._switchRequest) {
       const discard = await this._confirm({
-        message: "Changes couldn't be saved \u2014 discard them?",
+        message: text && !this._hasUnsavedEdits()
+          ? "The text you typed isn't in the drawing yet. Discard it?"
+          : "Changes couldn't be saved \u2014 discard them?",
         confirmLabel: 'Discard',
         danger: true,
       });
@@ -1236,6 +1249,7 @@ export class DrawingApp extends LitElement {
         this._endSwitch(request);
         return false;
       }
+      this.canvas?.discardText?.();
     }
     return request === this._switchRequest;
   }
@@ -1271,10 +1285,14 @@ export class DrawingApp extends LitElement {
     return this.embedded ? null : (navigator as Navigator & { locks?: LockManager }).locks ?? null;
   }
 
-  /** Edits on the canvas that storage doesn't have yet. */
+  /** Edits in the drawing that storage doesn't have yet. */
+  private _hasUnsavedEdits() {
+    return (this._dirty && this._contentVersion !== this._storedContentVersion) || !!this.canvas?.fillPending;
+  }
+
+  /** Those, or text being typed. (Not text put away, which would keep an editor out of the page from letting go of its project.) */
   private _hasUnsavedWork() {
-    return (this._dirty && this._contentVersion !== this._storedContentVersion)
-      || !!this.canvas?.fillPending || !!this.canvas?.hasPendingText?.();
+    return this._hasUnsavedEdits() || !!this.canvas?.hasPendingText?.();
   }
 
   /** Whether this tab may write project `id`: it holds its lock, or nothing is locked. */
@@ -1342,7 +1360,7 @@ export class DrawingApp extends LitElement {
         this._projectLock = null;
         this._readOnly = true;
         // A float moved since the last save is work too: onto its layer.
-        this.canvas?.finishWork({ keepCrop: true });
+        this.canvas?.finishWork({ keepCrop: true, final: true });
         this._stranded = this._hasUnsavedWork();
       });
     }));
@@ -1490,7 +1508,7 @@ export class DrawingApp extends LitElement {
     if (this._currentProject?.id !== id || this._projectLoads > 0 || this._projectGone || this.embedded
       || this._deletingProject === id) return;
     // A float moved since the last save is work too: onto its layer.
-    this.canvas?.finishWork({ keepCrop: true });
+    this.canvas?.finishWork({ keepCrop: true, final: true });
     this._projectGone = true;
     this._stranded = this._hasUnsavedWork();
     if (this._stranded) {
@@ -1597,7 +1615,12 @@ export class DrawingApp extends LitElement {
       this._handOverAgainAsks = [];
       // Gone read-only for good: a dialog left open would answer for a
       // document this tab no longer edits (`updated` leaves it to here).
-      if (this._readOnly) this._dismissDialogs();
+      // So with typed text that couldn't land, which stayed till now in case
+      // the project did too.
+      if (this._readOnly) {
+        this._dismissDialogs();
+        this.canvas?.discardText?.();
+      }
       // Every tab that asked is answered with its own tag (the first call
       // starts the hand-over, the rest join it).
       if (again && this._projectLock?.id === id) for (const ask of againAsks) void this._handOver(id, ask);
@@ -1987,6 +2010,7 @@ export class DrawingApp extends LitElement {
             useFill: this._state.useFill,
             brushSize: this._state.brush.size,
             stampSize: this._state.stampSize,
+            fillTolerance: this._state.fillTolerance,
             opacity: this._state.brush.opacity,
             flow: this._state.brush.flow,
             hardness: this._state.brush.hardness,
@@ -2717,7 +2741,9 @@ export class DrawingApp extends LitElement {
     const usesKeys = origin instanceof HTMLInputElement || origin instanceof HTMLSelectElement;
     const typing = e.key.length === 1 || ['Backspace', 'Delete', 'Dead', 'Process'].includes(e.key);
     const moving = ['Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key);
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && (typing || (moving && !usesKeys))
+    // (Alt with Backspace or Delete takes off a word on a Mac.)
+    const plain = !e.altKey || e.key === 'Backspace' || e.key === 'Delete';
+    if (!e.ctrlKey && !e.metaKey && plain && (typing || (moving && !usesKeys))
       && this.canvas?.focusText?.()) {
       return;
     }
@@ -2745,12 +2771,12 @@ export class DrawingApp extends LitElement {
     const key = e.key.toLowerCase();
     const { activeTool } = this._state;
     const command = selectionCommandForKey(e, this._selection !== null);
-    // Delete is for what is selected, whatever the tool; without that it isn't taken.
-    if (command && (command !== 'delete' || this._selection || activeTool === 'select' || activeTool === 'stamp'
-      || this.canvas?.isTransformActive())) {
+    // Delete is for what is selected, whatever the tool; without that it isn't taken, and nor is Fill.
+    const takesDelete = this._selection || activeTool === 'select' || activeTool === 'stamp' || this.canvas?.isTransformActive();
+    if (command && (command === 'fill' ? this._selection : command !== 'delete' || takesDelete)) {
       e.preventDefault();
-      // Held down, these would go back and forth.
-      if (!(e.repeat && ['all', 'deselect', 'reselect', 'invert'].includes(command))) this._selectionCommand(command);
+      // Held down, these would go back and forth, or do the same again.
+      if (!(e.repeat && ['all', 'deselect', 'reselect', 'invert', 'fill'].includes(command))) this._selectionCommand(command);
       return;
     }
     const nudge = nudgeForKey(e);
@@ -2782,7 +2808,12 @@ export class DrawingApp extends LitElement {
       } else {
         // Ending text being typed uses it too (focus was on Bold, say). With
         // nothing to end or call off it deselects.
-        if (this.canvas?.isTextEditing?.() || this.canvas?.isMovingSymmetryCentre) e.preventDefault();
+        if (this.canvas?.isTextEditing?.()) {
+          e.preventDefault();
+          this.canvas.escapeText();
+          return;
+        }
+        if (this.canvas?.isMovingSymmetryCentre) e.preventDefault();
         else if (this.canvas?.escapeSelection?.()) {
           e.preventDefault();
           return;
@@ -2856,7 +2887,7 @@ export class DrawingApp extends LitElement {
     // end a float under it and leave the gesture's pixels outside history.
     if (!canvas || !this._imageEditable || canvas.isGestureActive?.()) return;
     // Child Mode shows no selection, so nothing there changes it.
-    if (this._state.childMode && ['all', 'deselect', 'reselect', 'invert'].includes(command)) return;
+    if (this._state.childMode && ['all', 'deselect', 'reselect', 'invert', 'fill'].includes(command)) return;
     // The select tool shows what comes of these: the handles, a float's values.
     if ((command === 'all' || command === 'transform' || command === 'duplicate') && this._state.activeTool !== 'select') {
       canvas.cancelCrop();
@@ -2875,6 +2906,7 @@ export class DrawingApp extends LitElement {
       case 'cut': canvas.cutSelection(); break;
       case 'paste': void canvas.paste(); break;
       case 'duplicate': canvas.duplicateInPlace(); break;
+      case 'fill': canvas.fillSelection(); break;
       case 'delete': canvas.deleteSelection(); break;
     }
   }
@@ -2902,6 +2934,7 @@ export class DrawingApp extends LitElement {
       stampImage: null,
       activeStampId: null,
       stampSize: DEFAULT_STAMP_SIZE,
+      fillTolerance: DEFAULT_FILL_TOLERANCE,
       layers: [layer],
       activeLayerId: layer.id,
       // On phones the layers sheet would cover the toolbar, so start it closed.
@@ -3082,6 +3115,7 @@ export class DrawingApp extends LitElement {
         stampImage: null,
         activeStampId: null,
         stampSize: normalizeStampSize(ts.stampSize),
+        fillTolerance: normalizeFillTolerance(ts.fillTolerance),
         layers,
         activeLayerId: validActiveId,
         layersPanelOpen: record.layersPanelOpen && !this._isMobile,
@@ -3250,6 +3284,10 @@ export class DrawingApp extends LitElement {
       },
       setStampSize: (size: number) => {
         this._updateStampSize(size);
+      },
+      setFillTolerance: (tolerance: number) => {
+        this._state = { ...this._state, fillTolerance: normalizeFillTolerance(tolerance, this._state.fillTolerance) };
+        this._markDirty('setting');
       },
       setStampImage: (img: HTMLImageElement | null, stampId: string | null = null) => {
         this._state = { ...this._state, stampImage: img, activeStampId: img ? stampId : null };
@@ -3730,7 +3768,7 @@ export class DrawingApp extends LitElement {
         const request = deletingCurrent ? ++this._switchRequest : this._switchRequest;
         const doDelete = async () => {
           if (deletingCurrent) {
-            if (!(await this._beginSwitch(request))) return;
+            if (!(await this._beginSwitch(request, true))) return;
           } else {
             this.canvas?.finishWork();
             if (this._savePromise || this._dirty) await this._flushPendingSaveAndWait();
@@ -3955,7 +3993,7 @@ export class DrawingApp extends LitElement {
   get modified(): boolean {
     if (!this.canvas) return false;
     if (this.canvas.fillPending) return true;
-    if (this.canvas.isTransformActive() || this.canvas.hasPendingText()) return true;
+    if (this.canvas.isTransformActive() || this.canvas.hasUnplacedText()) return true;
     const top = this._historyTop();
     if (top !== this._savedDocument.top) return true;
     return top === null && this.canvas.getHistoryTrimmedCount() !== this._savedDocument.trimmed;
@@ -4725,7 +4763,7 @@ export class DrawingApp extends LitElement {
     this._updateRequired = true;
     this._readOnly = true;
     // Work in progress onto its layer, for the save below.
-    this.canvas?.finishWork({ keepCrop: true });
+    this.canvas?.finishWork({ keepCrop: true, final: true });
     this.canvas?.flushViewportChange?.();
     try {
       if (this._dirty || this._savePromise) await this._flushPendingSaveAndWait();
@@ -4908,7 +4946,7 @@ export class DrawingApp extends LitElement {
           </div>
         ` : ''}
         ${this._notice || this._showUpdateNotice || (this._isMobile && this._saveError) ? html`
-          <div class="notices ${this._chipShown ? 'below-chip' : ''}">
+          <div class="notices ${['', 'below-chip', 'below-long-chip'][this._chipLines]}">
             ${this._isMobile ? this._renderSaveBanner() : ''}
             ${this._showUpdateNotice ? html`
               <div class="notice" role="status">
@@ -4930,7 +4968,7 @@ export class DrawingApp extends LitElement {
           ?inert=${this._readOnly || this._switching || this._replacing}
           @history-change=${this._onHistoryChange}
           @selection-change=${this._onSelectionChange}
-          @selection-chip=${(e: CustomEvent<{ shown: boolean }>) => { this._chipShown = e.detail.shown; }}
+          @selection-chip=${(e: CustomEvent<{ lines: number }>) => { this._chipLines = e.detail.lines; }}
           @layer-undo=${this._onLayerUndo}
           @crop-commit=${this._onCropCommit}
           @transform-change=${this._onTransformChange}

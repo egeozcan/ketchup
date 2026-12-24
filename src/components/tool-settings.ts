@@ -1384,6 +1384,10 @@ export class ToolSettings extends LitElement {
     this.ctx.setStampSize(Number((e.target as HTMLInputElement).value));
   }
 
+  private _onFillTolerance(e: Event) {
+    this.ctx.setFillTolerance(Number((e.target as HTMLInputElement).value));
+  }
+
   private _onUseFill(e: Event) {
     this.ctx.setUseFill((e.target as HTMLInputElement).checked);
   }
@@ -2789,6 +2793,21 @@ export class ToolSettings extends LitElement {
 
       ${isMobile && usesSymmetry(activeTool) ? this._renderSymmetry() : nothing}
 
+      ${activeTool === 'fill' ? html`
+      <div class="section">
+        <label title="How different a colour may be and still be filled">Tolerance</label>
+        <input
+          type="range"
+          min="0"
+          max="255"
+          aria-label="Fill tolerance"
+          title="How different a colour may be and still be filled"
+          .value=${String(state.fillTolerance)}
+          @input=${this._onFillTolerance}
+        />
+        <span class="size-value">${state.fillTolerance}</span>
+      </div>
+      ` : html`
       <div class="section">
         <label>${activeTool === 'stamp' ? 'Stamp size' : 'Size'}</label>
         <input
@@ -2816,6 +2835,7 @@ export class ToolSettings extends LitElement {
             `
           : html`<span class="size-value">${brushSize}</span>`}
       </div>
+      `}
 
       ${(activeTool === 'pencil' || activeTool === 'eraser') ? html`
         <div class="separator"></div>

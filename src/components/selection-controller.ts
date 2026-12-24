@@ -87,12 +87,17 @@ export class SelectionController {
   say(message: string) {
     clearTimeout(this._messageTimer);
     this._message = this.status = message;
-    this._messageTimer = setTimeout(() => {
-      this._message = null;
-      // Said again later, it is news again.
-      if (this.status === message) this.status = '';
-      this._host.changed();
-    }, MESSAGE_MS);
+    this._messageTimer = setTimeout(() => this.hush(), MESSAGE_MS);
+    this._host.changed();
+  }
+
+  /** Takes a message off before its time: what it was about is over. */
+  hush() {
+    if (this._message === null) return;
+    clearTimeout(this._messageTimer);
+    // Said again later, it is news again.
+    if (this.status === this._message) this.status = '';
+    this._message = null;
     this._host.changed();
   }
 

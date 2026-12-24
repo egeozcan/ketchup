@@ -531,10 +531,10 @@ describe('embedded host API', () => {
     const { app, stub } = appWithHistory(true);
     const changes: boolean[] = [];
     app.addEventListener('modified-change', (e) => changes.push((e as CustomEvent).detail.modified));
-    (stub.hasPendingText as any).mockReturnValue(true);
+    (stub.hasUnplacedText as any).mockReturnValue(true);
     (app as any)._reportModified();
     expect(app.modified).toBe(true);
-    (stub.hasPendingText as any).mockReturnValue(false);
+    (stub.hasUnplacedText as any).mockReturnValue(false);
     (app as any)._reportModified();
     expect(changes).toEqual([true, false]);
   });

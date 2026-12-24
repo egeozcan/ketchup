@@ -9,16 +9,20 @@ const COMPOSITES: Record<string, (a: number, da: number) => [number, number]> = 
   'destination-in': a => [0, a],
   'destination-out': a => [0, 1 - a],
   copy: () => [1, 0],
+  lighter: () => [1, 1],
 };
 
 /** Left, top, right, bottom. */
 type Box = [number, number, number, number];
 const EVERYWHERE: Box = [-Infinity, -Infinity, Infinity, Infinity];
 
+/** Text here is a block of 4 × 8 pixels for each character that isn't white space, one every 5. */
+export const CHAR = { w: 4, h: 8, step: 5 };
+
 /**
- * A 2D context with real RGBA pixels: put/get, clearRect, fillRect of a hex
- * colour, clips to a rectangle, and drawImage of another such canvas, all at
- * whole-pixel offsets.
+ * A 2D context with real RGBA pixels: put/get, clearRect, fillRect and fill of
+ * a rectangle in a hex colour, clips to a rectangle, text (see CHAR), and
+ * drawImage of another such canvas, all at whole-pixel offsets.
  */
 class PixelContext {
   private _data = new Uint8ClampedArray(0);
@@ -95,9 +99,11 @@ class PixelContext {
     this._lay(dx, dy, sw, sh, i => img.data.subarray(i * 4, i * 4 + 4));
   }
   fillRect(x: number, y: number, w: number, h: number) {
+    this._fillBox(x + this._e, y + this._f, w, h);
+  }
+  /** Paints with fillStyle in the canvas's own pixels. */
+  private _fillBox(x: number, y: number, w: number, h: number) {
     const hex = typeof this.fillStyle === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(this.fillStyle) ? this.fillStyle.slice(1) : null;
-    x += this._e;
-    y += this._f;
     if (!hex || this._scaled || ![x, y, w, h].every(Number.isInteger)) return;
     const rgb = hex.length === 3 ? [...hex].map(c => c + c) : [hex.slice(0, 2), hex.slice(2, 4), hex.slice(4)];
     const colour = Uint8ClampedArray.from([...rgb.map(c => parseInt(c, 16)), 255]);
@@ -129,6 +135,14 @@ class PixelContext {
   }
   beginPath() { this._path = EVERYWHERE; }
   rect(x: number, y: number, w: number, h: number) { this._path = [x + this._e, y + this._f, x + w + this._e, y + h + this._f]; }
+  /** A path of one rectangle; nothing is filled of others. */
+  fill() {
+    const [x0, y0, x1, y1] = this._path;
+    if (x0 !== -Infinity) this._fillBox(x0, y0, x1 - x0, y1 - y0);
+  }
+  fillText(text: string, x: number, y: number) {
+    [...text].forEach((c, i) => { if (c.trim()) this.fillRect(Math.round(x) + i * CHAR.step, Math.round(y), CHAR.w, CHAR.h); });
+  }
   clip() {
     const [a, b, c, d] = this._clip, [e, f, g, h] = this._path;
     this._clip = [Math.max(a, e), Math.max(b, f), Math.min(c, g), Math.min(d, h)];
@@ -158,7 +172,13 @@ class PixelContext {
   }
   getTransform() { return new DOMMatrix([1, 0, 0, 1, this._e, this._f]); }
   createPattern() { return null; }
-  measureText() { return { width: 0 }; }
+  measureText(text: string) {
+    const inked = text.trimEnd().length;
+    return {
+      width: text.length * CHAR.step, actualBoundingBoxLeft: 0, actualBoundingBoxRight: inked ? inked * CHAR.step - 1 : 0,
+      actualBoundingBoxAscent: 0, actualBoundingBoxDescent: inked ? CHAR.h : 0,
+    };
+  }
 }
 
 const contexts = new WeakMap<HTMLCanvasElement, PixelContext>();

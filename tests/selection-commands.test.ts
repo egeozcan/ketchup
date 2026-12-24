@@ -14,7 +14,11 @@ describe('the selection\'s keys', () => {
     expect(selectionCommandForKey(key('A', { ctrlKey: true, shiftKey: true }), false)).toBe('all');
     expect(['Delete', 'Backspace'].map(name => selectionCommandForKey(key(name), false))).toEqual(['delete', 'delete']);
     expect(selectionCommandForKey(key('c', { ctrlKey: true, altKey: true }), false)).toBeUndefined();
-    expect(selectionCommandForKey(key('Backspace', { altKey: true }), true)).toBeUndefined();
+    // With Alt those two fill.
+    expect(['Delete', 'Backspace'].map(name => selectionCommandForKey(key(name, { altKey: true }), true))).toEqual(['fill', 'fill']);
+    for (const held of ['ctrlKey', 'metaKey', 'shiftKey']) {
+      expect(selectionCommandForKey(key('Backspace', { altKey: true, [held]: true }), true)).toBeUndefined();
+    }
   });
 
   it('are Shift+D, back and forth, and Shift+I; without Shift those are other letters', () => {

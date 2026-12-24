@@ -1,7 +1,7 @@
 /** What can be done to the selection and with what it holds (`ctx.selectionCommand`). */
 export type SelectionCommand =
   | 'all' | 'deselect' | 'reselect' | 'invert'
-  | 'transform' | 'copy' | 'cut' | 'paste' | 'duplicate' | 'delete';
+  | 'transform' | 'copy' | 'cut' | 'paste' | 'duplicate' | 'fill' | 'delete';
 
 /**
  * The command a key press is the shortcut of; `selected`: whether anything is
@@ -10,7 +10,10 @@ export type SelectionCommand =
  */
 export function selectionCommandForKey(e: KeyboardEvent, selected: boolean): SelectionCommand | undefined {
   const key = e.key.toLowerCase();
-  if (e.altKey) return undefined;
+  if (e.altKey) {
+    if (e.ctrlKey || e.metaKey || e.shiftKey) return undefined;
+    return key === 'delete' || key === 'backspace' ? 'fill' : undefined;
+  }
   if (e.ctrlKey || e.metaKey) {
     switch (key) {
       case 'a': return 'all';

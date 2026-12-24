@@ -18,6 +18,10 @@ With the select tool, drag to select an area; its outline marches and stays unti
 - Ctrl/Cmd+C, X, V and D copy, cut, paste and duplicate, Delete clears the area, and Ctrl/Cmd+T shows the transform's settings.
 - Ctrl/Cmd+A selects all and Shift+I inverts. A click outside, Escape, or *Deselect* on the canvas ends the selection, and Shift+D ends it or brings back the last one.
 
+While something is selected, the brush, the eraser, fills, shapes, text, stamps and "Clear" change only what is inside, and soft edges in proportion. What will be cut off shows faintly while you draw a shape, type or place a stamp. Alt+Backspace fills the area with the colour. Text typed where nothing is selected isn't lost: it waits until you deselect or discard it, and with another tool in use *Edit text* on the canvas brings it back.
+
+The fill tool's *Tolerance* says how different a colour may be and still be filled.
+
 What is selected is undone, redone and saved with the project.
 
 ## Changing the whole image

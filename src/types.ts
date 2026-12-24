@@ -80,6 +80,8 @@ export interface DrawingState {
   stampImage: HTMLImageElement | null;
   activeStampId: string | null;
   stampSize: number;
+  /** How far a pixel may be from the tapped one, 0 to 255 in each channel, for the fill tool to take it. */
+  fillTolerance: number;
   layers: Layer[];
   activeLayerId: string;
   layersPanelOpen: boolean;
