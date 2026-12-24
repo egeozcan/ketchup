@@ -1,0 +1,202 @@
+// src/engine/mask-outline.ts
+//
+// Where a mask's outline runs in the view, as a list of the view's CSS
+// pixels. Reading pixels off costs the same whatever the outline looks like,
+// where stroking its edges as a path takes seconds for a noisy one.
+
+import { MASK_TILE, MASK_TILE_SHIFT, type Mask } from './mask.js';
+
+/** Which part of the document a view of width × height CSS pixels shows. */
+export interface OutlineView {
+  zoom: number;
+  panX: number;
+  panY: number;
+  width: number;
+  height: number;
+}
+
+/** What a view pixel, or a cell of the document, has some of. */
+const IN = 1, OUT = 2;
+const ALL_IN = 0x01010101 * IN;
+
+interface TilePyramid {
+  /** The coverage it was made for, and the part of the tile that is on the document. */
+  level: number;
+  w: number;
+  h: number;
+  /** At n, a cell for each square of 2^(n+1) pixels, with what that has: IN, OUT or both. */
+  cells: Uint8Array[];
+}
+
+/** Kept by the array, so tiles that masks share are gone over once. */
+const pyramids = new WeakMap<Uint8Array, TilePyramid>();
+
+/** The cells of 2^shift pixels a side of a tile, `shift` at least 1. */
+function cellsOf(tile: Uint8Array, shift: number, level: number, w: number, h: number): Uint8Array {
+  let pyramid = pyramids.get(tile);
+  if (!pyramid || pyramid.level !== level || pyramid.w !== w || pyramid.h !== h) {
+    pyramids.set(tile, pyramid = { level, w, h, cells: [] });
+  }
+  const { cells } = pyramid;
+  for (let n = cells.length; n < shift; n++) {
+    const side = MASK_TILE >> (n + 1);
+    const out = new Uint8Array(side * side);
+    if (n === 0) {
+      for (let y = 0; y < h; y++) {
+        const row = y << MASK_TILE_SHIFT, to = (y >> 1) * side;
+        for (let x = 0; x < w; x++) out[to + (x >> 1)] |= tile[row + x] >= level ? IN : OUT;
+      }
+    } else {
+      const finer = cells[n - 1], across = side * 2;
+      for (let y = 0; y < across; y++) {
+        const row = y * across, to = (y >> 1) * side;
+        for (let x = 0; x < across; x++) out[to + (x >> 1)] |= finer[row + x];
+      }
+    }
+    cells.push(out);
+  }
+  return cells[shift - 1];
+}
+
+/**
+ * The view's pixels (as y × width + x, row by row) the outline of `mask` runs
+ * through: one pixel wide, on the inner side of the edge between coverage of
+ * `mask.level` or more and less, and along the document's edge. Zoomed in, a
+ * view pixel is what the document's pixel under its middle is, so the outline
+ * follows that one's sides. Zoomed out, it is what all the document's pixels
+ * under it are, and one that has both is on the outline: a line too thin to
+ * be a view pixel wide never vanishes between samples.
+ */
+export function outline(mask: Mask, view: OutlineView): Uint32Array {
+  const { bounds } = mask;
+  if (!bounds) return new Uint32Array(0);
+  const { zoom, panX, panY, width, height } = view;
+  // The box of the coverage in the view, with room for the neighbours, and for
+  // a cell only part of which is in the box and whose middle is beside it.
+  const x0 = Math.max(-1, Math.floor(bounds.x * zoom + panX) - 2), y0 = Math.max(-1, Math.floor(bounds.y * zoom + panY) - 2);
+  const x1 = Math.min(width + 1, Math.ceil((bounds.x + bounds.w) * zoom + panX) + 2);
+  const y1 = Math.min(height + 1, Math.ceil((bounds.y + bounds.h) * zoom + panY) + 2);
+  if (x1 - x0 < 3 || y1 - y0 < 3) return new Uint32Array(0);
+  // Whole words to a row, to compare four pixels at a time.
+  const stride = (x1 - x0 + 3) & ~3;
+  const has = new Uint8Array(stride * (y1 - y0));
+  if (zoom >= 1) classifyIn(mask, view, has, stride, x0, y0, x1, y1);
+  else classifyOut(mask, view, has, stride, x0, y0, x1, y1);
+  return edges(has, stride, x0, y0, x1, y1, width);
+}
+
+/** Zoomed in: what the document's pixel under the middle of each view pixel is; 0 beyond the document. */
+function classifyIn(
+  mask: Mask, { zoom, panX, panY }: OutlineView, has: Uint8Array, stride: number, x0: number, y0: number, x1: number, y1: number,
+) {
+  // The document's column under each view column, kept in runs by tile.
+  const columns = new Int32Array(x1 - x0);
+  for (let x = x0; x < x1; x++) columns[x - x0] = Math.floor((x + 0.5 - panX) / zoom);
+  let last = -1;
+  for (let y = y0; y < y1; y++) {
+    const py = Math.floor((y + 0.5 - panY) / zoom), at = (y - y0) * stride;
+    if (py < 0 || py >= mask.height) continue;
+    if (py === last) {
+      has.copyWithin(at, at - stride, at);
+      continue;
+    }
+    last = py;
+    const tiles = (py >> MASK_TILE_SHIFT) * mask.cols, row = (py & (MASK_TILE - 1)) << MASK_TILE_SHIFT;
+    for (let i = 0; i < columns.length;) {
+      const col = columns[i] >> MASK_TILE_SHIFT;
+      if (columns[i] < 0 || columns[i] >= mask.width) {
+        i++;
+        continue;
+      }
+      const end = Math.min(mask.width, (col + 1) << MASK_TILE_SHIFT);
+      const tile = mask.tiles[tiles + col];
+      if (typeof tile === 'number') {
+        const from = i;
+        while (i < columns.length && columns[i] < end) i++;
+        has.fill(tile ? IN : OUT, at + from, at + i);
+      } else {
+        const start = row - (col << MASK_TILE_SHIFT);
+        for (; i < columns.length && columns[i] < end; i++) has[at + i] = tile[start + columns[i]] >= mask.level ? IN : OUT;
+      }
+    }
+  }
+}
+
+/**
+ * Zoomed out: what the document has under each view pixel, from cells of as
+ * many pixels as fit in one; a cell belongs to the view pixel its middle is
+ * in, and every view pixel on the document gets at least one that way.
+ */
+function classifyOut(
+  mask: Mask, { zoom, panX, panY }: OutlineView, has: Uint8Array, stride: number, x0: number, y0: number, x1: number, y1: number,
+) {
+  const shift = Math.min(MASK_TILE_SHIFT, Math.floor(Math.log2(1 / zoom))), cell = 1 << shift;
+  // The cells of the document that may be under the view's part, and the pixel of each.
+  const pixels = (from: number, to: number, pan: number, length: number) => {
+    const first = Math.max(0, Math.floor((from - pan) / zoom / cell) - 1);
+    const end = Math.min(Math.ceil(length / cell), Math.ceil((to - pan) / zoom / cell) + 1);
+    const at = new Int32Array(Math.max(0, end - first));
+    for (let c = 0; c < at.length; c++) {
+      const pixel = Math.floor((first + c + 0.5) * cell * zoom + pan);
+      at[c] = pixel < from || pixel >= to ? -1 : pixel - from;
+    }
+    return { first, at };
+  };
+  const across = pixels(x0, x1, panX, mask.width), down = pixels(y0, y1, panY, mask.height);
+  const tileShift = MASK_TILE_SHIFT - shift, within = (1 << tileShift) - 1;
+  for (let j = 0; j < down.at.length; j++) {
+    if (down.at[j] < 0) continue;
+    const at = down.at[j] * stride, cy = down.first + j, row = cy >> tileShift;
+    const tileHeight = Math.min(MASK_TILE, mask.height - row * MASK_TILE);
+    for (let i = 0; i < across.at.length;) {
+      const col = (across.first + i) >> tileShift;
+      const end = Math.min(across.at.length, ((col + 1) << tileShift) - across.first);
+      const tile = mask.tiles[row * mask.cols + col];
+      if (typeof tile === 'number') {
+        const what = tile ? IN : OUT;
+        for (; i < end; i++) if (across.at[i] >= 0) has[at + across.at[i]] |= what;
+        continue;
+      }
+      const start = ((cy & within) << tileShift) - (col << tileShift) + across.first;
+      if (shift === 0) {
+        for (; i < end; i++) if (across.at[i] >= 0) has[at + across.at[i]] |= tile[start + i] >= mask.level ? IN : OUT;
+      } else {
+        const cells = cellsOf(tile, shift, mask.level, Math.min(MASK_TILE, mask.width - col * MASK_TILE), tileHeight);
+        for (; i < end; i++) if (across.at[i] >= 0) has[at + across.at[i]] |= cells[start + i];
+      }
+    }
+  }
+}
+
+/** The view's pixels that have both, or are in and lie beside one that has nothing in. */
+function edges(
+  has: Uint8Array, stride: number, x0: number, y0: number, x1: number, y1: number, width: number,
+): Uint32Array {
+  const words = new Uint32Array(has.buffer);
+  let found = new Uint32Array(4096), count = 0;
+  for (let y = y0 + 1; y < y1 - 1; y++) {
+    const row = (y - y0) * stride, position = y * width + x0;
+    if (count + stride > found.length) {
+      const larger = new Uint32Array(Math.max(count + stride, found.length * 2));
+      larger.set(found);
+      found = larger;
+    }
+    for (let x = 1; x < x1 - x0 - 1; x++) {
+      const i = row + x;
+      if ((x & 3) === 0) {
+        // Most of a view is all out, or all in with nothing else around.
+        const word = words[i >> 2];
+        if ((word & ALL_IN) === 0 || (word === ALL_IN
+          && words[(i - stride) >> 2] === ALL_IN && words[(i + stride) >> 2] === ALL_IN && has[i - 1] & IN && has[i + 4] & IN)) {
+          x += 3;
+          continue;
+        }
+      }
+      const here = has[i];
+      if (!(here & IN)) continue;
+      if (here === IN && has[i - 1] & has[i + 1] & has[i - stride] & has[i + stride] & IN) continue;
+      found[count++] = position + x;
+    }
+  }
+  return found.slice(0, count);
+}

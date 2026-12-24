@@ -410,6 +410,26 @@ export function fromAlpha(source: PixelSource): Generator<void, Mask> {
   return fromPixels(source, alphaOf);
 }
 
+/** The alpha of an image that lies at (x, y) of a width × height document, and nothing around it. */
+export function fromImageAt(width: number, height: number, image: ImageData, x: number, y: number): Mask {
+  const cols = tilesAlong(width), rows = tilesAlong(height);
+  const tiles: MaskTile[] = new Array(cols * rows).fill(0);
+  const right = Math.min(width, x + image.width), bottom = Math.min(height, y + image.height);
+  for (let row = Math.max(0, y >> MASK_TILE_SHIFT); row * MASK_TILE < bottom; row++) {
+    const top = row * MASK_TILE, y0 = Math.max(y, top), y1 = Math.min(bottom, top + MASK_TILE);
+    for (let col = Math.max(0, x >> MASK_TILE_SHIFT); col * MASK_TILE < right; col++) {
+      const left = col * MASK_TILE, x0 = Math.max(x, left), x1 = Math.min(right, left + MASK_TILE);
+      const tile = new Uint8Array(MASK_TILE_BYTES);
+      for (let py = y0; py < y1; py++) {
+        const at = (py - top) * MASK_TILE - left;
+        for (let px = x0, i = ((py - y) * image.width + x0 - x) * 4 + 3; px < x1; px++, i += 4) tile[at + px] = image.data[i];
+      }
+      tiles[row * cols + col] = tile;
+    }
+  }
+  return Mask.tiles(width, height, tiles);
+}
+
 /** Every pixel, wherever it is, each of whose four channels is within `tolerance` of `colour`'s. */
 export function matching(
   source: PixelSource, [r, g, b, a]: readonly [number, number, number, number], tolerance: number,

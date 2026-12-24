@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MASK_TILE, MASK_TILE_BYTES, Mask, tilesAlong } from '../src/engine/mask.ts';
 import {
-  combine, ellipsePoints, fromAlpha, grow, growKernel, invert, mapNeighbourhood, matching, rasterise,
+  combine, ellipsePoints, fromAlpha, fromImageAt, grow, growKernel, invert, mapNeighbourhood, matching, rasterise,
   runToEnd, shrink, smoothOutward, soften, softenKernel, transformMask, translate, type PixelSource,
 } from '../src/engine/mask-ops.ts';
 import { transformedSize, flipImageData, placeImageData, rotateImageData, scaleImageDataPixelated, type DocumentTransform } from '../src/utils/document-transform.ts';
@@ -359,6 +359,17 @@ describe('a mask of a layer\'s pixels', () => {
       colour.every((c, k) => Math.abs(image.data[i * 4 + k] - c) <= 60) ? 255 : 0));
     expect(mask.bounds).not.toBeNull();
     expect(runToEnd(matching(source, colour, 255)).everything).toBe(true);
+  });
+
+  it('takes that of an image placed anywhere, as far as it is on the document', () => {
+    for (const [x, y] of [[0, 0], [250, 240], [-120, -30], [90, -200]] as const) {
+      expectSame(all(fromImageAt(400, 300, image, x, y)), Uint8Array.from({ length: 400 * 300 }, (_, i) => {
+        const px = i % 400 - x, py = Math.floor(i / 400) - y;
+        return px >= 0 && py >= 0 && px < 300 && py < 270 ? image.data[(py * 300 + px) * 4 + 3] : 0;
+      }));
+    }
+    expect(fromImageAt(400, 300, image, 400, 0).bounds).toBeNull();
+    expect(fromImageAt(400, 300, image, 0, -270).bounds).toBeNull();
   });
 
   it('reads a tile at a time and yields after each', () => {
