@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DrawingApp, shouldUseMobileLayout } from '../src/components/drawing-app.ts';
 import { makeAppCanvasStub, makeLayer, makeState } from './helpers.ts';
+import { installPixelCanvas } from './pixel-canvas.ts';
 
 function makeKeyEvent(
   key: string,
@@ -298,17 +299,20 @@ describe('DrawingApp', () => {
   });
 
   it('clears the whole drawing to white, or to nothing in one made without paper', () => {
+    installPixelCanvas();
     const app = createAppWithCanvasSpies() as any;
     app.canvas.pushLayerOperation = vi.fn();
+    const { documentWidth: w, documentHeight: h } = app._state;
     const clear = (alpha: number) => {
-      const [layer] = app._state.layers;
-      vi.spyOn(layer.canvas.getContext('2d')!, 'getImageData').mockImplementation(((_x: number, _y: number, w: number, h: number) =>
-        new ImageData(new Uint8ClampedArray(w * h * 4).fill(alpha), w, h)) as any);
+      const paper = new ImageData(new Uint8ClampedArray(w * h * 4).fill(alpha), w, h);
+      app._state.layers[0].canvas.getContext('2d')!.putImageData(paper, 0, 0);
       app._buildContextValue().clearCanvas(true);
-      return (app._state.layers[0].canvas.getContext('2d') as any).__getDrawCalls().length;
+      expect(app._state.layers).toHaveLength(1);
+      return [...app._state.layers[0].canvas.getContext('2d')!.getImageData(w - 1, h - 1, 1, 1).data];
     };
-    expect(clear(255)).toBe(1);
-    expect(clear(0)).toBe(0);
+    expect(clear(255)).toEqual([255, 255, 255, 255]);
+    expect(clear(0)).toEqual([0, 0, 0, 0]);
+    vi.restoreAllMocks();
   });
 
   it('clears the floating selection when resetting to a fresh project', async () => {

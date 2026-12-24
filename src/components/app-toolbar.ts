@@ -6,6 +6,7 @@ import type { ToolType } from '../types.js';
 import { toolIcons, selectionShapeIcons, toolLabels, toolShortcuts, actionIcons, CHILD_TOOLS, shapesIcon } from './tool-icons.js';
 import { MOD_KEY } from '../utils/platform.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
+import { paintPlace } from '../engine/layer-tree.js';
 import { IMAGE_COMMANDS } from './image-commands.js';
 import './tool-settings.js';
 import { keyIsForEditorOf } from '../utils/focus-editor.js';
@@ -720,6 +721,8 @@ export class AppToolbar extends LitElement {
     const brushSize = this.ctx.state.brush.size;
     const activeSize = this._closestChildSize(brushSize);
     const butterfly = symmetryOf(this.ctx).mode !== 'off';
+    // On a layer that is only added once something is painted, there is nothing to erase yet.
+    const nothingToErase = paintPlace(this.ctx.state.layers, this.ctx.state.activeLayerId) === null;
 
     return html`
       <div class="child-bar">
@@ -761,6 +764,7 @@ export class AppToolbar extends LitElement {
             <button
               class="child-tool-btn ${activeTool === tool ? 'active' : ''}"
               title=${toolLabels[tool]}
+              ?disabled=${tool === 'eraser' && nothingToErase}
               @click=${() => this._selectTool(tool)}
             >${toolIcons[tool]}</button>
           `)}

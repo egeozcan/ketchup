@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { LayersPanel } from '../src/components/layers-panel.ts';
 import { ContextProvider } from '@lit/context';
 import { drawingContext, type DrawingContextValue } from '../src/contexts/drawing-context.ts';
-import { makeLayer, makeState } from './helpers.ts';
+import { placeAt, type Place } from '../src/engine/layer-tree.ts';
+import type { Layer } from '../src/types.ts';
+import { makeAdjustment, makeLayer, makeState } from './helpers.ts';
+import { stackOf } from './stack-text.ts';
 
 describe('LayersPanel mobile update cycle', () => {
   it('renders sheet visibility in one update when context opens or closes it', async () => {
@@ -55,6 +58,7 @@ describe('LayersPanel thumbnails', () => {
     const thumbCanvas = document.createElement('canvas');
     thumbCanvas.width = 48;
     thumbCanvas.height = 36;
+    thumbCanvas.dataset.layerId = 'l1';
     const thumbCtx = thumbCanvas.getContext('2d')!;
     const origDrawImage = thumbCtx.drawImage;
     thumbCtx.drawImage = vi.fn(function (this: CanvasRenderingContext2D) {
@@ -264,10 +268,8 @@ describe('LayersPanel menus and rows', () => {
     const context = {
       state: makeState({ layers: [a, b, c], activeLayerId: 'a', layersPanelOpen: true }),
       isMobile: false,
-      reorderLayer: (id: string, to: number) => {
-        const layers = context.state.layers.filter(l => l.id !== id);
-        layers.splice(to, 0, context.state.layers.find(l => l.id === id)!);
-        context.state = { ...context.state, layers };
+      moveLayers: (ids: string[], place: Place) => {
+        context.state = { ...context.state, layers: [...placeAt(context.state.layers, ids, place)] };
         provider.setValue({ ...context });
         // A browser drops focus from a node that moves; jsdom doesn't.
         (panel.shadowRoot!.activeElement as HTMLElement | null)?.blur();
@@ -377,5 +379,156 @@ describe('LayersPanel blend modes', () => {
     } finally {
       host.remove();
     }
+  });
+});
+
+describe('LayersPanel groups and clipping', () => {
+  async function mount(text: string, active: string, change: Record<string, Partial<Layer>> = {}) {
+    const host = document.createElement('div'), panel = new LayersPanel();
+    const layers = stackOf(text, id => (id === 'adj' ? makeAdjustment(id, { type: 'x', settings: {} }) : makeLayer(10, 10, { id, name: id })))
+      .map(layer => ({ ...layer, ...change[layer.id] }) as Layer);
+    const context = {
+      state: makeState({ layers, activeLayerId: active, layersPanelOpen: true }), isMobile: false,
+      layerCommand: vi.fn(), moveLayers: vi.fn(), setGroupClosed: vi.fn(), setActiveLayer: vi.fn(),
+    };
+    new ContextProvider(host, { context: drawingContext, initialValue: context as unknown as DrawingContextValue });
+    host.append(panel);
+    document.body.append(host);
+    await panel.updateComplete;
+    const root = panel.shadowRoot!;
+    const rows = () => [...root.querySelectorAll<HTMLElement>('.layer-row')];
+    return { panel, root, context, rows, row: (id: string) => rows().find(r => r.dataset.layerId === id)!, done: () => host.remove() };
+  }
+
+  it('shows what is in a group below it and further in, clipped layers with a mark, and what doesn\'t show dimmed', async () => {
+    const s = await mount('a g[b+c h[d]]+adj', 'a', { g: { visible: false } });
+    expect(s.rows().map(r => r.dataset.layerId)).toEqual(['adj', 'g', 'h', 'd', 'c', 'b', 'a']);
+    expect(s.rows().map(r => parseInt(r.style.paddingLeft) || 0)).toEqual([0, 0, 20, 32, 20, 20, 0]);
+    expect(s.rows().map(r => r.querySelector('.clip-mark')?.getAttribute('title') ?? '')).toEqual(['Clipped to g', '', '', '', 'Clipped to b', '', '']);
+    // The hidden group itself has its eye to say so.
+    expect(s.rows().filter(r => r.classList.contains('unseen')).map(r => r.dataset.layerId)).toEqual(['adj', 'h', 'd', 'c', 'b']);
+    // Only layers with pixels have a picture, and transparent pixels to lock.
+    for (const what of ['.layer-thumb', '.lock-btn']) expect(s.rows().filter(r => r.querySelector(what)).map(r => r.dataset.layerId), what).toEqual(['d', 'c', 'b', 'a']);
+    s.done();
+  });
+
+  it('folds a group with its button, which says whether it is', async () => {
+    const s = await mount('a g[b h[c]] d', 'a', { g: { closed: true } as Partial<Layer> });
+    expect(s.rows().map(r => r.dataset.layerId)).toEqual(['d', 'g', 'a']);
+    const button = s.row('g').querySelector<HTMLButtonElement>('.fold-btn')!;
+    expect([button.getAttribute('aria-label'), button.getAttribute('aria-expanded')]).toEqual(['Layers in g', 'false']);
+    button.click();
+    expect(s.context.setGroupClosed).toHaveBeenCalledWith('g', false);
+    expect(s.context.setActiveLayer).not.toHaveBeenCalled();
+    s.done();
+  });
+
+  it('offers a group to pass through, and says where it doesn\'t', async () => {
+    const mode = async (text: string, active: string) => {
+      const s = await mount(text, active), options = [...s.root.querySelectorAll<HTMLOptionElement>('.blend-mode-select option')].map(o => o.textContent);
+      s.done();
+      return options[0];
+    };
+    expect(await mode('a g[b]', 'g')).toBe('Pass through');
+    expect(await mode('a g[b]+c', 'g')).toBe('Pass through (as Normal)');
+    expect(await mode('a+g[b]', 'g')).toBe('Pass through (as Normal)');
+    expect(await mode('a g[b]', 'b')).toBe('Normal');
+  });
+
+  it('has the commands in both of its menus, with their keys, or why they can\'t be used', async () => {
+    const menu = async (text: string, active: string) => {
+      const s = await mount(text, active), read = async (open: () => void) => {
+        open();
+        await s.panel.updateComplete;
+        const buttons = [...s.root.querySelectorAll<HTMLButtonElement>('.context-menu button, .dropdown-menu button')];
+        return { buttons, texts: buttons.map(b => `${b.textContent!.trim()}${b.disabled ? `: ${b.title}` : ''}`) };
+      };
+      const more = await read(() => s.root.querySelector<HTMLButtonElement>('[title="More actions"]')!.click());
+      more.buttons[0].click();
+      expect(s.context.layerCommand).toHaveBeenLastCalledWith('duplicate');
+      await s.panel.updateComplete;
+      const context = await read(() => s.row(active).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+      expect(context.texts).toEqual(more.texts);
+      s.done();
+      return more.texts;
+    };
+    expect(await menu('a b+c', 'b')).toEqual([
+      'Duplicate', 'Group', 'Clip to layer below', 'Merge clipped layers', 'Merge visible', 'Flatten image', 'Select pixels',
+    ]);
+    expect(await menu('a b+c', 'c')).toEqual([
+      'Duplicate', 'Group', 'Release from layer below', 'Merge down', 'Merge visible', 'Flatten image', 'Select pixels',
+    ]);
+    expect(await menu('adj g[b]', 'g')).toEqual([
+      'Duplicate', 'Group', 'Ungroup', 'Clip to layer below: There is no layer below to clip to', 'Merge group', 'Merge visible', 'Flatten image', 'Select pixels',
+    ]);
+    expect(await menu('a', 'a')).toEqual([
+      'Duplicate', 'Group', 'Clip to layer below: There is no layer below to clip to', 'Merge down: There is no layer below to merge with',
+      'Merge visible: At least two layers have to be visible', 'Flatten image: There is only one layer', 'Select pixels',
+    ]);
+  });
+
+  it('puts a menu above its button or by the pointer, but inside the window', async () => {
+    const s = await mount('a b', 'b'), box = (left: number, top: number, width: number, height: number) => () => (
+      { left, top, width, height, right: left + width, bottom: top + height }) as DOMRect;
+    // In the phone's sheet, which starts at 600 and is as wide as the window.
+    const drawn = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return (this.classList.contains('menu') ? box(0, 600, 160, 250) : this.classList.contains('action-bar') ? box(0, 810, innerWidth, 34) : box(0, 0, 0, 0))();
+    });
+    const place = () => { const { style } = s.root.querySelector<HTMLElement>('.menu')!; return [parseInt(style.left), parseInt(style.top) + 600]; };
+    try {
+      vi.stubGlobal('innerHeight', 844);
+      s.root.querySelector<HTMLButtonElement>('[title="More actions"]')!.click();
+      await s.panel.updateComplete;
+      expect(place()).toEqual([innerWidth - 160, 810 - 4 - 250]);
+      const press = (clientX: number, clientY: number) => s.row('a').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX, clientY }));
+      press(20, 300);
+      await s.panel.updateComplete;
+      expect(s.root.querySelectorAll('.menu')).toHaveLength(1);
+      expect(place()).toEqual([20, 300]);
+      press(innerWidth - 10, 800);
+      await s.panel.updateComplete;
+      expect(place()).toEqual([innerWidth - 160, 844 - 250]);
+    } finally {
+      drawn.mockRestore();
+      vi.unstubAllGlobals();
+      s.done();
+    }
+  });
+
+  it('moves by its buttons a row at a time, into an open group and out of it', async () => {
+    const s = await mount('a g[b] c', 'a'), press = (id: string, title: string) => {
+      const button = s.row(id).querySelector<HTMLButtonElement>(`[title="${title}"]`)!;
+      s.context.moveLayers.mockClear();
+      button.click();
+      return [button.getAttribute('aria-disabled'), ...s.context.moveLayers.mock.calls];
+    };
+    expect(press('c', 'Move down')).toEqual(['false', [['c'], { parent: 'g', above: 'b' }]]);
+    expect(press('b', 'Move up')).toEqual(['false', [['b'], { parent: null, above: 'g' }]]);
+    expect(press('a', 'Move down')).toEqual(['true']);
+    expect(press('c', 'Move up')).toEqual(['true']);
+    s.done();
+  });
+
+  it('is dropped above or below a row, below an open group\'s into it', async () => {
+    const s = await mount('a g[b c] h[d] e', 'e', { h: { closed: true } as Partial<Layer> });
+    // e, h, g, c, b, a from the top, 20 px each.
+    s.rows().forEach((row, i) => { row.getBoundingClientRect = () => ({ top: i * 20, bottom: i * 20 + 20, height: 20 }) as DOMRect; });
+    const drop = (id: string, y: number) => {
+      const p = s.panel as any, target = { setPointerCapture: () => {} };
+      const at = (clientY: number) => ({ button: 0, pointerId: 1, clientY, currentTarget: target, composedPath: () => [document.createElement('div')] });
+      s.context.moveLayers.mockClear();
+      p._onReorderPointerDown(s.context.state.layers.find(l => l.id === id), at(500));
+      p._onReorderPointerMove(at(y));
+      p._onReorderPointerUp(at(y));
+      return s.context.moveLayers.mock.calls[0];
+    };
+    expect(drop('a', 5)).toEqual([['a'], { parent: null, above: 'e' }]);
+    expect(drop('e', 35)).toEqual([['e'], { parent: null, above: 'g' }]);
+    expect(drop('e', 55)).toEqual([['e'], { parent: 'g', above: 'c' }]);
+    expect(drop('e', 65)).toEqual([['e'], { parent: 'g', above: 'c' }]);
+    expect(drop('e', 95)).toEqual([['e'], { parent: 'g', above: null }]);
+    expect(drop('e', 115)).toEqual([['e'], { parent: null, above: null }]);
+    expect(drop('e', 5)).toBeUndefined();
+    s.done();
   });
 });

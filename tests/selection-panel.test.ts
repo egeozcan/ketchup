@@ -266,9 +266,9 @@ describe('the Selection panel', () => {
 
 describe('the layers panel', () => {
   async function panel() {
-    const host = document.createElement('div'), selectLayerPixels = vi.fn(), setActiveLayer = vi.fn();
+    const host = document.createElement('div'), selectLayerPixels = vi.fn(), setActiveLayer = vi.fn(), layerCommand = vi.fn();
     const layers = [makeLayer(20, 20, { id: 'a' }), makeLayer(20, 20, { id: 'b' })];
-    const value = { state: makeState({ layers, activeLayerId: 'a', layersPanelOpen: true }), isMobile: false, selectLayerPixels, setActiveLayer } as unknown as DrawingContextValue;
+    const value = { state: makeState({ layers, activeLayerId: 'a', layersPanelOpen: true }), isMobile: false, selectLayerPixels, setActiveLayer, layerCommand } as unknown as DrawingContextValue;
     new ContextProvider(host, { context: drawingContext, initialValue: value });
     const el = new LayersPanel();
     host.append(el);
@@ -276,7 +276,7 @@ describe('the layers panel', () => {
     await el.updateComplete;
     const root = el.shadowRoot!;
     return {
-      el, root, selectLayerPixels, setActiveLayer,
+      el, root, selectLayerPixels, setActiveLayer, layerCommand,
       click: (selector: string, held: MouseEventInit = {}) =>
         root.querySelector(`[data-layer-id=b] ${selector}`)!.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true, ...held })),
     };
@@ -304,7 +304,7 @@ describe('the layers panel', () => {
     const p = await panel();
     p.root.querySelector('[data-layer-id=a]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, composed: true }));
     await p.el.updateComplete;
-    const item = (menu: string) => [...p.root.querySelectorAll<HTMLButtonElement>(`${menu} button`)].find(b => b.textContent === 'Select Pixels')!;
+    const item = (menu: string) => [...p.root.querySelectorAll<HTMLButtonElement>(`${menu} button`)].find(b => b.textContent === 'Select pixels')!;
     item('.context-menu').click();
     await p.el.updateComplete;
     expect(p.root.querySelector('.context-menu')).toBeNull();
@@ -313,6 +313,6 @@ describe('the layers panel', () => {
     item('.dropdown-menu').click();
     await p.el.updateComplete;
     expect(p.root.querySelector('.dropdown-menu')).toBeNull();
-    expect(p.selectLayerPixels.mock.calls).toEqual([['a', 'new'], ['a', 'new']]);
+    expect(p.layerCommand.mock.calls).toEqual([['select-pixels'], ['select-pixels']]);
   });
 });

@@ -4,10 +4,17 @@ import type { ProjectMeta, BrushTipMeta } from '../storage/types.js';
 import type { SymmetrySettings } from '../engine/symmetry.js';
 import type { ConfirmOptions } from '../components/confirm-dialog.js';
 import type { ImageCommand } from '../components/image-commands.js';
+import type { LayerCommand } from '../components/layer-commands.js';
 import type { SelectionCommand } from '../components/selection-commands.js';
+import type { Place } from '../engine/layer-tree.js';
 import type { SelectMode, SelectOptions } from '../tools/selection-options.js';
 import type { PixelRect } from '../utils/image-diff.js';
-import type { BlendMode, BrushDescriptor, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from '../engine/types.js';
+import type { BrushDescriptor, GroupBlendMode, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from '../engine/types.js';
+
+export interface AddLayerOptions {
+  /** In the same undo step nothing is selected any more (a paste). */
+  endsSelection?: boolean;
+}
 
 export interface DrawingContextValue {
   state: DrawingState;
@@ -43,17 +50,27 @@ export interface DrawingContextValue {
   /** A host page owns the document; project management is its business. See `DrawingApp.embedded`. */
   embedded: boolean;
   // Layer operations
-  /** `endsSelection`: in the same undo step nothing is selected any more (a paste). */
-  addLayer: (name?: string, options?: { endsSelection?: boolean }) => string;
-  deleteLayer: (id: string) => void;
+  /**
+   * Adds an empty layer and makes it active: above the active one, or in an
+   * open group on top of what is in it; in Child Mode on top of everything.
+   * Returns its id, or null, with a notice, where there is no memory for it.
+   */
+  addLayer: (name?: string, options?: AddLayerOptions) => string | null;
+  /**
+   * Child Mode: chooses the layer that paint shows on (`paintPlace`), or with
+   * `mayAdd` adds one if there is none. Returns whether that is active now.
+   */
+  takePaintPlace: (mayAdd: boolean) => boolean;
+  /** Does something with these layers, or else with the active one; where it can't, the canvas says why. */
+  layerCommand: (command: LayerCommand, ids?: readonly string[]) => void;
+  /** Moves layers, with what is in them and clipped to them, to another place in the list. */
+  moveLayers: (ids: readonly string[], place: Place) => void;
+  /** Folds a group in the list, or opens it. No undo step. */
+  setGroupClosed: (id: string, closed: boolean) => void;
   setActiveLayer: (id: string) => void;
   setLayerVisibility: (id: string, visible: boolean) => void;
   setLayerOpacity: (id: string, opacity: number) => void;
-  reorderLayer: (id: string, newIndex: number) => void;
   renameLayer: (id: string, name: string) => void;
-  mergeLayerDown: (id: string) => void;
-  mergeVisibleLayers: () => void;
-  flattenImage: () => void;
   toggleLayersPanel: () => void;
   setCropAspectRatio: (ratio: string) => void;
   setFontFamily: (family: string) => void;
@@ -94,7 +111,7 @@ export interface DrawingContextValue {
   deleteUserPreset: (presetId: string) => Promise<void>;
   /** Deletes a tip and the presets made on it (after asking). */
   deleteUserTip: (tipId: string) => Promise<void>;
-  setLayerBlendMode: (id: string, mode: BlendMode) => void;
+  setLayerBlendMode: (id: string, mode: GroupBlendMode) => void;
   setLayerAlphaLocked: (id: string, locked: boolean) => void;
   setEyedropperSampleAll: (v: boolean) => void;
   setStabilizer: (percent: number) => void;

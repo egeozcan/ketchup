@@ -1,5 +1,6 @@
 // src/storage/types.ts
-import type { ToolType } from '../types.js';
+import type { LayerProps, StackPlace, ToolType } from '../types.js';
+import type { Adjustment } from '../engine/adjustments.js';
 import type { DocumentTransform } from '../utils/document-transform.js';
 import type { SymmetryChange } from '../utils/document-symmetry.js';
 import type { TipMask } from '../engine/tip-mask.js';
@@ -76,22 +77,55 @@ export interface SerializedImageData {
   blobRef: BlobRef;
 }
 
-export interface SerializedLayerSnapshot {
+/** What records of a layer say of it besides its pixels and its mask. */
+export interface SerializedLayerMeta {
   id: string;
   name: string;
   visible: boolean;
   opacity: number;
   blendMode?: string;
-  /** Absent in layers stored before alpha lock existed: unlocked. */
+  /** Only of layers with pixels. Absent in layers stored before alpha lock existed: unlocked. */
   alphaLocked?: boolean;
-  imageData: SerializedImageData;
+  /** What it is if it has no pixels; absent for one that has. This and what follows is there only where it says something. */
+  kind?: 'group' | 'adjustment';
+  /** The group it is in. */
+  parent?: string;
+  /** Clipped to the layer below it. */
+  clipped?: boolean;
+  /** A group folded in the layers list. */
+  closed?: boolean;
+  /** Of an adjustment layer: a type this build may not know, and its settings as they were stored. */
+  adjustment?: Adjustment;
 }
 
-/** A selection (`utils/mask-codec.ts`): either `rect`, when it is just that rectangle of whole pixels, or the blob `blobRef`. */
+/** What records of a layer's mask say of it besides the coverage. */
+export interface SerializedLayerMaskMeta {
+  /** What holds beyond the document. */
+  outside: 0 | 255;
+  enabled: boolean;
+  /** Moves with its layer. */
+  linked: boolean;
+}
+
+/** A layer as history holds it. */
+export interface SerializedLayerSnapshot extends SerializedLayerMeta {
+  /** There for a layer with pixels, and only for one. */
+  imageData?: SerializedImageData;
+  mask?: SerializedLayerMaskMeta & { mask: SerializedMask };
+}
+
+/** A copy of the layer `copyOf`, which holds no pixels: redone, that one is copied again. */
+export interface SerializedLayerCopy {
+  id: string;
+  name: string;
+  copyOf: string;
+}
+
+/** A selection, or a layer's mask or a block of it (`utils/mask-codec.ts`): either `rect`, when it is just that rectangle of whole pixels, or the blob `blobRef`. */
 export interface SerializedMask {
   /** The same in every record that holds this very mask, so that loading makes it one object again. */
   id: string;
-  /** The document's size. */
+  /** The document's size, or the block's. */
   width: number;
   height: number;
   /** What it takes in memory once decoded. */
@@ -108,7 +142,7 @@ export interface SerializedSelectionChange {
 export type SerializedHistoryEntry = (
   | { type: 'draw'; layerId: string; before: SerializedImageData; after: SerializedImageData }
   | { type: 'patch'; layerId: string; parts?: { x: number; y: number; before: SerializedImageData; after: SerializedImageData }[]; x: number; y: number; before: SerializedImageData; after: SerializedImageData }
-  | { type: 'add-layer'; layer: SerializedLayerSnapshot; index: number }
+  | { type: 'add-layer'; layer: SerializedLayerSnapshot; index: number; active?: string }
   | { type: 'delete-layer'; layer: SerializedLayerSnapshot; index: number }
   | { type: 'reorder'; fromIndex: number; toIndex: number }
   | { type: 'visibility'; layerId: string; before: boolean; after: boolean }
@@ -138,6 +172,16 @@ export type SerializedHistoryEntry = (
     }
   | { type: 'blend-mode'; layerId: string; before: string; after: string }
   | { type: 'alpha-lock'; layerId: string; before: boolean; after: boolean }
+  | { type: 'props'; layerId: string; before: LayerProps; after: LayerProps }
+  | {
+      type: 'stack';
+      beforeOrder: StackPlace[];
+      afterOrder: StackPlace[];
+      removed: SerializedLayerSnapshot[];
+      added: (SerializedLayerSnapshot | SerializedLayerCopy)[];
+      previousActiveLayerId: string;
+      afterActiveLayerId: string;
+    }
   | { type: 'transform'; layerId: string; before: SerializedImageData; after: SerializedImageData }
   | { type: 'selection'; selection: SerializedSelectionChange }
 ) & {
@@ -145,26 +189,34 @@ export type SerializedHistoryEntry = (
   selection?: SerializedSelectionChange;
 };
 
-export interface SerializedLayer {
-  id: string;
-  name: string;
-  visible: boolean;
-  opacity: number;
-  blendMode?: string;
-  alphaLocked?: boolean;
-  imageBlobRef: BlobRef;
+/**
+ * A layer's mask as the project's state holds it: in blocks of 1024 pixels a
+ * side, row by row, null for one that is `outside` all over, so that a save
+ * after a stroke on a large one writes only the blocks it touched.
+ */
+export interface SerializedLayerMask extends SerializedLayerMaskMeta {
+  /** The document's size. */
+  width: number;
+  height: number;
+  blocks: (SerializedMask | null)[];
+}
+
+export interface SerializedLayer extends SerializedLayerMeta {
+  /** There for a layer with pixels, and only for one. */
+  imageBlobRef?: BlobRef;
   /** Ordered pixel replacements over the base image. Older projects have only the base. */
   patches?: (SerializedImageData & { x: number; y: number })[];
   pixelHash?: string;
+  mask?: SerializedLayerMask;
 }
 
-/** The blobs a stored project's state points at: its layers' and its selection's. */
+/** The blobs a stored project's state points at: its layers', their masks' and its selection's. */
 export function stateBlobRefs(state: Pick<ProjectStateRecord, 'layers' | 'selection'>): BlobRef[] {
   const refs: BlobRef[] = [];
   for (const layer of state.layers) {
-    refs.push(layer.imageBlobRef);
-    if (Array.isArray(layer.patches)) {
-      for (const patch of layer.patches) if (typeof patch?.blobRef === 'string') refs.push(patch.blobRef);
+    if (typeof layer.imageBlobRef === 'string') refs.push(layer.imageBlobRef);
+    for (const parts of [layer.patches, layer.mask?.blocks]) {
+      if (Array.isArray(parts)) for (const part of parts) if (typeof part?.blobRef === 'string') refs.push(part.blobRef);
     }
   }
   if (typeof state.selection?.blobRef === 'string') refs.push(state.selection.blobRef);

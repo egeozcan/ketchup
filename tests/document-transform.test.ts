@@ -7,6 +7,7 @@ import {
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import type { HistoryEntry, PixelLayer } from '../src/types.ts';
+import { remakeLayers } from '../src/utils/layer-ops.ts';
 import { minZoom } from '../src/utils/zoom.ts';
 import { deserializeHistoryEntry, serializeHistoryEntry } from '../src/utils/storage-serialization.ts';
 import { attachCanvasElements, makeAppCanvasStub, makeLayer, makeState } from './helpers.ts';
@@ -184,12 +185,13 @@ describe('changing the whole document', () => {
     const entry = entries[0] as Extract<HistoryEntry, { type: 'crop' }>;
     expect([entry.type, entry.beforeWidth, entry.beforeHeight, entry.afterWidth, entry.afterHeight]).toEqual(['crop', 3, 2, 2, 3]);
 
-    const restore = (layers: unknown, width: number, height: number) => app._onLayerUndo(
-      new CustomEvent('layer-undo', { detail: { action: 'crop-restore', layers, width, height } }));
-    restore(entry.beforeLayers, 3, 2);
+    const restore = (side: 'before' | 'after', width: number, height: number) => app._onLayerUndo(new CustomEvent('layer-undo', {
+      detail: { action: 'crop-restore', layers: remakeLayers([entry], side, app._state.layers).get(entry), width, height },
+    }));
+    restore('before', 3, 2);
     expect(app._state.documentWidth).toBe(3);
     expect(app._state.layers.map((l: PixelLayer) => read(l).data)).toEqual(three().map(l => read(l).data));
-    restore(entry.afterLayers, 2, 3);
+    restore('after', 2, 3);
     expect(rows(read(app._state.layers[0]))).toEqual([[4, 1], [5, 2], [6, 3]]);
   });
 

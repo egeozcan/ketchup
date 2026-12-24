@@ -70,7 +70,7 @@ afterEach(() => {
 
 describe('undo and redo', () => {
   type Setup = Awaited<ReturnType<typeof setup>>;
-  const steps: [string, (s: Setup) => void][] = [
+  const steps: [string, (s: Setup) => void, ((s: Setup) => void)?][] = [
     ['visibility', s => s.ctx().setLayerVisibility('l1', false)],
     ['the visibility of the layer with the mode, after which the drawing is a plain one', s => s.ctx().setLayerVisibility('l2', false)],
     ['a blend mode', s => s.ctx().setLayerBlendMode('l3', 'hue')],
@@ -80,10 +80,27 @@ describe('undo and redo', () => {
       s.canvas.pushLayerOperation({ type: 'opacity', layerId: 'l3', before: 1, after: 0.4 });
     }],
     ['a layer added', s => s.ctx().addLayer('new')],
-    ['a layer deleted', s => s.ctx().deleteLayer('l2')],
-    ['the order', s => s.ctx().reorderLayer('l2', 2)],
-    ['a merge', s => s.ctx().mergeLayerDown('l2')],
+    ['a layer deleted', s => s.ctx().layerCommand('delete')],
+    ['the order', s => s.ctx().moveLayers(['l2'], { parent: null, above: 'l3' })],
+    ['a merge', s => s.ctx().layerCommand('merge')],
     ['painting', s => { s.fill(5, 5, 40, 40, GREEN); }],
+    ['clipping the active layer', s => s.ctx().layerCommand('clip')],
+    ['clipping a layer with some clipped to it', s => s.ctx().layerCommand('clip'), s => s.ctx().layerCommand('clip', ['l3'])],
+    ['releasing a layer', s => s.ctx().layerCommand('clip'), s => s.ctx().layerCommand('clip')],
+    ['grouping, isolated by what is clipped', s => s.ctx().layerCommand('group'), s => s.ctx().layerCommand('clip', ['l3'])],
+    ['ungrouping what was isolated', s => s.ctx().layerCommand('ungroup'), s => {
+      s.ctx().layerCommand('group', ['l2', 'l3']);
+      s.ctx().setLayerBlendMode(s.app._state.activeLayerId, 'normal');
+    }],
+    ['a layer put into a group', s => s.ctx().moveLayers(['l3'], { parent: s.app._state.activeLayerId, above: null }), s => {
+      s.ctx().layerCommand('group');
+      s.ctx().setLayerBlendMode(s.app._state.activeLayerId, 'normal');
+    }],
+    ['a group deleted', s => s.ctx().layerCommand('delete'), s => s.ctx().layerCommand('group')],
+    ['a group duplicated', s => s.ctx().layerCommand('duplicate'), s => s.ctx().layerCommand('group')],
+    ['a merge with what is clipped', s => s.ctx().layerCommand('merge'), s => s.ctx().layerCommand('clip', ['l3'])],
+    ['a merge of a group', s => s.ctx().layerCommand('merge'), s => s.ctx().layerCommand('group', ['l2', 'l3'])],
+    ['a merge of all', s => s.ctx().layerCommand('merge-visible')],
   ];
 
   /** Has the canvas know of the app's state only what it is given, as on a page. Returns what an update of the app does. */
@@ -94,8 +111,14 @@ describe('undo and redo', () => {
     return update;
   };
 
-  it.each(steps)('of %s show the right picture in that very turn, and make it once', async (_, change) => {
-    const s = await setup(), before = s.now(), update = byContext(s);
+  it.each(steps)('of %s show the right picture in that very turn, and make it once', async (_, change, prepare) => {
+    const s = await setup(), update = byContext(s);
+    if (prepare) {
+      prepare(s);
+      update();
+      s.canvas.composite();
+    }
+    const before = s.now();
     expect(off(s.shown(), before)).toBe(0);
     change(s);
     update();

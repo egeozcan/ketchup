@@ -137,7 +137,7 @@ describe('undo during shape drag should not undo previous entry', () => {
     }
   });
 
-  it('does not call _applyUndo when shape drag has no _beforeDrawCanvas', () => {
+  it('applies no step when shape drag has no _beforeDrawCanvas', () => {
     const { canvas, layerCanvas } = setupCanvas();
     const layerCtx = layerCanvas.getContext('2d')!;
 
@@ -149,8 +149,8 @@ describe('undo during shape drag should not undo previous entry', () => {
     ];
     (canvas as any)._historyIndex = 0;
 
-    // Spy on _applyUndo to verify it's not called
-    const applyUndoSpy = vi.spyOn(canvas as any, '_applyUndo');
+    // Spy on what applies a step to verify it's not called
+    const applied = vi.spyOn(canvas as any, '_applyEntry');
 
     // Simulate shape drag state
     (canvas as any)._drawing = true;
@@ -160,7 +160,7 @@ describe('undo during shape drag should not undo previous entry', () => {
 
     (canvas as any).undo();
 
-    // _applyUndo should NOT have been called — only the shape drag was cancelled
-    expect(applyUndoSpy).not.toHaveBeenCalled();
+    // It should NOT have been called — only the shape drag was cancelled
+    expect(applied).not.toHaveBeenCalled();
   });
 });

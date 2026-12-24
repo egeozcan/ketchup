@@ -9,6 +9,7 @@ import { DrawingApp } from '../src/components/drawing-app.ts';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import { deserializeHistoryEntry, deserializeLayer, serializeHistoryEntry, serializeLayerFromImageData } from '../src/utils/storage-serialization.ts';
+import { snapshotLayer } from '../src/utils/layer-snapshot.ts';
 import type { HistoryEntry } from '../src/types.ts';
 import { attachCanvasElements, makeAppCanvasStub, makeBrush, makeLayer, makeState } from './helpers.ts';
 
@@ -475,7 +476,7 @@ describe('lock toggle', () => {
   it('snapshots the lock for history entries', () => {
     const app = new DrawingApp();
     (app as any)._state.layers[0].alphaLocked = true;
-    expect((app as any)._snapshotLayer((app as any)._state.layers[0]).alphaLocked).toBe(true);
+    expect(snapshotLayer((app as any)._state.layers[0]).alphaLocked).toBe(true);
   });
 
   it('undoes and redoes in the canvas without touching layer pixels', () => {

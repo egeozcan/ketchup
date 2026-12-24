@@ -303,7 +303,7 @@ describe('Resize image dialog', () => {
 
 describe('Resize canvas dialog', () => {
   const open = (apply = vi.fn(() => null as string | null), more = {}) => dialogOf<ResizeCanvasDialog>('resize-canvas-dialog', d => d.show({
-    width: 800, height: 600, layers: 1, thumbnail: makeCanvas(80, 60), bottomOpacity: 1, fill: 'white' as const, screen: { width: 1170, height: 1995 }, ...more,
+    width: 800, height: 600, layers: 1, thumbnail: makeCanvas(80, 60), white: { opacity: 1, hidden: null }, fill: 'white' as const, screen: { width: 1170, height: 1995 }, ...more,
   }, apply));
 
   it('places the drawing by a 3 by 3 radio group, centred to begin with', async () => {
@@ -366,14 +366,21 @@ describe('Resize canvas dialog', () => {
 
   it('fills added space as chosen, and says when a hidden bottom layer hides the white', async () => {
     const apply = vi.fn(() => null);
-    const d = await open(apply, { bottomOpacity: 0 });
+    const d = await open(apply, { white: { opacity: 0, hidden: 'itself' } });
     await d.type('#width', '900');
-    expect(d.text('.hint')).toContain('hidden');
+    expect(d.text('.hint')).toContain('It is hidden');
     d.root.querySelectorAll<HTMLInputElement>('input[type=radio]')[1].click();
     await d.el.updateComplete;
     expect(d.root.querySelector('.hint')).toBeNull();
     await d.press('.primary');
     expect(apply).toHaveBeenCalledWith(expect.objectContaining({ fill: 'transparent', x: 50 }));
+  });
+
+  it('says when a group, a mask or clipping hides the white', async () => {
+    const d = await open(undefined, { white: { opacity: 0, hidden: 'around' } });
+    expect(d.root.querySelector('.hint')).toBeNull();
+    await d.type('#width', '900');
+    expect(d.text('.hint')).toContain('its group, mask or clipping hides it');
   });
 
   it('puts amounts in words', () => {

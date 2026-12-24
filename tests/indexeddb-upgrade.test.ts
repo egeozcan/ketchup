@@ -34,7 +34,7 @@ describe('IndexedDB upgrade to the current format', () => {
     for (const b of backends.splice(0)) await b.dispose();
   });
 
-  it.each([4, 8, 9])('opens a v%i database with projects in it and loads them at the current version', async version => {
+  it.each([4, 8, 9, 10])('opens a v%i database with projects in it and loads them at the current version', async version => {
     const name = 'upgrade-v' + version + '-' + Math.random();
     // Simulate the open call of the older build for the fixture only.
     const open = indexedDB.open.bind(indexedDB);
@@ -53,10 +53,10 @@ describe('IndexedDB upgrade to the current format', () => {
     expect(await versionOf(name)).toBe(version);
 
     // An embedded host can still be supplying the previous version.
-    const current = new IndexedDBBackend({ dbName: name, version: 9 });
+    const current = new IndexedDBBackend({ dbName: name, version: 10 });
     backends.push(current);
     await current.init();
-    expect(await versionOf(name)).toBe(10);
+    expect(await versionOf(name)).toBe(11);
     expect((await current.projects.list()).map(p => p.name)).toEqual(['Old']);
 
     const { app, canvas } = appOn(current, [], -1, 'fresh');

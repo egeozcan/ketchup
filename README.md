@@ -9,6 +9,17 @@ On browsers that support Progressive Web Apps, use the browser's install action 
 
 In the layers panel, the list beside a layer's opacity says how it mixes with what is below it: sixteen modes, from Darken and Multiply to Hue and Luminosity. Over see-through areas a layer keeps its own colours, on screen as in an export.
 
+## Groups and clipping
+
+The commands are in the layers panel's menus: the **⋯** button, or a right click on a layer.
+
+- **Group** (Ctrl/Cmd+G) puts the active layer into a group, with what is clipped to it. Move other layers in and out by dragging them or with their arrows. A group can be hidden, faded or given a blend mode as one, and hold further groups; its triangle folds it. Grouping alone changes nothing in the picture: a new group lets its layers "Pass through". With Normal or another blend mode, they mix only among themselves first. **Ungroup** is Ctrl/Cmd+Shift+G.
+- **Clip to layer below** (Ctrl/Cmd+Alt+G) shows a layer only where the one below it has something, so you can shade a shape without going over its edge. Several in a row clip to the same layer, and stay with it when it is moved, grouped or duplicated. The same command releases it.
+- **Duplicate** (Ctrl/Cmd+J) copies a layer, or a group with all that is in it. With something selected, only the selected pixels go to the new layer.
+- **Merge** (Ctrl/Cmd+E) makes one layer of a group, of a layer and all that is clipped to it, or of a layer and the one below.
+
+To paint or move pixels, choose a layer: a group has none of its own. In Child Mode, a layer that paint wouldn't show on is left alone, and what is painted goes on the topmost layer or on a new one above everything.
+
 ## Symmetry drawing
 
 With the brush, the eraser, a shape or the fill, open **Symmetry** in the top bar (on a phone, in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show guides* hides the lines while the mirroring carries on. The guides are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
@@ -22,7 +33,7 @@ With the select tool, drag to select an area; its outline marches and stays unti
 - **Polygon**: click its corners; a double click, a click on the first corner, Enter or *Done* closes it, and Backspace takes the last corner back.
 - **Wand** (`W`): click a colour to select what is like it, as far as *Tolerance* says: only what hangs together with it (*Connected*), on this layer or as the drawing looks (*All layers*). To move or delete a shape you picked without leaving a thin line of its edge, *Grow* the selection by 1 or 2 px first.
 
-*Smooth edge* softens the steps along the outline; turn it off for pixel art. The four buttons beside the shapes start a new selection, add to the one there is, subtract from it or keep only what both have; holding Shift, Alt or both as you press does the same. Ctrl/Cmd+Shift+A, "Select Pixels" in the layers panel's menus or Ctrl/Cmd+click on a layer's picture there select what is on a layer.
+*Smooth edge* softens the steps along the outline; turn it off for pixel art. The four buttons beside the shapes start a new selection, add to the one there is, subtract from it or keep only what both have; holding Shift, Alt or both as you press does the same. Ctrl/Cmd+Shift+A, "Select pixels" in the layers panel's menus or Ctrl/Cmd+click on a layer's picture there select what is on a layer.
 
 Once something is selected:
 
@@ -78,7 +89,7 @@ Another page can host the editor and keep the image itself, for example an app t
 
 The `embedded` attribute (or property, set before the element is connected) means the host owns the document. The editor then keeps its working state in memory instead of IndexedDB and does not autosave it (unless you pass your own `storageBackend`), hides project switching and creation (recent stamps carry over from one opened document to the next), and answers the Save button and Ctrl/Cmd+S with a `save-request` event instead of opening the export dialog.
 
-A custom `storageBackend` implements the exported `StorageBackend` interface (see `MemoryBackend` for a complete one). Its `blobs.get` should reject with the exported `StorageNotFoundError` (or any error whose `name` is `"StorageNotFoundError"`) for a blob that no longer exists: loading then drops the undo steps that needed it instead of failing. Any other error fails the load and leaves stored data as it is. Store and return records whole, including fields it doesn't know, since newer versions add some. Reject writes that run out of space with `StorageQuotaError`.
+A custom `storageBackend` implements the exported `StorageBackend` interface (see `MemoryBackend` for a complete one). Its `blobs.get` should reject with the exported `StorageNotFoundError` (or any error whose `name` is `"StorageNotFoundError"`) for a blob that no longer exists: loading then drops the undo steps that needed it instead of failing. Any other error fails the load and leaves stored data as it is. Store and return records whole, including fields it doesn't know, since newer versions add some: a layer's `kind`, `parent`, `clipped`, `closed`, `adjustment` and `mask` hold the groups, clipping, masks and adjustments, and a layer without `imageBlobRef` is a group or an adjustment. A drawing whose records come back without them opens with its pixel layers in one list, and says so. Reject writes that run out of space with `StorageQuotaError`.
 
 | Member | What it does |
 |--------|--------------|

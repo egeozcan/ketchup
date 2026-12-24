@@ -73,7 +73,7 @@ function fakePixelStorage() {
   const read = (s: SerializedImageData) => copy(pixels.get(s.blobRef)!);
   const deserialize = (s: SerializedHistoryEntry): HistoryEntry => {
     if (s.type === 'patch') return { ...s, before: read(s.before), after: read(s.after) } as HistoryEntry;
-    if (s.type === 'add-layer') return { ...s, layer: { ...s.layer, imageData: read(s.layer.imageData) } } as HistoryEntry;
+    if (s.type === 'add-layer') return { ...s, layer: { ...s.layer, imageData: read(s.layer.imageData!) } } as HistoryEntry;
     throw new Error(`not handled here: ${s.type}`);
   };
   return { pixels, read, deserialize, serializeHistory };
@@ -106,7 +106,7 @@ async function setup() {
     const records = (await backend.history.getEntries(project.id)).sort((a, b) => a.index - b.index);
     const layers = stored.layers.map(sl => {
       const l = makeLayer(W, H, { id: sl.id, name: sl.name });
-      l.canvas.getContext('2d')!.putImageData(storage.read({ width: W, height: H, blobRef: sl.imageBlobRef }), 0, 0);
+      l.canvas.getContext('2d')!.putImageData(storage.read({ width: W, height: H, blobRef: sl.imageBlobRef! }), 0, 0);
       return l;
     });
     const loaded = setupCanvas(layers);

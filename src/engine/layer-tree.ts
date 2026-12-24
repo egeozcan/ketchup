@@ -8,6 +8,7 @@
 
 import { isPixelLayer, type Layer, type PixelLayer } from '../types.js';
 import type { PixelRect } from '../utils/image-diff.js';
+import { placed, StackDraft, type Draft } from './stack-draft.js';
 
 /** A layer with what belongs to it, bottom first. */
 export interface StackItem {
@@ -97,6 +98,10 @@ export function lookOf(layer: Layer): string {
   ].join(' ');
 }
 
+/** Whether a stack is but a list: nothing in it is a group or an adjustment, or clipped. (Its masks and modes are not its structure.) */
+export const isList = (layers: readonly Layer[]): boolean => (
+  layers.every(layer => isPixelLayer(layer) && layer.parent === undefined && !layer.clipped));
+
 /** Everything in a group, at any depth, in the order of the array. */
 export function descendants(layers: readonly Layer[], id: string): Layer[] {
   const group = itemOf(layers, id), found = new Set<Layer>();
@@ -109,6 +114,10 @@ export function descendants(layers: readonly Layer[], id: string): Layer[] {
   if (group) add(group);
   return layers.filter(layer => found.has(layer));
 }
+
+/** What is in a group as a stack of its own, without what the group does to it. */
+export const insideOf = (layers: readonly Layer[], id: string): Layer[] => descendants(layers, id).map(layer => (
+  layer.parent === id ? placed(layer, undefined, layer.clipped === true) : layer));
 
 const plain = ({ layer, clipped }: StackItem) => (
   layer.opacity === 1 && !layer.mask?.enabled && !clipped.some(over => over.layer.visible));
@@ -136,14 +145,17 @@ function addFlat(items: readonly StackItem[], to: PixelLayer[]): boolean {
  * picture: every layer shown is a pixel layer in Normal, unmasked, unclipped
  * and in groups that change nothing. Then today's way of drawing them will do.
  * It is `layers` itself where that holds nothing but pixel layers, hidden ones
- * included, else those shown. Null where it takes more.
+ * included, whose own visibility says whether they show; else those shown.
+ * Null where it takes more.
  */
 export function flatLayers(layers: readonly Layer[]): readonly PixelLayer[] | null {
   const stack = stackOf(layers);
   if (stack.flat === undefined) {
     const shown: PixelLayer[] = [];
     if (!addFlat(stack.items, shown)) stack.flat = null;
-    else stack.flat = layers.every(isPixelLayer) ? layers as readonly PixelLayer[] : shown;
+    // One that is visible but clipped to a hidden layer isn't shown.
+    else stack.flat = layers.every(isPixelLayer) && shown.length === layers.filter(layer => layer.visible).length
+      ? layers as readonly PixelLayer[] : shown;
   }
   return stack.flat;
 }
@@ -154,6 +166,83 @@ export function flatLayers(layers: readonly Layer[]): readonly PixelLayer[] | nu
  * to be allowed for here.
  */
 export const grown = (_layers: readonly Layer[], _id: string, rect: PixelRect): PixelRect => rect;
+
+/** Where a layer goes: into a group, or the top level (null), directly above another there, or lowest (null). */
+export interface Place {
+  parent: string | null;
+  above: string | null;
+}
+
+const samePlaces = (a: readonly Layer[], b: readonly Layer[]) => a.length === b.length && a.every((layer, i) => layer === b[i]);
+
+/**
+ * The stack with some of its layers in another place, in their order and each
+ * with what is in it and clipped to it (`StackDraft.move` has the rules): what
+ * every reordering goes through. The array itself where nothing would change
+ * or that place can't be taken, as it is in one of them or too deep.
+ */
+export function placeAt(layers: readonly Layer[], ids: readonly string[], { parent, above }: Place): readonly Layer[] {
+  const draft = new StackDraft(layers);
+  const moved = draft.withClipped(draft.topmost(ids));
+  const group = parent === null ? null : draft.get(parent), below = above === null ? null : draft.get(above);
+  if (!moved.length || group === undefined || below === undefined || (below && below.group !== group)) return layers;
+  if (group && group.layer.kind !== 'group') return layers;
+  for (let up = group; up; up = up.group) if (moved.includes(up)) return layers;
+  if (!draft.fits(moved, group)) return layers;
+  draft.move(moved, group, below);
+  const after = draft.layers();
+  return samePlaces(layers, after) ? layers : after;
+}
+
+/**
+ * The next place up or down for a layer, with what is clipped to it, as the
+ * rows of the list have it: past the next one there, into an open group or out
+ * of the one it is in. Null at either end, or if it can't go there.
+ */
+export function stepPlace(layers: readonly Layer[], id: string, up: boolean): Place | null {
+  const draft = new StackDraft(layers), moved = draft.get(id);
+  if (!moved) return null;
+  const siblings = draft.siblings(moved.group), first = siblings.indexOf(moved), last = first + draft.clippedTo(moved).length;
+  const next: Draft | undefined = siblings[up ? last + 1 : first - 1];
+  const placeIn = (group: Draft | null, above: Draft | null): Place => ({ parent: group?.layer.id ?? null, above: above?.layer.id ?? null });
+  const outside = moved.group && draft.siblings(moved.group.group);
+  if (!next && !outside) return null;
+  const isOpen = next?.layer.kind === 'group' && !next.layer.closed;
+  const place = next
+    ? isOpen && draft.fits([moved], next) ? placeIn(next, up ? null : next.inside.at(-1) ?? null)
+      : placeIn(moved.group, up ? next : siblings[first - 2] ?? null)
+    : placeIn(moved.group!.group, up ? moved.group : outside![outside!.indexOf(moved.group!) - 1] ?? null);
+  return placeAt(layers, [id], place) === layers ? null : place;
+}
+
+/**
+ * Where a new layer goes: above the active one, in its group, or with an open
+ * group active at the top in that.
+ */
+export function newPlace(layers: readonly Layer[], activeId: string): Place {
+  const active = itemOf(layers, activeId);
+  if (!active) return { parent: null, above: null };
+  const { layer } = active;
+  if (layer.kind === 'group' && !layer.closed) {
+    return { parent: layer.id, above: new StackDraft(layers).get(layer.id)!.inside.at(-1)?.layer.id ?? null };
+  }
+  return { parent: layer.parent ?? null, above: layer.id };
+}
+
+/**
+ * The layer that Child Mode paints on, so that what is painted shows: the
+ * active one where paint shows by itself, else the topmost of all if it does
+ * there. Null where a layer has to be added on top for it. One further down
+ * is never chosen; what lies above it would cover the paint.
+ */
+export function paintPlace(layers: readonly Layer[], activeId: string): string | null {
+  const open = (item: StackItem): boolean => (
+    item.layer.visible && !item.base && !item.layer.mask?.enabled && (!item.parent || open(item.parent)));
+  const shows = (item: StackItem | undefined) => !!item && isPixelLayer(item.layer) && open(item);
+  if (shows(itemOf(layers, activeId))) return activeId;
+  const top = layers.at(-1);
+  return top && isPixelLayer(top) && !top.alphaLocked && shows(itemOf(layers, top.id)) ? top.id : null;
+}
 
 /** `layer` without what `keys` name, rather than with it undefined. */
 function without(layer: Layer, ...keys: ('parent' | 'clipped')[]): Layer {
@@ -199,4 +288,21 @@ export function repairStack(layers: readonly Layer[]): readonly Layer[] {
   add(inside.get(null));
   const sound = ordered.map(layer => (layer.clipped && !baseOf(ordered, layer.id) ? without(layer, 'clipped') : layer));
   return sound.every((layer, i) => layer === layers[i]) ? layers : sound;
+}
+
+/**
+ * How white added around the drawing shows, which goes on the lowest layer
+ * with pixels: how opaque it is there, or 0 and whether that layer is hidden
+ * `itself` or by what is `around` it, its groups, a base or a mask.
+ */
+export function whiteAround(layers: readonly Layer[]): { opacity: number; hidden: 'itself' | 'around' | null } {
+  const lowest = layers.find(isPixelLayer);
+  if (!lowest?.visible) return { opacity: 0, hidden: 'itself' };
+  let opacity = 1;
+  for (let layer: Layer | undefined = lowest; layer; layer = layers.find(({ id }) => id === layer!.parent)) {
+    // Beyond the drawing there is nothing yet that a base could show it on.
+    if (!layer.visible || layer.clipped || (layer.mask?.enabled && layer.mask.outside === 0)) return { opacity: 0, hidden: 'around' };
+    opacity *= layer.opacity;
+  }
+  return { opacity, hidden: null };
 }

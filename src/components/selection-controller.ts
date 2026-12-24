@@ -652,12 +652,13 @@ export class SelectionController {
   private _pick(at: Point, how: SelectMode) {
     const { docWidth, docHeight } = this._host.view(), x = Math.floor(at.x), y = Math.floor(at.y);
     if (x < 0 || y < 0 || x >= docWidth || y >= docHeight) return this._apply(null, how);
-    const options = this._host.options(), layer = this._host.layer();
-    if (!options.allLayers && !layer?.visible) return this.say(HIDDEN_LAYER);
-    this._find(options.allLayers ? null : layer!.id, source => selectAlike(source, x, y, options), mask => this._apply(mask, how));
+    // Where the active layer has no pixels, a group's say, it looks at the picture.
+    const options = this._host.options(), layer = options.allLayers ? null : this._host.layer();
+    if (layer && !layer.visible) return this.say(HIDDEN_LAYER);
+    this._find(layer?.id ?? null, source => selectAlike(source, x, y, options), mask => this._apply(mask, how));
   }
 
-  /** Selects a layer's pixels by their alpha, whether it is shown or not. */
+  /** Selects a layer's pixels by their alpha, or a group's as they look together, whether it is shown or not. */
   selectLayer(layerId: string, how: SelectMode) {
     this._find(layerId, fromAlpha, mask => {
       if (mask.bounds) this._apply(mask, this._mode(how));

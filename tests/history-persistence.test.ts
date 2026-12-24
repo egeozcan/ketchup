@@ -70,7 +70,7 @@ describe('incremental history persistence', () => {
     await save([patch(1)]);
     expect((app as any)._saveFailed).toBe(true);
     expect(await backend.state.get(project.id)).toBeNull();
-    expect(await blobExists(backend, stateWrite.mock.calls[0][0].layers[0].imageBlobRef)).toBe(false);
+    expect(await blobExists(backend, stateWrite.mock.calls[0][0].layers[0].imageBlobRef!)).toBe(false);
   });
 
   it('keeps the saved overlay readable if history and state rollback both fail', async () => {
@@ -209,7 +209,7 @@ describe('incremental history persistence', () => {
     const { app, backend, layer, save } = await setupApp();
     const serializeLayer = vi.spyOn(serialization, 'serializeLayerFromImageData');
     await save([]);
-    const firstRef = (await backend.state.get((await backend.projects.list())[0].id))!.layers[0].imageBlobRef;
+    const firstRef = (await backend.state.get((await backend.projects.list())[0].id))!.layers[0].imageBlobRef!;
 
     await save([]);
     const state = (await backend.state.get((await backend.projects.list())[0].id))!;
@@ -232,7 +232,7 @@ describe('incremental history persistence', () => {
   it('skips reading layers back when only the viewport changed', async () => {
     const { backend, project, layer, save, saveViewportOnly } = await setupApp();
     await save([]);
-    const ref = (await backend.state.get(project.id))!.layers[0].imageBlobRef;
+    const ref = (await backend.state.get(project.id))!.layers[0].imageBlobRef!;
     const serializeLayer = vi.spyOn(serialization, 'serializeLayerFromImageData');
     const getImageData = vi.spyOn(layer.canvas.getContext('2d')!, 'getImageData');
     getImageData.mockClear();
@@ -248,7 +248,7 @@ describe('incremental history persistence', () => {
   it('keeps the stored layer blobs of a project it just loaded', async () => {
     const { app, backend, project, save } = await setupApp();
     await save([]);
-    const ref = (await backend.state.get(project.id))!.layers[0].imageBlobRef;
+    const ref = (await backend.state.get(project.id))!.layers[0].imageBlobRef!;
     // Never attached to a document, the element would wait forever for a render.
     Object.defineProperty(app, 'updateComplete', { get: () => Promise.resolve(true) });
     await (app as any)._loadProject(project.id);

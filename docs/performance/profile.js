@@ -108,7 +108,9 @@ async (page) => {
           c.ctx.addLayer();
           break;
         case 'merge':
-          c.ctx.mergeLayerDown(a._state.activeLayerId);
+          // Builds of before the layer commands are measured with this too.
+          if (c.ctx.layerCommand) c.ctx.layerCommand('merge');
+          else c.ctx.mergeLayerDown(a._state.activeLayerId);
           break;
         case 'undo':
           c.undo();
@@ -1017,8 +1019,10 @@ async (page) => {
         await tab.evaluate(mode => {
           const a = document.querySelector('drawing-app');
           window.untouchedLayer = a._state.layers[1].canvas;
-          if (mode === 'down') a.canvas.ctx.mergeLayerDown(a._state.activeLayerId);
-          else a.canvas.ctx.mergeVisibleLayers();
+          const { ctx } = a.canvas;
+          if (ctx.layerCommand) ctx.layerCommand(mode === 'down' ? 'merge' : 'merge-visible');
+          else if (mode === 'down') ctx.mergeLayerDown(a._state.activeLayerId);
+          else ctx.mergeVisibleLayers();
         }, mode);
         const merged = await snapshot();
         if (before === merged) throw new Error('Merge left fixture unchanged');

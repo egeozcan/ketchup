@@ -206,3 +206,28 @@ export function installPixelCanvas() {
     return ctx as unknown as CanvasRenderingContext2D;
   } as typeof HTMLCanvasElement.prototype.getContext);
 }
+
+/**
+ * Until `restore` is called the `nth` new canvas of this size (from 1) can't
+ * be had, as when there is no memory for it. `count` is how many there were.
+ */
+export function failCanvas(nth: number, width: number, height: number) {
+  const made = new Set<HTMLCanvasElement>(), sized: HTMLCanvasElement[] = [];
+  const create = document.createElement, context = HTMLCanvasElement.prototype.getContext;
+  document.createElement = function (this: Document, ...args: Parameters<typeof create>) {
+    const element = create.apply(document, args);
+    if (element instanceof HTMLCanvasElement) made.add(element);
+    return element;
+  } as typeof create;
+  HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: unknown[]) {
+    if (made.has(this) && !sized.includes(this) && this.width === width && this.height === height) sized.push(this);
+    return sized.indexOf(this) === nth - 1 ? null : (context as (...args: unknown[]) => unknown).apply(this, args);
+  } as typeof context;
+  return {
+    count: () => sized.length,
+    restore() {
+      document.createElement = create;
+      HTMLCanvasElement.prototype.getContext = context;
+    },
+  };
+}

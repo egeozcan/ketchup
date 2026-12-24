@@ -143,7 +143,7 @@ describe('redo during shape drag should not apply the next redo entry', () => {
     }
   });
 
-  it('does not call _applyRedo when shape drag has no _beforeDrawCanvas', () => {
+  it('applies no step when shape drag has no _beforeDrawCanvas', () => {
     const { canvas, layerCanvas } = setupCanvas();
     const layerCtx = layerCanvas.getContext('2d')!;
 
@@ -157,8 +157,8 @@ describe('redo during shape drag should not apply the next redo entry', () => {
     // historyIndex at -1 means entry[0] is available for redo
     (canvas as any)._historyIndex = -1;
 
-    // Spy on _applyRedo to verify it's not called
-    const applyRedoSpy = vi.spyOn(canvas as any, '_applyRedo');
+    // Spy on what applies a step to verify it's not called
+    const applied = vi.spyOn(canvas as any, '_applyEntry');
 
     // Simulate shape drag state
     (canvas as any)._drawing = true;
@@ -168,7 +168,7 @@ describe('redo during shape drag should not apply the next redo entry', () => {
 
     (canvas as any).redo();
 
-    // _applyRedo should NOT have been called — only the shape drag was cancelled
-    expect(applyRedoSpy).not.toHaveBeenCalled();
+    // It should NOT have been called — only the shape drag was cancelled
+    expect(applied).not.toHaveBeenCalled();
   });
 });

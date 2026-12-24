@@ -103,7 +103,7 @@ describe('Reorder undo with stale indices after cancelExternalFloat', () => {
     expect(layersAfter[1].id).toBe(layerB.id);
   });
 
-  it('records the normalized destination index when reordering past the array end', () => {
+  it('records the index a layer moved to the top ends at', () => {
     const app = new DrawingApp();
 
     const historyEntries: HistoryEntry[] = [];
@@ -120,8 +120,8 @@ describe('Reorder undo with stale indices after cancelExternalFloat', () => {
     ctx.addLayer();
     ctx.addLayer();
 
-    const [layerA] = (app as any)._state.layers;
-    ctx.reorderLayer(layerA.id, 999);
+    const [layerA, , layerC] = (app as any)._state.layers;
+    ctx.moveLayers([layerA.id], { parent: null, above: layerC.id });
 
     const reorderEntry = historyEntries[historyEntries.length - 1] as Extract<HistoryEntry, { type: 'reorder' }>;
     expect(reorderEntry.type).toBe('reorder');

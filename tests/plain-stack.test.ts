@@ -123,9 +123,9 @@ async function session() {
   frame('float laid', true);
   ctx().setLayerVisibility('l1', false);
   frame('hidden', true);
-  ctx().reorderLayer('l3', 4);
+  ctx().moveLayers(['l3'], { parent: null, above: s.app._state.layers.at(-1).id });
   frame('on top', true);
-  ctx().mergeLayerDown('l3');
+  ctx().layerCommand('merge', ['l3']);
   frame('merged', true);
   ctx().addLayer('new');
   frame('added', true);

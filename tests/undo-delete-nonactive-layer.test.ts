@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { DrawingApp } from '../src/components/drawing-app.ts';
-import type { HistoryEntry, LayerSnapshot } from '../src/types.ts';
+import type { HistoryEntry } from '../src/types.ts';
 import { makeAppCanvasStub } from './helpers.ts';
 
 /**
@@ -66,7 +66,7 @@ describe('Undo delete of non-active layer preserves active layer', () => {
     expect((app as any)._state.activeLayerId).toBe(layerA.id);
 
     // Delete layer C — a NON-active layer.
-    ctx.deleteLayer(layerC.id);
+    ctx.layerCommand('delete', [layerC.id]);
 
     // After deletion: layers = [A, B], active = A (unchanged).
     const layersAfterDelete = (app as any)._state.layers;
@@ -80,14 +80,13 @@ describe('Undo delete of non-active layer preserves active layer', () => {
     expect(deleteEntry.type).toBe('delete-layer');
 
     // Now simulate undo of delete-layer.
-    // The drawing-canvas _applyUndo dispatches 'restore-layer' for delete-layer entries.
-    const snapshot = (deleteEntry as any).layer as LayerSnapshot;
+    // The canvas dispatches 'restore-layer' for delete-layer entries, with the layer made anew.
     const event = new CustomEvent('layer-undo', {
       bubbles: true,
       composed: true,
       detail: {
         action: 'restore-layer',
-        snapshot,
+        layer: { ...(deleteEntry as any).layer, canvas: layerC.canvas },
         index: (deleteEntry as any).index,
       },
     });

@@ -1,6 +1,7 @@
 import type { Point } from '../types.js';
 import { applyTransform, type SymmetryTransform } from '../engine/symmetry.js';
 import type { Mask } from '../engine/mask.js';
+import type { PixelSource } from '../engine/mask-ops.js';
 import type { PixelRect } from '../utils/image-diff.js';
 import { layerPixels, planFill, readRegion, type FillResult } from './fill.js';
 
@@ -28,17 +29,18 @@ type Area = Pick<FillResult, 'bounds' | 'count' | 'contains'>;
  * doesn't depend on their order and a fill can't run on through a neighbour
  * that has just taken the same colour. A copy in an area already filled is
  * done: a background is filled once. With `limit` each stays where that has
- * coverage; what has none counts as beyond the document's edge does.
+ * coverage; what has none counts as beyond the document's edge does. With
+ * `look` the areas are those of what it shows, painted on the layer.
  */
 export function* planSymmetricFill(
   ctx: CanvasRenderingContext2D, x: number, y: number, transforms: readonly SymmetryTransform[],
-  color: string, tolerance?: number, keepAlpha = false, limit: Mask | null = null,
+  color: string, tolerance?: number, keepAlpha = false, limit: Mask | null = null, look?: PixelSource,
 ): Generator<void, FillPatch[]> {
   const { width, height } = ctx.canvas;
   const shown = (px: number, py: number) => px >= 0 && py >= 0 && px < width && py < height && (!limit || limit.at(px, py) !== 0);
   /** One area and its edit, apart: up to 31 areas are kept until the end, so without what finding them took. */
   const find = function* (px: number, py: number): Generator<void, { area: Area; patch: FillPatch | null } | null> {
-    const result = yield* planFill(ctx, px, py, color, tolerance, keepAlpha, limit);
+    const result = yield* planFill(ctx, px, py, color, tolerance, keepAlpha, limit, look);
     return result && { area: yield* compact(result), patch: result.patch };
   };
   const first = yield* find(x, y);

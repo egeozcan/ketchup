@@ -182,7 +182,7 @@ describe('a press while a selection is worked out', () => {
     const s = await setup({ layers: 2, tool: 'rectangle' });
     s.begin();
     s.drag(45, 25, 10, 10);
-    s.app._buildContextValue().deleteLayer('l1');
+    s.app._buildContextValue().layerCommand('delete', ['l1']);
     await s.finish();
     expect(s.types()).toEqual(['delete-layer', 'selection']);
     expect(s.pixels()).toBe(new Array(W * H * 4).fill(0).join());
@@ -315,7 +315,7 @@ describe('a command while a selection is worked out', () => {
     s.app._buildContextValue().setActiveLayer('l2');
     s.key('Delete');
     s.app._buildContextValue().setActiveLayer('l3');
-    s.app._buildContextValue().deleteLayer('l2');
+    s.app._buildContextValue().layerCommand('delete', ['l2']);
     await s.finish();
     expect(holds()).toEqual([0, 200, 200]);
     expect(s.app._state.activeLayerId).toBe('l3');

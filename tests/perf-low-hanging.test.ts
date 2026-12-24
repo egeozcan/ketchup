@@ -120,8 +120,9 @@ describe('layer thumbnails are redrawn only for layers that changed', () => {
     const state = { layers, activeLayerId: 'l1', layersPanelOpen: true };
     (panel as any)._ctx = { value: { state } };
     // Rows are listed top layer first.
-    const thumbs = layers.map(() => {
+    const thumbs = layers.map((_, i) => {
       const t = document.createElement('canvas');
+      t.dataset.layerId = `l${2 - i}`;
       t.width = 48;
       t.height = 36;
       return t;

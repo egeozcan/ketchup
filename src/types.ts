@@ -103,6 +103,28 @@ export type LayerSnapshot = PixelLayerSnapshot | GroupLayer | AdjustmentLayer;
 
 export const isPixelLayer = (layer: Layer): layer is PixelLayer => !layer.kind;
 
+/** A layer's place in an order of all of them, bottom first. */
+export interface StackPlace {
+  id: string;
+  parent?: string;
+  clipped?: boolean;
+}
+
+/** A layer that was copied, as history holds it: whenever the step is redone, `copyOf` is again just as it was copied. */
+export interface LayerCopy {
+  id: string;
+  name: string;
+  copyOf: string;
+}
+
+/** What of a layer can change without its pixels or its place in the list doing so. */
+export interface LayerProps {
+  clipped?: boolean;
+  maskEnabled?: boolean;
+  maskLinked?: boolean;
+  adjustment?: Adjustment;
+}
+
 export interface DrawingState {
   activeTool: ToolType;
   strokeColor: string;
@@ -158,7 +180,8 @@ export interface SelectionChange {
 export type HistoryEntry = (
   | { type: 'draw'; layerId: string; before: ImageData; after: ImageData }
   | { type: 'patch'; layerId: string; parts?: { x: number; y: number; before: ImageData; after: ImageData }[]; x: number; y: number; before: ImageData; after: ImageData }
-  | { type: 'add-layer'; layer: LayerSnapshot; index: number }
+  /** `active`: what was active before, where that isn't the layer below it. */
+  | { type: 'add-layer'; layer: LayerSnapshot; index: number; active?: string }
   | { type: 'delete-layer'; layer: LayerSnapshot; index: number }
   | { type: 'reorder'; fromIndex: number; toIndex: number }
   | { type: 'visibility'; layerId: string; before: boolean; after: boolean }
@@ -190,7 +213,20 @@ export type HistoryEntry = (
       afterActiveLayerId: string;
     }
   | { type: 'alpha-lock'; layerId: string; before: boolean; after: boolean }
-  | { type: 'blend-mode'; layerId: string; before: BlendMode; after: BlendMode }
+  | { type: 'blend-mode'; layerId: string; before: GroupBlendMode; after: GroupBlendMode }
+  /** Both sides name the same properties. */
+  | { type: 'props'; layerId: string; before: LayerProps; after: LayerProps }
+  | {
+      type: 'stack';
+      /** Every layer there is, before and after. */
+      beforeOrder: StackPlace[];
+      afterOrder: StackPlace[];
+      /** What the step takes away, or replaces, as it was. */
+      removed: LayerSnapshot[];
+      added: (LayerSnapshot | LayerCopy)[];
+      previousActiveLayerId: string;
+      afterActiveLayerId: string;
+    }
   | { type: 'transform'; layerId: string; before: ImageData; after: ImageData }
   /** Only what is selected changed; the drawing is as it was. */
   | { type: 'selection'; selection: SelectionChange }
