@@ -1,3 +1,4 @@
+import { render } from 'lit';
 import { vi } from 'vitest';
 import { Mask } from '../src/engine/mask.ts';
 import type { ToolType } from '../src/types.ts';
@@ -72,6 +73,19 @@ export async function selectionEditor({ tool = 'select', layers = 1, live = fals
     bounds: () => { const b = canvas.selection?.bounds; return b ? [b.x, b.y, b.w, b.h] : null; },
     box: () => { const v = canvas.getTransformValues(); return v && [v.x, v.y, v.width, v.height, v.rotation]; },
     message: () => c._selectionTool.message as string | null,
+    /** What a screen reader was told last. */
+    status: () => c._selectionTool.status as string,
+    /** The chip as it is now. */
+    chip() {
+      const div = document.createElement('div');
+      render(c._renderChip(), div, { host: canvas });
+      const buttons = [...div.querySelectorAll('button')];
+      return {
+        says: div.querySelector('.text')!.textContent,
+        buttons: buttons.map(b => b.textContent!.trim() + (b.disabled ? ' (off)' : '')),
+        press: (label: string) => buttons.find(b => b.textContent!.trim() === label)!.click(),
+      };
+    },
     advance: (ms: number) => { now += ms; },
     steps: () => canvas.getHistory().length,
   };

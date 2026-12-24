@@ -1,7 +1,9 @@
 import type { Point, ToolType } from '../types.js';
 import type { PixelRect } from '../utils/image-diff.js';
 import { Mask } from '../engine/mask.js';
-import { combine, ellipsePoints, fromAlpha, rasterise, translate, type PixelSource } from '../engine/mask-ops.js';
+import {
+  combine, ellipsePoints, fromAlpha, grow, rasterise, shrink, soften, translate, type PixelSource,
+} from '../engine/mask-ops.js';
 import { prepareOutline, type OutlineView } from '../engine/mask-outline.js';
 import {
   drawPointerLabel, drawPolygonCorners, drawSelectionBox, drawSelectionEllipse, drawSelectionLine,
@@ -14,6 +16,7 @@ import {
 import {
   HANDLE_CONFIG_DESKTOP, HANDLE_CONFIG_TOUCH, clickSlop, type GrabKind, type TransformModifiers,
 } from '../transform/transform-types.js';
+import { WORKING, type EdgeCommand } from './selection-commands.js';
 import { SelectionJobs } from './selection-jobs.js';
 import { SELECT_CURSORS } from './selection-cursors.js';
 
@@ -137,12 +140,16 @@ export class SelectionController {
   private _hover: { at: Point; shift: boolean } | null = null;
   /** The last corner's press, to know a double click by. */
   private _lastClick: { at: Point; time: number } | null = null;
+  /** While the "Move outline" command is under way: how far it has gone, in document pixels, but for the drag that is on. */
+  private _moved: Point | null = null;
   private _message: string | null = null;
   private _messageTimer: ReturnType<typeof setTimeout> | undefined;
   /** What a screen reader is told: the last message, or change of what is selected. */
   status = '';
   /** Work on a selection that can take long. What needs its result waits in line here. */
   readonly jobs = new SelectionJobs(() => {
+    if (this.jobs.busy) this.status = WORKING;
+    else if (this.status === WORKING) this.status = '';
     this._host.workChanged();
     this._host.changed();
   });
@@ -182,7 +189,7 @@ export class SelectionController {
   /** Forgets everything, for another document. */
   reset() {
     this.jobs.cancel();
-    this.dropPolygon();
+    this.drop();
     clearTimeout(this._messageTimer);
     this._message = this._press = this._lastClick = null;
     this.status = '';
@@ -197,13 +204,14 @@ export class SelectionController {
     return replacing ? null : this._host.selection();
   }
 
-  /** How far a drag of the outline has got, in document pixels. */
+  /** How far the outline has been moved, in document pixels, which isn't a step yet. */
   get outlineOffset(): Point {
-    const p = this._press;
-    if (!p?.dragging || p.meaning !== 'outline') return { x: 0, y: 0 };
+    const p = this._press, before = this._moved ?? { x: 0, y: 0 };
+    if (!p?.dragging || p.meaning !== 'outline') return before;
     const to = this._toDocument(p.at);
     const by = { x: Math.round(to.x - p.origin.x), y: Math.round(to.y - p.origin.y) };
-    return p.modifiers.shift ? alongAxis(by) : by;
+    const { x, y } = p.modifiers.shift ? alongAxis(by) : by;
+    return { x: before.x + x, y: before.y + y };
   }
 
   /** What a shape does to the selection: with nothing selected, it always starts a new one. */
@@ -214,7 +222,7 @@ export class SelectionController {
   /** The corners of the selection's box, if its handles show. */
   private _corners(): [Point, Point, Point, Point] | null {
     const bounds = this._host.selection()?.bounds;
-    if (!bounds || this._press?.dragging || this._polygon || this._host.mode() !== 'new'
+    if (!bounds || this._press?.dragging || this._polygon || this._moved || this._host.mode() !== 'new'
       || this._host.tool() !== 'select' || !this._host.editable()) return null;
     const { x, y, w, h } = bounds;
     return [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }];
@@ -304,6 +312,7 @@ export class SelectionController {
 
   /** What a press here will do when dragged. */
   private _meaningOf(at: Point, modifiers: TransformModifiers): Meaning {
+    if (this._moved) return 'outline';
     const mask = this._host.selection();
     if (!mask || this._polygon) return 'draw';
     if (this._host.tool() === 'move') return 'inside';
@@ -326,7 +335,7 @@ export class SelectionController {
   pointerDown(at: Point, pointerType: string, modifiers: TransformModifiers, time: number) {
     const touch = pointerType === 'touch', slop = clickSlop(pointerType);
     const shape = this._polygon ? 'polygon' : this._host.options().shape;
-    const clicks = this._host.tool() === 'select' && (shape === 'polygon' || shape === 'wand');
+    const clicks = this._host.tool() === 'select' && !this._moved && (shape === 'polygon' || shape === 'wand');
     const meaning = this._meaningOf(at, modifiers);
     let clickOnly = false;
     if (touch !== this.touchHandles) {
@@ -392,11 +401,8 @@ export class SelectionController {
       return;
     }
     if (p.meaning === 'outline') {
-      const mask = this._host.selection();
-      if (!mask || !(offset.x || offset.y)) return;
-      const moved = translate(mask, offset.x, offset.y);
-      this._host.select(moved);
-      if (!moved.bounds) this.say(NOTHING_LEFT);
+      if (this._moved) this._movedTo(offset);
+      else this._translate(offset);
     } else if (p.meaning === 'draw') {
       this._apply(p.dragging ? this._drawn(p) : null, this._mode(p.how));
     }
@@ -419,7 +425,11 @@ export class SelectionController {
       return;
     }
     const mask = selected && how !== 'new' ? combine(selected, shape, how) : shape;
-    if (mask === selected) return;
+    if (mask !== selected) this._replace(mask);
+  }
+
+  /** Selects what a change has left of the selection. */
+  private _replace(mask: Mask) {
     this._host.select(mask);
     if (!mask.bounds) this.say(NOTHING_LEFT);
   }
@@ -462,6 +472,74 @@ export class SelectionController {
     }
     return right > left && bottom > top ? { x: left, y: top, w: right - left, h: bottom - top } : null;
   }
+
+  // ── The outline alone ─────────────────────────────────────
+
+  /** Whether "Move outline" is under way: until `finish` or `drop`, a drag anywhere moves the outline, and nothing else. */
+  get moving(): boolean { return this._moved !== null; }
+
+  /** Starts it, if anything is selected. */
+  startMoving() {
+    if (!this._host.selection()) return;
+    this.hush();
+    this._moved = { x: 0, y: 0 };
+    this.status = 'Move the outline with the arrow keys, then press Enter';
+    this._host.workChanged();
+    this._host.changed();
+  }
+
+  /** Moves the outline further, by whole pixels. */
+  moveBy({ x, y }: Point) {
+    if (this._moved) this._movedTo({ x: this._moved.x + x, y: this._moved.y + y });
+  }
+
+  private _movedTo(offset: Point) {
+    const before = this._moved;
+    this._moved = offset;
+    // Not for a click, which moves nothing.
+    if (offset.x !== before?.x || offset.y !== before.y) this.status = `Outline moved by ${offset.x}, ${offset.y}`;
+    this._host.changed();
+  }
+
+  /** Ends "Move outline" with the outline where it was; false if it isn't under way. */
+  private _dropMoved(): boolean {
+    if (!this._moved) return false;
+    this.cancel();
+    this._moved = null;
+    this.status = '';
+    this._host.workChanged();
+    this._host.changed();
+    return true;
+  }
+
+  /** Selects what the outline encloses after a move, as one step, or nothing where that isn't on the document. */
+  private _translate({ x, y }: Point) {
+    const mask = this._host.selection();
+    if (mask && (x || y)) this._replace(translate(mask, x, y));
+  }
+
+  /** Keeps the outline where it has been moved to. */
+  finishMoving() {
+    const moved = this._moved;
+    if (this._dropMoved()) this._translate(moved!);
+  }
+
+  // ── What is under way ─────────────────────────────────────
+
+  /** Whether something is being selected or moved that isn't a step yet: a polygon, an outline, or a job. */
+  get unfinished(): boolean { return this._polygon !== null || this.moving || this.jobs.running; }
+
+  /** Ends a polygon or "Move outline" with what there is of it, as going on to anything else does. */
+  finish() {
+    this.finishPolygon();
+    this.finishMoving();
+  }
+
+  /** Forgets a polygon or a move of the outline; false if there is neither. */
+  drop(): boolean { return this.dropPolygon() || this._dropMoved(); }
+
+  /** Calls off what is under way: a job, or a polygon or move of the outline, or a drag. False if there is nothing. */
+  callOff(): boolean { return this.jobs.cancel() || this.drop() || this.cancel(); }
 
   // ── Polygon ───────────────────────────────────────────────
 
@@ -542,7 +620,27 @@ export class SelectionController {
     this._host.changed();
   }
 
-  // ── From pixels ───────────────────────────────────────────
+  // ── What can take long ────────────────────────────────────
+
+  /** Has the outline of a mask ready with it: it is drawn as soon as that is selected. */
+  private *_withOutline(making: Generator<void, Mask>): Generator<void, Mask> {
+    const { zoom } = this._host.view(), mask = yield* making;
+    yield* prepareOutline(mask, zoom);
+    return mask;
+  }
+
+  /** Moves the edge of what is selected out or in by the options' amount, or blurs it. */
+  changeEdge(how: EdgeCommand) {
+    const mask = this._host.selection(), { amount, atPageEdge } = this._host.options();
+    // Everything has nowhere to grow to.
+    if (!mask || (how === 'grow' && mask.everything)) return;
+    // With everything selected, the document's edge is the only one there is.
+    const outside = atPageEdge || mask.everything ? 'empty' : 'edge';
+    this.jobs.start({
+      begin: () => ({ steps: this._withOutline(how === 'grow' ? grow(mask, amount) : (how === 'shrink' ? shrink : soften)(mask, amount, outside)) }),
+      done: changed => this._replace(changed),
+    });
+  }
 
   /** What the wand does at a point of the document. */
   private _pick(at: Point, how: SelectMode) {
@@ -564,15 +662,8 @@ export class SelectionController {
   private _find(layerId: string | null, find: (source: PixelSource) => Generator<void, Mask>, done: (mask: Mask) => void) {
     this.jobs.start({
       begin: () => {
-        const pixels = this._host.pixels(layerId), { zoom } = this._host.view();
-        if (!pixels) return null;
-        const steps = function* () {
-          const mask = yield* find(pixels.source);
-          // Its outline is drawn as soon as it is selected.
-          yield* prepareOutline(mask, zoom);
-          return mask;
-        };
-        return { steps: steps(), key: pixels.key };
+        const pixels = this._host.pixels(layerId);
+        return pixels && { steps: this._withOutline(find(pixels.source)), key: pixels.key };
       },
       done,
     });

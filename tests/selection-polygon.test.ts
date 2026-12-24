@@ -1,5 +1,5 @@
-import { render } from 'lit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_SELECT_OPTIONS } from '../src/tools/selection-options.ts';
 import { installStreams } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { selectionEditor } from './selection-editor.ts';
@@ -36,16 +36,6 @@ async function setup(options?: Parameters<typeof selectionEditor>[0]) {
       }
     },
     can: () => [can.at(-1)!.canUndo, can.at(-1)!.canRedo],
-    chip() {
-      const div = document.createElement('div');
-      render(s.c._renderChip(), div, { host: s.canvas });
-      const buttons = [...div.querySelectorAll('button')];
-      return {
-        says: div.querySelector('.text')!.textContent,
-        buttons: buttons.map(b => b.textContent!.trim() + (b.disabled ? ' (off)' : '')),
-        press: (label: string) => buttons.find(b => b.textContent!.trim() === label)!.click(),
-      };
-    },
   };
 }
 
@@ -224,18 +214,24 @@ describe('the select tool\'s settings', () => {
 
   it('are stored with the project, but for the mode, and make sense when loaded', async () => {
     const s = await selectionEditor();
-    s.app._buildContextValue().setSelectOptions({ shape: 'wand', tolerance: 300, allLayers: true });
+    s.app._buildContextValue().setSelectOptions({ shape: 'wand', tolerance: 300, allLayers: true, amount: 40, atPageEdge: true });
     s.app._buildContextValue().setSelectMode('add');
-    expect(s.app._state.selectOptions).toEqual({ shape: 'wand', smooth: true, tolerance: 255, connected: true, allLayers: true });
+    expect(s.app._state.selectOptions).toEqual({
+      shape: 'wand', smooth: true, tolerance: 255, connected: true, allLayers: true, amount: 40, atPageEdge: true,
+    });
     await s.save();
     const { toolSettings } = await s.state();
     expect(toolSettings.selectOptions).toEqual(s.app._state.selectOptions);
     expect(JSON.stringify(toolSettings)).not.toContain('selectMode');
     const { app } = await s.reload();
     expect(app._state).toMatchObject({ selectMode: 'new', selectOptions: s.app._state.selectOptions });
-    // An older project has none.
+    // An older project has none, or only some.
+    delete (toolSettings.selectOptions as any).amount;
+    delete (toolSettings.selectOptions as any).atPageEdge;
+    await s.backend.state.save({ ...(await s.state()), toolSettings });
+    expect((await s.reload()).app._state.selectOptions).toMatchObject({ shape: 'wand', amount: 8, atPageEdge: false });
     delete toolSettings.selectOptions;
     await s.backend.state.save({ ...(await s.state()), toolSettings });
-    expect((await s.reload()).app._state.selectOptions).toEqual({ shape: 'rectangle', smooth: true, tolerance: 32, connected: true, allLayers: false });
+    expect((await s.reload()).app._state.selectOptions).toEqual(DEFAULT_SELECT_OPTIONS);
   });
 });

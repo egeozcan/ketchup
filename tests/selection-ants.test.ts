@@ -15,10 +15,12 @@ function setup() {
     selection: Mask.rect(100, 80, { x: 10, y: 8, w: 30, h: 20 }) as Mask | null,
     at: { ...VIEW },
     marches: true,
+    shades: false,
     canvas: () => host.shown,
     mask: () => host.selection,
     view: () => host.at,
     marching: () => host.marches,
+    shaded: () => host.shades,
   };
   const ants = new SelectionAnts(host);
   /** The canvas as rows of characters: black, white or nothing. */
@@ -205,6 +207,42 @@ describe('marching ants', () => {
     ants.update();
     expect(set).toHaveBeenLastCalledWith(expect.anything(), 200);
     ants.stop();
+  });
+
+  it('have what isn\'t selected shaded where that is asked for, by how little it is, on the document alone', () => {
+    const { canvas, host, ants, shows } = setup();
+    // Selected in full, by half, and not at all; the document ends in view.
+    const tile = new Uint8Array(256 * 256);
+    for (let y = 8; y < 28; y++) tile.fill(255, y * 256 + 10, y * 256 + 30).fill(128, y * 256 + 30, y * 256 + 40);
+    host.selection = Mask.tiles(50, 32, [tile]);
+    ants.update();
+    const plain = shows(), at = (x: number, y: number) => [...canvas.getContext('2d')!.getImageData(x, y, 1, 1).data];
+    host.shades = true;
+    ants.update();
+    const colour = at(2, 2);
+    expect(colour[3]).toBe(153);
+    expect(at(49, 31)).toEqual(colour);
+    expect([at(50, 31), at(49, 32), at(20, 15)].map(p => p[3])).toEqual([0, 0, 0]);
+    expect(at(35, 15)).toEqual([...colour.slice(0, 3), 76]);
+    // The outline is over it as it was, and marches on through it.
+    expect(at(10, 15)).toEqual(plain[15][10] === 'w' ? [255, 255, 255, 255] : [0, 0, 0, 255]);
+    vi.advanceTimersByTime(125 * 4);
+    expect(at(10, 15)).toEqual(plain[15][10] === 'w' ? [0, 0, 0, 255] : [255, 255, 255, 255]);
+    expect(at(9, 15)).toEqual(colour);
+    // It is drawn for the view as that is, once it is.
+    host.at = { ...VIEW, panX: 5, zoom: 0.5 };
+    ants.update();
+    vi.advanceTimersByTime(2000);
+    expect([at(4, 2), at(5, 2), at(29, 15), at(30, 15)].map(p => p[3])).toEqual([0, 153, 153, 0]);
+    host.at = { ...VIEW };
+    host.shades = false;
+    ants.update();
+    vi.advanceTimersByTime(2000);
+    expect(shows().map(row => row.replace(/\S/g, 'x'))).toEqual(plain.map(row => row.replace(/\S/g, 'x')));
+    ants.stop();
+    host.shades = true;
+    ants.update();
+    expect(at(2, 2)).toEqual(colour);
   });
 
   it('have no tick to wait for where no outline is in view', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nudgeForKey, selectionCommandForKey } from '../src/components/selection-commands.ts';
+import { SELECTION_COMMANDS, commandTitle, nudgeForKey, selectionCommandForKey, type SelectionCommand } from '../src/components/selection-commands.ts';
 
 const key = (name: string, held: KeyboardEventInit = {}) => new KeyboardEvent('keydown', { key: name, ...held });
 
@@ -28,6 +28,17 @@ describe('the selection\'s keys', () => {
     expect(selectionCommandForKey(key('d'), true)).toBeUndefined();
     expect(selectionCommandForKey(key('i'), true)).toBeUndefined();
     expect(selectionCommandForKey(key('H', { shiftKey: true }), true)).toBeUndefined();
+  });
+
+  it('are the ones their buttons name', () => {
+    const named = (Object.keys(SELECTION_COMMANDS) as SelectionCommand[]).filter(id => SELECTION_COMMANDS[id].keys);
+    for (const id of named) {
+      const held = SELECTION_COMMANDS[id].keys!.split('+'), name = held.pop()!;
+      const e = key(name, { ctrlKey: held.includes('Ctrl'), shiftKey: held.includes('Shift'), altKey: held.includes('Alt') });
+      expect(selectionCommandForKey(e, id === 'deselect')).toBe(id);
+      expect(commandTitle(id).endsWith(` (${SELECTION_COMMANDS[id].keys})`)).toBe(true);
+    }
+    expect((Object.keys(SELECTION_COMMANDS) as SelectionCommand[]).filter(id => !named.includes(id))).toEqual(['move-outline', 'grow', 'shrink', 'soften']);
   });
 
   it('nudge by one pixel, with Shift by ten', () => {

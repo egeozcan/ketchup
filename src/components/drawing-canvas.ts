@@ -10,6 +10,7 @@ import { stabilizerTimeConstant } from '../engine/stabilizer.js';
 import { symmetryTransforms, NO_SYMMETRY, type SymmetryTransform } from '../engine/symmetry.js';
 import { drawSymmetricShape, symmetricShapeBoxes, symmetricShapeRegion } from '../tools/symmetric-shapes.js';
 import { SymmetryOverlay, usesSymmetry } from './symmetry-overlay.js';
+import { WORKING, type EdgeCommand } from './selection-commands.js';
 import { SelectionController, type SelectionPixels } from './selection-controller.js';
 import { SelectionAnts } from './selection-ants.js';
 import { blendModeToCompositeOp } from '../engine/types.js';
@@ -445,7 +446,9 @@ export class DrawingCanvas extends LitElement {
       return { zoom: this._zoom, panX: this._panX + x * this._zoom, panY: this._panY + y * this._zoom, width: this._vw, height: this._vh };
     },
     marching: () => !this._drawing && !this._moveTempCanvas && this._ctx.value?.imageEditable !== false,
+    shaded: () => this._shadesSelection,
   });
+  private _shadesSelection = false;
   private _tintPreviewCanvas: HTMLCanvasElement | null = null;
   /** Viewport-size scratch for compositing the active layer with its float merged in. */
   private _transformViewCanvas: HTMLCanvasElement | null = null;
@@ -1513,7 +1516,8 @@ export class DrawingCanvas extends LitElement {
     // Not to be edited here any more: what is only half selected is dropped.
     if (this._ctx.value?.imageEditable === false) {
       this._selectionTool.cancel();
-      this._selectionTool.dropPolygon();
+      this._selectionTool.drop();
+      this.shadeSelection(false);
     }
 
     // Symmetry turned off, or the tool changed, while its centre was being placed.
@@ -1871,11 +1875,13 @@ export class DrawingCanvas extends LitElement {
   private get _chipShown(): boolean {
     if (!this._ctx.value || this._ctx.value.state.childMode || this._ctx.value.imageEditable === false) return false;
     if (this._cropRect || this._symmetryOverlay.placing || this._floatHidesSelection) return false;
-    return this._selectionTool.message !== null || this._selectionTool.corners > 0 || this._shownSelection !== null || this._textAway !== null;
+    const { message, corners, jobs } = this._selectionTool;
+    return message !== null || corners > 0 || jobs.busy || this._shownSelection !== null || this._textAway !== null;
   }
   /** Whether the chip has more than one button beside what it says, which on a phone go on a line of their own. */
   private get _chipIsLong(): boolean {
-    return this._selectionTool.message === null && !this._selectionTool.corners && (this._unplaced === 'text' || this._unplaced === 'away');
+    const { message, corners, moving, jobs } = this._selectionTool;
+    return message === null && !corners && !moving && !jobs.busy && (this._unplaced === 'text' || this._unplaced === 'away');
   }
   /** How many lines of it drawing-app has made room for. */
   private _chipLines = 0;
@@ -1975,6 +1981,7 @@ export class DrawingCanvas extends LitElement {
     // The other document's isn't one to go back to, even at the same size.
     this._lastSelection = this._selection;
     this._selectionTool.reset();
+    this.shadeSelection(false);
     this._notifyHistory();
   }
 
@@ -2325,8 +2332,8 @@ export class DrawingCanvas extends LitElement {
         bubbles: true,
         composed: true,
         detail: {
-          canUndo: this._nextStep(false).length > 0 || this._transformManager !== null || this._selecting,
-          canRedo: this._nextStep(true).length > 0 && !this.hasPendingText() && !this._floatHoldsWork() && !this._selecting,
+          canUndo: this._nextStep(false).length > 0 || this._transformManager !== null || this._selectionTool.unfinished,
+          canRedo: this._nextStep(true).length > 0 && !this.hasPendingText() && !this._floatHoldsWork() && !this._selectionTool.unfinished,
           stackChanged,
           selectionOnly,
           // The float was committed exactly as previewFloatCommit merged it,
@@ -2335,11 +2342,6 @@ export class DrawingCanvas extends LitElement {
         },
       }),
     );
-  }
-
-  /** Something is being selected that isn't a step yet, which Undo calls off or takes back first: a polygon, or a selection being worked out. */
-  private get _selecting(): boolean {
-    return this._selectionTool.corners > 0 || this._selectionTool.jobs.running;
   }
 
   /**
@@ -2395,6 +2397,7 @@ export class DrawingCanvas extends LitElement {
       this._selectionTool.undoCorner();
       return;
     }
+    if (this._selectionTool.drop()) return;
     // Finalize any in-progress text/brush/shape/move so it becomes its own
     // history entry before we undo. Without this, the undo modifies the
     // layer under the stroke, corrupting _beforeDrawCanvas and the history.
@@ -2431,7 +2434,7 @@ export class DrawingCanvas extends LitElement {
     // Redo waits until the text is done. So for a float holding work (see
     // `_floatHoldsWork`); one that changed nothing just ends below. And while
     // something is being selected, which will be a step of its own.
-    if (this.hasPendingText() || this._floatHoldsWork() || this._selecting) return;
+    if (this.hasPendingText() || this._floatHoldsWork() || this._selectionTool.unfinished) return;
     this._selectionTool.cancel();
     if (this._textEditing) {
       this._commitText();
@@ -3618,6 +3621,7 @@ export class DrawingCanvas extends LitElement {
 
   private _onPointerDown(e: PointerEvent) {
     this.finishPendingFill();
+    this.shadeSelection(false);
     // Re-measure once per gesture: panels and toolbars may have shifted the canvas
     // since the last pointer interaction.
     this._invalidateCanvasRect();
@@ -5000,11 +5004,11 @@ export class DrawingCanvas extends LitElement {
   /**
    * Whether the user is in the middle of something a reload would cut short
    * though nothing of it is in history yet: a crop being set up, a selection
-   * being drawn or worked out, typed text, or a resize dialog asking about a dropped
+   * being drawn, moved or worked out, typed text, or a resize dialog asking about a dropped
    * image.
    */
   public hasInteractionInProgress(): boolean {
-    return this._cropRect !== null || this._selectionTool.pressed || this._selecting || this.hasUnplacedText() || !!this._resizeDialog?.asking;
+    return this._cropRect !== null || this._selectionTool.pressed || this._selectionTool.unfinished || this.hasUnplacedText() || !!this._resizeDialog?.asking;
   }
 
   /** Closes a resize dialog still asking about a dropped image (the editor went inert). */
@@ -5031,7 +5035,7 @@ export class DrawingCanvas extends LitElement {
       await pending;
       if (came !== this._documentGeneration || !this.isConnected || this._isInert()) return;
     }
-    this._selectionTool.finishPolygon();
+    this._selectionTool.finish();
     // Commit any active transform first
     if (this._transformManager) this.commitTransform();
 
@@ -5213,7 +5217,7 @@ export class DrawingCanvas extends LitElement {
 
   private _pasteCopied() {
     this.finishPendingFill();
-    this._selectionTool.finishPolygon();
+    this._selectionTool.finish();
     if (!this._clipboard || !this._clipboardOrigin) return;
     this.commitPendingText();
     // The float would hide the crop rectangle, which would stay armed.
@@ -5345,27 +5349,28 @@ export class DrawingCanvas extends LitElement {
     return jobs.running ? jobs.settled() : null;
   }
 
-  /** Selects what the polygon under way encloses, as going on to anything else does. */
-  public finishPolygon() { this._selectionTool.finishPolygon(); }
+  /** Selects what the polygon under way encloses, or what a moved outline does, as going on to anything else does. */
+  public finishSelecting() { this._selectionTool.finish(); }
 
-  /** Forgets the polygon under way. */
-  public dropPolygon() { this._selectionTool.dropPolygon(); }
+  /** Forgets the polygon, or where the outline has been moved to. */
+  public dropSelecting() { this._selectionTool.drop(); }
 
   /**
    * A key for what is being selected: Escape calls it off, Enter closes a
-   * polygon, Backspace takes its last corner back.
+   * polygon or keeps a moved outline, Backspace takes a polygon's last corner
+   * back. (Arrow keys move the outline by `nudgeSelection`.)
    */
   public onSelectingKey(e: KeyboardEvent): boolean {
     const tool = this._selectionTool;
-    if (e.key === 'Escape') return tool.jobs.cancel() || (tool.corners ? tool.dropPolygon() : tool.cancel());
-    if (!tool.corners || e.ctrlKey || e.metaKey || e.altKey) return false;
+    if (e.key === 'Escape') return tool.callOff();
+    if ((!tool.corners && !tool.moving) || e.ctrlKey || e.metaKey || e.altKey) return false;
     if (e.key === 'Enter') {
       // On a button (the chip's Cancel, say) it presses that.
       if (e.composedPath()[0] instanceof HTMLButtonElement) return false;
-      if (!e.repeat && tool.corners >= 3) tool.finishPolygon();
+      if (!e.repeat && (tool.moving || tool.corners >= 3)) tool.finish();
       return true;
     }
-    if (e.key !== 'Backspace' && e.key !== 'Delete') return false;
+    if (tool.moving || (e.key !== 'Backspace' && e.key !== 'Delete')) return false;
     tool.undoCorner();
     return true;
   }
@@ -5395,13 +5400,44 @@ export class DrawingCanvas extends LitElement {
     else this.selectAll();
   }
 
+  /** Has the outline alone moved, by drags anywhere and the arrow keys, until that is finished or dropped. */
+  public moveOutline() {
+    if (!this._shownSelection) return;
+    this.finishWork();
+    this._selectionTool.startMoving();
+  }
+
+  /** Keeps the outline where that has got it, if it is under way: another shape or tool is asked for. */
+  public finishMoving() { this._selectionTool.finishMoving(); }
+
+  /** Moves the edge of what is selected out or in, or softens it, by the amount in the select tool's options. */
+  public changeEdge(how: EdgeCommand) {
+    if (!this._shownSelection) return;
+    this.finishWork();
+    this._selectionTool.changeEdge(how);
+  }
+
+  /** Has what isn't selected shaded by how little it is, as the outline hardly shows a soft edge: until the next press here at the latest. */
+  public shadeSelection(on: boolean) {
+    if (on === this._shadesSelection) return;
+    this._shadesSelection = on;
+    this._ants.update();
+  }
+
+  /** Whether a selection is being worked out for long enough to show it. */
+  public get selectionBusy(): boolean { return this._selectionTool.jobs.busy; }
+
   /** Whether there is something for the arrow keys to move: selected pixels, if only in a moment, or a float. */
   public get canNudge(): boolean {
     return this._transformManager !== null || this._shownSelection !== null || this._selectionTool.jobs.running;
   }
 
-  /** Moves the float by whole pixels, lifting the selected ones first if there is none. */
+  /** Moves the float by whole pixels, lifting the selected ones first if there is none; during "Move outline", that. */
   public nudgeSelection(dx: number, dy: number) {
+    if (this._selectionTool.moving) {
+      this._selectionTool.moveBy({ x: dx, y: dy });
+      return;
+    }
     if (!this._transformManager) {
       if (!this._shownSelection) return;
       this.finishWork();
@@ -5548,9 +5584,9 @@ export class DrawingCanvas extends LitElement {
   /**
    * Finishes work in progress, as anything that goes on to other work asks:
    * typed text, a stroke, a layer move and a float go onto their layer, a
-   * polygon is selected, and a crop being set up is dropped; with `keepCrop`,
-   * for a save that isn't the end of the work, those two are kept as they
-   * are. A selection being worked out goes on. What is selected stays,
+   * polygon is selected, a moved outline is where it is now, and a crop being
+   * set up is dropped; with `keepCrop`, for a save that isn't the end of the
+   * work, those three are kept as they are. A selection being worked out goes on. What is selected stays,
    * and so does text of which nothing could land, all of it outside the
    * selection, unless this is `final`: the project is going away from here.
    */
@@ -5589,7 +5625,7 @@ export class DrawingCanvas extends LitElement {
     }
     // A drag that hasn't selected anything yet doesn't.
     this._selectionTool.cancel();
-    if (!keepCrop) this._selectionTool.finishPolygon();
+    if (!keepCrop) this._selectionTool.finish();
     if (this._transformManager) this.commitTransform();
   }
 
@@ -6133,19 +6169,24 @@ export class DrawingCanvas extends LitElement {
    * Says that something is selected, which may be out of view, and is the way
    * out without a keyboard; and of text or a stamp that it lies outside, or
    * of text that it waits. A message that is news takes the place of that.
+   * What is being selected or moved is finished or called off here.
    */
   private _renderChip() {
-    const { message, corners } = this._selectionTool, unplaced = message || corners ? null : this._unplaced;
+    const { message, corners, moving, jobs: { busy } } = this._selectionTool;
+    const unplaced = message || corners || moving || busy ? null : this._unplaced;
+    const text = busy ? WORKING
+      : message ?? (corners ? 'Polygon' : moving ? 'Drag to move the outline' : unplaced ? UNPLACED[unplaced] : 'Selection');
     const button = (label: string, title: string, onClick: (e: Event) => void, close = false, disabled = false) => html`
       <button type="button" title=${title || nothing} ?disabled=${disabled} @mousedown=${this._keepFocus} @click=${onClick}>
         ${label}${close ? html`<span aria-hidden="true">\u2715</span>` : nothing}
       </button>
     `;
-    const buttons = corners ? [
+    const cancel = button('Cancel', 'Cancel (Esc)', this._onChipCancel);
+    const buttons = busy ? [cancel] : corners ? [
       button('Done', 'Select it (Enter, or a double click)', this._onChipDone, false, corners < 3),
       button('Undo point', 'Undo point (Backspace)', this._onChipUndoPoint),
-      button('Cancel', 'Cancel (Esc)', this._onChipCancel),
-    ] : [
+      cancel,
+    ] : moving ? [button('Done', 'Keep it here (Enter)', this._onChipDone), cancel] : [
       unplaced === 'away' ? button('Edit text', '', this._onChipEditText) : nothing,
       this._shownSelection ? button('Deselect', 'Deselect (Esc)', this._onChipDeselect, !unplaced) : nothing,
       unplaced === 'text' || unplaced === 'away' ? button('Discard text', '', this._onChipDiscardText) : nothing,
@@ -6153,7 +6194,7 @@ export class DrawingCanvas extends LitElement {
     return html`
       <div class="selection-chip ${this.ctx.isMobile ? 'top' : ''} ${this._chipIsLong ? 'long' : ''}" role="group" aria-label="Selection">
         <span class="mark" aria-hidden="true"></span>
-        <span class="text">${message ?? (corners ? 'Polygon' : unplaced ? UNPLACED[unplaced] : 'Selection')}</span>
+        <span class="text">${text}</span>
         ${buttons.length ? html`<span class="buttons">${buttons}</span>` : nothing}
       </div>
     `;
@@ -6164,11 +6205,11 @@ export class DrawingCanvas extends LitElement {
 
   private _onChipDeselect = (e: Event) => this._fromChip(e, () => this.ctx.selectionCommand('deselect'));
 
-  private _onChipDone = (e: Event) => this._fromChip(e, () => this._selectionTool.finishPolygon());
+  private _onChipDone = (e: Event) => this._fromChip(e, () => this._selectionTool.finish());
 
   private _onChipUndoPoint = (e: Event) => this._fromChip(e, () => this._selectionTool.undoCorner());
 
-  private _onChipCancel = (e: Event) => this._fromChip(e, () => this._selectionTool.dropPolygon());
+  private _onChipCancel = (e: Event) => this._fromChip(e, () => this._selectionTool.callOff());
 
   private _onChipDiscardText = (e: Event) => this._fromChip(e, () => this.discardText());
 

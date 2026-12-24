@@ -1,5 +1,6 @@
 import type { Mask } from '../engine/mask.js';
 import { outline, type OutlineView } from '../engine/mask-outline.js';
+import { shade } from '../engine/mask-shade.js';
 
 /** Between two steps of the dashes, and so the most often the outline is read off. */
 const TICK_MS = 125;
@@ -10,6 +11,8 @@ const PERIOD = 8;
 /** Black and opaque white, as a word of an ImageData has them on any machine. */
 const BLACK = new Uint32Array(new Uint8Array([0, 0, 0, 255]).buffer)[0];
 const WHITE = 0xffffffff;
+/** What is laid over the part of the drawing that isn't selected, by coverage: a slate that shows on white and on black. */
+const SHADES = new Uint32Array(Uint8Array.from({ length: 256 * 4 }, (_, i) => [70, 76, 94, Math.round(0.6 * (255 - (i >> 2)))][i & 3]).buffer);
 /** The canvas is put back in squares of this many pixels, only those with outline in them. */
 const BLOCK_SHIFT = 7;
 
@@ -21,21 +24,24 @@ export interface AntsHost {
   view(): OutlineView;
   /** Whether the ants march, or stand still: while a stroke needs the time, say. */
   marching(): boolean;
+  /** Whether what isn't selected is shaded, in proportion to how little it is. */
+  shaded(): boolean;
 }
 
 /**
- * Draws the outline of what is selected on a canvas of its own, which has a
- * bitmap pixel for each CSS pixel of the view. Between ticks a pan or zoom
- * only moves that canvas (a CSS transform), so a gesture never waits for the
- * outline; the next tick reads it off again. Nothing runs while there is
- * nothing to outline, the page is hidden or, but for that one tick after a
- * change, while the ants stand still.
+ * Draws the outline of what is selected, and where asked a shading over what
+ * isn't, on a canvas of its own, which has a bitmap pixel for each CSS pixel
+ * of the view. Between ticks a pan or zoom only moves that canvas (a CSS
+ * transform), so a gesture never waits for the outline; the next tick reads
+ * it off again. Nothing runs while there is nothing to outline, the page is
+ * hidden or, but for that one tick after a change, while the ants stand still.
  */
 export class SelectionAnts {
   private _mask: Mask | null = null;
   /** The view the canvas was last drawn for. */
   private _view: OutlineView | null = null;
   private _moved = false;
+  private _shaded = false;
   /** How long reading the outline off took the last time, in ms. */
   private _cost = 0;
   private _phase = 0;
@@ -66,7 +72,7 @@ export class SelectionAnts {
     canvas.style.display = '';
     const last = this._view;
     // A canvas Lit has made anew has the size of one never drawn on.
-    if (mask !== this._mask || !last || last.width !== view.width || last.height !== view.height
+    if (mask !== this._mask || this._host.shaded() !== this._shaded || !last || last.width !== view.width || last.height !== view.height
       || canvas.width !== view.width || canvas.height !== view.height) {
       this._mask = mask;
       this._draw(canvas, view);
@@ -92,7 +98,7 @@ export class SelectionAnts {
     if (canvas) canvas.style.display = 'none';
     if (!this._view) return;
     this._mask = this._view = this._image = null;
-    this._moved = false;
+    this._moved = this._shaded = false;
     this._at = new Uint32Array(0);
     this._dash = new Uint8Array(0);
     this._blocks = [];
@@ -122,10 +128,10 @@ export class SelectionAnts {
     this._resume();
   };
 
-  /** Reads the outline off for this view. */
+  /** Reads the outline off for this view, and lays the shading if there is to be one. */
   private _draw(canvas: HTMLCanvasElement, view: OutlineView) {
     const { width, height } = view, started = performance.now();
-    const old = this._image;
+    const old = this._image, wasShaded = this._shaded;
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
@@ -133,11 +139,13 @@ export class SelectionAnts {
       canvas.style.height = `${height}px`;
     } else if (old) {
       const ctx = canvas.getContext('2d')!;
-      for (const { x, y } of this._blocks) ctx.clearRect(x, y, 1 << BLOCK_SHIFT, 1 << BLOCK_SHIFT);
+      if (wasShaded) ctx.clearRect(0, 0, width, height);
+      else for (const { x, y } of this._blocks) ctx.clearRect(x, y, 1 << BLOCK_SHIFT, 1 << BLOCK_SHIFT);
     }
     if (old?.width === width && old.height === height) {
       const pixels = new Uint32Array(old.data.buffer);
-      for (const at of this._at) pixels[at] = 0;
+      if (wasShaded) pixels.fill(0);
+      else for (const at of this._at) pixels[at] = 0;
     } else {
       this._image = new ImageData(width, height);
     }
@@ -145,7 +153,9 @@ export class SelectionAnts {
     this._view = { ...view };
     this._moved = false;
     this._follow(outline(this._mask!, view), width, height);
-    this._paint(canvas);
+    this._shaded = this._host.shaded();
+    if (this._shaded) shade(this._mask!, view, new Uint32Array(this._image!.data.buffer), SHADES);
+    this._paint(canvas, this._shaded);
     this._cost = performance.now() - started;
   }
 
@@ -190,13 +200,14 @@ export class SelectionAnts {
     });
   }
 
-  /** Colours the outline's pixels for the dashes' present step. */
-  private _paint(canvas: HTMLCanvasElement) {
+  /** Colours the outline's pixels for the dashes' present step, and puts those back or `all`. */
+  private _paint(canvas: HTMLCanvasElement, all = false) {
     const image = this._image!, pixels = new Uint32Array(image.data.buffer);
     const { _at: at, _dash: dash } = this;
     const colours = Uint32Array.from({ length: PERIOD }, (_, i) => (i + PERIOD - this._phase) % PERIOD < PERIOD / 2 ? BLACK : WHITE);
     for (let i = 0; i < at.length; i++) pixels[at[i]] = colours[dash[i]];
     const ctx = canvas.getContext('2d')!;
-    for (const { x, y } of this._blocks) ctx.putImageData(image, 0, 0, x, y, 1 << BLOCK_SHIFT, 1 << BLOCK_SHIFT);
+    if (all) ctx.putImageData(image, 0, 0);
+    else for (const { x, y } of this._blocks) ctx.putImageData(image, 0, 0, x, y, 1 << BLOCK_SHIFT, 1 << BLOCK_SHIFT);
   }
 }

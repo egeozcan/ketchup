@@ -1,7 +1,51 @@
+import { MOD_KEY } from '../utils/platform.js';
+
+/** What moves the edge of the selection, or softens it, by the select tool's amount. */
+export type EdgeCommand = 'grow' | 'shrink' | 'soften';
+
 /** What can be done to the selection and with what it holds (`ctx.selectionCommand`). */
 export type SelectionCommand =
-  | 'all' | 'layer-pixels' | 'deselect' | 'reselect' | 'invert'
+  | 'all' | 'layer-pixels' | 'deselect' | 'reselect' | 'invert' | 'move-outline' | EdgeCommand
   | 'transform' | 'copy' | 'cut' | 'paste' | 'duplicate' | 'fill' | 'delete';
+
+/** How the commands are shown, in the Selection panel and wherever else one has a button. */
+export const SELECTION_COMMANDS: Record<SelectionCommand, {
+  label: string;
+  /** What it does, where the label leaves that open. */
+  about?: string;
+  /** What `selectionCommandForKey` knows it by, as people read it. */
+  keys?: string;
+  /** It does nothing with nothing selected. */
+  needsSelection?: true;
+  /** What comes of it is worked on on the canvas, so the controls get out of its way. */
+  onCanvas?: true;
+}> = {
+  'all': { label: 'All', about: 'Select everything', keys: `${MOD_KEY}A` },
+  'layer-pixels': { label: 'Layer\'s pixels', about: 'Select what is drawn on this layer', keys: `${MOD_KEY}Shift+A` },
+  'invert': { label: 'Invert', about: 'Select what isn\'t selected', keys: 'Shift+I' },
+  'move-outline': { label: 'Move outline', about: 'Move the outline without the pixels in it', needsSelection: true, onCanvas: true },
+  'deselect': { label: 'Deselect', keys: 'Shift+D', needsSelection: true },
+  'reselect': { label: 'Reselect', about: 'Select again what was selected last', keys: 'Shift+D' },
+  'grow': { label: 'Grow', about: 'Move the edge out by the amount', needsSelection: true },
+  'shrink': { label: 'Shrink', about: 'Move the edge in by the amount', needsSelection: true },
+  'soften': { label: 'Soften', about: 'Blur the edge, by the amount to each side', needsSelection: true },
+  'transform': { label: 'Transform', about: 'Move, scale, turn or skew the selected pixels, or with nothing selected the layer', keys: `${MOD_KEY}T`, onCanvas: true },
+  'copy': { label: 'Copy', keys: `${MOD_KEY}C`, needsSelection: true },
+  'cut': { label: 'Cut', keys: `${MOD_KEY}X`, needsSelection: true },
+  'duplicate': { label: 'Duplicate', about: 'Copy the selected pixels in place, ready to be moved', keys: `${MOD_KEY}D`, needsSelection: true, onCanvas: true },
+  'paste': { label: 'Paste', keys: `${MOD_KEY}V`, onCanvas: true },
+  'fill': { label: 'Fill', about: 'Fill the selected area with the current colour', keys: 'Alt+Backspace', needsSelection: true },
+  'delete': { label: 'Delete', about: 'Delete the selected pixels', keys: 'Delete', needsSelection: true },
+};
+
+/** What stands in for the selection's size, on the chip, in the panel and for a screen reader, while one is worked out. */
+export const WORKING = 'Working\u2026';
+
+/** A command's tooltip: what it does, with its keys. */
+export function commandTitle(command: SelectionCommand): string {
+  const { label, about, keys } = SELECTION_COMMANDS[command];
+  return keys ? `${about ?? label} (${keys})` : about ?? label;
+}
 
 /**
  * The command a key press is the shortcut of; `selected`: whether anything is

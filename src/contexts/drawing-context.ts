@@ -30,6 +30,8 @@ export interface DrawingContextValue {
   imageCommand: (command: ImageCommand) => void;
   /** Does something to the selection, or with the selected pixels or the float: by the command's key or a button. Ignored mid-gesture. */
   selectionCommand: (command: SelectionCommand) => void;
+  /** Has what isn't selected shaded no more, as it is after a change of the selection's edge: the panel for that has been closed. */
+  endShading: () => void;
   /** Selects a layer's pixels, or combines them with the selection, without making it the active layer. */
   selectLayerPixels: (layerId: string, how: SelectMode) => void;
   /** False while the document can't be changed here (read-only, or another being opened). */
@@ -116,6 +118,10 @@ export interface DrawingContextValue {
   renameProject: (id: string, name: string) => void;
   /** What is selected: the box round it in document pixels, and whether that is the whole document in full. Null when nothing is. */
   selection: { bounds: PixelRect; everything: boolean } | null;
+  /** Whether a selection is being worked out for long enough to show it. */
+  selectionBusy: boolean;
+  /** Whether there is an earlier selection to go back to, with nothing selected now. */
+  canReselect: boolean;
   /** True when the TransformManager is active */
   transformActive: boolean;
   /** Get current transform values for numeric panel, or null if not in transform mode */

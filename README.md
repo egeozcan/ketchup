@@ -9,7 +9,7 @@ On browsers that support Progressive Web Apps, use the browser's install action 
 
 With the brush, the eraser, a shape or the fill, open **Symmetry** in the top bar (on a phone, in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show guides* hides the lines while the mirroring carries on. The guides are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
 
-## Selecting and moving
+## Selections
 
 With the select tool, drag to select an area; its outline marches and stays until you deselect, with any tool. The bar (on a phone, the tool's settings) has five shapes for it:
 
@@ -26,6 +26,14 @@ Once something is selected:
 - The arrow keys move the pixels by 1, with Shift by 10. With the move tool, a drag from anywhere moves them.
 - Ctrl/Cmd+C, X, V and D copy, cut, paste and duplicate, Delete clears the area, and Ctrl/Cmd+T shows the transform's settings.
 - Ctrl/Cmd+A selects all and Shift+I inverts. A click outside, Escape, or *Deselect* on the canvas ends the selection, and Shift+D ends it or brings back the last one.
+
+All of this is also in the **Selection** panel in the bar (on a phone, below the shapes in the tool's settings), with a few things that have no key:
+
+- *Move outline*: until *Done* or Enter, drags and the arrow keys move the outline without the pixels.
+- *Grow* and *Shrink* move the edge by the *Amount*, and *Soften* blurs it, so that what you paint, move or delete fades out there. What isn't selected is shaded for a moment, to show how soft the edge has become. Where the selection reaches the edge of the page it stays full, unless you tick *Also at the page's edge*. Select all, soften by 100, invert and fill make a vignette.
+- *Define brush* makes a brush tip of what is selected.
+
+A big change of a large image can take a second or two. You can go on meanwhile, and Escape or *Cancel* on the canvas calls it off.
 
 While something is selected, the brush, the eraser, fills, shapes, text, stamps and "Clear" change only what is inside, and soft edges in proportion. What will be cut off shows faintly while you draw a shape, type or place a stamp. Alt+Backspace fills the area with the colour. Text typed where nothing is selected isn't lost: it waits until you deselect or discard it, and with another tool in use *Edit text* on the canvas brings it back.
 

@@ -550,10 +550,13 @@ describe("a layer's pixels", () => {
 describe('the options', () => {
   it('make sense however they were stored', () => {
     for (const nothing of [undefined, null, 'x', 7, [], {}]) expect(normalizeSelectOptions(nothing)).toEqual(DEFAULT_SELECT_OPTIONS);
-    expect(DEFAULT_SELECT_OPTIONS).toEqual({ shape: 'rectangle', smooth: true, tolerance: 32, connected: true, allLayers: false });
-    const odd = { shape: 'star', smooth: 'no', tolerance: 999, connected: 0, allLayers: null, other: 1 };
-    expect(normalizeSelectOptions(odd)).toEqual({ ...DEFAULT_SELECT_OPTIONS, tolerance: 255 });
-    const some = { shape: 'wand', smooth: false, tolerance: 0, connected: false, allLayers: true } as const;
+    expect(DEFAULT_SELECT_OPTIONS).toEqual({
+      shape: 'rectangle', smooth: true, tolerance: 32, connected: true, allLayers: false, amount: 8, atPageEdge: false,
+    });
+    const odd = { shape: 'star', smooth: 'no', tolerance: 999, connected: 0, allLayers: null, amount: 999, atPageEdge: 1, other: 1 };
+    expect(normalizeSelectOptions(odd)).toEqual({ ...DEFAULT_SELECT_OPTIONS, tolerance: 255, amount: 200 });
+    expect([0, -3, 2.6, NaN, '40', null].map(amount => normalizeSelectOptions({ amount }).amount)).toEqual([1, 1, 3, 8, 8, 8]);
+    const some = { shape: 'wand', smooth: false, tolerance: 0, connected: false, allLayers: true, amount: 40, atPageEdge: true } as const;
     expect(normalizeSelectOptions(some)).toEqual(some);
     expect(normalizeSelectOptions({ smooth: true }, some)).toEqual({ ...some, smooth: true });
   });

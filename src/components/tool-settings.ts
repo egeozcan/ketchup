@@ -20,7 +20,8 @@ import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { toolIcons, toolLabels, toolShortcuts } from './tool-icons.js';
 import { usesSymmetry } from './symmetry-overlay.js';
 import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
-import { renderSelectionControls, selectionStyles } from './selection-panel.js';
+import { SELECTION_COMMANDS, type SelectionCommand } from './selection-commands.js';
+import { renderSelectionCommands, renderSelectionControls, selectionStyles } from './selection-panel.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import './image-menu.js';
@@ -51,7 +52,7 @@ const PRESET_CATEGORIES: { id: BrushPreset['category']; label: string }[] = [
   { id: 'effects', label: 'Effects' },
 ];
 
-type SettingsPanel = 'color' | 'brush' | 'symmetry';
+type SettingsPanel = 'color' | 'brush' | 'symmetry' | 'selection';
 
 type BrushPage = 'stroke' | 'tip' | 'stylus' | 'shape' | 'scatter' | 'color' | 'texture' | 'ink';
 
@@ -1797,7 +1798,9 @@ export class ToolSettings extends LitElement {
   override updated() {
     if (this._refocusAfterClose) {
       this._refocusAfterClose = false;
-      this.shadowRoot?.querySelector<HTMLElement>('.panel-trigger, .project-name-btn')?.focus();
+      const next = this.shadowRoot?.querySelector<HTMLElement>('.panel-trigger, .project-name-btn');
+      if (next) next.focus();
+      else focusEditor(this);
     }
     this._clampOpenPanel();
   }
@@ -1822,6 +1825,7 @@ export class ToolSettings extends LitElement {
     if (!ctx || ctx.isMobile) return false;
     const tool = ctx.state.activeTool;
     if (panel === 'symmetry') return usesSymmetry(tool);
+    if (panel === 'selection') return tool === 'select' && !ctx.transformActive;
     if (panel === 'brush') return tool === 'pencil' || tool === 'eraser';
     return tool !== 'select' && tool !== 'eraser' && tool !== 'stamp';
   }
@@ -1832,6 +1836,8 @@ export class ToolSettings extends LitElement {
       return;
     }
     this._openPanel = panel;
+    // What came of the last brush made there is no news any more.
+    if (panel === 'selection') this._showTipMessage(null);
     document.addEventListener('pointerdown', this._onPanelOutsidePointer, true);
     document.addEventListener('keydown', this._onPanelEscape, true);
     window.addEventListener('resize', this._onPanelResize);
@@ -1839,6 +1845,7 @@ export class ToolSettings extends LitElement {
 
   private _closePanel() {
     if (this._openPanel === null) return;
+    if (this._openPanel === 'selection') this._ctx.value?.endShading?.();
     this._openPanel = null;
     document.removeEventListener('pointerdown', this._onPanelOutsidePointer, true);
     document.removeEventListener('keydown', this._onPanelEscape, true);
@@ -1956,6 +1963,41 @@ export class ToolSettings extends LitElement {
       </div>
     `;
   }
+
+  /** What a selection can be changed by and used for: a button with a panel on the desktop bar, on a phone straight in the tool's sheet. */
+  private _renderSelection() {
+    const commands = () => renderSelectionCommands(this.ctx, {
+      run: this._runSelectionCommand, defineBrush: this._defineFromSelection, brushMessage: this._renderTipMessage(),
+    });
+    if (this.ctx.isMobile) return commands();
+    const open = this._openPanel === 'selection';
+    return html`
+      <div class="separator"></div>
+      <div class="section panel-wrap" data-panel="selection" @focusout=${this._onPanelFocusOut}>
+        <button
+          class="panel-trigger ${open ? 'open' : ''}"
+          title="Change the selection, or do something with the selected pixels"
+          aria-haspopup="dialog"
+          aria-controls="selection-panel"
+          aria-expanded=${open ? 'true' : 'false'}
+          @click=${() => this._togglePanel('selection')}
+        >Selection <span class="chevron" aria-hidden="true">&#9660;</span></button>
+        ${open ? html`
+          <div id="selection-panel" class="settings-panel selection-panel" role="dialog" tabindex="-1" aria-label="Selection">${commands()}</div>
+        ` : nothing}
+      </div>
+    `;
+  }
+
+  private _runSelectionCommand = (command: SelectionCommand) => {
+    if (SELECTION_COMMANDS[command].onCanvas) {
+      // The keyboard goes on there, too.
+      if (this.ctx.isMobile) this.dispatchEvent(new CustomEvent('close-popover', { bubbles: true, composed: true }));
+      this._closePanel();
+      focusEditor(this);
+    }
+    this.ctx.selectionCommand(command);
+  };
 
   private _toggleBrushDropdown() {
     this._brushDropdownOpen = !this._brushDropdownOpen;
@@ -2115,7 +2157,7 @@ export class ToolSettings extends LitElement {
     `;
   }
 
-  /** For the selected pixels, lifted or not. */
+  /** For the lifted pixels. (Selected ones have it in the Selection panel.) */
   private _renderDefineBrush() {
     return html`
       <div class="transform-section">
@@ -2682,7 +2724,7 @@ export class ToolSettings extends LitElement {
       return html`
         ${imageMenu}
         ${renderSelectionControls(this.ctx)}
-        ${this._ctx.value.selection ? html`<div class="separator"></div>${this._renderDefineBrush()}` : nothing}
+        ${this._renderSelection()}
       `;
     }
     const brushSize = brush.size;

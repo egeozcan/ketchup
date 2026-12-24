@@ -382,6 +382,7 @@ export class DrawingApp extends LitElement {
   @state() private _canRedo = false;
   /** What is selected, as the canvas last reported it. */
   @state() private _selection: DrawingContextValue['selection'] = null;
+  @state() private _selectionBusy = false;
   /** How many lines the canvas's chip about the selection takes, at the top on a phone; 0 while there is none. */
   @state() private _chipLines = 0;
   @state() private _saving = false;
@@ -2905,18 +2906,22 @@ export class DrawingApp extends LitElement {
   private _setTool(tool: ToolType) {
     if (this._state.activeTool !== tool) {
       this.canvas?.cancelCrop();
+      this.canvas?.shadeSelection?.(false);
       // The select tool is where a float is worked on (its numeric panel),
       // and the hand tool pans around it, so both keep an active float.
       if (!(keepsFloat(tool) && this.canvas?.isTransformActive())) this.canvas?.finishWork();
     }
+    // Asked for again, the select tool is wanted for something else than "Move outline".
+    else this.canvas?.finishMoving?.();
     this._state = { ...this._state, activeTool: tool };
     this._markDirty('setting');
   }
 
   private _setSelectOptions(change: Partial<SelectOptions>) {
     const selectOptions = normalizeSelectOptions(change, this._state.selectOptions);
-    // As with another tool, a polygon under way is finished.
-    if (selectOptions.shape !== this._state.selectOptions.shape) this.canvas?.finishPolygon?.();
+    // As with another tool, what is under way is finished.
+    if (selectOptions.shape !== this._state.selectOptions.shape) this.canvas?.finishSelecting?.();
+    else if (change.shape) this.canvas?.finishMoving?.();
     this._state = { ...this._state, selectOptions };
     this._markDirty('setting');
   }
@@ -2935,6 +2940,10 @@ export class DrawingApp extends LitElement {
     if (!this._selectionEditable) return;
     // Child Mode shows no selection, so nothing there changes it.
     if (this._state.childMode && ['all', 'layer-pixels', 'deselect', 'reselect', 'invert', 'fill'].includes(command)) return;
+    // What a change of the edge has done to it shows until something else is
+    // done, but for having it the other way round. (On from now, not from
+    // when that is done: the panel may be closed by then.)
+    if (command !== 'invert') this.canvas.shadeSelection?.(command === 'grow' || command === 'shrink' || command === 'soften');
     // Reads the clipboard first, which has to be within the key press; what comes of that waits.
     if (command === 'paste') void this.canvas.paste();
     else this._whenSettled(() => this._runSelectionCommand(command));
@@ -2942,13 +2951,13 @@ export class DrawingApp extends LitElement {
 
   private _runSelectionCommand(command: Exclude<SelectionCommand, 'paste'>) {
     const canvas = this.canvas;
-    if (command === 'deselect') canvas.dropPolygon?.();
-    else canvas.finishPolygon?.();
+    if (command === 'deselect') canvas.dropSelecting?.();
+    else canvas.finishSelecting?.();
     // The select tool shows what comes of these: the handles, a float's values.
-    if ((command === 'all' || command === 'transform' || command === 'duplicate') && this._state.activeTool !== 'select') {
+    if (['all', 'move-outline', 'transform', 'duplicate'].includes(command) && this._state.activeTool !== 'select') {
       canvas.cancelCrop();
       // An active float is what gets transformed or duplicated, so it stays.
-      if (command === 'all' || !canvas.isTransformActive()) canvas.finishWork();
+      if (command === 'all' || command === 'move-outline' || !canvas.isTransformActive()) canvas.finishWork();
       this._state = { ...this._state, activeTool: 'select' };
       this._markDirty('setting');
     }
@@ -2958,6 +2967,10 @@ export class DrawingApp extends LitElement {
       case 'deselect': canvas.deselect(); break;
       case 'reselect': canvas.reselect(); break;
       case 'invert': canvas.invertSelection(); break;
+      case 'move-outline': canvas.moveOutline(); break;
+      case 'grow':
+      case 'shrink':
+      case 'soften': canvas.changeEdge(command); break;
       case 'transform': canvas.enterTransformMode(); break;
       case 'copy': canvas.copySelection(); break;
       case 'cut': canvas.cutSelection(); break;
@@ -3342,6 +3355,7 @@ export class DrawingApp extends LitElement {
   }
 
   private _buildContextValue(): DrawingContextValue {
+    const lastSelection = this.canvas?.lastSelection;
     return {
       state: this._state,
       setTool: (tool: ToolType) => this._setTool(tool),
@@ -3369,7 +3383,10 @@ export class DrawingApp extends LitElement {
         this._markDirty('setting');
       },
       setSelectOptions: (options: Partial<SelectOptions>) => this._setSelectOptions(options),
-      setSelectMode: (selectMode: SelectMode) => { this._state = { ...this._state, selectMode }; },
+      setSelectMode: (selectMode: SelectMode) => {
+        this.canvas?.finishMoving?.();
+        this._state = { ...this._state, selectMode };
+      },
       setStampImage: (img: HTMLImageElement | null, stampId: string | null = null) => {
         this._state = { ...this._state, stampImage: img, activeStampId: img ? stampId : null };
         this._markDirty('setting');
@@ -3384,6 +3401,7 @@ export class DrawingApp extends LitElement {
       },
       imageCommand: (command: ImageCommand) => this._imageCommand(command),
       selectionCommand: (command: SelectionCommand) => this._selectionCommand(command),
+      endShading: () => this.canvas?.shadeSelection?.(false),
       selectLayerPixels: (layerId: string, how: SelectMode) => {
         if (this._selectionEditable) this._whenSettled(() => this.canvas.selectLayerPixels(layerId, how));
       },
@@ -3674,7 +3692,7 @@ export class DrawingApp extends LitElement {
       userPresets: this._userPresets(),
       defineBrushFromSelection: async () => {
         if (this._selectionSettled) await this._selectionSettled;
-        this.canvas?.finishPolygon?.();
+        this.canvas?.finishSelecting?.();
         const image = this.canvas?.getSelectedImage();
         if (!image) return 'Select part of the image first.';
         const mask = maskFromImageData(image);
@@ -3879,6 +3897,8 @@ export class DrawingApp extends LitElement {
         doRename().catch(err => console.error('Rename project failed:', err));
       },
       selection: this._selection,
+      selectionBusy: this._selectionBusy,
+      canReselect: !this._selection && lastSelection?.width === this._state.documentWidth && lastSelection.height === this._state.documentHeight,
       transformActive: this.canvas?.isTransformActive() ?? false,
       getTransformValues: () => this.canvas?.getTransformValues() ?? null,
       setTransformValue: (key: string, value: number | boolean) => this.canvas?.setTransformValue(key, value),
@@ -3886,6 +3906,7 @@ export class DrawingApp extends LitElement {
         const changed = on !== this._state.childMode;
         if (changed) this._symmetryForChildMode(on);
         this._state = { ...this._state, childMode: on };
+        this.canvas?.shadeSelection?.(false);
         // Leaving it on a wide screen: the full layout again.
         if (!on && this._layoutWidth > 0) this._updateMobileLayout(this._layoutWidth);
         // Switch to pencil when entering child mode if current tool isn't child-friendly
@@ -3942,6 +3963,7 @@ export class DrawingApp extends LitElement {
   private _onHistoryChange(e: CustomEvent) {
     this._canUndo = e.detail.canUndo;
     this._canRedo = e.detail.canRedo;
+    this._selectionBusy = this.canvas?.selectionBusy ?? false;
     // A float starting only makes Undo apply; nothing to save.
     if (e.detail.stackChanged !== false) {
       // A float committed just as the last save stored it merged (with the

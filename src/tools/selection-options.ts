@@ -25,24 +25,35 @@ export interface SelectOptions {
   connected: boolean;
   /** The wand looks at what is visible, not at the active layer alone. */
   allLayers: boolean;
+  /** How far Grow and Shrink move the edge and Soften blurs it, in document pixels. */
+  amount: number;
+  /** Shrink and Soften treat the document's edge as they do the rest of the outline. Else a selection that reaches it goes on beyond, for them. */
+  atPageEdge: boolean;
 }
+
+export const MIN_EDGE_AMOUNT = 1;
+export const MAX_EDGE_AMOUNT = 200;
 
 export const DEFAULT_SELECT_OPTIONS: Readonly<SelectOptions> = {
   shape: 'rectangle', smooth: true, tolerance: DEFAULT_FILL_TOLERANCE, connected: true, allLayers: false,
+  amount: 8, atPageEdge: false,
 };
 
 /** Options that may come from storage, or a change of some; `fallback` for what is missing or makes no sense. */
 export function normalizeSelectOptions(value: unknown, fallback: Readonly<SelectOptions> = DEFAULT_SELECT_OPTIONS): SelectOptions {
   const given = (value && typeof value === 'object' ? value : {}) as Partial<Record<keyof SelectOptions, unknown>>;
-  const flag = (key: 'smooth' | 'connected' | 'allLayers') => {
+  const flag = (key: 'smooth' | 'connected' | 'allLayers' | 'atPageEdge') => {
     const on = given[key];
     return typeof on === 'boolean' ? on : fallback[key];
   };
+  const amount = Number.isFinite(given.amount) ? Math.round(given.amount as number) : fallback.amount;
   return {
     shape: SELECTION_SHAPES.find(shape => shape === given.shape) ?? fallback.shape,
     smooth: flag('smooth'),
     tolerance: normalizeFillTolerance(given.tolerance, fallback.tolerance),
     connected: flag('connected'),
     allLayers: flag('allLayers'),
+    amount: Math.max(MIN_EDGE_AMOUNT, Math.min(MAX_EDGE_AMOUNT, amount)),
+    atPageEdge: flag('atPageEdge'),
   };
 }
