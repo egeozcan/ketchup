@@ -1894,12 +1894,14 @@ export class DrawingCanvas extends LitElement {
   /** Has the limit's canvas ready before a tool that needs it is used, and keeps none for the others. */
   private _prepareLimit() {
     const { activeTool } = this.ctx.state;
-    const uses = activeTool === 'pencil' || activeTool === 'eraser' || activeTool === 'text' || activeTool === 'stamp' || isShapeTool(activeTool);
+    const uses = activeTool === 'pencil' || activeTool === 'eraser' || activeTool === 'text' || activeTool === 'stamp' || isShapeTool(activeTool)
+      || this._floatLimit !== null;
     const mask = uses ? this._shownSelection : null;
+    // Every time: a command such as Fill may have made one since.
+    if (!mask) this._maskLimit?.release();
     if (mask === this._limitPreparedFor) return;
     this._limitPreparedFor = mask;
-    if (!mask) this._maskLimit?.release();
-    else whenIdle(() => { if (this._limitPreparedFor === mask && this.isConnected) this._limit?.prepare(); });
+    if (mask) whenIdle(() => { if (this._limitPreparedFor === mask && this.isConnected) this._limit?.prepare(); });
   }
 
   /** Its pixels are lifted, or pasted ones are about to end it: the float has its own box. A stamp leaves it showing. */
@@ -1976,17 +1978,26 @@ export class DrawingCanvas extends LitElement {
     this.dispatchEvent(new CustomEvent('selection-change'));
   }
 
-  /** The selection as it was on one side of `entry`, just undone or redone. */
+  /**
+   * The selection as it was on one side of `entry`, just undone or redone;
+   * none where that isn't of the document's size: a crop stored without its
+   * selection, or a damaged record.
+   */
   private _restoreSelection(entry: HistoryEntry, side: 'before' | 'after') {
-    let mask = entry.selection ? entry.selection[side] : this._selection;
-    if (entry.type === 'crop' && mask) {
-      // A crop stored without its selection, or with one that makes no sense:
-      // what is selected mustn't outlive the size it was made for. That is the
-      // entry's, as the context has the new one only after the app's next update.
-      const [width, height] = side === 'before' ? [entry.beforeWidth, entry.beforeHeight] : [entry.afterWidth, entry.afterHeight];
-      if (mask.width !== width || mask.height !== height) mask = null;
+    const mask = entry.selection ? entry.selection[side] : this._selection;
+    const { width, height } = this._documentSizeAt(this._history.indexOf(entry) + (side === 'after' ? 1 : 0));
+    this._replaceSelection(mask?.width === width && mask.height === height ? mask : null);
+  }
+
+  /** The document's size before the entry at `index` of history, whose crops tell. The context has a new one only after the app's next update. */
+  private _documentSizeAt(index: number): { width: number; height: number } {
+    let size = { width: this._docWidth, height: this._docHeight };
+    for (const [i, entry] of this._history.entries()) {
+      if (entry.type !== 'crop') continue;
+      if (i >= index) return { width: entry.beforeWidth, height: entry.beforeHeight };
+      size = { width: entry.afterWidth, height: entry.afterHeight };
     }
-    this._replaceSelection(mask);
+    return size;
   }
 
   /** Takes over a document's undo stack, with `index` its current entry and `selection` what is selected in it. */
@@ -3547,6 +3558,8 @@ export class DrawingCanvas extends LitElement {
       // The guides come and go with the shape tools too, under the shape being drawn.
       if (this._drawing && this._shapeEnd && isShapeTool(activeTool)) this._renderShapePreview(activeTool, this._shapeEnd);
       else this._clearPreview();
+      // Text that was put away is back just as the handles of the selection go.
+      if (this._textEditing) this._renderTextPreview();
       const at = { x: this._lastPointerScreenX, y: this._lastPointerScreenY };
       if (activeTool === 'fill' && this._pointerOnCanvas && !this._symmetryOverlay.cursorAt(at)) {
         this._renderCopyRings(previewCtx, this._symmetryOverlay.copiesOf(at), 4);

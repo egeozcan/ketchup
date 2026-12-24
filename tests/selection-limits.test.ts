@@ -344,6 +344,28 @@ describe('the fill tool in a selection', () => {
   });
 });
 
+it('keeps the canvas of its limit only while a tool or a stamp needs it, also after a command that made one', async () => {
+  const s = await setup({ tool: 'select' });
+  s.fill(0, 0, W, H, RED);
+  s.canvas.setSelection(softOval());
+  const kept = () => {
+    s.c.willUpdate(new Map());
+    return !!s.c._maskLimit?._canvas;
+  };
+  s.key('Backspace', { altKey: true });
+  expect(kept()).toBe(false);
+  s.canvas.deselect();
+  expect(kept()).toBe(false);
+  s.canvas.undo();
+  s.tool('pencil');
+  s.key('Backspace', { altKey: true });
+  s.key('z', { ctrlKey: true });
+  s.key('Backspace', { altKey: true });
+  expect(kept()).toBe(true);
+  s.tool('hand');
+  expect(kept()).toBe(false);
+});
+
 describe('the Fill command', () => {
   const setGreen = (s: Editor) => { s.app._state = { ...s.app._state, strokeColor: '#20a060' }; };
 

@@ -369,6 +369,30 @@ describe('changing the whole image', () => {
   });
 });
 
+describe('a mask in history that isn\'t of the document\'s size', () => {
+  it('is none, whatever the entry that carries it, and those of the right one are as they were', async () => {
+    const { canvas, draw } = await editor();
+    draw(1);
+    const [patch] = canvas.getHistory();
+    const wrong = oval(1, 10, 20, 20), right = oval(2);
+    const cropped: HistoryEntry = {
+      type: 'crop', beforeLayers: [], afterLayers: [], beforeWidth: 20, beforeHeight: 20, afterWidth: W, afterHeight: H,
+      selection: { before: wrong, after: right },
+    };
+    canvas.setHistory([
+      { type: 'selection', selection: { before: null, after: wrong } },
+      cropped,
+      { type: 'selection', selection: { before: right, after: wrong } },
+      { ...patch, selection: { before: wrong, after: right } } as HistoryEntry,
+    ], 3, right);
+    const seen = () => canvas.selection && (canvas.selection === right ? 'right' : canvas.selection === wrong ? 'the smaller document\'s' : 'another');
+    const back = Array.from({ length: 4 }, () => (canvas.undo(), seen()));
+    expect(back).toEqual([null, 'right', 'the smaller document\'s', null]);
+    const forth = Array.from({ length: 4 }, () => (canvas.redo(), seen()));
+    expect(forth).toEqual(['the smaller document\'s', 'right', null, 'right']);
+  });
+});
+
 describe('storing selections', () => {
   it('come back with a reload, with both directions of history, shared masks one object again', async () => {
     const { app, canvas, draw, save, reload, records, state, pixels, types } = await editor();

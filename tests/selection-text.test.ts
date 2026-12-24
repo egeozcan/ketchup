@@ -246,7 +246,20 @@ describe('text put away', () => {
     expect(s.canvas.hasUnplacedText()).toBe(false);
   });
 
-  it('has the notices of a phone make room for a chip of two lines, and of one', async () => {
+  it('shows at once when Text is chosen again, though the handles of the selection go with that', async () => {
+    const s = await away();
+    s.use('select');
+    const { width, height } = s.c.previewCanvas;
+    const shown = () => {
+      const { data } = s.c.previewCanvas.getContext('2d').getImageData(0, 0, width, height);
+      return data.reduce((n: number, v: number, i: number) => n + (i % 4 === 3 && v > 0 && data[i - 3] === INK[0] && data[i - 2] === INK[1] ? 1 : 0), 0);
+    };
+    expect(shown()).toBe(0);
+    s.use('text');
+    expect(shown()).toBeGreaterThan(0);
+  });
+
+  it('has a chip of two lines on a phone while it has two buttons, and says where it ends for the notices to be below it', async () => {
     const s = await setup();
     let bottom = 0;
     s.canvas.addEventListener('selection-chip', e => { ({ bottom } = (e as CustomEvent).detail); });
