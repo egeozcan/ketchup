@@ -3,9 +3,20 @@ import type { Point } from '../types.js';
 /** Which handle the user is dragging */
 export type HandleType = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
+/** What a drag can take hold of: a handle, the rotation handle, or the content itself. */
+export type GrabKind = HandleType | 'rotate' | 'inside';
+
+/** What a press at some point means, with the commit and cancel buttons and the space around. */
+export type HitKind = GrabKind | 'commit' | 'cancel' | 'outside';
+
+/** Modifier keys held; `ctrl` is Cmd on a Mac too. */
+export interface TransformModifiers { shift: boolean; ctrl: boolean; alt: boolean }
+
 /** Current interaction mode within the transform */
 export type TransformInteraction =
   | { type: 'idle' }
+  /** Pressed where every drag moves (`showHandles` off), and not yet dragged. */
+  | { type: 'move-pending'; startPoint: Point; slop: number }
   | { type: 'moving'; startPoint: Point; startX: number; startY: number }
   /** Measured against the state when grabbed, so the opposite edge stays put. */
   | { type: 'resizing'; handle: HandleType; origin: { point: Point; state: TransformState } }
@@ -67,8 +78,8 @@ export interface HandleConfig {
   /** Rotation handle stem length in viewport pixels */
   rotationStemLength: number;
   /**
-   * How far (viewport pixels) a press outside the float may move and still
-   * be a click that commits, rather than a drag that rotates: fingers drift.
+   * How far (viewport pixels) a press may move and still be a click (one
+   * outside a float commits it) rather than a drag (which rotates it).
    */
   outsideDragThreshold: number;
 }
@@ -88,6 +99,14 @@ export const HANDLE_CONFIG_TOUCH: HandleConfig = {
   rotationStemLength: 50,
   outsideDragThreshold: 10,
 };
+
+/**
+ * How far (CSS pixels on screen) a press may move and still be a click, for
+ * everything that tells a click from a drag. A pen drifts as a finger does.
+ */
+export function clickSlop(pointerType: string): number {
+  return (pointerType === 'mouse' ? HANDLE_CONFIG_DESKTOP : HANDLE_CONFIG_TOUCH).outsideDragThreshold;
+}
 
 /** Minimum size in document pixels (before zoom) during resize */
 export const MIN_TRANSFORM_SIZE = 4;

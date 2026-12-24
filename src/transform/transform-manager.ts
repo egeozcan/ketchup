@@ -1,7 +1,7 @@
 import type { Point } from '../types.js';
 import {
   type HandleConfig, type TransformState, type TransformInteraction,
-  type PerspectiveCorners, type TransformRect,
+  type PerspectiveCorners, type TransformRect, type GrabKind, type HitKind, type TransformModifiers,
   HANDLE_CONFIG_DESKTOP, HANDLE_CONFIG_TOUCH, MIN_TRANSFORM_SIZE,
 } from './transform-types.js';
 import {
@@ -74,7 +74,8 @@ export class TransformManager {
 
   // --- Interaction ---
   private _interaction: TransformInteraction = { type: 'idle' };
-  private _handleConfig: HandleConfig = HANDLE_CONFIG_DESKTOP;
+  private _handleConfig: HandleConfig;
+  private _showHandles: boolean;
 
   // --- Rendering ---
   private _previewCanvas: HTMLCanvasElement;
@@ -87,7 +88,11 @@ export class TransformManager {
     previewCanvas: HTMLCanvasElement,
     zoom: number,
     pan: Point,
+    /** `touch`: laid out for a finger from the start; `handles`: see `showHandles`. */
+    { touch = false, handles = true }: { touch?: boolean; handles?: boolean } = {},
   ) {
+    this._handleConfig = touch ? HANDLE_CONFIG_TOUCH : HANDLE_CONFIG_DESKTOP;
+    this._showHandles = handles;
     this._sourceImageData = source;
     this._sourceRect = sourceRect;
     this._previewCanvas = previewCanvas;
@@ -186,6 +191,18 @@ export class TransformManager {
     this.renderPreview();
   }
 
+  /**
+   * Without handles (the move tool's) the float has only its box and its
+   * buttons: a drag from anywhere but those moves it, and a click does nothing.
+   * The buttons stay where they are with handles, so they don't jump with the tool.
+   */
+  get showHandles(): boolean { return this._showHandles; }
+  set showHandles(show: boolean) {
+    if (show === this._showHandles) return;
+    this._showHandles = show;
+    this.renderPreview();
+  }
+
   // --- Pointer event handlers ---
 
   /**
@@ -193,74 +210,69 @@ export class TransformManager {
    * click that commits; the layout's own (by default) fits a mouse or finger,
    * a pen drifts more than a mouse.
    */
-  onPointerDown(docPoint: Point, modifiers: { shift: boolean; ctrl: boolean; alt: boolean }, slop?: number): boolean {
+  onPointerDown(docPoint: Point, modifiers: TransformModifiers, slop = this._handleConfig.outsideDragThreshold): void {
     const button = this.buttonAt(docPoint);
     if (button) {
       this.pressButton(button);
-      return true;
+      return;
     }
+    const kind = this.hitKind(docPoint) as Exclude<HitKind, 'commit' | 'cancel'>;
+    if (kind === 'outside') this._interaction = { type: 'outside-pending', startPoint: docPoint, slop };
+    else if (!this._showHandles) this._interaction = { type: 'move-pending', startPoint: docPoint, slop };
+    else this.grab(kind, docPoint, modifiers);
+  }
 
-    if (hitTestRotationHandle(docPoint, this._getCorners(), this._handleConfig, this._zoom)) {
-      const center = getTransformCenter(this._state);
-      const startAngle = Math.atan2(docPoint.y - center.y, docPoint.x - center.x);
-      this._interaction = { type: 'rotating', startAngle, startRotation: this._state.rotation };
-      return true;
-    }
-
-    const handle = hitTestHandle(docPoint, this._getCorners(), this._handleConfig, this._zoom);
-    if (handle) {
-      if (modifiers.ctrl && (handle === 'nw' || handle === 'ne' || handle === 'se' || handle === 'sw')) {
-        this._perspectiveActive = true;
-        this._interaction = {
-          type: 'perspective', corner: handle, startPoint: docPoint,
-          startOffset: { ...this._perspectiveCorners[handle] },
-        };
-      } else if (modifiers.ctrl && (handle === 'n' || handle === 'e' || handle === 's' || handle === 'w')) {
-        this._interaction = {
-          type: 'skewing', edge: handle, startPoint: docPoint,
-          startSkewX: this._state.skewX, startSkewY: this._state.skewY,
-        };
-      } else {
-        this._interaction = {
-          type: 'resizing', handle,
-          origin: { point: docPoint, state: { ...this._state } },
-        };
+  /**
+   * Starts a drag of `kind` from a point, wherever that is and whatever is
+   * drawn there: for a press whose meaning was settled before this float
+   * existed (the drag that lifts selected pixels).
+   */
+  grab(kind: GrabKind, docPoint: Point, modifiers: TransformModifiers): void {
+    switch (kind) {
+      case 'inside':
+        this._interaction = { type: 'moving', startPoint: docPoint, startX: this._state.x, startY: this._state.y };
+        return;
+      case 'rotate': {
+        const center = getTransformCenter(this._state);
+        const startAngle = Math.atan2(docPoint.y - center.y, docPoint.x - center.x);
+        this._interaction = { type: 'rotating', startAngle, startRotation: this._state.rotation };
+        return;
       }
-      return true;
     }
-
-    if (isInsideTransform(docPoint, this._getCorners())) {
-      this._interaction = { type: 'moving', startPoint: docPoint, startX: this._state.x, startY: this._state.y };
-      return true;
+    if (!modifiers.ctrl) {
+      this._interaction = {
+        type: 'resizing', handle: kind,
+        origin: { point: docPoint, state: { ...this._state } },
+      };
+    } else if (kind === 'nw' || kind === 'ne' || kind === 'se' || kind === 'sw') {
+      this._perspectiveActive = true;
+      this._interaction = {
+        type: 'perspective', corner: kind, startPoint: docPoint,
+        startOffset: { ...this._perspectiveCorners[kind] },
+      };
+    } else {
+      this._interaction = {
+        type: 'skewing', edge: kind, startPoint: docPoint,
+        startSkewX: this._state.skewX, startSkewY: this._state.skewY,
+      };
     }
-
-    this._interaction = { type: 'outside-pending', startPoint: docPoint, slop: slop ?? this._handleConfig.outsideDragThreshold };
-    return true;
   }
 
   /** Returns whether the transform changed (it doesn't while merely hovering). */
-  onPointerMove(docPoint: Point, modifiers: { shift: boolean; ctrl: boolean; alt: boolean }): boolean {
+  onPointerMove(docPoint: Point, modifiers: TransformModifiers): boolean {
     switch (this._interaction.type) {
       case 'moving': this._handleMove(docPoint, modifiers); return true;
       case 'resizing': this._handleResize(docPoint, modifiers); return true;
       case 'rotating': this._handleRotate(docPoint, modifiers); return true;
       case 'skewing': this._handleSkew(docPoint); return true;
       case 'perspective': this._handlePerspective(docPoint); return true;
-      case 'outside-pending': {
-        const dx = docPoint.x - this._interaction.startPoint.x;
-        const dy = docPoint.y - this._interaction.startPoint.y;
-        const distVp = Math.sqrt(dx * dx + dy * dy) * this._zoom;
-        if (distVp > this._interaction.slop) {
-          const center = getTransformCenter(this._state);
-          const startAngle = Math.atan2(
-            this._interaction.startPoint.y - center.y,
-            this._interaction.startPoint.x - center.x,
-          );
-          this._interaction = { type: 'rotating', startAngle, startRotation: this._state.rotation };
-          this._handleRotate(docPoint, modifiers);
-          return true;
-        }
-        return false;
+      case 'outside-pending':
+      case 'move-pending': {
+        const { type, startPoint, slop } = this._interaction;
+        if (Math.hypot(docPoint.x - startPoint.x, docPoint.y - startPoint.y) * this._zoom <= slop) return false;
+        // From where it was pressed, as if it had been a drag all along.
+        this.grab(type === 'move-pending' ? 'inside' : 'rotate', startPoint, modifiers);
+        return this.onPointerMove(docPoint, modifiers);
       }
     }
     return false;
@@ -410,6 +422,13 @@ export class TransformManager {
     return true;
   }
 
+  /** Moves the float by whole document pixels (the arrow keys). */
+  nudge(dx: number, dy: number): void {
+    this._state.x += dx;
+    this._state.y += dy;
+    this._onChange();
+  }
+
   // --- Private interaction handlers ---
 
   private _handleMove(docPoint: Point, modifiers: { shift: boolean }): void {
@@ -535,8 +554,10 @@ export class TransformManager {
     ctx.stroke();
     ctx.restore();
 
-    drawHandles(ctx, corners, this._handleConfig, this._zoom);
-    drawRotationHandleUI(ctx, corners, this._handleConfig, this._zoom);
+    if (this._showHandles) {
+      drawHandles(ctx, corners, this._handleConfig, this._zoom);
+      drawRotationHandleUI(ctx, corners, this._handleConfig, this._zoom);
+    }
     drawCommitCancelButtons(ctx, this.getButtons(), this._zoom);
 
     ctx.restore();
@@ -582,7 +603,7 @@ export class TransformManager {
   /** Most pixels the preview warp may compute right now (see WARP_PREVIEW_PIXELS). */
   private _warpPixelBudget(): number {
     const { type } = this._interaction;
-    if (type === 'idle' || type === 'button' || type === 'outside-pending') return WARP_PREVIEW_PIXELS;
+    if (type === 'idle' || type === 'button' || type === 'outside-pending' || type === 'move-pending') return WARP_PREVIEW_PIXELS;
     return canWarpOnGpu(this._sourceImageData) ? WARP_GPU_DRAG_PIXELS : this._cpuDraftPixels;
   }
 
@@ -768,16 +789,56 @@ export class TransformManager {
     }
   }
 
+  /**
+   * Another image of the float's own size (the coverage it was cut out with)
+   * laid out as `commit` lays the float, by the same drawing: what it comes
+   * out as within `region` of the document (whole pixels).
+   */
+  commitCoverage(image: ImageData, region: TransformRect): ImageData {
+    const out = document.createElement('canvas');
+    out.width = region.w;
+    out.height = region.h;
+    const ctx = out.getContext('2d')!;
+    if (this._perspectiveActive) {
+      const corners = getPerspectiveDestCorners(this._state, this._perspectiveCorners);
+      const onGpu = warpPerspectiveGpu(image, corners, region, ctx);
+      releaseGpuSource(image);
+      if (!onGpu) return warpPerspective(image, corners, region);
+    } else {
+      const source = document.createElement('canvas'), matrix = this._matrix();
+      source.width = image.width;
+      source.height = image.height;
+      source.getContext('2d')!.putImageData(image, 0, 0);
+      ctx.setTransform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e - region.x, matrix.f - region.y);
+      ctx.drawImage(source, 0, 0, this._state.width, this._state.height);
+      source.width = source.height = 0;
+    }
+    const result = ctx.getImageData(0, 0, region.w, region.h);
+    out.width = out.height = 0;
+    return result;
+  }
+
   cancel(): ImageData {
     return this._sourceImageData;
   }
 
   hasChanged(): boolean {
-    const s = this._state;
-    const i = this._initialState;
-    return s.x !== i.x || s.y !== i.y || s.width !== i.width || s.height !== i.height ||
+    const s = this._state, i = this._initialState;
+    return s.x !== i.x || s.y !== i.y || this._isReshaped();
+  }
+
+  /** How far it has been moved, if by whole pixels and nothing else has been done to it; else null. */
+  wholePixelMove(): Point | null {
+    const dx = this._state.x - this._initialState.x, dy = this._state.y - this._initialState.y;
+    return Number.isInteger(dx) && Number.isInteger(dy) && !this._isReshaped() ? { x: dx, y: dy } : null;
+  }
+
+  private _isReshaped(): boolean {
+    const s = this._state, i = this._initialState;
+    return s.width !== i.width || s.height !== i.height ||
       s.rotation !== i.rotation || s.skewX !== i.skewX || s.skewY !== i.skewY ||
-      s.scaleX !== i.scaleX || s.scaleY !== i.scaleY || this._perspectiveActive;
+      s.scaleX !== i.scaleX || s.scaleY !== i.scaleY ||
+      CORNERS.some(c => this._perspectiveCorners[c].x !== 0 || this._perspectiveCorners[c].y !== 0);
   }
 
   getState(): Readonly<TransformState> { return this._state; }
@@ -797,6 +858,7 @@ export class TransformManager {
     // While dragging, what is being dragged decides, wherever the pointer is.
     const inter = this._interaction;
     switch (inter.type) {
+      case 'move-pending':
       case 'moving': return 'move';
       case 'rotating': return 'grabbing';
       case 'resizing': return getHandleCursor(inter.handle, corners);
@@ -805,7 +867,7 @@ export class TransformManager {
       case 'button': return 'pointer';
     }
     if (this.hitTestButton(docPoint)) return 'pointer';
-    return getCursorForPoint(docPoint, this._getCorners(), this._handleConfig, this._zoom);
+    return this._showHandles ? getCursorForPoint(docPoint, corners, this._handleConfig, this._zoom) : 'move';
   }
 
   // --- Private helpers ---
@@ -857,9 +919,10 @@ export class TransformManager {
   }
 
   /** What a press at a point would grab, as laid out now. */
-  hitKind(docPoint: Point): string {
+  hitKind(docPoint: Point): HitKind {
     const button = this.buttonAt(docPoint);
     if (button) return button.button;
+    if (!this._showHandles) return 'inside';
     const corners = this._getCorners();
     if (hitTestRotationHandle(docPoint, corners, this._handleConfig, this._zoom)) return 'rotate';
     return hitTestHandle(docPoint, corners, this._handleConfig, this._zoom)
