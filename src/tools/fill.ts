@@ -161,13 +161,19 @@ function* paintArea({ bounds, mask, searched }: FillArea, colors: Uint32Array, l
   let changed: PixelRect = { x: 0, y: 0, w: width, h: height };
   if (mask) {
     let left = width, top = height, right = -1, bottom = -1, seen = 0;
-    const x0 = bounds.x - x, y0 = bounds.y - y;
+    const { data } = image, area = mask.data;
+    const changes = (i: number) => area[i] === 1 && words[i] !== colors[data[i * 4 + 3]];
+    const x0 = bounds.x - x, x1 = x0 + bounds.w, y0 = bounds.y - y;
     for (let row = y0; row < y0 + bounds.h; row++) {
-      for (let col = x0, i = row * width + x0; col < x0 + bounds.w; col++, i++) {
-        if (mask.data[i] !== 1 || words[i] === colors[image.data[i * 4 + 3]]) continue;
-        if (col < left) left = col;
-        if (col > right) right = col;
-        if (row < top) top = row;
+      // From both ends inwards, as far as the first that changes: one step for most rows of a large area.
+      const at = row * width;
+      let first = x0, last = x1 - 1;
+      while (first < x1 && !changes(at + first)) first++;
+      if (first < x1) {
+        while (!changes(at + last)) last--;
+        left = Math.min(left, first);
+        right = Math.max(right, last);
+        top = Math.min(top, row);
         bottom = row;
       }
       seen += bounds.w;
@@ -185,11 +191,7 @@ function* paintArea({ bounds, mask, searched }: FillArea, colors: Uint32Array, l
   for (let row = 0; row < changed.h; row++) {
     const from = (changed.y + row) * width + changed.x, at = row * changed.w;
     if (!mask) to.fill(colors[image.data[3]], at, at + changed.w);
-    else {
-      for (let i = 0; i < changed.w; i++) {
-        to[at + i] = mask.data[from + i] === 1 ? colors[image.data[(from + i) * 4 + 3]] : words[from + i];
-      }
-    }
+    else paintRow(to, at, words, from, changed.w, mask.data, image.data, colors);
     if ((row + 1) % rows === 0) yield;
   }
   const patch = { x: x + changed.x, y: y + changed.y, before, after };
@@ -200,6 +202,25 @@ function* paintArea({ bounds, mask, searched }: FillArea, colors: Uint32Array, l
     if (!(yield* differ(before, after))) return null;
   }
   return patch;
+}
+
+/** A row of `paintArea`'s: `length` words of `to` from `at` on, of those of `words`, `area` and their bytes from `from` on. */
+function paintRow(to: Uint32Array, at: number, words: Uint32Array, from: number, length: number,
+  area: Uint8Array, bytes: Uint8ClampedArray, colors: Uint32Array) {
+  // Neighbours are mostly alike, and need not be looked up each.
+  let last = words[from], color = colors[bytes[from * 4 + 3]];
+  for (let i = 0; i < length; i++) {
+    const word = words[from + i];
+    if (area[from + i] !== 1) {
+      to[at + i] = word;
+      continue;
+    }
+    if (word !== last) {
+      last = word;
+      color = colors[bytes[(from + i) * 4 + 3]];
+    }
+    to[at + i] = color;
+  }
 }
 
 function* differ(a: ImageData, b: ImageData): Generator<void, boolean> {

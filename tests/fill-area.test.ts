@@ -127,6 +127,41 @@ describe('the area round a pixel', () => {
   });
 });
 
+describe('the edit of a fill', () => {
+  it.each([false, true])('is just the box of what gets another colour, and leaves the rest of that as it was (alpha kept: %s)', keepAlpha => {
+    // Of its area, some have the fill's colour already: whole rows and columns at its sides, and here and there.
+    const W = 40, H = 30, red = [255, 0, 0, 255];
+    const colour = (x: number, y: number) => {
+      if (x === 20 || y === 25) return BLACK;
+      if (x < 4 || y < 3 || x > 16 && x < 20 || (x * 7 + y * 5) % 11 < 4) return red;
+      return (x + y) % 3 ? [250, 6, 3, 200] : [240, 0, 9, 255];
+    };
+    const { image, ctx } = picture(W, H, colour);
+    const { bounds, count, patch } = finish(planFill(ctx, 1, 1, '#ff0000', 60, keepAlpha)).value!;
+    expect([bounds, count]).toEqual([{ x: 0, y: 0, w: 20, h: 25 }, 500]);
+    const { x, y, before, after } = patch!, pixel = (from: ImageData, px: number, py: number) => [...from.data.subarray((py * from.width + px) * 4, (py * from.width + px) * 4 + 4)];
+    let left = W, top = H, right = 0, bottom = 0;
+    for (let py = 0; py < 25; py++) for (let px = 0; px < 20; px++) {
+      const was = pixel(image, px, py), is = [255, 0, 0, keepAlpha ? was[3] : 255];
+      if (was.join() !== is.join()) { left = Math.min(left, px); right = Math.max(right, px); top = Math.min(top, py); bottom = Math.max(bottom, py); }
+    }
+    expect([x, y, after.width, after.height]).toEqual([left, top, right - left + 1, bottom - top + 1]);
+    expect([before.width, before.height]).toEqual([after.width, after.height]);
+    for (let py = 0; py < after.height; py++) for (let px = 0; px < after.width; px++) {
+      const was = pixel(image, x + px, y + py);
+      if (pixel(before, px, py).join() !== was.join()) throw new Error(`before differs at ${px}, ${py}`);
+      if (pixel(after, px, py).join() !== [255, 0, 0, keepAlpha ? was[3] : 255].join()) throw new Error(`after differs at ${px}, ${py}`);
+    }
+  });
+
+  it('leaves alone what lies in its box and not in its area', () => {
+    const { ctx } = drawing(['.....', '.###.', '.#.#.', '.###.', '.....'], { '.': WHITE, '#': BLACK });
+    const { patch, count } = finish(planFill(ctx, 0, 0, '#ff0000')).value!, { data, width } = patch!.after;
+    const sees = Array.from({ length: 25 }, (_, i) => (data[i * 4 + 1] ? '.' : data[i * 4] ? 'r' : '#')).join('');
+    expect([count, width, sees]).toEqual([16, 5, 'rrrrrr###rr#.#rr###rrrrrr']);
+  });
+});
+
 describe('a fill in a selection', () => {
   const fill = (ctx: CanvasRenderingContext2D, x: number, y: number, limit: Mask | null, { tolerance = 32, keepAlpha = false } = {}) =>
     finish(planFill(ctx, x, y, '#ff0000', tolerance, keepAlpha, limit)).value;
