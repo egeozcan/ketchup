@@ -458,9 +458,9 @@ describe('one tab edits a project at a time', () => {
     const locks = fakeLocks();
     const { app, canvas, project } = await makeSavingApp();
     // Committing the float lands it in history, which marks work.
-    canvas.clearSelection.mockImplementation(() => { (app as any)._markDirty(); });
+    canvas.finishWork.mockImplementation(() => { (app as any)._markDirty(); });
     await stealElsewhere(locks, project.id);
-    expect(canvas.clearSelection).toHaveBeenCalled();
+    expect(canvas.finishWork).toHaveBeenCalled();
     expect((app as any)._stranded).toBe(true);
   });
 
@@ -1094,7 +1094,7 @@ describe('one tab edits a project at a time', () => {
       ctx.clearCanvas();
       (editing as any)[flag] = false;
     }
-    expect(canvas.clearSelection).toHaveBeenCalledTimes(1);   // the hand-over's own commit
+    expect(canvas.finishWork).toHaveBeenCalledTimes(1);   // the hand-over's own commit
     expect(canvas.clearCanvas).not.toHaveBeenCalled();
 
     // Rendered read-only or replacing: the question is answered no as well.

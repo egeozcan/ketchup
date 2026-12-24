@@ -40,7 +40,7 @@ describe('Undo add-layer restores previous active layer', () => {
     // Capture the first layer that the constructor created.
     const layer1 = (app as any)._state.layers[0];
 
-    // Stub the canvas so pushLayerOperation and clearSelection work.
+    // Stub the canvas so pushLayerOperation and finishWork work.
     const historyEntries: HistoryEntry[] = [];
     Object.defineProperty(app, 'canvas', {
       configurable: true,

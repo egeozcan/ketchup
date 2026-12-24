@@ -40,7 +40,7 @@ describe('Undo delete of non-active layer preserves active layer', () => {
     // Capture the first layer created by the constructor.
     const layerA = (app as any)._state.layers[0];
 
-    // Stub the canvas so pushLayerOperation and clearSelection work.
+    // Stub the canvas so pushLayerOperation and finishWork work.
     const historyEntries: HistoryEntry[] = [];
     Object.defineProperty(app, 'canvas', {
       configurable: true,

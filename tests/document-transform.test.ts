@@ -173,7 +173,7 @@ describe('changing the whole document', () => {
   it('turns every layer, hidden and locked ones too, as one undo step that undoes and redoes exactly', () => {
     const { app, stub, entries } = appWith(three());
     app._buildContextValue().imageCommand('rotate-right');
-    expect(stub.clearSelection).toHaveBeenCalledTimes(1);
+    expect(stub.finishWork).toHaveBeenCalledTimes(1);
     expect([app._state.documentWidth, app._state.documentHeight]).toEqual([2, 3]);
     expect(app._state.layers.map((l: Layer) => rows(read(l)))).toEqual([
       [[4, 1], [5, 2], [6, 3]], [[103, 100], [104, 101], [105, 102]], [[203, 200], [204, 201], [205, 202]],
@@ -234,7 +234,7 @@ describe('changing the whole document', () => {
     const problem = app._transformDocument({ type: 'scale', width: 20, height: 20, smooth: false });
     expect(problem).toMatch(/20 \u00d7 20.*Nothing was changed/);
     expect(app._state).toBe(before);
-    expect(stub.clearSelection).not.toHaveBeenCalled();
+    expect(stub.finishWork).not.toHaveBeenCalled();
     expect(entries).toEqual([]);
   });
 

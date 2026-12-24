@@ -166,7 +166,7 @@ export function makeAppCanvasStub(overrides: Record<string, unknown> = {}) {
     pasteSelection: vi.fn(),
     pasteExternalImage: vi.fn(),
     deleteSelection: vi.fn(),
-    clearSelection: vi.fn(),
+    finishWork: vi.fn(),
     cancelCrop: vi.fn(),
     dismissResizeDialog: vi.fn(),
     commitCrop: vi.fn(),

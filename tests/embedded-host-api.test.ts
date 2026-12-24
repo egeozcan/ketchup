@@ -100,7 +100,7 @@ describe('embedded host API', () => {
     expect(requests[0].composed).toBe(true);
     expect(stub.saveCanvas).not.toHaveBeenCalled();
     // A floating selection is committed so the host exports what is on screen.
-    expect(stub.clearSelection).toHaveBeenCalled();
+    expect(stub.finishWork).toHaveBeenCalled();
   });
 
   it('downloads on Save when standalone in Child Mode (the export dialog opens otherwise)', () => {
@@ -204,11 +204,11 @@ describe('embedded host API', () => {
       cb(new Blob(['x'], { type: type ?? 'image/png' }));
     });
     await app.exportImage();
-    const committed = (stub.clearSelection as any).mock.invocationCallOrder[0];
+    const committed = (stub.finishWork as any).mock.invocationCallOrder[0];
     const rendered = (stub.renderFlattened as any).mock.invocationCallOrder[0];
     expect(committed).toBeLessThan(rendered);
     // A crop being set up isn't work in progress; the user keeps it.
-    expect(stub.clearSelection).toHaveBeenCalledWith({ keepCrop: true });
+    expect(stub.finishWork).toHaveBeenCalledWith({ keepCrop: true });
   });
 
   it('saves on Ctrl+S from inside a text field when embedded', () => {

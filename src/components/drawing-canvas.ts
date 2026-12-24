@@ -956,7 +956,7 @@ export class DrawingCanvas extends LitElement {
     focusEditor(this);
   }
 
-  /** A key while the centre is being placed: arrows move it, Enter keeps it. (Escape cancels, with clearSelection.) */
+  /** A key while the centre is being placed: arrows move it, Enter keeps it. (Escape cancels, with finishWork.) */
   public onSymmetryCentreKey(e: KeyboardEvent): boolean {
     const overlay = this._symmetryOverlay;
     if (!overlay.placing || overlay.dragging || e.ctrlKey || e.metaKey || e.altKey) return false;
@@ -2056,7 +2056,7 @@ export class DrawingCanvas extends LitElement {
       this._startPoint = null;
       this._pushDrawHistory(true, region);
     }
-    this.clearSelection();
+    this.finishWork();
     this._captureBeforeDraw();
     const ctx = this._getActiveLayerCtx();
     if (ctx) {
@@ -4636,7 +4636,12 @@ export class DrawingCanvas extends LitElement {
     this._notifyHistory();
   }
 
-  public clearSelection({ keepCrop = false } = {}) {
+  /**
+   * Finishes work in progress, as anything that goes on to other work asks:
+   * typed text, a stroke, a layer move and a float go onto their layer, and a
+   * crop being set up is dropped unless `keepCrop`. What is selected stays.
+   */
+  public finishWork({ keepCrop = false } = {}) {
     this.finishPendingFill();
     this._symmetryOverlay.cancel(true);
     if (this._textEditing) {
@@ -4682,8 +4687,8 @@ export class DrawingCanvas extends LitElement {
   /**
    * Cancel an external image float: discard without drawing, delete the empty layer.
    * Called exclusively by the Escape handler in drawing-app for external image floats.
-   * clearSelection() is NOT modified — it always commits, which is correct for
-   * tool switches, layer switches, project switches, etc.
+   * finishWork() always commits the float instead, which is right for
+   * switches of tool, layer, project, etc.
    */
   public cancelExternalFloat() {
     if (!this._floatIsExternalImage || !this._transformManager) return;

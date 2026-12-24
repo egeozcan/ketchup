@@ -708,7 +708,7 @@ describe('the app and the export dialog', () => {
     src.render(null, leaveOut, 1024);
     expect(stub.renderFlattened).toHaveBeenLastCalledWith(null, leaveOut, 1024);
     expect(stub.saveCanvas).not.toHaveBeenCalled();
-    expect(stub.clearSelection).not.toHaveBeenCalled();
+    expect(stub.finishWork).not.toHaveBeenCalled();
     expect(stub.commitTransform).not.toHaveBeenCalled();
   });
 

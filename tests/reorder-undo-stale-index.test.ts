@@ -49,7 +49,7 @@ describe('Reorder undo with stale indices after cancelExternalFloat', () => {
   it('corrupts layer order when undoing a reorder with out-of-range toIndex', () => {
     const app = new DrawingApp();
 
-    // Stub the canvas so pushLayerOperation and clearSelection work.
+    // Stub the canvas so pushLayerOperation and finishWork work.
     const historyEntries: HistoryEntry[] = [];
     Object.defineProperty(app, 'canvas', {
       configurable: true,

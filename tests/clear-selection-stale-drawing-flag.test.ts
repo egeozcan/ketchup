@@ -2,15 +2,15 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 
 /**
- * Bug: clearSelection() does not reset the _selectionDrawing flag.
+ * Bug: finishWork() does not reset the _selectionDrawing flag.
  *
  * Repro:
  *   1. Switch to the select tool and begin dragging a selection rectangle
  *      (_selectionDrawing = true, _startPoint set to drag origin).
  *   2. While still dragging (before pointerup), press a keyboard shortcut to
  *      switch to a different tool (e.g. 'p' for pencil).
- *      → drawing-app calls canvas.clearSelection() then changes the tool.
- *   3. clearSelection() commits any float and finalises any brush/move
+ *      → drawing-app calls canvas.finishWork() then changes the tool.
+ *   3. finishWork() commits any float and finalises any brush/move
  *      stroke, but it does NOT reset _selectionDrawing or _startPoint.
  *   4. Later the user switches back to the select tool.
  *   5. On pointer-move (without clicking), _handleSelectPointerMove checks
@@ -19,16 +19,16 @@ import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
  *      preview canvas using the stale _startPoint.
  *
  * Root cause:
- *   clearSelection() handles _drawing, _moveTempCanvas, _textEditing, _cropRect,
+ *   finishWork() handles _drawing, _moveTempCanvas, _textEditing, _cropRect,
  *   and _float — but never checks or resets _selectionDrawing.  When no float
  *   exists, _commitFloat() returns early without calling _clearFloatState()
  *   (which would have reset _selectionDrawing).
  *
  * Expected:
- *   After clearSelection(), _selectionDrawing must be false so that a stale
+ *   After finishWork(), _selectionDrawing must be false so that a stale
  *   in-progress selection rectangle cannot leak into subsequent tool usage.
  */
-describe('clearSelection resets _selectionDrawing', () => {
+describe('finishWork resets _selectionDrawing', () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -48,10 +48,10 @@ describe('clearSelection resets _selectionDrawing', () => {
     // No transform exists before the tool switch.
     expect((canvas as any)._transformManager).toBeNull();
 
-    // Call clearSelection() — this is what happens when the user switches tools.
-    canvas.clearSelection();
+    // Call finishWork() — this is what happens when the user switches tools.
+    canvas.finishWork();
 
-    // BUG: _selectionDrawing is still true after clearSelection().
+    // BUG: _selectionDrawing is still true after finishWork().
     // After the fix it should be false.
     expect((canvas as any)._selectionDrawing).toBe(false);
   });
@@ -63,9 +63,9 @@ describe('clearSelection resets _selectionDrawing', () => {
     (canvas as any)._selectionDrawing = true;
     (canvas as any)._startPoint = { x: 100, y: 200 };
 
-    canvas.clearSelection();
+    canvas.finishWork();
 
-    // After clearSelection, _startPoint should be cleared so that
+    // After finishWork, _startPoint should be cleared so that
     // _handleSelectPointerMove cannot use the stale value.
     // (Either _selectionDrawing being false OR _startPoint being null
     // would prevent the spurious draw; testing both for robustness.)

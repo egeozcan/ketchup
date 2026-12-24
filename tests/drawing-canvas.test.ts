@@ -729,7 +729,7 @@ describe('DrawingCanvas', () => {
     expect((canvas as any)._beforeDrawCanvas).toBeNull();
   });
 
-  it('clearSelection clears _drawing so stale strokes do not leak across tools', () => {
+  it('finishWork clears _drawing so stale strokes do not leak across tools', () => {
     const { canvas } = setupCanvas({ stateOverrides: { activeTool: 'pencil' } });
 
     (canvas as any)._panX = 0;
@@ -737,7 +737,7 @@ describe('DrawingCanvas', () => {
     (canvas as any)._zoom = 1;
 
     (canvas as any)._onPointerDown({ button: 0, clientX: 10, clientY: 10, pointerId: 1 } as PointerEvent);
-    canvas.clearSelection();
+    canvas.finishWork();
 
     expect((canvas as any)._drawing).toBe(false);
   });
@@ -774,7 +774,7 @@ describe('DrawingCanvas', () => {
     expect((canvas as any)._history[0].before.data[3]).toBe(255);
   });
 
-  it('clearSelection commits an in-progress brush stroke as its own entry', () => {
+  it('finishWork commits an in-progress brush stroke as its own entry', () => {
     const { canvas, activeLayer } = setupCanvas({ stateOverrides: { activeTool: 'pencil' } });
     (canvas as any)._panX = 0;
     (canvas as any)._panY = 0;
@@ -791,7 +791,7 @@ describe('DrawingCanvas', () => {
         return img;
       });
 
-    canvas.clearSelection();
+    canvas.finishWork();
 
     expect((canvas as any)._drawing).toBe(false);
     expect((canvas as any)._history).toEqual([expect.objectContaining({ type: 'patch', x: 10, y: 10 })]);
@@ -888,7 +888,7 @@ describe('DrawingCanvas', () => {
     expect(() => canvas.undo()).not.toThrow();
   });
 
-  it('clears the preview canvas when abandoning a shape draw via clearSelection', () => {
+  it('clears the preview canvas when abandoning a shape draw via finishWork', () => {
     const { canvas } = setupCanvas({ stateOverrides: { activeTool: 'rectangle' } });
     const previewCtx = canvas.previewCanvas.getContext('2d')!;
     const clearRectSpy = vi.spyOn(previewCtx, 'clearRect');
@@ -900,7 +900,7 @@ describe('DrawingCanvas', () => {
     (canvas as any)._onPointerDown({ button: 0, clientX: 10, clientY: 10, pointerId: 1 } as PointerEvent);
     previewCtx.fillRect(10, 10, 50, 50);
 
-    canvas.clearSelection();
+    canvas.finishWork();
 
     expect((canvas as any)._drawing).toBe(false);
     expect(clearRectSpy).toHaveBeenCalled();
