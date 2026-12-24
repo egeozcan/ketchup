@@ -199,7 +199,7 @@ describe('the select tool\'s settings', () => {
     expect(s.app._state.selectOptions.shape).toBe('lasso');
     // Child Mode has no select tool.
     s.app._state = { ...s.app._state, childMode: true, activeTool: 'pencil' };
-    s.key('w');
+    for (const key of ['w', 'f', 'v']) expect(s.key(key).defaultPrevented).toBe(false);
     expect(s.app._state).toMatchObject({ activeTool: 'pencil', selectOptions: { shape: 'lasso' } });
   });
 

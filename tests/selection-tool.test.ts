@@ -920,6 +920,19 @@ describe('in Child Mode', () => {
     expect(s.bounds()).toEqual([15, 15, 20, 20]);
     expect(s.c._chipShown).toBe(true);
   });
+
+  it('the select tool is there only for a float, and gives way to the pencil after it', async () => {
+    const s = await setup();
+    s.fill(20, 20, 10, 10, RED);
+    s.app._state = { ...s.app._state, childMode: true, activeTool: 'eraser' };
+    s.app.willUpdate(new Map());
+    s.key('t', { ctrlKey: true });
+    s.app.willUpdate(new Map());
+    expect([s.canvas.isTransformActive(), s.app._state.activeTool]).toEqual([true, 'select']);
+    s.key('Enter');
+    s.app.willUpdate(new Map());
+    expect([s.canvas.isTransformActive(), s.app._state.activeTool]).toEqual([false, 'pencil']);
+  });
 });
 
 describe('the chip', () => {

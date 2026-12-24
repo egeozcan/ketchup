@@ -2887,10 +2887,10 @@ export class DrawingApp extends LitElement {
       e.preventDefault();
       this._imageCommand(imageCommandForKey(e)!);
     } else if (!ctrl && !e.altKey && !e.shiftKey && key.length === 1) {
-      // Child Mode doesn't have the select tool.
-      const shape = this._state.childMode ? undefined : selectionShapeForShortcut(key);
+      const shape = selectionShapeForShortcut(key);
       const tool = shape ? 'select' : toolForShortcut(key);
-      if (!tool) return;
+      // Child Mode has no select tool: with nothing selected, or shown to be, there is nothing it could do.
+      if (!tool || (tool === 'select' && this._state.childMode)) return;
       if (shape || tool !== this._state.activeTool) e.preventDefault();
       if (tool !== this._state.activeTool) this._setTool(tool);
       if (shape) this._setSelectOptions({ shape });
@@ -3957,6 +3957,11 @@ export class DrawingApp extends LitElement {
     // or hand-over under way may have made the tab editable since).
     if (this._updateRequired && !this._readOnly) this._readOnly = true;
     this._syncTipImage();
+    // In Child Mode the select tool is only there for a float (Ctrl/Cmd+T or a
+    // paste), and nobody could tell why the canvas did nothing after that.
+    if (this._state.childMode && this._state.activeTool === 'select' && this.canvas && !this.canvas.isTransformActive()) {
+      this._state = { ...this._state, activeTool: 'pencil' };
+    }
     this._provider.setValue(this._buildContextValue());
     this.toggleAttribute('mobile', this._isMobile);
     // The overlay's project list belongs to one showing of the overlay.

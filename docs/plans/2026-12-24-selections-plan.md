@@ -130,7 +130,7 @@ Typed words are never lost this way unasked. A text box of which nothing would l
 - **Whole-image operations and crop** carry the selection along; undo and redo restore each side exactly. If nothing of it is left after a crop, it ends.
 - **Layers** may be changed, added, deleted, merged, hidden: the selection belongs to the document and stays.
 - **Reload, project switch**: stored with the project, comes back.
-- **Child Mode**: no ants, no handles, no chip, no limits, tolerance 32; text put away waits unseen; Undo and Redo pass over selection-only steps, and Redo takes along those that follow, so it leaves everything as Undo found it. On leaving it the selection is there again. Whole-drawing Clear ignores it.
+- **Child Mode**: no ants, no handles, no chip, no limits, tolerance 32; no select tool either (`V`, `W` and `F` do nothing), but for a float (Ctrl/Cmd+T, a paste), after which the pencil is back; text put away waits unseen; Undo and Redo pass over selection-only steps, and Redo takes along those that follow, so it leaves everything as Undo found it. On leaving it the selection is there again. Whole-drawing Clear ignores it.
 - **Read-only tab**: ants stand still, no chip.
 - **Embedded**: the same; selection changes alone never make `modified` true, `exportImage` commits work in progress and ignores the selection; text that can't land isn't in it and keeps `modified` true. No new public API.
 
