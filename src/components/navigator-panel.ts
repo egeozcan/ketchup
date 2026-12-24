@@ -32,6 +32,20 @@ export class NavigatorPanel extends LitElement {
       border-bottom: 1px solid #444;
     }
 
+    button.header {
+      box-sizing: border-box;
+      width: 100%;
+      border-width: 0 0 1px;
+      background: none;
+      color: #ccc;
+      font: inherit;
+      cursor: pointer;
+    }
+
+    .folded .header {
+      border-bottom: none;
+    }
+
     .header-title {
       font-weight: 500;
       font-size: 0.75rem;
@@ -45,6 +59,7 @@ export class NavigatorPanel extends LitElement {
     canvas {
       display: block;
       width: 100%;
+      margin: 0 auto;
       border-radius: 3px;
       background: #3a3a3a;
       cursor: crosshair;
@@ -179,6 +194,25 @@ export class NavigatorPanel extends LitElement {
     }
   };
 
+  // --- Folding ---
+
+  /** In a window this low (a phone on its side) there would be hardly a row of the layers list left below it. */
+  private _lowWindow = typeof window.matchMedia === 'function' ? window.matchMedia('(max-height: 500px)') : null;
+  @state() private _low = this._lowWindow?.matches ?? false;
+  /** Opened all the same. */
+  @state() private _unfolded = false;
+
+  private _onLowWindow = () => {
+    this._low = this._lowWindow!.matches;
+    this._unfolded = false;
+  };
+
+  override updated(changed: Map<string, unknown>) {
+    super.updated(changed);
+    // The picture wasn't kept up while there was no place for it.
+    if (changed.has('_low') || changed.has('_unfolded')) this._minimapScheduler.schedule();
+  }
+
   // --- Composited event listening (same pattern as layers-panel) ---
 
   /**
@@ -205,6 +239,8 @@ export class NavigatorPanel extends LitElement {
       this._onComposited,
     );
     document.addEventListener('fullscreenchange', this._onFullscreenChange);
+    this._lowWindow?.addEventListener('change', this._onLowWindow);
+    if (this._lowWindow && this._low !== this._lowWindow.matches) this._onLowWindow();
   }
 
   override disconnectedCallback() {
@@ -215,6 +251,7 @@ export class NavigatorPanel extends LitElement {
     );
     this._minimapScheduler.cancel();
     document.removeEventListener('fullscreenchange', this._onFullscreenChange);
+    this._lowWindow?.removeEventListener('change', this._onLowWindow);
   }
 
   // --- Minimap rendering ---
@@ -546,11 +583,20 @@ export class NavigatorPanel extends LitElement {
       ? this._zoomInputValue
       : `${this._percent(zoom)}%`;
 
+    const folded = this._low && !this._unfolded;
+    const header = this._low ? html`
+      <button class="header" aria-expanded=${folded ? 'false' : 'true'} @click=${() => { this._unfolded = folded; }}>
+        <span class="header-title">Navigator</span>
+        <span aria-hidden="true">${folded ? '\u25b8' : '\u25be'}</span>
+      </button>` : html`
+      <div class="header">
+        <span class="header-title">Navigator</span>
+      </div>`;
+    if (folded) return html`<div class="section folded">${header}</div>`;
+
     return html`
       <div class="section">
-        <div class="header">
-          <span class="header-title">Navigator</span>
-        </div>
+        ${header}
         <div class="minimap-container"
           @pointerdown=${this._onMinimapPointerDown}
           @pointermove=${this._onMinimapPointerMove}
