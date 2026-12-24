@@ -1,0 +1,209 @@
+// src/engine/mask-limit.ts
+//
+// The one place where a mask limits a change of pixels. There are two rules:
+//
+// 1. What is painted is multiplied by coverage before it is laid down
+//    (MaskLimit.apply, drawLimited). For every operation used here the result
+//    is linear in the alpha of what is laid, so that is the mix of the layer
+//    without and with the change, whatever the blend mode.
+// 2. What is computed from the layer's own pixels (a fill's patch) is mixed
+//    with them pixel by pixel (limitPixels).
+
+import type { PixelRect } from '../utils/image-diff.js';
+import { createOffscreenCanvas, get2dContext, drawImageSafe, type AnyCanvas, type Ctx2D } from './canvas-pool.js';
+import { MASK_TILE, type Mask } from './mask.js';
+import { drawCoverage } from './mask-ops.js';
+
+/** The box of the tiles that hold a mask's bounds, as far as they are on the document. */
+function frameOf(mask: Mask): PixelRect {
+  if (!mask.bounds) return { x: 0, y: 0, w: 0, h: 0 };
+  const { x, y, w, h } = mask.bounds;
+  const left = Math.floor(x / MASK_TILE) * MASK_TILE, top = Math.floor(y / MASK_TILE) * MASK_TILE;
+  return {
+    x: left, y: top,
+    w: Math.min(mask.width, Math.ceil((x + w) / MASK_TILE) * MASK_TILE) - left,
+    h: Math.min(mask.height, Math.ceil((y + h) / MASK_TILE) * MASK_TILE) - top,
+  };
+}
+
+const sameRect = (a: PixelRect, b: PixelRect) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+
+/**
+ * A mask ready to limit drawing. Owns a canvas with the coverage around its
+ * bounds, made when first needed; a rectangle of whole pixels needs none. The
+ * canvas belongs here and not to the mask, or each of the many masks history
+ * holds would keep one.
+ */
+export class MaskLimit {
+  private _mask: Mask;
+  private _frame: PixelRect;
+  private _canvas: AnyCanvas | null = null;
+
+  constructor(mask: Mask) {
+    this._mask = mask;
+    this._frame = frameOf(mask);
+  }
+
+  get mask(): Mask { return this._mask; }
+
+  /** The box nothing outside of which can change; without size when the mask is empty. */
+  get bounds(): PixelRect { return this._mask.bounds ?? this._frame; }
+
+  /** Makes the canvas ahead of time, so that the first use doesn't have to wait for it. */
+  prepare() {
+    if (this._canvas || this._mask.solid || !this._mask.bounds) return;
+    this._canvas = createOffscreenCanvas(this._frame.w, this._frame.h);
+    drawCoverage(get2dContext(this._canvas), this._mask, this._frame);
+  }
+
+  /**
+   * Multiplies what is on `ctx`, whose transform maps document pixels, by the
+   * coverage: inside `region`, or all of it. A region should start and end on
+   * whole pixels of the canvas, or those along its sides are limited in part.
+   */
+  apply(ctx: Ctx2D, region?: PixelRect) {
+    const { bounds, everything } = this._mask;
+    if (everything) return;
+    ctx.save();
+    if (region) {
+      // Without the clip, all the rest of the canvas would be cleared.
+      ctx.beginPath();
+      ctx.rect(region.x, region.y, region.w, region.h);
+      ctx.clip();
+    }
+    if (bounds) this._lay(ctx, bounds, 'destination-in');
+    else {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    }
+    ctx.restore();
+  }
+
+  /** Takes off `ctx` what the mask covers, in the measure it does: Delete, the hole a lift leaves, the part of a preview that will stay. */
+  erase(ctx: Ctx2D) {
+    const { bounds } = this._mask;
+    if (!bounds) return;
+    ctx.save();
+    this._lay(ctx, bounds, 'destination-out');
+    ctx.restore();
+  }
+
+  private _lay(ctx: Ctx2D, bounds: PixelRect, op: GlobalCompositeOperation) {
+    ctx.globalCompositeOperation = op;
+    ctx.globalAlpha = 1;
+    if (this._mask.solid) {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(bounds.x, bounds.y, bounds.w, bounds.h);
+      return;
+    }
+    this.prepare();
+    drawImageSafe(ctx, this._canvas!, this._frame.x, this._frame.y);
+  }
+
+  /** Limits by another mask from now on. Where its canvas would have the same place and size, only the tiles that differ are written. */
+  update(mask: Mask) {
+    if (mask === this._mask) return;
+    const before = this._mask, frame = frameOf(mask);
+    const keep = mask.width === before.width && mask.height === before.height && !mask.solid && sameRect(frame, this._frame);
+    this._mask = mask;
+    this._frame = frame;
+    if (!keep) this.release();
+    else if (this._canvas) drawCoverage(get2dContext(this._canvas), mask, frame, before);
+  }
+
+  /** Frees the canvas. It is made again if the limit is used after all. */
+  release() {
+    if (this._canvas) this._canvas.width = this._canvas.height = 0;
+    this._canvas = null;
+  }
+}
+
+/**
+ * Lays what `draw` paints within `region` (document pixels) onto `target` with
+ * `op`. With a limit it is painted on a canvas of its own, limited and laid as
+ * one; without, straight onto `target` with `op` set, so another `op` than
+ * source-over is for a `draw` that is a single fill or image. `draw` never
+ * sets the operation itself.
+ */
+export function drawLimited(
+  target: Ctx2D, region: PixelRect, limit: MaskLimit | null,
+  draw: (ctx: Ctx2D) => void, op: GlobalCompositeOperation = 'source-over',
+) {
+  if (!limit) {
+    target.save();
+    target.globalCompositeOperation = op;
+    draw(target);
+    target.restore();
+    return;
+  }
+  const { width, height } = limit.mask;
+  // All of it that is on the document, though only the part within the mask's
+  // bounds is laid: a shape cut off there would come out a little different
+  // along its edge than one drawn without a limit.
+  const x = Math.max(0, Math.floor(region.x)), y = Math.max(0, Math.floor(region.y));
+  const w = Math.min(width, Math.ceil(region.x + region.w)) - x, h = Math.min(height, Math.ceil(region.y + region.h)) - y;
+  const { bounds } = limit;
+  if (Math.max(x, bounds.x) >= Math.min(x + w, bounds.x + bounds.w) || Math.max(y, bounds.y) >= Math.min(y + h, bounds.y + bounds.h)) return;
+  const canvas = createOffscreenCanvas(w, h);
+  const ctx = get2dContext(canvas);
+  ctx.translate(-x, -y);
+  ctx.save();
+  draw(ctx);
+  ctx.restore();
+  limit.apply(ctx);
+  target.save();
+  target.globalCompositeOperation = op;
+  drawImageSafe(target, canvas, x, y);
+  target.restore();
+  canvas.width = canvas.height = 0;
+}
+
+/**
+ * Limits a change worked out in memory: `after` becomes `before` plus the share
+ * of the change that the coverage is, mixed as a canvas would (by alpha).
+ * Where nothing is covered it is `before` byte for byte, where all is it stays
+ * as it was, and where both have the same alpha it keeps that. The images lie
+ * on the document, all of them, with their top-left corner at (x, y). Yields
+ * after each tile it had to copy or mix.
+ */
+export function* limitPixels(before: ImageData, after: ImageData, x: number, y: number, mask: Mask): Generator<void, void> {
+  const { width, height } = after;
+  const from = new Uint32Array(before.data.buffer, before.data.byteOffset, width * height);
+  const to = new Uint32Array(after.data.buffer, after.data.byteOffset, width * height);
+  const b = before.data, a = after.data;
+  for (let row = Math.floor(y / MASK_TILE); row * MASK_TILE < y + height; row++) {
+    const top = Math.max(y, row * MASK_TILE), bottom = Math.min(y + height, (row + 1) * MASK_TILE);
+    for (let col = Math.floor(x / MASK_TILE); col * MASK_TILE < x + width; col++) {
+      const left = Math.max(x, col * MASK_TILE), right = Math.min(x + width, (col + 1) * MASK_TILE);
+      const tile = mask.tiles[row * mask.cols + col];
+      if (tile === 255) continue;
+      for (let py = top; py < bottom; py++) {
+        const start = (py - y) * width - x;
+        if (tile === 0) {
+          to.set(from.subarray(start + left, start + right), start + left);
+          continue;
+        }
+        const inTile = (py - row * MASK_TILE) * MASK_TILE - col * MASK_TILE;
+        for (let px = left; px < right; px++) {
+          const m = tile[inTile + px], i = start + px;
+          if (m === 255 || to[i] === from[i]) continue;
+          if (m === 0) {
+            to[i] = from[i];
+            continue;
+          }
+          const k = i * 4;
+          const old = b[k + 3] * (255 - m), fresh = a[k + 3] * m, sum = old + fresh;
+          if (sum === 0) {
+            to[i] = from[i];
+            continue;
+          }
+          a[k] = (b[k] * old + a[k] * fresh) / sum;
+          a[k + 1] = (b[k + 1] * old + a[k + 1] * fresh) / sum;
+          a[k + 2] = (b[k + 2] * old + a[k + 2] * fresh) / sum;
+          a[k + 3] = sum / 255;
+        }
+      }
+      yield;
+    }
+  }
+}
