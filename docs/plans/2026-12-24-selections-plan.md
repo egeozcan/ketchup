@@ -314,6 +314,31 @@ interface SerializedMask { id: string; width: number; height: number; bytes: num
 
 `crop` entries from `_transformDocument` and `commitCrop` get `selection: { before, after: transformSelection(…) }` (`transformMask`, or null where nothing is left), with nothing selected too: that says so, where a missing part means an older entry.
 
+### 3.7 Measured on the finished code
+
+The production build, six layers of 4096 × 4096, the wavy lasso of 1480 px radius (54 data tiles), headless Chromium without a GPU: medians of five, by the `selection` group of `docs/performance/profile.js`. By themselves, in one go, most operations came out as given above or quicker (Soften by 8, 100 and 200 in 135, 550 and 840 ms, Grow by 200 in 1050, the lasso in 22); a little slower were `fromAlpha` (125) and `matching` (157), and moving a mask of noise, every tile of it data, by whole pixels takes 93 ms, not 40.
+
+| | ms |
+|---|---|
+| letting go of the lasso (mask, outline and step) | 33 |
+| a 600 px lasso more or less | 6 |
+| Grow by 8 / by 200 | 216 / 2090 |
+| Shrink by 8 / by 200 | 230 / 2190 |
+| Soften by 8 / 100 / 200 | 234 / 910 / 1650 |
+| wand, connected / anywhere / all layers | 675 / 475 / 770 |
+| the layer's pixels | 260 |
+| Undo or Redo of a step that only selects | 0.2 |
+| reading the outline off / shaded / a tick | 2.4 / 4.5 / 0.2 |
+| lifting its 3170 × 3140 pixels, first frame included / putting them down | 250 / 140 |
+| Delete / Fill | 180 / 230 |
+| a frame of a pan, with and without a selection | 0.4 |
+| a frame of a 120 px stroke with a selection / without | 2.9 / 5.6 |
+| the end of that stroke with / without | 93 / 81 |
+| the fill tool, on the 40% selected / the whole page without a selection | 570 / 1060 |
+
+- **On the page a job takes up to twice its own time**: a browser holds a timer that follows on another for 4 ms, after each slice of 6. No slice was over 15 ms. With a pan begun the moment Grow, Shrink or Soften was pressed, by 8 to 200, the page was never kept for more than 40 ms while they ran, and one task in two rounds of seven was over 50 ms: one of 70, right after Soften had ended.
+- **Without a selection** strokes, dots and fills were measured against the build before this branch, with the groups `strokes`, `fills` and `draw`. All were the same but one: a flood of a page that isn't of one colour took about 890 ms before and 1220 since package 4, whose fill finds the area first and then goes over it twice more. `paintArea` now looks for the box of what changes from the ends of each row, and looks a colour up only where it differs from its neighbour's. In ten rounds by turns the two builds then took the same time (work of 460 to 590 ms now, 480 to 630 before the branch; run in one go, 540 to 600 mostly in both, with outliers to 950 in both).
+
 ## 4. Left out, and why
 
 - **Quick mask (painting the selection)**: layer masks, next, bring painting on a mask; the same code can then serve it.
