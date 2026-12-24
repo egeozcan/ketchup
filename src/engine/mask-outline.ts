@@ -39,23 +39,53 @@ function cellsOf(tile: Uint8Array, shift: number, level: number, w: number, h: n
   }
   const { cells } = pyramid;
   for (let n = cells.length; n < shift; n++) {
-    const side = MASK_TILE >> (n + 1);
+    const side = MASK_TILE >> (n + 1), across = side * 2;
     const out = new Uint8Array(side * side);
-    if (n === 0) {
-      for (let y = 0; y < h; y++) {
-        const row = y << MASK_TILE_SHIFT, to = (y >> 1) * side;
-        for (let x = 0; x < w; x++) out[to + (x >> 1)] |= tile[row + x] >= level ? IN : OUT;
+    // Without a branch or a second look at a cell: a large selection from a
+    // photo has millions of pixels here, of which every other may be in.
+    const whatHas = (coverage: number) => IN + ((coverage - level) >>> 31) * (OUT - IN);
+    if (n > 0) {
+      const finer = cells[n - 1];
+      for (let y = 0, i = 0; y < across; y += 2) {
+        for (let x = y * across, end = x + across; x < end; x += 2) {
+          out[i++] = finer[x] | finer[x + 1] | finer[x + across] | finer[x + across + 1];
+        }
+      }
+    } else if (w === MASK_TILE && h === MASK_TILE) {
+      for (let y = 0, i = 0; y < across; y += 2) {
+        for (let x = y * across, end = x + across; x < end; x += 2) {
+          out[i++] = whatHas(tile[x]) | whatHas(tile[x + 1]) | whatHas(tile[x + across]) | whatHas(tile[x + across + 1]);
+        }
       }
     } else {
-      const finer = cells[n - 1], across = side * 2;
-      for (let y = 0; y < across; y++) {
-        const row = y * across, to = (y >> 1) * side;
-        for (let x = 0; x < across; x++) out[to + (x >> 1)] |= finer[row + x];
+      // Only what is on the document.
+      for (let y = 0; y < h; y++) {
+        const row = y << MASK_TILE_SHIFT, to = (y >> 1) * side;
+        for (let x = 0; x < w; x++) out[to + (x >> 1)] |= whatHas(tile[row + x]);
       }
     }
     cells.push(out);
   }
   return cells[shift - 1];
+}
+
+/** How large the cells are that are looked at zoomed out: 2^this pixels a side. */
+const cellShift = (zoom: number) => (zoom >= 1 ? 0 : Math.min(MASK_TILE_SHIFT, Math.floor(Math.log2(1 / zoom))));
+
+/**
+ * Finds out, a tile at a time, what `outline` will need to know about a new
+ * mask at about this zoom. For a large one from pixels, that is most of what
+ * it would do, at one go, once the mask is what is selected.
+ */
+export function* prepareOutline(mask: Mask, zoom: number): Generator<void, void> {
+  const shift = cellShift(zoom);
+  if (!shift) return;
+  for (let i = 0; i < mask.tiles.length; i++) {
+    const tile = mask.tiles[i], col = i % mask.cols, row = (i - col) / mask.cols;
+    if (typeof tile === 'number') continue;
+    cellsOf(tile, shift, mask.level, Math.min(MASK_TILE, mask.width - col * MASK_TILE), Math.min(MASK_TILE, mask.height - row * MASK_TILE));
+    yield;
+  }
 }
 
 /**
@@ -130,7 +160,7 @@ function classifyIn(
 function classifyOut(
   mask: Mask, { zoom, panX, panY }: OutlineView, has: Uint8Array, stride: number, x0: number, y0: number, x1: number, y1: number,
 ) {
-  const shift = Math.min(MASK_TILE_SHIFT, Math.floor(Math.log2(1 / zoom))), cell = 1 << shift;
+  const shift = cellShift(zoom), cell = 1 << shift;
   // The cells of the document that may be under the view's part, and the pixel of each.
   const pixels = (from: number, to: number, pan: number, length: number) => {
     const first = Math.max(0, Math.floor((from - pan) / zoom / cell) - 1);

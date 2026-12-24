@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Mask, MASK_TILE, MASK_TILE_BYTES, type MaskTile } from '../src/engine/mask.ts';
-import { outline, type OutlineView } from '../src/engine/mask-outline.ts';
+import { outline, prepareOutline, type OutlineView } from '../src/engine/mask-outline.ts';
 
 /** A mask from a function of the pixel. */
 function maskOf(width: number, height: number, coverage: (x: number, y: number) => number): Mask {
@@ -158,5 +158,17 @@ describe('outline', () => {
     expect(inFirst(soft)).toBeGreaterThan(0);
     expect(inFirst(hard)).toBe(0);
     expect(inFirst(soft)).toBeGreaterThan(0);
+  });
+
+  it('needs no look at the coverage any more once that has been gone over, a tile at a time', () => {
+    const make = () => maskOf(600, 300, (x, y) => (Math.hypot(x - 250, y - 140) < 90 ? 255 : 0));
+    const view = { zoom: 0.2, panX: 0, panY: 0, width: 120, height: 60 };
+    const mask = make(), shown = drawn(make(), view), data = mask.tiles.filter(t => typeof t !== 'number') as Uint8Array[];
+    expect(data.length).toBeGreaterThan(1);
+    expect([...prepareOutline(mask, view.zoom)]).toHaveLength(data.length);
+    for (const tile of data) tile.fill(0);
+    expect(drawn(mask, view)).toEqual(shown);
+    // Zoomed in, only what shows is looked at anyway.
+    expect([...prepareOutline(make(), 1)]).toHaveLength(0);
   });
 });
