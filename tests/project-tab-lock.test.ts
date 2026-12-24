@@ -458,9 +458,9 @@ describe('one tab edits a project at a time', () => {
     const locks = fakeLocks();
     const { app, canvas, project } = await makeSavingApp();
     // Committing the float lands it in history, which marks work.
-    canvas.clearSelection.mockImplementation(() => { (app as any)._markDirty(); });
+    canvas.finishWork.mockImplementation(() => { (app as any)._markDirty(); });
     await stealElsewhere(locks, project.id);
-    expect(canvas.clearSelection).toHaveBeenCalled();
+    expect(canvas.finishWork).toHaveBeenCalled();
     expect((app as any)._stranded).toBe(true);
   });
 
@@ -851,6 +851,21 @@ describe('one tab edits a project at a time', () => {
     });
   });
 
+  it('lets go of its project out of the page though typed text is put away, which only this editor has', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const locks = fakeLocks();
+    const { app, canvas } = makeApp();
+    app.storageBackend = new MockBackend();
+    document.body.append(app);
+    await app.whenReady();
+    await settle();
+    const name = `ketchup-project:${(app as any)._currentProject.id}`;
+    expect(locks.held.has(name)).toBe(true);
+    canvas.hasUnplacedText = vi.fn(() => true);
+    app.remove();
+    await vi.waitFor(() => expect(locks.held.has(name)).toBe(false));
+  });
+
   it('keeps the project while out of the page if its work could not be stored', async () => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     const locks = fakeLocks();
@@ -1013,8 +1028,9 @@ describe('one tab edits a project at a time', () => {
     expect(flush).toHaveBeenCalledTimes(1);
     expect(answers).toContainEqual({ type: 'kept', id: 'p', asks: ['a'] });
     expect((editing as any)._readOnly).toBe(false);
-    // A dialog over the editor stays: the tab kept the project.
+    // A dialog over the editor stays, and typed text that couldn't land: the tab kept the project.
     expect(canvas.dismissResizeDialog).not.toHaveBeenCalled();
+    expect(canvas.discardText).not.toHaveBeenCalled();
 
     answers.length = 0;
     other.postMessage({ type: 'release', id: 'p', ask: 'a' });
@@ -1058,6 +1074,8 @@ describe('one tab edits a project at a time', () => {
     expect((editing as any)._readOnly).toBe(true);
     expect((editing as any)._projectLock).toBeNull();
     expect(canvas.dismissResizeDialog).toHaveBeenCalled();
+    // The project went elsewhere, without text that lay outside the selection.
+    expect(canvas.discardText).toHaveBeenCalledTimes(1);
   });
 
   it('answers an open yes/no question no as soon as a hand-over starts, and clears nothing after', async () => {
@@ -1094,7 +1112,7 @@ describe('one tab edits a project at a time', () => {
       ctx.clearCanvas();
       (editing as any)[flag] = false;
     }
-    expect(canvas.clearSelection).toHaveBeenCalledTimes(1);   // the hand-over's own commit
+    expect(canvas.finishWork).toHaveBeenCalledTimes(1);   // the hand-over's own commit
     expect(canvas.clearCanvas).not.toHaveBeenCalled();
 
     // Rendered read-only or replacing: the question is answered no as well.
@@ -1535,7 +1553,7 @@ describe('a newer build', () => {
     expect((app as any)._backend).toBeInstanceOf(IndexedDBBackend);
 
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open('ketchup-projects', 10);
+      const req = indexedDB.open('ketchup-projects', 11);
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
@@ -1571,7 +1589,7 @@ describe('a newer build', () => {
     await vi.waitFor(() => expect((app as any)._backendClosed).toBe(true));
     // Another window, on a newer build, upgrades storage meanwhile.
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open('ketchup-projects', 10);
+      const req = indexedDB.open('ketchup-projects', 11);
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
@@ -1645,9 +1663,9 @@ describe('a newer build', () => {
     (canvas as any)._cropRectValue = { x: 0, y: 0, w: 5, h: 5 };
     expect(canvas.hasInteractionInProgress()).toBe(true);
     (canvas as any)._cropRectValue = null;
-    (canvas as any)._selectionDrawing = true;
+    Object.defineProperty((canvas as any)._selectionTool, 'pressed', { configurable: true, value: true });
     expect(canvas.hasInteractionInProgress()).toBe(true);
-    (canvas as any)._selectionDrawing = false;
+    delete (canvas as any)._selectionTool.pressed;
     const answer = dialog.show(100, 100, 10, 10);
     expect(canvas.hasInteractionInProgress()).toBe(true);
     dialog.dismiss();

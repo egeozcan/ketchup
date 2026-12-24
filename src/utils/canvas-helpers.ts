@@ -29,6 +29,8 @@ const RAW_HEADER_BYTES = 16;
 
 const MAX_RAW_DIMENSION = 16384; // the app's largest canvas side
 
+const DEFLATE_PIECE = 1 << 18;
+
 /**
  * Stored pixel data that is corrupt or malformed (bad header or size, truncated
  * or invalid deflate stream, undecodable PNG), as opposed to a failure to read
@@ -72,7 +74,7 @@ let compressionTimedOutAt = -Infinity;
  * emitted earlier). Safari 16.4-16.5 truncates output when the flush exceeds
  * 16 KB (WebKit bug 254021), which would corrupt stored blobs; this catches it.
  */
-function canCompress(): Promise<boolean> {
+export function canCompress(): Promise<boolean> {
   if (compressionVerdict !== null) return Promise.resolve(compressionVerdict);
   if (!hasCompressionApis()) return Promise.resolve(false);
   if (!compressionTest) {
@@ -179,6 +181,65 @@ function checkRawSize(width: number, height: number) {
   }
 }
 
+/**
+ * Everything in `parts` as one deflate stream. Only for a browser that
+ * `canCompress()` trusts with it. The browser compresses each piece it is
+ * handed in one go, on this thread, and a blob's own stream hands over 2 MB
+ * at once, which can take it 200 ms; so it is read in pieces of a few
+ * milliseconds, each of which comes in a task of its own.
+ */
+export function deflate(parts: BlobPart[]): Promise<Blob> {
+  const blob = new Blob(parts);
+  let at = 0;
+  const pieces = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    async pull(controller) {
+      if (at >= blob.size) {
+        controller.close();
+        return;
+      }
+      const piece = blob.slice(at, at + DEFLATE_PIECE);
+      at += DEFLATE_PIECE;
+      controller.enqueue(new Uint8Array(await piece.arrayBuffer()));
+    },
+  }, { highWaterMark: 0 });
+  return new Response(pieces.pipeThrough(new CompressionStream('deflate'))).blob();
+}
+
+/**
+ * The `length` bytes that were deflated into `source`. Data that isn't deflate,
+ * or holds more or less than that, is a PixelDecodeError; a blob that can't be
+ * read from storage fails with the browser's own error.
+ */
+export async function inflate(source: Blob | Uint8Array<ArrayBuffer>, length: number): Promise<Uint8Array<ArrayBuffer>> {
+  if (!canDecompress()) throw new Error('DecompressionStream is unavailable');
+  const out = new Uint8Array(length);
+  const stream = source instanceof Uint8Array ? new ReadableStream<Uint8Array<ArrayBuffer>>({
+    start(controller) {
+      controller.enqueue(source);
+      controller.close();
+    },
+  }) : source.stream();
+  const reader = stream.pipeThrough(new DecompressionStream('deflate')).getReader();
+  let off = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (off + value.length > out.length) throw new PixelDecodeError('Stored pixel data is larger than expected');
+      out.set(value, off);
+      off += value.length;
+    }
+    if (off !== out.length) throw new PixelDecodeError('Stored pixel data is truncated');
+  } catch (err) {
+    await reader.cancel().catch(() => undefined);
+    // A blob read failure (missing or unreadable storage) isn't a decode error.
+    if (err instanceof PixelDecodeError || isBlobReadError(err)) throw err;
+    // Otherwise the stream rejecting (a TypeError) means the deflate data is invalid.
+    throw new PixelDecodeError('Stored pixel data is not valid deflate', err);
+  }
+  return out;
+}
+
 async function encodeRaw(imageData: ImageData): Promise<Blob> {
   const header = new ArrayBuffer(RAW_HEADER_BYTES);
   const view = new DataView(header);
@@ -186,9 +247,7 @@ async function encodeRaw(imageData: ImageData): Promise<Blob> {
   view.setUint32(4, RAW_VERSION);
   view.setUint32(8, imageData.width);
   view.setUint32(12, imageData.height);
-  const body = new Blob([imageData.data as unknown as BlobPart]).stream()
-    .pipeThrough(new CompressionStream('deflate'));
-  const compressed = await new Response(body).blob();
+  const compressed = await deflate([imageData.data as unknown as BlobPart]);
   return new Blob([header, compressed], { type: 'application/octet-stream' });
 }
 
@@ -210,34 +269,9 @@ async function readRawHeader(blob: Blob) {
 
 async function decodeRaw(blob: Blob, raw: { width: number; height: number; body?: Uint8Array<ArrayBuffer> }): Promise<ImageData> {
   const { width, height, body } = raw;
-  if (!canDecompress()) throw new Error('DecompressionStream is unavailable');
   checkRawSize(width, height);
-  const out = new Uint8ClampedArray(width * height * 4);
-  const stream = body ? new ReadableStream<Uint8Array<ArrayBuffer>>({
-    start(controller) {
-      controller.enqueue(body);
-      controller.close();
-    },
-  }) : blob.slice(RAW_HEADER_BYTES).stream();
-  const reader = stream.pipeThrough(new DecompressionStream('deflate')).getReader();
-  let off = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (off + value.length > out.length) throw new PixelDecodeError('Stored pixel data is larger than expected');
-      out.set(value, off);
-      off += value.length;
-    }
-    if (off !== out.length) throw new PixelDecodeError('Stored pixel data is truncated');
-  } catch (err) {
-    await reader.cancel().catch(() => undefined);
-    // A blob read failure (missing or unreadable storage) isn't a decode error.
-    if (err instanceof PixelDecodeError || isBlobReadError(err)) throw err;
-    // Otherwise the stream rejecting (a TypeError) means the deflate data is invalid.
-    throw new PixelDecodeError('Stored pixel data is not valid deflate', err);
-  }
-  return new ImageData(out, width, height);
+  const pixels = await inflate(body ?? blob.slice(RAW_HEADER_BYTES), width * height * 4);
+  return new ImageData(new Uint8ClampedArray(pixels.buffer), width, height);
 }
 
 async function decodePng(blob: Blob): Promise<ImageBitmap> {

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
+import { installStreams, readBlob } from './helpers.ts';
 
 type Helpers = typeof import('../src/utils/canvas-helpers.ts');
 
@@ -11,32 +12,6 @@ async function freshHelpers(): Promise<Helpers> {
 
 const NativeCompression = CompressionStream;
 const NativeDecompression = DecompressionStream;
-
-/** jsdom's Blob has no `stream()`, which the module needs; give it one, and restore the real streams. */
-function installStreams() {
-  vi.stubGlobal('CompressionStream', NativeCompression);
-  vi.stubGlobal('DecompressionStream', NativeDecompression);
-  if (typeof Blob.prototype.stream !== 'function') {
-    Blob.prototype.stream = function (this: Blob) {
-      const blob = this;
-      return new ReadableStream({
-        async start(controller) {
-          controller.enqueue(new Uint8Array(await readBlob(blob)));
-          controller.close();
-        },
-      });
-    };
-  }
-}
-
-function readBlob(blob: Blob): Promise<ArrayBuffer> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as ArrayBuffer);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsArrayBuffer(blob);
-  });
-}
 
 /** Something drawImage accepts, with the close() a real ImageBitmap has. */
 function fakeBitmap() {
@@ -91,6 +66,31 @@ describe('raw KTCH pixel format', () => {
     expect(back.width).toBe(7);
     expect(back.height).toBe(5);
     expect(Array.from(back.data)).toEqual(Array.from(source.data));
+  });
+
+  it('hands the browser little to compress at a time, since it compresses each piece in one go on the main thread', async () => {
+    installStreams();
+    const helpers = await freshHelpers();
+    const pieces: number[] = [];
+    vi.stubGlobal('CompressionStream', class {
+      constructor(format: CompressionFormat) {
+        const inner = new NativeCompression(format);
+        const count = new TransformStream<Uint8Array, Uint8Array>({
+          transform(piece, controller) {
+            pieces.push(piece.length);
+            controller.enqueue(piece);
+          },
+        });
+        void count.readable.pipeTo(inner.writable as WritableStream<Uint8Array>);
+        return { readable: inner.readable, writable: count.writable };
+      }
+    });
+    const source = pixels(700, 600);
+    const blob = await helpers.imageDataToBlob(source);
+    expect(pieces.reduce((sum, n) => sum + n, 0)).toBeGreaterThanOrEqual(source.data.length);
+    expect(Math.max(...pieces)).toBeLessThanOrEqual(256 * 1024);
+    const back = await helpers.blobToImageData(blob, 700, 600);
+    expect(back.data.every((v, i) => v === source.data[i])).toBe(true);
   });
 
   it('decodes onto a canvas through putImageData without altering pixels', async () => {

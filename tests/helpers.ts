@@ -1,7 +1,9 @@
 import { vi } from 'vitest';
 import { getDefaultDescriptor } from '../src/engine/brush-presets.ts';
+import type { Mask } from '../src/engine/mask.ts';
 import { NO_SYMMETRY } from '../src/engine/symmetry.ts';
 import type { BrushDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, InkDescriptor, TipDescriptor } from '../src/engine/types.ts';
+import { DEFAULT_SELECT_OPTIONS, type SelectOptions } from '../src/tools/selection-options.ts';
 import type { DrawingState, Layer } from '../src/types.ts';
 
 type BrushOverrides = Omit<Partial<BrushDescriptor>, 'tip' | 'ink' | 'dynamics' | 'jitter' | 'scatter' | 'color' | 'fade' | 'texture'> & {
@@ -82,7 +84,7 @@ export function makeLayer(
 }
 
 export function makeState(
-  overrides: Omit<Partial<DrawingState>, 'brush'> & { brush?: BrushOverrides } = {},
+  overrides: Omit<Partial<DrawingState>, 'brush' | 'selectOptions'> & { brush?: BrushOverrides; selectOptions?: Partial<SelectOptions> } = {},
 ): DrawingState {
   const documentWidth = overrides.documentWidth ?? 100;
   const documentHeight = overrides.documentHeight ?? 100;
@@ -99,6 +101,9 @@ export function makeState(
     stampImage: overrides.stampImage ?? null,
     activeStampId: overrides.activeStampId ?? null,
     stampSize: overrides.stampSize ?? 120,
+    fillTolerance: overrides.fillTolerance ?? 32,
+    selectOptions: { ...DEFAULT_SELECT_OPTIONS, ...overrides.selectOptions },
+    selectMode: overrides.selectMode ?? 'new',
     layers,
     activeLayerId: overrides.activeLayerId ?? layers[0]?.id ?? '',
     layersPanelOpen: overrides.layersPanelOpen ?? true,
@@ -166,7 +171,7 @@ export function makeAppCanvasStub(overrides: Record<string, unknown> = {}) {
     pasteSelection: vi.fn(),
     pasteExternalImage: vi.fn(),
     deleteSelection: vi.fn(),
-    clearSelection: vi.fn(),
+    finishWork: vi.fn(),
     cancelCrop: vi.fn(),
     dismissResizeDialog: vi.fn(),
     commitCrop: vi.fn(),
@@ -187,18 +192,23 @@ export function makeAppCanvasStub(overrides: Record<string, unknown> = {}) {
     pushLayerOperation: vi.fn(),
     isTransformActive: vi.fn(() => false),
     hasPendingText: vi.fn(() => false),
+    hasUnplacedText: vi.fn(() => false),
+    discardText: vi.fn(),
+    escapeText: vi.fn(),
     hasInteractionInProgress: vi.fn(() => false),
     commitPendingText: vi.fn(),
     getTransformValues: vi.fn(() => null),
     setTransformValue: vi.fn(),
     getFloatKey: vi.fn(() => null),
     previewFloatCommit: vi.fn(() => null),
-    getHistoryAsCommitted: vi.fn(() => ({ history: [], index: -1 })),
+    getHistoryAsCommitted: vi.fn(() => ({ history: [], index: -1, selection: null })),
     getViewport: vi.fn(() => ({ zoom: 1, panX: 0, panY: 0 })),
     getViewportSize: vi.fn(() => ({ width: 800, height: 600 })),
     getHistory: vi.fn(() => []),
     getHistoryIndex: vi.fn(() => -1),
     getHistoryTrimmedCount: vi.fn(() => 0),
+    selection: null as Mask | null,
+    setSelection: vi.fn(),
     getLayerRevision: vi.fn(() => 0),
     cancelGesture: vi.fn(),
     isGestureActive: vi.fn(() => false),
@@ -206,7 +216,14 @@ export function makeAppCanvasStub(overrides: Record<string, unknown> = {}) {
     focusText: vi.fn(),
     flushViewportChange: vi.fn(),
     selectAll: vi.fn(),
-    selectAllCanvas: vi.fn(),
+    deselect: vi.fn(),
+    reselect: vi.fn(),
+    invertSelection: vi.fn(),
+    fillSelection: vi.fn(),
+    canNudge: false,
+    nudgeSelection: vi.fn(),
+    escapeSelection: vi.fn(() => false),
+    getSelectedImage: vi.fn(() => null),
     duplicateInPlace: vi.fn(),
     clearCanvas: vi.fn(),
     saveCanvas: vi.fn(),
@@ -236,7 +253,11 @@ export function makeTransformManagerStub(overrides: Record<string, unknown> = {}
     dispose: vi.fn(),
     cancel: vi.fn(() => new ImageData(1, 1)),
     commit: vi.fn(),
+    showHandles: true,
     hasChanged: vi.fn(() => true),
+    wholePixelMove: vi.fn(() => ({ x: 1, y: 0 })),
+    grab: vi.fn(),
+    nudge: vi.fn(),
     getSourceRect: vi.fn(() => ({ x: 0, y: 0, w: 1, h: 1 })),
     getBounds: vi.fn(() => ({ x: 0, y: 0, w: 1, h: 1 })),
     onPointerDown: vi.fn(() => true),
@@ -262,4 +283,33 @@ export function polyfillModalDialogs() {
       setTimeout(() => this.dispatchEvent(new Event('close')), 0);
     };
   }
+}
+
+const NativeCompression = globalThis.CompressionStream;
+const NativeDecompression = globalThis.DecompressionStream;
+
+/** jsdom's Blob has no `stream()`, which stored pixels and masks need; give it one, and restore the real streams. */
+export function installStreams() {
+  vi.stubGlobal('CompressionStream', NativeCompression);
+  vi.stubGlobal('DecompressionStream', NativeDecompression);
+  if (typeof Blob.prototype.stream !== 'function') {
+    Blob.prototype.stream = function (this: Blob) {
+      const blob = this;
+      return new ReadableStream({
+        async start(controller) {
+          controller.enqueue(new Uint8Array(await readBlob(blob)));
+          controller.close();
+        },
+      });
+    };
+  }
+}
+
+export function readBlob(blob: Blob): Promise<ArrayBuffer> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsArrayBuffer(blob);
+  });
 }

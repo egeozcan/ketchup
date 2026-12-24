@@ -12,6 +12,8 @@ import { resolveGrain, applyGrain, type Grain } from './brush-texture.js';
 import { wrapDegrees } from './angle.js';
 import { TiledSnapshot, SNAPSHOT_WHOLE_PIXELS } from './tiled-snapshot.js';
 import { applyTransform, multiply, sameFootprint, CopyRegions, type Linear, type SymmetryTransform } from './symmetry.js';
+import { limitedAlpha, type MaskLimit } from './mask-limit.js';
+import { intersectRect } from '../utils/image-diff.js';
 import { initInkState, applyDepletion, applyBuildup, applyPickup, lerpOklab, varyColor, type ColorRolls } from './ink-model.js';
 
 /** Mixed into the stroke's seed for the flow jitter's own random stream. */
@@ -65,6 +67,8 @@ export interface StrokeOptions {
   alphaLocked?: boolean;
   /** Lay every dab once under each of these (see symmetryTransforms), the identity first; absent or only the identity for a plain stroke. */
   symmetry?: readonly SymmetryTransform[];
+  /** Only what this lets through is laid on the layer (every copy where it lands); the dabs, and what a wet brush picks up, don't know of it. */
+  limit?: MaskLimit | null;
 }
 
 /** A dab as it is laid, but for where. */
@@ -268,6 +272,9 @@ export class StampStrokeEngine {
   private _color = '';
   private _eraser = false;
   private _alphaLocked = false;
+  private _limit: MaskLimit | null = null;
+  /** What the last commit laid the stroke from, the limit applied (see landed). */
+  private _laid: AnyCanvas | null = null;
   private _colorMode = false;
   private _secondary = '';
   /** Colour dynamics change the colour of a dab (never on the eraser). */
@@ -366,6 +373,7 @@ export class StampStrokeEngine {
     this._color = eraser ? '' : (color.length === 9 ? color.slice(0, 7) : color);
     this._eraser = eraser;
     this._alphaLocked = options.alphaLocked === true;
+    this._limit = options.limit ?? null;
     this._secondary = options.secondaryColor && options.secondaryColor.length === 9 ? options.secondaryColor.slice(0, 7) : options.secondaryColor ?? '';
     this._dynamicColor = !eraser && colorDynamicsActive(descriptor.color);
     // The per-dab colour path serves both what is picked up and what varies.
@@ -1063,29 +1071,48 @@ export class StampStrokeEngine {
 
   /**
    * Composite the stroke onto `target`. Returns false when no stroke was in
-   * progress; otherwise getDirtyBounds() covers every pixel it could change.
+   * progress; otherwise getDirtyBounds() covers every pixel it could change,
+   * of which its limit leaves only those within the mask's bounds.
    */
   commit(target: CanvasRenderingContext2D): boolean {
     if (!this._descriptor) return false;
 
     this._finishSegment();
 
+    const box = this.getDirtyBounds();
+    const bounds = box && this._limit ? intersectRect(box, this._limit.bounds) : box;
+    const grained = this._grain && !this._grain.perTip && bounds ? this._grainedBuffer() : null;
     this._bufferPool.commit(
       target,
       this._color,
       this._descriptor.opacity,
       this._eraser,
-      this.getDirtyBounds(),
+      bounds,
       this._colorMode,
       this._descriptor.blendMode,
       this._alphaLocked,
-      this._grain && !this._grain.perTip ? this._grainedBuffer() : null,
+      grained,
+      this._limit,
     );
+    this._laid = bounds && (grained ?? this._bufferPool.current);
     this._descriptor = null;
     this._inkState = null;
     this._unpinTip();
     this._clearTintCache();
     return true;
+  }
+
+  /**
+   * Whether the stroke just committed laid anything its limit let through. It
+   * reads the stroke back where the mask has coverage, so it is for a commit
+   * that changed no pixel, to tell a miss from paint of the colour that was
+   * there.
+   */
+  landed(): boolean {
+    const laid = this._laid, limit = this._limit, box = this.getDirtyBounds();
+    if (!laid || !box) return false;
+    if (!limit) return true;
+    return (this.sparseRegions() ?? [box]).some(r => limit.mask.touches(r) && limitedAlpha(laid, r, limit));
   }
 
   /** Disjoint regions for a sparse stroke, or null when one box is cheaper. */
@@ -1103,6 +1130,7 @@ export class StampStrokeEngine {
   }
 
   releaseBuffer() {
+    this._laid = null;
     this._bufferPool.release();
     for (const canvas of [this._tintCanvas, this._grainCanvas, this._dabScratch]) {
       if (canvas) canvas.width = canvas.height = 0;
@@ -1307,6 +1335,8 @@ export class StampStrokeEngine {
     /** The brush's mode and the layer's alpha lock, which the preview applies as commit does (see paintStroke). */
     mode: BrushBlendMode;
     alphaLocked: boolean;
+    /** What the stroke is limited to, which is applied once it is tinted, as commit does. */
+    limit: MaskLimit | null;
     color: string | null;
     bounds: { x: number; y: number; w: number; h: number } | null;
   } | null {
@@ -1317,6 +1347,7 @@ export class StampStrokeEngine {
       opacity: this._descriptor.opacity,
       mode: this._descriptor.blendMode,
       alphaLocked: this._alphaLocked,
+      limit: this._limit,
       color: this._colorMode ? null : this._color,
       bounds: this.getDirtyBounds(),
     };

@@ -20,6 +20,8 @@ import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { toolIcons, toolLabels, toolShortcuts } from './tool-icons.js';
 import { usesSymmetry } from './symmetry-overlay.js';
 import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
+import { SELECTION_COMMANDS, type SelectionCommand } from './selection-commands.js';
+import { renderSelectionCommands, renderSelectionControls, renderSelectionHint, selectionStyles } from './selection-panel.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import './image-menu.js';
@@ -50,7 +52,7 @@ const PRESET_CATEGORIES: { id: BrushPreset['category']; label: string }[] = [
   { id: 'effects', label: 'Effects' },
 ];
 
-type SettingsPanel = 'color' | 'brush' | 'symmetry';
+type SettingsPanel = 'color' | 'brush' | 'symmetry' | 'selection';
 
 type BrushPage = 'stroke' | 'tip' | 'stylus' | 'shape' | 'scatter' | 'color' | 'texture' | 'ink';
 
@@ -895,7 +897,8 @@ export class ToolSettings extends LitElement {
       align-items: center;
       justify-content: center;
       width: 1.75rem;
-      height: 1.75rem;
+      /* Any higher makes the bar higher, and lifting pixels would shift the canvas under the drag. */
+      height: 1.625rem;
       background: #444;
       color: #ddd;
       border: 1px solid #555;
@@ -1237,7 +1240,7 @@ export class ToolSettings extends LitElement {
     :host([mobile]) .stamp-size-input {
       min-height: 2.75rem;
     }
-  `, symmetryStyles];
+  `, symmetryStyles, selectionStyles];
 
   @state() private _aspectLock = false;
   @state() private _recentStamps: StampEntry[] = [];
@@ -1381,6 +1384,10 @@ export class ToolSettings extends LitElement {
 
   private _onStampSize(e: Event) {
     this.ctx.setStampSize(Number((e.target as HTMLInputElement).value));
+  }
+
+  private _onFillTolerance(e: Event) {
+    this.ctx.setFillTolerance(Number((e.target as HTMLInputElement).value));
   }
 
   private _onUseFill(e: Event) {
@@ -1791,7 +1798,9 @@ export class ToolSettings extends LitElement {
   override updated() {
     if (this._refocusAfterClose) {
       this._refocusAfterClose = false;
-      this.shadowRoot?.querySelector<HTMLElement>('.panel-trigger, .project-name-btn')?.focus();
+      const next = this.shadowRoot?.querySelector<HTMLElement>('.panel-trigger, .project-name-btn');
+      if (next) next.focus();
+      else focusEditor(this);
     }
     this._clampOpenPanel();
   }
@@ -1816,6 +1825,7 @@ export class ToolSettings extends LitElement {
     if (!ctx || ctx.isMobile) return false;
     const tool = ctx.state.activeTool;
     if (panel === 'symmetry') return usesSymmetry(tool);
+    if (panel === 'selection') return tool === 'select' && !ctx.transformActive;
     if (panel === 'brush') return tool === 'pencil' || tool === 'eraser';
     return tool !== 'select' && tool !== 'eraser' && tool !== 'stamp';
   }
@@ -1826,6 +1836,8 @@ export class ToolSettings extends LitElement {
       return;
     }
     this._openPanel = panel;
+    // What came of the last brush made there is no news any more.
+    if (panel === 'selection') this._showTipMessage(null);
     document.addEventListener('pointerdown', this._onPanelOutsidePointer, true);
     document.addEventListener('keydown', this._onPanelEscape, true);
     window.addEventListener('resize', this._onPanelResize);
@@ -1833,6 +1845,7 @@ export class ToolSettings extends LitElement {
 
   private _closePanel() {
     if (this._openPanel === null) return;
+    if (this._openPanel === 'selection') this._ctx.value?.endShading?.();
     this._openPanel = null;
     document.removeEventListener('pointerdown', this._onPanelOutsidePointer, true);
     document.removeEventListener('keydown', this._onPanelEscape, true);
@@ -1950,6 +1963,41 @@ export class ToolSettings extends LitElement {
       </div>
     `;
   }
+
+  /** What a selection can be changed by and used for: a button with a panel on the desktop bar, on a phone straight in the tool's sheet. */
+  private _renderSelection() {
+    const commands = () => renderSelectionCommands(this.ctx, {
+      run: this._runSelectionCommand, defineBrush: this._defineFromSelection, brushMessage: this._renderTipMessage(),
+    });
+    if (this.ctx.isMobile) return commands();
+    const open = this._openPanel === 'selection';
+    return html`
+      <div class="separator"></div>
+      <div class="section panel-wrap" data-panel="selection" @focusout=${this._onPanelFocusOut}>
+        <button
+          class="panel-trigger ${open ? 'open' : ''}"
+          title="Change the selection, or do something with the selected pixels"
+          aria-haspopup="dialog"
+          aria-controls="selection-panel"
+          aria-expanded=${open ? 'true' : 'false'}
+          @click=${() => this._togglePanel('selection')}
+        >Selection <span class="chevron" aria-hidden="true">&#9660;</span></button>
+        ${open ? html`
+          <div id="selection-panel" class="settings-panel selection-panel" role="dialog" tabindex="-1" aria-label="Selection">${commands()}</div>
+        ` : nothing}
+      </div>
+    `;
+  }
+
+  private _runSelectionCommand = (command: SelectionCommand) => {
+    if (SELECTION_COMMANDS[command].onCanvas) {
+      // The keyboard goes on there, too.
+      if (this.ctx.isMobile) this.dispatchEvent(new CustomEvent('close-popover', { bubbles: true, composed: true }));
+      this._closePanel();
+      focusEditor(this);
+    }
+    this.ctx.selectionCommand(command);
+  };
 
   private _toggleBrushDropdown() {
     this._brushDropdownOpen = !this._brushDropdownOpen;
@@ -2105,6 +2153,13 @@ export class ToolSettings extends LitElement {
         </div>
       </div>
       <div class="separator"></div>
+      ${this._renderDefineBrush()}
+    `;
+  }
+
+  /** For the lifted pixels. (Selected ones have it in the Selection panel.) */
+  private _renderDefineBrush() {
+    return html`
       <div class="transform-section">
         <label>Brush</label>
         <div class="transform-row">
@@ -2657,7 +2712,7 @@ export class ToolSettings extends LitElement {
     const presetModified = state.isPresetModified || (!knownPreset && state.activePreset !== 'round');
     if (this._brushDropdownOpen) this.ctx.loadUserTips?.(['', ...this._openGroups]);
 
-    // Select tool: show transform controls or a hint
+    // Select tool: a float's values, or what to select with
     if (activeTool === 'select') {
       const imageMenu = this.ctx.isMobile ? nothing : html`
         <image-menu class="document-size"></image-menu>
@@ -2668,11 +2723,9 @@ export class ToolSettings extends LitElement {
       }
       return html`
         ${imageMenu}
-        <div class="section" style="padding:16px;color:#888;font-size:12px;text-align:center;line-height:1.5;">
-          Draw a selection to transform, or press
-          <kbd style="background:#333;padding:1px 5px;border-radius:3px;font-size:11px;">${navigator.platform?.startsWith('Mac') ? '⌘' : 'Ctrl'}+T</kbd>
-          to transform the entire layer.
-        </div>
+        ${renderSelectionControls(this.ctx)}
+        ${this._renderSelection()}
+        ${this.ctx.isMobile ? nothing : renderSelectionHint(this.ctx)}
       `;
     }
     const brushSize = brush.size;
@@ -2783,6 +2836,21 @@ export class ToolSettings extends LitElement {
 
       ${isMobile && usesSymmetry(activeTool) ? this._renderSymmetry() : nothing}
 
+      ${activeTool === 'fill' ? html`
+      <div class="section">
+        <label title="How different a colour may be and still be filled">Tolerance</label>
+        <input
+          type="range"
+          min="0"
+          max="255"
+          aria-label="Fill tolerance"
+          title="How different a colour may be and still be filled"
+          .value=${String(state.fillTolerance)}
+          @input=${this._onFillTolerance}
+        />
+        <span class="size-value">${state.fillTolerance}</span>
+      </div>
+      ` : html`
       <div class="section">
         <label>${activeTool === 'stamp' ? 'Stamp size' : 'Size'}</label>
         <input
@@ -2810,6 +2878,7 @@ export class ToolSettings extends LitElement {
             `
           : html`<span class="size-value">${brushSize}</span>`}
       </div>
+      `}
 
       ${(activeTool === 'pencil' || activeTool === 'eraser') ? html`
         <div class="separator"></div>

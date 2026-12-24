@@ -15,6 +15,15 @@ export function getDocHandlePositions(corners: Corners): Record<HandleType, Poin
   return { nw, n: mid(nw, ne), ne, e: mid(ne, se), se, s: mid(se, sw), sw, w: mid(sw, nw) };
 }
 
+/** What a press can take hold of: where it is in the view, and how far from there it is taken. */
+export interface Grip extends Point { r: number }
+
+/** The handles of what has these corners, the rotation handle too. */
+export function gripsOf(corners: Corners, config: HandleConfig, zoom: number, pan: Point): Grip[] {
+  return [...Object.values(getDocHandlePositions(corners)), getRotationHandlePos(corners, config, zoom)]
+    .map(({ x, y }) => ({ x: x * zoom + pan.x, y: y * zoom + pan.y, r: config.hitRadius }));
+}
+
 /** The middle of the corners: the transform's centre, or a perspective warp's. */
 function cornersCenter(corners: Corners): Point {
   return {

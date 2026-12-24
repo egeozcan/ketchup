@@ -47,7 +47,9 @@ const DEFAULT_DB_NAME = 'ketchup-projects';
 // the middle of a stroke.
 // v8 adds brush patterns. v9 gates sparse history and layer overlays:
 // earlier builds would load only the base PNG and lose later edits.
-const DEFAULT_VERSION = 9;
+// v10 gates selections, again without a schema change: a v9 build doesn't know
+// the `selection` history entry and would drop it with everything older.
+const DEFAULT_VERSION = 10;
 
 export class IndexedDBBackend implements StorageBackend {
   private _projects?: ProjectStore;

@@ -8,6 +8,8 @@ import type { Layer } from '../types.js';
 import { BLEND_MODE_LABELS } from '../engine/types.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
+import { IS_MAC, MOD_KEY } from '../utils/platform.js';
+import { modeForKeys } from '../tools/selection-options.js';
 
 @customElement('layers-panel')
 export class LayersPanel extends LitElement {
@@ -1020,6 +1022,13 @@ export class LayersPanel extends LitElement {
     this.ctx.setActiveLayer(id);
   }
 
+  /** Makes the layer the active one; on its thumbnail with Ctrl or Cmd, selects its pixels instead. (On a Mac, Ctrl opens the menu.) */
+  private _onRowClick(id: string, e: MouseEvent) {
+    const held = IS_MAC ? e.metaKey : e.ctrlKey;
+    if (!held || !(e.composedPath()[0] as Element).classList?.contains('layer-thumb')) this._selectLayer(id);
+    else this.ctx.selectLayerPixels(id, modeForKeys({ shift: e.shiftKey, alt: e.altKey }) ?? 'new');
+  }
+
   // ── Render ─────────────────────────────────
 
   override render() {
@@ -1123,6 +1132,11 @@ export class LayersPanel extends LitElement {
             ?disabled=${layers.length <= 1}
             @click=${() => { this.ctx.flattenImage(); this._closeContextMenu(); }}
           >Flatten Image</button>
+          <button
+            class="context-menu-item"
+            title="Select what is on this layer"
+            @click=${() => { this.ctx.selectLayerPixels(activeLayerId, 'new'); this._closeContextMenu(); }}
+          >Select Pixels</button>
         </div>
       ` : nothing}
 
@@ -1141,6 +1155,10 @@ export class LayersPanel extends LitElement {
               ?disabled=${layers.length <= 1}
               @click=${() => { this.ctx.flattenImage(); this._dropdownOpen = false; }}
             >Flatten Image</button>
+            <button
+              title="Select what is on this layer"
+              @click=${() => { this.ctx.selectLayerPixels(activeLayerId, 'new'); this._dropdownOpen = false; }}
+            >Select Pixels</button>
           </div>
         ` : nothing}
         <div class="action-bar">
@@ -1176,7 +1194,7 @@ export class LayersPanel extends LitElement {
       <div
         class="layer-row ${isActive ? 'active' : ''} ${this._draggedLayerId === layer.id ? 'dragging' : ''}"
         data-layer-id=${layer.id}
-        @click=${() => this._selectLayer(layer.id)}
+        @click=${(e: MouseEvent) => this._onRowClick(layer.id, e)}
         @contextmenu=${(e: MouseEvent) => this._onContextMenu(e, layer.id)}
         @pointerdown=${(e: PointerEvent) => this._onReorderPointerDown(layer, e)}
         @pointermove=${(e: PointerEvent) => this._onReorderPointerMove(e)}
@@ -1194,7 +1212,8 @@ export class LayersPanel extends LitElement {
             ${layer.visible ? this._eyeOpen : this._eyeClosed}
           </button>
 
-          <canvas class="layer-thumb" width="48" height="36"></canvas>
+          <canvas class="layer-thumb" width="48" height="36"
+            title=${`${MOD_KEY}click selects this layer's pixels. With Shift it adds them, with Alt it subtracts them.`}></canvas>
 
           ${isEditing
             ? html`<input

@@ -130,7 +130,7 @@ describe('a float meeting other operations', () => {
     Object.defineProperty(canvas, 'shadowRoot', { value: root });
     vi.spyOn(canvas, 'getRootNode').mockReturnValue(root);
 
-    (canvas as any)._cancelText();
+    (canvas as any)._endTextEditing();
 
     expect(document.activeElement).toBe(host);
     expect(root.activeElement).toBeNull();
@@ -175,11 +175,16 @@ describe('a float meeting other operations', () => {
   });
 
   it('lets Undo cancel a selection as soon as it is lifted', () => {
-    const { canvas } = setupCanvas();
-    const notify = vi.spyOn(canvas as any, '_notifyHistory');
-    canvas.selectAllCanvas();
+    const { canvas, layer } = setupCanvas();
+    const pixels = new ImageData(100, 100);
+    pixels.data.fill(255);
+    vi.spyOn(layer.canvas.getContext('2d')!, 'getImageData').mockReturnValue(pixels);
+    const changes: any[] = [];
+    canvas.addEventListener('history-change', e => changes.push((e as CustomEvent).detail));
+    canvas.selectAll();
+    canvas.enterTransformMode();
     expect(canvas.isTransformActive()).toBe(true);
-    expect(notify).toHaveBeenCalled();
+    expect(changes.at(-1)).toMatchObject({ canUndo: true });
   });
 });
 
@@ -550,7 +555,7 @@ describe('app shortcuts and layer changes with a float', () => {
 
     (app as any)._onKeyDown(key('d'));
 
-    expect(canvas.clearSelection).not.toHaveBeenCalled();
+    expect(canvas.finishWork).not.toHaveBeenCalled();
     expect(canvas.duplicateInPlace).toHaveBeenCalled();
     expect((app as any)._state.activeTool).toBe('select');
   });
@@ -569,7 +574,7 @@ describe('app shortcuts and layer changes with a float', () => {
     (app as any)._state = { ...(app as any)._state, activeTool: 'pencil' };
     (app as any)._buildContextValue().setTool('select');
     expect(canvas.commitTransform).not.toHaveBeenCalled();
-    expect(canvas.clearSelection).not.toHaveBeenCalled();
+    expect(canvas.finishWork).not.toHaveBeenCalled();
 
     const other = makeApp();
     (other.app as any)._state = { ...(other.app as any)._state, activeTool: 'pencil' };
@@ -583,7 +588,7 @@ describe('app shortcuts and layer changes with a float', () => {
     (app as any)._state = { ...(app as any)._state, activeTool: 'stamp' };
     (app as any)._onKeyDown({ ...key('v'), ctrlKey: false });
     expect((app as any)._state.activeTool).toBe('select');
-    expect(canvas.clearSelection).not.toHaveBeenCalled();
+    expect(canvas.finishWork).not.toHaveBeenCalled();
 
     (app as any)._state = { ...(app as any)._state, activeTool: 'select' };
     (app as any)._buildContextValue().setChildMode(true);
@@ -599,7 +604,7 @@ describe('app shortcuts and layer changes with a float', () => {
     (app as any)._onKeyDown({ ...key('h'), ctrlKey: false });
     expect((app as any)._state.activeTool).toBe('hand');
     expect(canvas.commitTransform).not.toHaveBeenCalled();
-    expect(canvas.clearSelection).not.toHaveBeenCalled();
+    expect(canvas.finishWork).not.toHaveBeenCalled();
   });
 
   it('takes keys pressed with nothing focused, unless the user last clicked away from it or it can\'t take focus', () => {
@@ -655,7 +660,7 @@ describe('app shortcuts and layer changes with a float', () => {
     const { app, canvas } = makeApp({ isTransformActive: vi.fn(() => true) });
     app.disconnectedCallback();
     // A crop being set up stays for when it's back.
-    expect(canvas.clearSelection).toHaveBeenCalledWith({ keepCrop: true });
+    expect(canvas.finishWork).toHaveBeenCalledWith({ keepCrop: true });
   });
 
   it('closes its storage only once a reopen under way has finished', async () => {
@@ -730,7 +735,7 @@ describe('app shortcuts and layer changes with a float', () => {
     (app as any)._state = { ...(app as any)._state, activeTool: 'text' };
     const esc = { ...key('Escape'), ctrlKey: false };
     (app as any)._onKeyDown(esc);
-    expect(canvas.clearSelection).toHaveBeenCalled();
+    expect(canvas.escapeText).toHaveBeenCalled();
     expect(esc.preventDefault).toHaveBeenCalled();
   });
 
@@ -742,7 +747,7 @@ describe('app shortcuts and layer changes with a float', () => {
     } finally {
       hidden.mockRestore();
     }
-    expect(canvas.clearSelection).toHaveBeenCalledWith({ keepCrop: true });
+    expect(canvas.finishWork).toHaveBeenCalledWith({ keepCrop: true });
   });
 
   it('keeps an Escape it uses (cancelling a crop) from also closing a host dialog', () => {

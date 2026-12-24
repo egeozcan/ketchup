@@ -1,5 +1,6 @@
 import { createOffscreenCanvas, get2dContext, type AnyCanvas } from './canvas-pool.js';
 import { blendKeepingAlpha } from './blend-math.js';
+import type { MaskLimit } from './mask-limit.js';
 import type { BrushBlendMode } from './types.js';
 
 type BufferCanvas = AnyCanvas;
@@ -109,7 +110,9 @@ export class StrokeBufferPool {
   /**
    * Tint and composite the buffer onto the target layer. Only `bounds` — the
    * region the stroke wrote — is processed; the buffer is transparent
-   * everywhere else, so the result is the same as a full-buffer pass.
+   * everywhere else, so the result is the same as a full-buffer pass. With a
+   * `limit` the buffer keeps only what it lets through, as the preview's does
+   * (`_tintStrokeRegion` in drawing-canvas.ts): tinted first, then limited.
    */
   commit(
     target: CanvasRenderingContext2D,
@@ -121,6 +124,7 @@ export class StrokeBufferPool {
     mode: BrushBlendMode = 'normal',
     alphaLocked = false,
     grained: BufferCanvas | null = null,
+    limit: MaskLimit | null = null,
   ) {
     // A grained stroke is laid from its own canvas (the buffer with the grain applied); the buffer stays as the dabs built it.
     const canvas = grained ?? this._canvas;
@@ -140,6 +144,7 @@ export class StrokeBufferPool {
       ctx.fillRect(x, y, w, h);
       ctx.restore();
     }
+    limit?.apply(get2dContext(canvas), bounds);
     // Eraser removes the stroke's coverage; color mode's buffer already holds
     // tinted RGBA, as does the alpha mask once tinted above.
     paintStroke(target, canvas, bounds, { opacity: strokeOpacity, eraser, mode, alphaLocked });

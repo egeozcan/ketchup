@@ -9,6 +9,38 @@ On browsers that support Progressive Web Apps, use the browser's install action 
 
 With the brush, the eraser, a shape or the fill, open **Symmetry** in the top bar (on a phone, in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show guides* hides the lines while the mirroring carries on. The guides are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
 
+## Selections
+
+With the select tool, drag to select an area; its outline marches and stays until you deselect, with any tool. The bar (on a phone, the tool's settings) has five shapes for it:
+
+- **Rectangle** and **ellipse**: drag; Shift pressed after the drag has begun makes a square or circle.
+- **Lasso** (`F`): draw round the area.
+- **Polygon**: click its corners; a double click, a click on the first corner, Enter or *Done* closes it, and Backspace takes the last corner back.
+- **Wand** (`W`): click a colour to select what is like it, as far as *Tolerance* says: only what hangs together with it (*Connected*), on this layer or as the drawing looks (*All layers*). To move or delete a shape you picked without leaving a thin line of its edge, *Grow* the selection by 1 or 2 px first.
+
+*Smooth edge* softens the steps along the outline; turn it off for pixel art. The four buttons beside the shapes start a new selection, add to the one there is, subtract from it or keep only what both have; holding Shift, Alt or both as you press does the same. Ctrl/Cmd+Shift+A, "Select Pixels" in the layers panel's menus or Ctrl/Cmd+click on a layer's picture there select what is on a layer.
+
+Once something is selected:
+
+- Drag inside the outline to move the pixels, or drag a handle to resize or turn them (with Shift evenly, with Alt about the middle); the ✓ and ✗ beside them, Enter and Escape, or a click outside finish or call it off. The outline goes along, and pixels and outline are one undo step. Ctrl/Cmd+drag moves only the outline.
+- The arrow keys move the pixels by 1, with Shift by 10. With the move tool, a drag from anywhere moves them.
+- Ctrl/Cmd+C, X, V and D copy, cut, paste and duplicate, Delete clears the area, and Ctrl/Cmd+T shows the transform's settings.
+- Ctrl/Cmd+A selects all and Shift+I inverts. A click outside, Escape, or *Deselect* on the canvas ends the selection, and Shift+D ends it or brings back the last one.
+
+All of this is also in the **Selection** panel in the bar (on a phone, below the shapes in the tool's settings), with a few things that have no key:
+
+- *Move outline*: until *Done* or Enter, drags and the arrow keys move the outline without the pixels.
+- *Grow* and *Shrink* move the edge by the *Amount*, and *Soften* blurs it, so that what you paint, move or delete fades out there. What isn't selected is shaded for a moment, to show how soft the edge has become. Where the selection reaches the edge of the page it stays full, unless you tick *Also at the page's edge*. Select all, soften by 100, invert and fill make a vignette.
+- *Define brush* makes a brush tip of what is selected.
+
+A big change of a large image can take a second or two. You can go on meanwhile, and Escape or *Cancel* on the canvas calls it off.
+
+While something is selected, the brush, the eraser, fills, shapes, text, stamps and "Clear" change only what is inside, and soft edges in proportion. What will be cut off shows faintly while you draw a shape, type or place a stamp. Alt+Backspace fills the area with the colour. Text typed where nothing is selected isn't lost: it waits until you deselect or discard it, and with another tool in use *Edit text* on the canvas brings it back.
+
+The fill tool's *Tolerance* says how different a colour may be and still be filled.
+
+What is selected is undone, redone and saved with the project.
+
 ## Changing the whole image
 
 Click **Image** (the picture and the size) in the top bar (on a phone: More, then "Whole image") to resize the image, resize the canvas around it, or rotate and flip it. *Resize image* stretches or shrinks the drawing, smoothly or pixel by pixel. *Resize canvas* adds or trims space around it, with a preview; the arrows between width and height turn the size on its side. Each applies to every layer and is one undo step. `Shift+H` flips the image left to right, handy for checking a drawing, `Shift+V` flips it upside down, and `Shift+L` and `Shift+R` turn it left and right.
@@ -42,7 +74,7 @@ Another page can host the editor and keep the image itself, for example an app t
 
 The `embedded` attribute (or property, set before the element is connected) means the host owns the document. The editor then keeps its working state in memory instead of IndexedDB and does not autosave it (unless you pass your own `storageBackend`), hides project switching and creation (recent stamps carry over from one opened document to the next), and answers the Save button and Ctrl/Cmd+S with a `save-request` event instead of opening the export dialog.
 
-A custom `storageBackend` implements the exported `StorageBackend` interface (see `MemoryBackend` for a complete one). Its `blobs.get` should reject with the exported `StorageNotFoundError` (or any error whose `name` is `"StorageNotFoundError"`) for a blob that no longer exists: loading then drops the undo steps that needed it instead of failing. Any other error fails the load and leaves stored data as it is. Reject writes that run out of space with `StorageQuotaError`.
+A custom `storageBackend` implements the exported `StorageBackend` interface (see `MemoryBackend` for a complete one). Its `blobs.get` should reject with the exported `StorageNotFoundError` (or any error whose `name` is `"StorageNotFoundError"`) for a blob that no longer exists: loading then drops the undo steps that needed it instead of failing. Any other error fails the load and leaves stored data as it is. Store and return records whole, including fields it doesn't know, since newer versions add some. Reject writes that run out of space with `StorageQuotaError`.
 
 | Member | What it does |
 |--------|--------------|

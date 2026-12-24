@@ -1,5 +1,6 @@
 import type { Point, ToolType } from '../types.js';
 import { isShapeTool } from '../tools/shapes.js';
+import type { Grip } from '../transform/transform-handles.js';
 import { applyTransform, symmetryCentre, symmetryRays, symmetryTransforms, turn, NO_SYMMETRY, type SymmetrySettings } from '../engine/symmetry.js';
 
 /** Turns symmetry on (as it last was) and off. */
@@ -282,6 +283,11 @@ export class SymmetryOverlay {
       if (at) handles.push({ axis: 'y', ...at });
     }
     return handles;
+  }
+
+  /** Those that show, for what must keep off them. */
+  grips(): Grip[] {
+    return this.key ? this.handles().map(({ x, y }) => ({ x, y, r: HANDLE_RADIUS })) : [];
   }
 
   private _handleAt(p: Point, touch: boolean): CentreHandle | null {

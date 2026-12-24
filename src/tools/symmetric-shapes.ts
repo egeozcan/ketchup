@@ -1,6 +1,6 @@
 import type { Point, ShapeType } from '../types.js';
 import { applyTransform, type SymmetryTransform } from '../engine/symmetry.js';
-import type { PixelRect } from '../utils/image-diff.js';
+import { intersectRect, type PixelRect } from '../utils/image-diff.js';
 import { drawShapePreview, shapeBounds } from './shapes.js';
 
 /** Shapes that look the same mirrored left/right, and up/down, about the middle of their box. */
@@ -60,23 +60,34 @@ export function drawSymmetricShape(
   lay(strokeColor, false);
 }
 
+/** The box around each copy that drawSymmetricShape draws, whether it is on the document or not. */
+export function symmetricShapeBoxes(
+  transforms: readonly SymmetryTransform[], start: Point, end: Point, lineWidth: number,
+): PixelRect[] {
+  const own = shapeBounds(start, end, lineWidth);
+  if (transforms.length <= 1) return [own];
+  return transforms.map(t => {
+    const corners = [[own.x, own.y], [own.x + own.w, own.y], [own.x, own.y + own.h], [own.x + own.w, own.y + own.h]]
+      .map(([x, y]) => applyTransform(t, x, y));
+    const x = Math.floor(Math.min(...corners.map(p => p.x)));
+    const y = Math.floor(Math.min(...corners.map(p => p.y)));
+    return { x, y, w: Math.ceil(Math.max(...corners.map(p => p.x))) - x, h: Math.ceil(Math.max(...corners.map(p => p.y))) - y };
+  });
+}
+
 /** Where drawSymmetricShape can paint, for the undo patch: a box per copy, or one around them all where that is no more to read. */
 export function symmetricShapeRegion(
   transforms: readonly SymmetryTransform[], start: Point, end: Point, lineWidth: number, docWidth: number, docHeight: number,
 ): PixelRect | PixelRect[] {
-  const own = shapeBounds(start, end, lineWidth);
-  if (transforms.length <= 1) return own;
+  const all = symmetricShapeBoxes(transforms, start, end, lineWidth);
+  if (transforms.length <= 1) return all[0];
   const boxes: PixelRect[] = [];
   let area = 0, left = docWidth, top = docHeight, right = 0, bottom = 0;
-  for (const t of transforms) {
-    const corners = [[own.x, own.y], [own.x + own.w, own.y], [own.x, own.y + own.h], [own.x + own.w, own.y + own.h]]
-      .map(([x, y]) => applyTransform(t, x, y));
-    const x = Math.max(0, Math.floor(Math.min(...corners.map(p => p.x))));
-    const y = Math.max(0, Math.floor(Math.min(...corners.map(p => p.y))));
-    const w = Math.min(docWidth, Math.ceil(Math.max(...corners.map(p => p.x)))) - x;
-    const h = Math.min(docHeight, Math.ceil(Math.max(...corners.map(p => p.y)))) - y;
-    if (w <= 0 || h <= 0) continue;
-    boxes.push({ x, y, w, h });
+  for (const box of all) {
+    const shown = intersectRect(box, { x: 0, y: 0, w: docWidth, h: docHeight });
+    if (!shown) continue;
+    const { x, y, w, h } = shown;
+    boxes.push(shown);
     area += w * h;
     left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x + w); bottom = Math.max(bottom, y + h);
   }

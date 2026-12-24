@@ -1,7 +1,8 @@
 import type { Point } from '../types.js';
 import { applyTransform, type SymmetryTransform } from '../engine/symmetry.js';
+import type { Mask } from '../engine/mask.js';
 import type { PixelRect } from '../utils/image-diff.js';
-import { planFill, readRegion, type FillResult } from './fill.js';
+import { layerPixels, planFill, readRegion, type FillResult } from './fill.js';
 
 export interface FillPatch { x: number; y: number; before: ImageData; after: ImageData }
 
@@ -26,16 +27,18 @@ type Area = Pick<FillResult, 'bounds' | 'count' | 'contains'>;
  * the layer as it is, not as the areas before it left it, so the result
  * doesn't depend on their order and a fill can't run on through a neighbour
  * that has just taken the same colour. A copy in an area already filled is
- * done: a background is filled once.
+ * done: a background is filled once. With `limit` each stays where that has
+ * coverage; what has none counts as beyond the document's edge does.
  */
 export function* planSymmetricFill(
   ctx: CanvasRenderingContext2D, x: number, y: number, transforms: readonly SymmetryTransform[],
-  color: string, tolerance?: number, keepAlpha = false,
+  color: string, tolerance?: number, keepAlpha = false, limit: Mask | null = null,
 ): Generator<void, FillPatch[]> {
   const { width, height } = ctx.canvas;
+  const shown = (px: number, py: number) => px >= 0 && py >= 0 && px < width && py < height && (!limit || limit.at(px, py) !== 0);
   /** One area and its edit, apart: up to 31 areas are kept until the end, so without what finding them took. */
   const find = function* (px: number, py: number): Generator<void, { area: Area; patch: FillPatch | null } | null> {
-    const result = yield* planFill(ctx, px, py, color, tolerance, keepAlpha);
+    const result = yield* planFill(ctx, px, py, color, tolerance, keepAlpha, limit);
     return result && { area: yield* compact(result), patch: result.patch };
   };
   const first = yield* find(x, y);
@@ -55,7 +58,7 @@ export function* planSymmetricFill(
       // Its middle, so a pixel's copy is a pixel and never falls between two.
       const at = applyTransform(t, px + 0.5, py + 0.5);
       const ax = Math.floor(at.x), ay = Math.floor(at.y);
-      if (ax < 0 || ay < 0 || ax >= width || ay >= height) return false;
+      if (!shown(ax, ay)) return false;
       let hit = found.find(f => f.area.contains(ax, ay));
       if (!hit) {
         const other = yield* find(ax, ay);
@@ -67,7 +70,7 @@ export function* planSymmetricFill(
       if (tried.has(hit.area)) return false;
       tried.add(hit.area);
       const patch = hit.patch;
-      if (yield* counterparts(tapped, hit.area, t, width, height)) {
+      if (yield* counterparts(tapped, hit.area, t, shown)) {
         hit.filled = true;
         // Only `patches` holds it now, and lets go of it when it is merged.
         hit.patch = null;
@@ -100,7 +103,7 @@ function* compact({ bounds, count, contains, mask }: FillResult): Generator<void
   const rows = Math.max(1, Math.floor(CHUNK_PIXELS / w));
   for (let row = 0; row < h; row++) {
     const from = (y - mask.y + row) * mask.w + x - mask.x;
-    for (let col = 0, i = row * w; col < w; col++, i++) if (mask.data[from + col] !== 0) bits[i >> 3] |= 1 << (i & 7);
+    for (let col = 0, i = row * w; col < w; col++, i++) if (mask.data[from + col] === 1) bits[i >> 3] |= 1 << (i & 7);
     if ((row + 1) % rows === 0) yield;
   }
   return {
@@ -115,18 +118,21 @@ function* compact({ bounds, count, contains, mask }: FillResult): Generator<void
 
 const pixelsOf = (n: number, p: FillPatch) => n + p.before.width * p.before.height;
 
-/** Whether `t` takes area `a` to area `b`, as far as the document shows both. */
-function* counterparts(a: Area, b: Area, t: SymmetryTransform, width: number, height: number): Generator<void, boolean> {
+/** Whether there can be something at a pixel: it is on the document, and selected if anything is. */
+type Shown = (x: number, y: number) => boolean;
+
+/** Whether `t` takes area `a` to area `b`, as far as both show. */
+function* counterparts(a: Area, b: Area, t: SymmetryTransform, shown: Shown): Generator<void, boolean> {
   // A turn or mirror image, undone.
   const back = { a: t.a, b: t.c, c: t.b, d: t.d, e: 0 - t.a * t.e - t.b * t.f, f: 0 - t.c * t.e - t.d * t.f };
-  const inB = yield* covered(b, a, back, width, height);
+  const inB = yield* covered(b, a, back, shown);
   // What of `b` comes from beyond the document's edge can't be compared; it may be a cut-off shape's rest, but not most of a page.
   if (inB.share < LIKENESS || inB.seen * 4 < inB.all) return false;
-  return (yield* covered(a, b, t, width, height)).share >= LIKENESS;
+  return (yield* covered(a, b, t, shown)).share >= LIKENESS;
 }
 
-/** How much of `area`, moved by `t`, lies on `other`, give or take 2 pixels, of what of it stays on the document. */
-function* covered(area: Area, other: Area, t: SymmetryTransform, width: number, height: number): Generator<void, { share: number; seen: number; all: number }> {
+/** How much of `area`, moved by `t`, lies on `other`, give or take 2 pixels, of what of it shows there. */
+function* covered(area: Area, other: Area, t: SymmetryTransform, shown: Shown): Generator<void, { share: number; seen: number; all: number }> {
   const step = Math.max(1, Math.floor(Math.sqrt(area.count / SAMPLES)));
   const { x, y, w, h } = area.bounds;
   let all = 0, seen = 0, on = 0, visits = 0;
@@ -136,7 +142,7 @@ function* covered(area: Area, other: Area, t: SymmetryTransform, width: number, 
       all++;
       const at = applyTransform(t, px + 0.5, py + 0.5);
       const ax = Math.floor(at.x), ay = Math.floor(at.y);
-      if (ax < 0 || ay < 0 || ax >= width || ay >= height) continue;
+      if (!shown(ax, ay)) continue;
       seen++;
       if (NEAR.some(([dx, dy]) => other.contains(ax + dx, ay + dy))) on++;
     }
@@ -194,7 +200,7 @@ function* separate(ctx: CanvasRenderingContext2D, patches: FillPatch[]): Generat
       out.push(members[0]);
       continue;
     }
-    const before = yield* readRegion(ctx, rect.x, rect.y, rect.w, rect.h);
+    const before = yield* readRegion(layerPixels(ctx), rect.x, rect.y, rect.w, rect.h);
     const after = new ImageData(rect.w, rect.h);
     after.data.set(before.data);
     yield;

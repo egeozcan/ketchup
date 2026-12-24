@@ -3,15 +3,13 @@ import { customElement, state } from 'lit/decorators.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
 import type { ToolType } from '../types.js';
-import { toolIcons, toolLabels, toolShortcuts, actionIcons, CHILD_TOOLS, shapesIcon } from './tool-icons.js';
+import { toolIcons, selectionShapeIcons, toolLabels, toolShortcuts, actionIcons, CHILD_TOOLS, shapesIcon } from './tool-icons.js';
+import { MOD_KEY } from '../utils/platform.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { IMAGE_COMMANDS } from './image-commands.js';
 import './tool-settings.js';
 import { keyIsForEditorOf } from '../utils/focus-editor.js';
 import { butterflyIcon, symmetryIcons, symmetryInUse, symmetryLabels, symmetryOf } from './symmetry-panel.js';
-
-/** Modifier-key prefix for shortcut hints: ⌘ on Apple platforms, Ctrl+ elsewhere. */
-const modKey = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '\u2318' : 'Ctrl+';
 
 const shapeToolGroup: ToolType[] = [...SHAPE_TOOLS];
 
@@ -537,6 +535,10 @@ export class AppToolbar extends LitElement {
     return this.ctx.state.childMode ? 'Export as PNG' : 'Export…';
   }
 
+  private get _clearLabel(): string {
+    return this.ctx.selection ? 'Clear selected pixels' : 'Clear layer';
+  }
+
   private _onFullscreenChange = () => {
     this._isFullscreen = !!document.fullscreenElement;
   };
@@ -608,6 +610,11 @@ export class AppToolbar extends LitElement {
     this._observedRail = tools;
   }
 
+  /** The select tool's is the shape it selects with. */
+  private _toolIcon(tool: ToolType) {
+    return tool === 'select' ? selectionShapeIcons[this.ctx.state.selectOptions.shape] : toolIcons[tool];
+  }
+
   private _selectTool(tool: ToolType) {
     this.ctx.setTool(tool);
   }
@@ -651,7 +658,7 @@ export class AppToolbar extends LitElement {
                   aria-pressed=${activeTool === tool}
                   @click=${() => this._selectTool(tool)}
                 >
-                  ${toolIcons[tool]}
+                  ${this._toolIcon(tool)}
                 </button>
               `,
             )}
@@ -663,7 +670,7 @@ export class AppToolbar extends LitElement {
       <div class="action-group">
         <div class="separator"></div>
         <button
-          title=${`Undo (${modKey}Z)`}
+          title=${`Undo (${MOD_KEY}Z)`}
           aria-label="Undo"
           ?disabled=${!this.ctx.canUndo}
           @click=${() => this.ctx.undo()}
@@ -671,7 +678,7 @@ export class AppToolbar extends LitElement {
           ${actionIcons.undo}
         </button>
         <button
-          title=${`Redo (${modKey}Shift+Z)`}
+          title=${`Redo (${MOD_KEY}Shift+Z)`}
           aria-label="Redo"
           ?disabled=${!this.ctx.canRedo}
           @click=${() => this.ctx.redo()}
@@ -679,13 +686,13 @@ export class AppToolbar extends LitElement {
           ${actionIcons.redo}
         </button>
         <button
-          title=${this.ctx.embedded ? this._saveLabel : `${this._saveLabel} (${modKey}S)`}
+          title=${this.ctx.embedded ? this._saveLabel : `${this._saveLabel} (${MOD_KEY}S)`}
           aria-label=${this._saveLabel}
           @click=${() => this.ctx.saveCanvas()}
         >
           ${actionIcons.save}
         </button>
-        <button title="Clear layer" aria-label="Clear layer" @click=${() => this.ctx.clearCanvas()}>
+        <button title=${this._clearLabel} aria-label=${this._clearLabel} @click=${() => this.ctx.clearCanvas()}>
           ${actionIcons.clear}
         </button>
       </div>
@@ -838,7 +845,7 @@ export class AppToolbar extends LitElement {
             aria-expanded=${this._popoverGroup === i}
             aria-controls="mobile-tool-popover"
             @click=${() => this._onMobileToolTap(group, i)}
-          >${isShapeGroup ? shapesIcon : toolIcons[displayTool]}${mirrored ? html`<span class="symmetry-badge">${symmetryIcons[mode]}</span>` : ''}</button>
+          >${isShapeGroup ? shapesIcon : this._toolIcon(displayTool)}${mirrored ? html`<span class="symmetry-badge">${symmetryIcons[mode]}</span>` : ''}</button>
         `;
       })}
 
@@ -946,7 +953,7 @@ export class AppToolbar extends LitElement {
         <div class="popover-divider"></div>
         ` : ''}
         <button class="menu-btn" @click=${() => { this.ctx.saveCanvas(); this._closePopover(); }}>${actionIcons.save} ${this._saveLabel}</button>
-        <button class="menu-btn" @click=${() => { this.ctx.clearCanvas(); this._closePopover(); }}>${actionIcons.clear} Clear layer</button>
+        <button class="menu-btn" @click=${() => { this.ctx.clearCanvas(); this._closePopover(); }}>${actionIcons.clear} ${this._clearLabel}</button>
         <div class="popover-divider"></div>
         <button class="menu-btn" @click=${this._toggleFullscreen}>
           ${this._isFullscreen
@@ -974,7 +981,7 @@ export class AppToolbar extends LitElement {
               class=${activeTool === tool ? 'active' : ''}
               title=${toolLabels[tool]}
               @click=${() => { this.ctx.setTool(tool); this._lastToolPerGroup.set(this._popoverGroup!, tool); }}
-            >${toolIcons[tool]}</button>
+            >${this._toolIcon(tool)}</button>
           `)}
         </div>
       ` : ''}

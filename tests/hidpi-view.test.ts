@@ -102,6 +102,33 @@ describe('DrawingCanvas on a high-DPI screen', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it('keeps the document where it is on the screen when the view is resized under a pointer that is down, and is back once it is resized back', () => {
+    const { canvas, mainCanvas } = setup(100, 100);
+    const layOut = (top: number, width: number, height: number) => {
+      const rect = { left: 10, top, width, height };
+      (canvas as any).getBoundingClientRect = () => rect;
+      Object.defineProperty(mainCanvas, 'getBoundingClientRect', { configurable: true, value: () => rect });
+      (canvas as any)._invalidateCanvasRect();
+      (canvas as any)._resizeToFit();
+    };
+    layOut(60, 800, 700);
+    canvas.setViewport(0.75, 100, 125);
+    const under = () => (canvas as any)._clientToDoc(410, 400);
+    const before = under();
+    const pointers: Map<number, unknown> = (canvas as any)._pointers;
+    pointers.set(1, { x: 400, y: 340, type: 'mouse' });
+    // The bar takes a second line, as it does for the values of pixels a drag has just lifted.
+    layOut(103, 800, 657);
+    expect(under()).toEqual(before);
+    expect(canvas.getViewport()).toEqual({ zoom: 0.75, panX: 100, panY: 82 });
+    pointers.clear();
+    layOut(60, 800, 700);
+    expect(canvas.getViewport()).toEqual({ zoom: 0.75, panX: 100, panY: 125 });
+    // With nothing held, the middle stays in the middle.
+    layOut(103, 800, 657);
+    expect(canvas.getViewport().panY).toBe(104);
+  });
+
   it('leaves the canvases alone when nothing changed', () => {
     setDevicePixelRatio(2);
     const { mainCanvas, resize } = setup(100, 100);

@@ -4,6 +4,9 @@ import type { ProjectMeta, BrushTipMeta } from '../storage/types.js';
 import type { SymmetrySettings } from '../engine/symmetry.js';
 import type { ConfirmOptions } from '../components/confirm-dialog.js';
 import type { ImageCommand } from '../components/image-commands.js';
+import type { SelectionCommand } from '../components/selection-commands.js';
+import type { SelectMode, SelectOptions } from '../tools/selection-options.js';
+import type { PixelRect } from '../utils/image-diff.js';
 import type { BlendMode, BrushDescriptor, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from '../engine/types.js';
 
 export interface DrawingContextValue {
@@ -14,6 +17,10 @@ export interface DrawingContextValue {
   setUseFill: (useFill: boolean) => void;
   setBrushSize: (size: number) => void;
   setStampSize: (size: number) => void;
+  setFillTolerance: (tolerance: number) => void;
+  /** Changes some of the select tool's settings. */
+  setSelectOptions: (options: Partial<SelectOptions>) => void;
+  setSelectMode: (mode: SelectMode) => void;
   setStampImage: (img: HTMLImageElement | null, stampId?: string | null) => void;
   undo: () => void;
   redo: () => void;
@@ -21,6 +28,12 @@ export interface DrawingContextValue {
   clearCanvas: (allLayers?: boolean) => void;
   /** Turns or flips the whole document (one undo step), or opens the dialog that asks for its new size. */
   imageCommand: (command: ImageCommand) => void;
+  /** Does something to the selection, or with the selected pixels or the float: by the command's key or a button. Ignored mid-gesture. */
+  selectionCommand: (command: SelectionCommand) => void;
+  /** Has what isn't selected shaded no more, as it is after a change of the selection's edge: the panel for that has been closed. */
+  endShading: () => void;
+  /** Selects a layer's pixels, or combines them with the selection, without making it the active layer. */
+  selectLayerPixels: (layerId: string, how: SelectMode) => void;
   /** False while the document can't be changed here (read-only, or another being opened). */
   imageEditable: boolean;
   /** Save: opens the export dialog standalone (in Child Mode, downloads a PNG), asks the host (`save-request`) when embedded. */
@@ -28,7 +41,8 @@ export interface DrawingContextValue {
   /** A host page owns the document; project management is its business. See `DrawingApp.embedded`. */
   embedded: boolean;
   // Layer operations
-  addLayer: (name?: string) => string;
+  /** `endsSelection`: in the same undo step nothing is selected any more (a paste). */
+  addLayer: (name?: string, options?: { endsSelection?: boolean }) => string;
   deleteLayer: (id: string) => void;
   setActiveLayer: (id: string) => void;
   setLayerVisibility: (id: string, visible: boolean) => void;
@@ -58,7 +72,7 @@ export interface DrawingContextValue {
   userTips: BrushTipMeta[];
   /** The user's custom presets, listed under "Custom". */
   userPresets: BrushPreset[];
-  /** Makes a custom brush from the current selection's pixels and selects it. Resolves to a message when it can't, else null. */
+  /** Makes a custom brush from the selected pixels, or the float's, and chooses it. Resolves to a message when it can't, else null. */
   defineBrushFromSelection: () => Promise<string | null>;
   /** Makes a custom brush from an image file and selects it. Resolves to a message when it can't, else null. */
   defineBrushFromFile: (file: Blob, name?: string) => Promise<string | null>;
@@ -102,6 +116,12 @@ export interface DrawingContextValue {
   openNewProject: () => void;
   deleteProject: (id: string) => void;
   renameProject: (id: string, name: string) => void;
+  /** What is selected: the box round it in document pixels, and whether that is the whole document in full. Null when nothing is. */
+  selection: { bounds: PixelRect; everything: boolean } | null;
+  /** Whether a selection is being worked out for long enough to show it. */
+  selectionBusy: boolean;
+  /** Whether there is an earlier selection to go back to, with nothing selected now. */
+  canReselect: boolean;
   /** True when the TransformManager is active */
   transformActive: boolean;
   /** Get current transform values for numeric panel, or null if not in transform mode */

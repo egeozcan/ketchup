@@ -596,7 +596,7 @@ describe('airbrush loop in the canvas', () => {
   it('stops when the tool changes, by the stroke being finalized and by its own check', () => {
     const a = setup();
     (a.canvas as any)._onPointerDown(a.ev(40, 0));
-    a.canvas.clearSelection();
+    a.canvas.finishWork();
     expect(a.loop()).toHaveLength(0);
 
     const b = setup();

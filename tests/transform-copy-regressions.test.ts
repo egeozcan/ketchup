@@ -65,7 +65,7 @@ describe('DrawingCanvas transformed selection clipboard operations', () => {
     const layerCtx = layer.canvas.getContext('2d')!;
     const clearRectSpy = vi.spyOn(layerCtx, 'clearRect');
     const commit = vi.spyOn(canvas, 'commitTransform');
-    const pushHistory = vi.spyOn(canvas as any, '_pushDrawHistory').mockImplementation(() => {});
+    const pushHistory = vi.spyOn(canvas as any, '_pushDrawHistory').mockImplementation(() => true);
 
     canvas.cutSelection();
 
@@ -77,8 +77,9 @@ describe('DrawingCanvas transformed selection clipboard operations', () => {
     expect((canvas as any)._clipboard.width).toBe(16);
     expect((canvas as any)._clipboardOrigin).toEqual({ x: 5, y: 7 });
     expect(canvas.isTransformActive()).toBe(false);
-    // The lift's hole is what stays: one undo step back to before it.
-    expect(pushHistory).toHaveBeenCalledWith(true);
+    // The lift's hole is what stays: one undo step back to before it. Only
+    // that is read back.
+    expect(pushHistory).toHaveBeenCalledWith(true, { x: 20, y: 30, w: 10, h: 10 }, { before: null, after: null });
   });
 
   it('cutSelection of a pasted image removes the layer it came on', () => {

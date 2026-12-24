@@ -3,6 +3,7 @@ import type { ToolType } from '../types.js';
 import type { DocumentTransform } from '../utils/document-transform.js';
 import type { SymmetryChange } from '../utils/document-symmetry.js';
 import type { TipMask } from '../engine/tip-mask.js';
+import type { PixelRect } from '../utils/image-diff.js';
 import type { PressureCurveName, BrushDescriptor, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture } from '../engine/types.js';
 
 // ---------------------------------------------------------------------------
@@ -26,6 +27,9 @@ export interface ToolSettings {
   useFill: boolean;
   brushSize: number;
   stampSize?: number;
+  fillTolerance?: number;
+  /** A SelectOptions, read through normalizeSelectOptions; absent in settings stored before the select tool had shapes: the defaults. */
+  selectOptions?: unknown;
   opacity?: number;
   flow?: number;
   hardness?: number;
@@ -83,7 +87,25 @@ export interface SerializedLayerSnapshot {
   imageData: SerializedImageData;
 }
 
-export type SerializedHistoryEntry =
+/** A selection (`utils/mask-codec.ts`): either `rect`, when it is just that rectangle of whole pixels, or the blob `blobRef`. */
+export interface SerializedMask {
+  /** The same in every record that holds this very mask, so that loading makes it one object again. */
+  id: string;
+  /** The document's size. */
+  width: number;
+  height: number;
+  /** What it takes in memory once decoded. */
+  bytes: number;
+  rect?: PixelRect;
+  blobRef?: BlobRef;
+}
+
+export interface SerializedSelectionChange {
+  before: SerializedMask | null;
+  after: SerializedMask | null;
+}
+
+export type SerializedHistoryEntry = (
   | { type: 'draw'; layerId: string; before: SerializedImageData; after: SerializedImageData }
   | { type: 'patch'; layerId: string; parts?: { x: number; y: number; before: SerializedImageData; after: SerializedImageData }[]; x: number; y: number; before: SerializedImageData; after: SerializedImageData }
   | { type: 'add-layer'; layer: SerializedLayerSnapshot; index: number }
@@ -116,7 +138,12 @@ export type SerializedHistoryEntry =
     }
   | { type: 'blend-mode'; layerId: string; before: string; after: string }
   | { type: 'alpha-lock'; layerId: string; before: boolean; after: boolean }
-  | { type: 'transform'; layerId: string; before: SerializedImageData; after: SerializedImageData };
+  | { type: 'transform'; layerId: string; before: SerializedImageData; after: SerializedImageData }
+  | { type: 'selection'; selection: SerializedSelectionChange }
+) & {
+  /** Absent in entries stored before selections existed, and with a backend that drops it. */
+  selection?: SerializedSelectionChange;
+};
 
 export interface SerializedLayer {
   id: string;
@@ -131,11 +158,16 @@ export interface SerializedLayer {
   pixelHash?: string;
 }
 
-export function layerBlobRefs(layer: SerializedLayer): BlobRef[] {
-  const refs = [layer.imageBlobRef];
-  if (Array.isArray(layer.patches)) {
-    for (const patch of layer.patches) if (typeof patch?.blobRef === 'string') refs.push(patch.blobRef);
+/** The blobs a stored project's state points at: its layers' and its selection's. */
+export function stateBlobRefs(state: Pick<ProjectStateRecord, 'layers' | 'selection'>): BlobRef[] {
+  const refs: BlobRef[] = [];
+  for (const layer of state.layers) {
+    refs.push(layer.imageBlobRef);
+    if (Array.isArray(layer.patches)) {
+      for (const patch of layer.patches) if (typeof patch?.blobRef === 'string') refs.push(patch.blobRef);
+    }
   }
+  if (typeof state.selection?.blobRef === 'string') refs.push(state.selection.blobRef);
   return refs;
 }
 
@@ -154,6 +186,8 @@ export interface ProjectStateRecord {
   canvasHeight: number;
   layers: SerializedLayer[];
   activeLayerId: string;
+  /** What is selected; absent when nothing is, and in projects stored before selections existed. */
+  selection?: SerializedMask;
   layersPanelOpen: boolean;
   historyIndex: number;
   /** Ordered entry keys for this saved drawing. Legacy entries use their numeric record index. */

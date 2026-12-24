@@ -178,14 +178,14 @@ describe('DrawingApp', () => {
 
     const ctx = (app as any)._buildContextValue();
 
-    // clearSelection was not called yet
-    expect((app as any).canvas.clearSelection).not.toHaveBeenCalled();
+    // finishWork was not called yet
+    expect((app as any).canvas.finishWork).not.toHaveBeenCalled();
 
     ctx.addLayer();
 
     // addLayer changes the active layer, so any float from the old layer
     // must be committed first — just like setActiveLayer does.
-    expect((app as any).canvas.clearSelection).toHaveBeenCalled();
+    expect((app as any).canvas.finishWork).toHaveBeenCalled();
   });
 
   it('commits the float before flushing the save when switching projects', async () => {
@@ -200,7 +200,7 @@ describe('DrawingApp', () => {
 
     // Track call ordering
     const callOrder: string[] = [];
-    (app as any).canvas.clearSelection = vi.fn(() => callOrder.push('clearSelection'));
+    (app as any).canvas.finishWork = vi.fn(() => callOrder.push('finishWork'));
 
     // Stub _flushPendingSaveAndWait to record the call and resolve immediately
     (app as any)._flushPendingSaveAndWait = vi.fn(async () => callOrder.push('flush'));
@@ -218,9 +218,9 @@ describe('DrawingApp', () => {
 
     // The float must be committed BEFORE the save flush, so the save
     // captures the layer with the float content (no hole).
-    expect(callOrder).toContain('clearSelection');
+    expect(callOrder).toContain('finishWork');
     expect(callOrder).toContain('flush');
-    expect(callOrder.indexOf('clearSelection')).toBeLessThan(callOrder.indexOf('flush'));
+    expect(callOrder.indexOf('finishWork')).toBeLessThan(callOrder.indexOf('flush'));
   });
 
   it('commits the float before flushing the save when creating a new project', async () => {
@@ -229,7 +229,7 @@ describe('DrawingApp', () => {
     (app as any)._currentProject = { id: 'old', name: 'Old', createdAt: 0, updatedAt: 0, thumbnail: null };
 
     const callOrder: string[] = [];
-    (app as any).canvas.clearSelection = vi.fn(() => callOrder.push('clearSelection'));
+    (app as any).canvas.finishWork = vi.fn(() => callOrder.push('finishWork'));
     (app as any)._flushPendingSaveAndWait = vi.fn(async () => callOrder.push('flush'));
     (app as any)._dirty = true;
 
@@ -249,11 +249,11 @@ describe('DrawingApp', () => {
 
     await vi.advanceTimersByTimeAsync(0);
 
-    // clearSelection must happen BEFORE flush so the save captures the
+    // finishWork must happen BEFORE flush so the save captures the
     // layer with the float committed (no hole).
-    expect(callOrder).toContain('clearSelection');
+    expect(callOrder).toContain('finishWork');
     expect(callOrder).toContain('flush');
-    expect(callOrder.indexOf('clearSelection')).toBeLessThan(callOrder.indexOf('flush'));
+    expect(callOrder.indexOf('finishWork')).toBeLessThan(callOrder.indexOf('flush'));
   });
 
   it('makes a new project white, or empty where a transparent background is asked for', async () => {
@@ -322,8 +322,8 @@ describe('DrawingApp', () => {
 
     await (app as any)._resetToFreshProject();
 
-    // clearSelection must be called to discard any float from the old project
-    expect((app as any).canvas.clearSelection).toHaveBeenCalled();
+    // finishWork must be called to discard any float from the old project
+    expect((app as any).canvas.finishWork).toHaveBeenCalled();
   });
 
   it('commits the floating selection when switching tools via keyboard shortcut', () => {
@@ -337,7 +337,7 @@ describe('DrawingApp', () => {
 
     expect((app as any)._state.activeTool).toBe('pencil');
     // The float must be committed before switching away from the select tool
-    expect((app as any).canvas.clearSelection).toHaveBeenCalled();
+    expect((app as any).canvas.finishWork).toHaveBeenCalled();
   });
 
   it('suppresses shortcuts when a modal dialog is in the event path', () => {
@@ -391,7 +391,7 @@ describe('DrawingApp', () => {
     expect(event.preventDefault).not.toHaveBeenCalled();
   });
 
-  it('does not call clearSelection when selecting the already-active layer', () => {
+  it('does not call finishWork when selecting the already-active layer', () => {
     const app = createAppWithCanvasSpies();
 
     // Add a second layer so we have something to distinguish
@@ -404,17 +404,17 @@ describe('DrawingApp', () => {
     // Set activeLayerId to the first layer
     const layer1Id = (app as any)._state.layers[0].id;
     (app as any)._state = { ...(app as any)._state, activeLayerId: layer1Id };
-    (app as any).canvas.clearSelection.mockClear();
+    (app as any).canvas.finishWork.mockClear();
 
     const ctx = (app as any)._buildContextValue();
 
     // Select the already-active layer (e.g. clicking the layer row or opacity slider)
     ctx.setActiveLayer(layer1Id);
 
-    // clearSelection must NOT be called — the layer didn't change, so
+    // finishWork must NOT be called — the layer didn't change, so
     // there's no reason to commit a float or finalize a stroke.
-    // BUG: currently clearSelection IS called, destroying any active float.
-    expect((app as any).canvas.clearSelection).not.toHaveBeenCalled();
+    // BUG: currently finishWork IS called, destroying any active float.
+    expect((app as any).canvas.finishWork).not.toHaveBeenCalled();
   });
 
   it('leaves a project whose stored data failed to load as it is, carrying on in a new one', async () => {

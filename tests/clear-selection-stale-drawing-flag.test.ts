@@ -1,34 +1,21 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
+import { attachCanvasElements, makeLayer, makeState } from './helpers.ts';
 
 /**
- * Bug: clearSelection() does not reset the _selectionDrawing flag.
+ * Bug: finishWork() left a selection being dragged out as it was.
  *
  * Repro:
- *   1. Switch to the select tool and begin dragging a selection rectangle
- *      (_selectionDrawing = true, _startPoint set to drag origin).
- *   2. While still dragging (before pointerup), press a keyboard shortcut to
- *      switch to a different tool (e.g. 'p' for pencil).
- *      → drawing-app calls canvas.clearSelection() then changes the tool.
- *   3. clearSelection() commits any float and finalises any brush/move
- *      stroke, but it does NOT reset _selectionDrawing or _startPoint.
- *   4. Later the user switches back to the select tool.
- *   5. On pointer-move (without clicking), _handleSelectPointerMove checks
- *      `if (this._selectionDrawing && this._startPoint)` — both are still
- *      truthy from step 1, so a spurious selection rectangle is drawn on the
- *      preview canvas using the stale _startPoint.
+ *   1. Begin dragging a selection rectangle with the select tool.
+ *   2. While still dragging, press a tool's key: drawing-app calls
+ *      canvas.finishWork() and changes the tool.
+ *   3. Later switch back to the select tool and move the pointer without a
+ *      button held: the rectangle was drawn on from where it had begun.
  *
- * Root cause:
- *   clearSelection() handles _drawing, _moveTempCanvas, _textEditing, _cropRect,
- *   and _float — but never checks or resets _selectionDrawing.  When no float
- *   exists, _commitFloat() returns early without calling _clearFloatState()
- *   (which would have reset _selectionDrawing).
- *
- * Expected:
- *   After clearSelection(), _selectionDrawing must be false so that a stale
- *   in-progress selection rectangle cannot leak into subsequent tool usage.
+ * After finishWork() nothing of the drag may be left: not in what later
+ * moves draw, nor in what the release selects.
  */
-describe('clearSelection resets _selectionDrawing', () => {
+describe('finishWork during a selection drag', () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -38,41 +25,47 @@ describe('clearSelection resets _selectionDrawing', () => {
     vi.useRealTimers();
   });
 
-  it('resets _selectionDrawing when called mid-selection-drag', () => {
-    const canvas = new DrawingCanvas();
+  function dragging() {
+    const canvas = new DrawingCanvas(), c = canvas as any;
+    const layer = makeLayer(100, 100);
+    c._ctx = { value: { state: makeState({ layers: [layer], activeLayerId: layer.id, activeTool: 'select' }) } };
+    const { previewCanvas } = attachCanvasElements(canvas, 100, 100);
+    c.composite = vi.fn();
+    c.requestUpdate = vi.fn();
+    const send = (type: string, x: number, y: number, buttons = 1) => c[type]({
+      pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons, clientX: x, clientY: y, preventDefault() {},
+    });
+    send('_onPointerDown', 20, 20);
+    send('_onPointerMove', 60, 50);
+    const box = vi.spyOn(previewCanvas.getContext('2d')!, 'rect');
+    return { canvas, box, send, tool: c._selectionTool };
+  }
 
-    // Simulate a selection drag in progress (pointerdown fired, pointerup not yet).
-    (canvas as any)._selectionDrawing = true;
-    (canvas as any)._startPoint = { x: 50, y: 50 };
+  it('drops it, so no later move draws a stale rectangle', () => {
+    const { canvas, box, send, tool } = dragging();
+    expect(canvas.isTransformActive()).toBe(false);
+    send('_onPointerMove', 62, 50);
+    expect(box).toHaveBeenCalled();
+    expect(tool.pressed).toBe(true);
 
-    // No transform exists before the tool switch.
-    expect((canvas as any)._transformManager).toBeNull();
-
-    // Call clearSelection() — this is what happens when the user switches tools.
-    canvas.clearSelection();
-
-    // BUG: _selectionDrawing is still true after clearSelection().
-    // After the fix it should be false.
-    expect((canvas as any)._selectionDrawing).toBe(false);
+    canvas.finishWork();
+    expect(tool.pressed).toBe(false);
+    box.mockClear();
+    send('_onPointerMove', 80, 80, 0);
+    expect(box).not.toHaveBeenCalled();
   });
 
-  it('resets _startPoint so pointer-move does not draw a stale rectangle', () => {
-    const canvas = new DrawingCanvas();
+  it('has the release select nothing', () => {
+    const { canvas, send } = dragging();
+    canvas.finishWork();
+    send('_onPointerUp', 80, 80, 0);
+    expect(canvas.selection).toBeNull();
+    expect(canvas.getHistory()).toEqual([]);
 
-    // Simulate mid-selection state.
-    (canvas as any)._selectionDrawing = true;
-    (canvas as any)._startPoint = { x: 100, y: 200 };
-
-    canvas.clearSelection();
-
-    // After clearSelection, _startPoint should be cleared so that
-    // _handleSelectPointerMove cannot use the stale value.
-    // (Either _selectionDrawing being false OR _startPoint being null
-    // would prevent the spurious draw; testing both for robustness.)
-    const drawingFlag = (canvas as any)._selectionDrawing;
-    const startPoint = (canvas as any)._startPoint;
-
-    // At least one of these must be falsy to prevent the stale preview.
-    expect(drawingFlag && startPoint).toBeFalsy();
+    // The next drag is one of its own.
+    send('_onPointerDown', 10, 10);
+    send('_onPointerMove', 30, 40);
+    send('_onPointerUp', 30, 40, 0);
+    expect(canvas.selection!.bounds).toEqual({ x: 10, y: 10, w: 20, h: 30 });
   });
 });

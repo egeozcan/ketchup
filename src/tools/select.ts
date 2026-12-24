@@ -1,89 +1,82 @@
-/**
- * Draw a selection rectangle with marching-ants effect.
- * Two overlapping dashed strokes: white base + blue with offset.
- */
-export function drawSelectionRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  dashOffset: number,
-) {
+import type { PixelRect } from '../utils/image-diff.js';
+import type { Point } from '../types.js';
+
+/** Strokes `trace` in black and white dashes, as the outline will be that takes its place. */
+function dashed(ctx: CanvasRenderingContext2D, trace: () => void) {
   ctx.save();
   ctx.lineWidth = 1;
-  ctx.setLineDash([6, 6]);
-
-  // White base stroke
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineDashOffset = 0;
-  ctx.strokeRect(x + 0.5, y + 0.5, w, h);
-
-  // Blue overlay with animated offset
-  ctx.strokeStyle = '#3b82f6';
-  ctx.lineDashOffset = dashOffset;
-  ctx.strokeRect(x + 0.5, y + 0.5, w, h);
-
+  ctx.setLineDash([4, 4]);
+  for (const [colour, offset] of [['#000', 0], ['#fff', 4]] as const) {
+    ctx.strokeStyle = colour;
+    ctx.lineDashOffset = offset;
+    ctx.beginPath();
+    trace();
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
-/** Length of the line connecting the top-center handle to the rotation handle (in viewport px). */
-export const ROTATION_HANDLE_OFFSET = 30;
+/** The box being dragged out, along the inside of its edge. All here is in the view's CSS pixels. */
+export function drawSelectionBox(ctx: CanvasRenderingContext2D, { x, y, w, h }: PixelRect) {
+  dashed(ctx, () => ctx.rect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.max(0, Math.round(w) - 1), Math.max(0, Math.round(h) - 1)));
+}
 
-/** Radius of the rotation handle circle (in viewport px). */
-export const ROTATION_HANDLE_RADIUS = 6;
+/** The ellipse in the box being dragged out. */
+export function drawSelectionEllipse(ctx: CanvasRenderingContext2D, { x, y, w, h }: PixelRect) {
+  dashed(ctx, () => ctx.ellipse(x + w / 2, y + h / 2, Math.max(0, w / 2 - 0.5), Math.max(0, h / 2 - 0.5), 0, 0, Math.PI * 2));
+}
+
+/** The line of a lasso or polygon so far, and fainter, the one that would close it. */
+export function drawSelectionLine(ctx: CanvasRenderingContext2D, points: readonly Point[]) {
+  if (points.length < 2) return;
+  const first = points[0], last = points[points.length - 1];
+  dashed(ctx, () => points.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))));
+  if (points.length < 3) return;
+  ctx.save();
+  ctx.globalAlpha = 0.5;
+  dashed(ctx, () => { ctx.moveTo(last.x, last.y); ctx.lineTo(first.x, first.y); });
+  ctx.restore();
+}
+
+/** A polygon's corners: the first larger, as a press on it closes the polygon, and filled while one now would. */
+export function drawPolygonCorners(ctx: CanvasRenderingContext2D, corners: readonly Point[], touch: boolean, closes: boolean) {
+  ctx.save();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#3b82f6';
+  corners.forEach(({ x, y }, i) => {
+    ctx.fillStyle = i === 0 && closes ? '#3b82f6' : '#fff';
+    ctx.beginPath();
+    ctx.arc(x, y, i === 0 ? (touch ? 9 : 5) : touch ? 4 : 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  });
+  ctx.restore();
+}
+
+const LABEL_FONT = '12px system-ui, sans-serif';
+const LABEL_HEIGHT = 20;
+const LABEL_PADDING = 6;
 
 /**
- * Draw the rotation handle: a line from top-center of the rect upward,
- * ending in a circle. Coordinates are in viewport space.
+ * `text` on a dark tag beside the pointer at `at`, or, as a finger covers
+ * that, above it; always within the view's width × height.
  */
-export function drawRotationHandle(
-  ctx: CanvasRenderingContext2D,
-  /** Top-center X in viewport coords */
-  tcx: number,
-  /** Top-center Y in viewport coords */
-  tcy: number,
-  /** Rotation angle in radians */
-  rotation: number,
+export function drawPointerLabel(
+  ctx: CanvasRenderingContext2D, text: string, at: Point, touch: boolean, width: number, height: number,
 ) {
-  const hx = tcx + Math.sin(-rotation) * -ROTATION_HANDLE_OFFSET;
-  const hy = tcy + Math.cos(-rotation) * -ROTATION_HANDLE_OFFSET;
-
   ctx.save();
-
-  // Connector line
-  ctx.setLineDash([]);
-  ctx.strokeStyle = '#3b82f6';
-  ctx.lineWidth = 1.5;
+  ctx.font = LABEL_FONT;
+  ctx.textBaseline = 'middle';
+  const w = Math.ceil(ctx.measureText(text).width) + LABEL_PADDING * 2;
+  const [left, top] = touch ? [at.x - w / 2, at.y - 44 - LABEL_HEIGHT] : [at.x + 14, at.y + 14];
+  const x = Math.round(Math.max(4, Math.min(width - w - 4, left)));
+  // Below the finger where there is no room above it.
+  const y = Math.round(top < 4 && touch ? at.y + 44 : Math.max(4, Math.min(height - LABEL_HEIGHT - 4, top)));
+  ctx.fillStyle = 'rgba(30, 30, 30, 0.88)';
   ctx.beginPath();
-  ctx.moveTo(tcx, tcy);
-  ctx.lineTo(hx, hy);
-  ctx.stroke();
-
-  // Circle handle
-  ctx.beginPath();
-  ctx.arc(hx, hy, ROTATION_HANDLE_RADIUS, 0, Math.PI * 2);
-  ctx.fillStyle = '#ffffff';
+  ctx.roundRect(x, y, w, LABEL_HEIGHT, 4);
   ctx.fill();
-  ctx.strokeStyle = '#3b82f6';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  // Small rotation icon (curved arrow) inside the circle
-  ctx.beginPath();
-  ctx.arc(hx, hy, 3, -Math.PI * 0.7, Math.PI * 0.4);
-  ctx.strokeStyle = '#3b82f6';
-  ctx.lineWidth = 1;
-  ctx.stroke();
-  // Arrowhead
-  const tipAngle = Math.PI * 0.4;
-  const tipX = hx + 3 * Math.cos(tipAngle);
-  const tipY = hy + 3 * Math.sin(tipAngle);
-  ctx.beginPath();
-  ctx.moveTo(tipX + 2, tipY - 1);
-  ctx.lineTo(tipX, tipY);
-  ctx.lineTo(tipX + 2, tipY + 2);
-  ctx.stroke();
-
+  ctx.fillStyle = '#fff';
+  ctx.fillText(text, x + LABEL_PADDING, y + LABEL_HEIGHT / 2 + 0.5);
   ctx.restore();
 }

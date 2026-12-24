@@ -1190,6 +1190,208 @@ async (page) => {
         check(await snapshot(), filled, operation + ' during fill preserves pixels on reload');
         sample('fill/' + operation + '-while-pending', { passed: true });
       }
+    } else if (group === 'selection') {
+      // Six layers of 4096 x 4096, and a wavy outline round about 40% of them.
+      await fixture(4096, 4096, 6);
+      await tab.evaluate(() => {
+        const a = document.querySelector('drawing-app'), c = a.canvas, tool = c._selectionTool, { jobs } = tool;
+        const ctx = c._activeLayer().canvas.getContext('2d');
+        for (let i = 0; i < 400; i++) {
+          ctx.fillStyle = 'hsla(' + i * 7 % 360 + ' 80% 50% / .8)';
+          ctx.beginPath();
+          ctx.arc(i * 733 % 4096, i * 391 % 4096, 20 + i % 150, 0, 7);
+          ctx.fill();
+        }
+        const none = { shift: false, alt: false, ctrl: false };
+        const options = async (change, mode = 'new') => {
+          c.ctx.setTool('select');
+          c.ctx.setSelectOptions(change);
+          c.ctx.setSelectMode(mode);
+          await a.updateComplete;
+          await c.updateComplete;
+        };
+        const at = (x, y) => {
+          const v = c.getViewport();
+          return { x: v.panX + x * v.zoom, y: v.panY + y * v.zoom };
+        };
+        const clock = run => {
+          const start = performance.now();
+          run();
+          return performance.now() - start;
+        };
+        const advance = jobs._advance;
+        jobs._advance = function () { window.slices.push(clock(() => advance.call(this))); };
+        window.slices = [];
+        const lib = window.selectionBench = {
+          clock, options,
+          /** Draws a lasso with the tool: what letting go of it costs. */
+          async lasso(x, y, r, mode) {
+            await options({ shape: 'lasso', smooth: true }, mode);
+            const points = Array.from({ length: 1500 }, (_, i) => {
+              const t = i / 750 * Math.PI, d = r * (1 + 0.06 * Math.sin(9 * t) + 0.03 * Math.sin(41 * t));
+              return at(x + d * Math.cos(t), y + d * Math.sin(t));
+            });
+            tool.pointerDown(points[0], 'mouse', none, performance.now());
+            for (const p of points.slice(1)) tool.pointerMove(p, none);
+            return clock(() => tool.pointerUp());
+          },
+          /** Selects without the time of drawing it. */
+          async big() {
+            c.deselect();
+            await lib.lasso(2048, 2048, 1480, 'new');
+            await options({ shape: 'rectangle' });
+          },
+          /** Runs a command or press that may take slices, to its end. */
+          async job(start) {
+            window.slices.length = 0;
+            const began = performance.now(), down = clock(start);
+            await jobs.settled();
+            const { slices } = window;
+            return { wall: performance.now() - began, down, slices: slices.length, maxSlice: Math.max(...slices) };
+          },
+          press(x, y) {
+            const p = at(x, y);
+            tool.pointerDown(p, 'mouse', none, performance.now());
+            tool.pointerUp();
+          },
+          data: () => c.selection.bytes / 65536,
+        };
+      });
+      const repeat = async (name, body, arg = null) => {
+        for (let i = 0; i < 6; i++) {
+          const result = await tab.evaluate(body, arg);
+          if (i) sample('selection/' + name, result);
+          await nextFrame();
+        }
+      };
+      await repeat('lasso', async () => {
+        document.querySelector('drawing-app').canvas.deselect();
+        const up = await window.selectionBench.lasso(2048, 2048, 1480, 'new');
+        return { up, dataTiles: window.selectionBench.data() };
+      });
+      for (const mode of ['add', 'subtract']) await repeat(mode + '-600', async mode => {
+        await window.selectionBench.big();
+        return { up: await window.selectionBench.lasso(900, 900, 300, mode) };
+      }, mode);
+      for (const [command, amount] of [['grow', 8], ['grow', 200], ['shrink', 8], ['shrink', 200], ['soften', 8], ['soften', 100], ['soften', 200]]) {
+        await repeat(command + '-' + amount, async ([command, amount]) => {
+          const c = document.querySelector('drawing-app').canvas, lib = window.selectionBench;
+          await lib.big();
+          await lib.options({ amount });
+          return { ...await lib.job(() => c.ctx.selectionCommand(command)), dataTiles: lib.data() };
+        }, [command, amount]);
+      }
+      for (const [name, change] of [['connected', { connected: true }], ['anywhere', { connected: false }], ['all-layers', { connected: true, allLayers: true }]]) {
+        await repeat('wand-' + name, async change => {
+          const lib = window.selectionBench;
+          document.querySelector('drawing-app').canvas.deselect();
+          await lib.options({ shape: 'wand', smooth: true, tolerance: 32, allLayers: false, ...change });
+          return { ...await lib.job(() => lib.press(3900, 40)), dataTiles: lib.data() };
+        }, change);
+      }
+      await repeat('layer-pixels', async () => {
+        const c = document.querySelector('drawing-app').canvas;
+        return { ...await window.selectionBench.job(() => c.ctx.selectionCommand('layer-pixels')), dataTiles: window.selectionBench.data() };
+      });
+      for (const shaded of [false, true]) await repeat(shaded ? 'outline-shaded' : 'outline', async shaded => {
+        const c = document.querySelector('drawing-app').canvas, ants = c._ants, { clock } = window.selectionBench;
+        await window.selectionBench.big();
+        c.shadeSelection(shaded);
+        ants.stop();
+        const first = clock(() => ants.update());
+        return { first, again: clock(() => ants._draw(c.shadowRoot.querySelector('#ants'), c._ants._host.view())), tick: clock(() => ants._tick()), view: [c._vw, c._vh] };
+      }, shaded);
+      await repeat('step', async () => {
+        const c = document.querySelector('drawing-app').canvas, { big, clock } = window.selectionBench;
+        await big();
+        const select = clock(() => c.deselect()), undo = clock(() => c.undo()), redo = clock(() => c.redo());
+        return { select, undo, redo };
+      });
+      await repeat('lift-move-commit', async () => {
+        const c = document.querySelector('drawing-app').canvas, { big, clock } = window.selectionBench;
+        await big();
+        const lift = clock(() => c.nudgeSelection(1, 0));
+        c.nudgeSelection(39, 20);
+        const commit = clock(() => c.commitTransform());
+        if (c.getHistory().at(-1).type !== 'patch') throw new Error('Nothing was moved');
+        c.undo();
+        return { lift, commit };
+      });
+      for (const command of ['delete', 'fill']) await repeat(command, async command => {
+        const c = document.querySelector('drawing-app').canvas, { big, clock } = window.selectionBench;
+        await big();
+        const wall = clock(() => c.ctx.selectionCommand(command));
+        if (c.getHistory().at(-1).type !== 'patch') throw new Error('Nothing changed');
+        c.undo();
+        return { wall };
+      }, command);
+      // A frame of a pan, and one of a stroke, with something selected and without.
+      for (const selected of [false, true]) {
+        await tab.evaluate(async selected => {
+          const c = document.querySelector('drawing-app').canvas;
+          await window.selectionBench.big();
+          if (!selected) c.deselect();
+          c.ctx.setTool('pencil');
+          c.ctx.setBrushSize(120);
+        }, selected);
+        await nextFrame();
+        await repeat(selected ? 'frames-selected' : 'frames', async () => {
+          const c = document.querySelector('drawing-app').canvas, { clock } = window.selectionBench;
+          const v = c.getViewport(), frames = { pan: [], stroke: [] };
+          // Drawing is only recorded until a pixel is asked for.
+          const frame = () => clock(() => {
+            c._composite(false);
+            c.mainCanvas.getContext('2d').getImageData(0, 0, 1, 1);
+          });
+          for (let i = 0; i < 24; i++) {
+            c.setViewport(v.zoom, v.panX + i % 12, v.panY);
+            frames.pan.push(frame());
+          }
+          c.setViewport(v.zoom, v.panX, v.panY);
+          c._composite(true);
+          const r = c.mainCanvas.getBoundingClientRect();
+          const send = (type, x, y) => c.mainCanvas.dispatchEvent(new PointerEvent(type, {
+            pointerId: 1, pointerType: 'mouse', button: 0, buttons: type === 'pointerup' ? 0 : 1, bubbles: true, composed: true,
+            clientX: r.x + v.panX + x * v.zoom, clientY: r.y + v.panY + y * v.zoom,
+          }));
+          send('pointerdown', 1000, 1000);
+          frame();
+          for (let i = 1; i < 24; i++) {
+            send('pointermove', 1000 + i * 80, 1000 + i * 60);
+            frames.stroke.push(frame());
+          }
+          const up = clock(() => send('pointerup', 2840, 2380));
+          c.undo();
+          const median = list => list.sort((a, b) => a - b)[list.length >> 1];
+          return { pan: median(frames.pan), stroke: median(frames.stroke), up };
+        });
+      }
+      // Not all of one colour, or it wouldn't be flooded without a selection.
+      await action('island');
+      for (const selected of [false, true]) await repeat(selected ? 'bucket-selected' : 'bucket', async selected => {
+        const a = document.querySelector('drawing-app'), c = a.canvas, api = c.ctx;
+        api.setActiveLayer(a._state.layers[0].id);
+        await window.selectionBench.big();
+        if (!selected) c.deselect();
+        c.ctx.setTool('fill');
+        c.ctx.setStrokeColor('#1155aa');
+        await a.updateComplete;
+        const start = performance.now();
+        await new Promise(resolve => {
+          const poll = () => (c.fillPending ? setTimeout(poll) : resolve());
+          const r = c.mainCanvas.getBoundingClientRect(), v = c.getViewport();
+          const args = { pointerId: 1, pointerType: 'mouse', bubbles: true, composed: true, clientX: r.x + v.panX + 2048 * v.zoom, clientY: r.y + v.panY + 1500 * v.zoom };
+          c.mainCanvas.dispatchEvent(new PointerEvent('pointerdown', { ...args, buttons: 1 }));
+          c.mainCanvas.dispatchEvent(new PointerEvent('pointerup', args));
+          poll();
+        });
+        const wall = performance.now() - start;
+        if (c.getHistory().at(-1).type !== 'patch') throw new Error('Nothing was filled');
+        c.undo();
+        api.setActiveLayer(a._state.layers.at(-1).id);
+        await a.updateComplete;
+        return { wall };
+      }, selected);
     } else if (group === 'pool') {
       for (const [w, h] of [[4096, 256], [256, 4096], [256, 256]]) {
         await fixture(w, h);

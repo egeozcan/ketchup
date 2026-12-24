@@ -85,51 +85,61 @@ describe('DrawingCanvas', () => {
     expect(history()).toBe(0);
   });
 
-  it('clamps selection bounds to the document before lifting into transform mode', () => {
+  /** Drags with the mouse from one point of the view to another. */
+  const drag = (canvas: DrawingCanvas, from: [number, number], to: [number, number]) => {
+    const send = (type: string, [clientX, clientY]: [number, number], buttons: number) => (canvas as any)[type]({
+      pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons, clientX, clientY, preventDefault() {},
+    });
+    send('_onPointerDown', from, 1);
+    send('_onPointerMove', to, 1);
+    send('_onPointerUp', to, 0);
+  };
+  /** Has every read of a context's pixels find them opaque. */
+  const paint = (ctx: CanvasRenderingContext2D) => vi.spyOn(ctx, 'getImageData').mockImplementation(((_x, _y, w, h) => {
+    const image = new ImageData(w, h);
+    image.data.fill(255);
+    return image;
+  }) as typeof ctx.getImageData);
+
+  it('clamps selection bounds to the document, and lifts just those', () => {
     const { canvas, activeLayer } = setupCanvas({ width: 800, height: 600 });
     const layerCtx = activeLayer.canvas.getContext('2d')!;
-    const getImageDataSpy = vi.spyOn(layerCtx, 'getImageData');
-    const clearRectSpy = vi.spyOn(layerCtx, 'clearRect');
+    paint(layerCtx);
 
-    (canvas as any)._selectionDrawing = true;
-    (canvas as any)._startPoint = { x: -10, y: -20 };
-    (canvas as any)._getDocPoint = vi.fn(() => ({ x: 900, y: 700 }));
+    drag(canvas, [-10, -20], [900, 700]);
+    expect(canvas.selection!.bounds).toEqual({ x: 0, y: 0, w: 800, h: 600 });
+    canvas.enterTransformMode();
 
-    (canvas as any)._handleSelectPointerUp({} as PointerEvent);
-
-    expect(getImageDataSpy).toHaveBeenCalledWith(0, 0, 800, 600);
-    expect(clearRectSpy).toHaveBeenCalledWith(0, 0, 800, 600);
     expect((canvas as any).getTransformValues()).toMatchObject({ x: 0, y: 0, width: 800, height: 600 });
   });
 
   it('rounds selection endpoints before deriving width and height', () => {
-    const { canvas, activeLayer } = setupCanvas();
-    const layerCtx = activeLayer.canvas.getContext('2d')!;
-    const getImageDataSpy = vi.spyOn(layerCtx, 'getImageData');
+    const { canvas } = setupCanvas();
+    (canvas as any)._zoom = 10;
 
-    (canvas as any)._selectionDrawing = true;
-    (canvas as any)._startPoint = { x: 10.4, y: 20.4 };
-    (canvas as any)._getDocPoint = vi.fn(() => ({ x: 12.6, y: 22.6 }));
+    drag(canvas, [104, 204], [126, 226]);
 
-    (canvas as any)._handleSelectPointerUp({} as PointerEvent);
-
-    expect(getImageDataSpy).toHaveBeenCalledWith(10, 20, 3, 3);
-    expect((canvas as any).getTransformValues()).toMatchObject({ x: 10, y: 20, width: 3, height: 3 });
+    expect(canvas.selection!.bounds).toEqual({ x: 10, y: 20, w: 3, h: 3 });
   });
 
-  it('dispatches transform-change after lifting a selection', () => {
-    const { canvas } = setupCanvas();
+  it('lifts what is selected once it is dragged, off just that area, and dispatches transform-change', () => {
+    const { canvas, activeLayer } = setupCanvas();
     const handler = vi.fn();
     canvas.addEventListener('transform-change', handler);
+    const erase = vi.spyOn(activeLayer.canvas.getContext('2d')!, 'clearRect');
 
-    (canvas as any)._selectionDrawing = true;
-    (canvas as any)._startPoint = { x: 10, y: 10 };
-    (canvas as any)._getDocPoint = vi.fn(() => ({ x: 40, y: 50 }));
+    drag(canvas, [10, 10], [40, 50]);
+    // Selecting takes nothing off the layer.
+    expect(canvas.selection!.bounds).toEqual({ x: 10, y: 10, w: 30, h: 40 });
+    expect(handler).not.toHaveBeenCalled();
+    expect(erase).not.toHaveBeenCalled();
 
-    (canvas as any)._handleSelectPointerUp({} as PointerEvent);
+    vi.spyOn(canvas as any, '_takeSelected').mockReturnValue(new ImageData(30, 40));
+    drag(canvas, [25, 30], [35, 32]);
 
-    expect(handler).toHaveBeenCalledTimes(1);
+    expect(erase.mock.calls).toEqual([[10, 10, 30, 40]]);
     expect((handler.mock.calls[0][0] as CustomEvent).detail.active).toBe(true);
+    expect(canvas.getTransformValues()).toMatchObject({ x: 20, y: 12, width: 30, height: 40 });
   });
 
   it('exports the active transform at the owning layer z-position', () => {
@@ -241,7 +251,7 @@ describe('DrawingCanvas', () => {
       altKey: false,
     } as PointerEvent);
 
-    expect(createStamp).toHaveBeenCalledWith(img, expect.any(Number), expect.any(Number), 120, false);
+    expect(createStamp).toHaveBeenCalledWith(img, expect.any(Number), expect.any(Number), 120);
   });
 
   it('previews a stamp at the configured stamp size', () => {
@@ -572,10 +582,12 @@ describe('DrawingCanvas', () => {
     const preLift = makeCanvas(100, 100);
     const preLiftPixels = new ImageData(100, 100);
     preLiftPixels.data[(20 * 100 + 30) * 4 + 3] = 255;
+    // Read as far as the float, lifted from and lying on the whole layer, can have changed it.
     vi.spyOn(preLift.getContext('2d')!, 'getImageData').mockReturnValueOnce(preLiftPixels);
     (canvas as any)._beforeDrawCanvas = preLift;
     (canvas as any)._transformManager = makeTransformManagerStub({
       hasChanged: vi.fn(() => true),
+      getSourceRect: vi.fn(() => ({ x: 0, y: 0, w: 100, h: 100 })),
     });
 
     canvas.clearCanvas();
@@ -729,7 +741,7 @@ describe('DrawingCanvas', () => {
     expect((canvas as any)._beforeDrawCanvas).toBeNull();
   });
 
-  it('clearSelection clears _drawing so stale strokes do not leak across tools', () => {
+  it('finishWork clears _drawing so stale strokes do not leak across tools', () => {
     const { canvas } = setupCanvas({ stateOverrides: { activeTool: 'pencil' } });
 
     (canvas as any)._panX = 0;
@@ -737,7 +749,7 @@ describe('DrawingCanvas', () => {
     (canvas as any)._zoom = 1;
 
     (canvas as any)._onPointerDown({ button: 0, clientX: 10, clientY: 10, pointerId: 1 } as PointerEvent);
-    canvas.clearSelection();
+    canvas.finishWork();
 
     expect((canvas as any)._drawing).toBe(false);
   });
@@ -774,7 +786,7 @@ describe('DrawingCanvas', () => {
     expect((canvas as any)._history[0].before.data[3]).toBe(255);
   });
 
-  it('clearSelection commits an in-progress brush stroke as its own entry', () => {
+  it('finishWork commits an in-progress brush stroke as its own entry', () => {
     const { canvas, activeLayer } = setupCanvas({ stateOverrides: { activeTool: 'pencil' } });
     (canvas as any)._panX = 0;
     (canvas as any)._panY = 0;
@@ -791,7 +803,7 @@ describe('DrawingCanvas', () => {
         return img;
       });
 
-    canvas.clearSelection();
+    canvas.finishWork();
 
     expect((canvas as any)._drawing).toBe(false);
     expect((canvas as any)._history).toEqual([expect.objectContaining({ type: 'patch', x: 10, y: 10 })]);
@@ -888,7 +900,7 @@ describe('DrawingCanvas', () => {
     expect(() => canvas.undo()).not.toThrow();
   });
 
-  it('clears the preview canvas when abandoning a shape draw via clearSelection', () => {
+  it('clears the preview canvas when abandoning a shape draw via finishWork', () => {
     const { canvas } = setupCanvas({ stateOverrides: { activeTool: 'rectangle' } });
     const previewCtx = canvas.previewCanvas.getContext('2d')!;
     const clearRectSpy = vi.spyOn(previewCtx, 'clearRect');
@@ -900,7 +912,7 @@ describe('DrawingCanvas', () => {
     (canvas as any)._onPointerDown({ button: 0, clientX: 10, clientY: 10, pointerId: 1 } as PointerEvent);
     previewCtx.fillRect(10, 10, 50, 50);
 
-    canvas.clearSelection();
+    canvas.finishWork();
 
     expect((canvas as any)._drawing).toBe(false);
     expect(clearRectSpy).toHaveBeenCalled();

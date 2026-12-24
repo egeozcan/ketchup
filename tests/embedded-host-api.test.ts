@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { MemoryBackend } from '../src/storage/memory/index.ts';
 import { IndexedDBBackend } from '../src/storage/indexeddb/index.ts';
+import { Mask } from '../src/engine/mask.ts';
 import type { HistoryEntry } from '../src/types.ts';
 import { makeAppCanvasStub, makeCanvas } from './helpers.ts';
 
@@ -100,7 +101,7 @@ describe('embedded host API', () => {
     expect(requests[0].composed).toBe(true);
     expect(stub.saveCanvas).not.toHaveBeenCalled();
     // A floating selection is committed so the host exports what is on screen.
-    expect(stub.clearSelection).toHaveBeenCalled();
+    expect(stub.finishWork).toHaveBeenCalled();
   });
 
   it('downloads on Save when standalone in Child Mode (the export dialog opens otherwise)', () => {
@@ -204,11 +205,11 @@ describe('embedded host API', () => {
       cb(new Blob(['x'], { type: type ?? 'image/png' }));
     });
     await app.exportImage();
-    const committed = (stub.clearSelection as any).mock.invocationCallOrder[0];
+    const committed = (stub.finishWork as any).mock.invocationCallOrder[0];
     const rendered = (stub.renderFlattened as any).mock.invocationCallOrder[0];
     expect(committed).toBeLessThan(rendered);
     // A crop being set up isn't work in progress; the user keeps it.
-    expect(stub.clearSelection).toHaveBeenCalledWith({ keepCrop: true });
+    expect(stub.finishWork).toHaveBeenCalledWith({ keepCrop: true });
   });
 
   it('saves on Ctrl+S from inside a text field when embedded', () => {
@@ -361,12 +362,15 @@ describe('embedded host API', () => {
     const stub = makeAppCanvasStub({
       getHistory: vi.fn(() => [...history]),
       getHistoryIndex: vi.fn(() => index),
-      setHistory: vi.fn((entries: HistoryEntry[], i: number) => { history = [...entries]; index = i; }),
+      setHistory: vi.fn((entries: HistoryEntry[], i: number, selection: Mask | null) => {
+        history = [...entries]; index = i; stub.selection = selection;
+      }),
     });
     Object.defineProperty(app, 'canvas', { configurable: true, value: stub });
     document.body.append(app);
     await app.whenReady();
     await app.newDocument(64, 32, { name: 'Keep' });
+    const selected = stub.selection = Mask.rect(64, 32, { x: 4, y: 4, w: 9, h: 9 });
     vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (cb, type) {
       cb(new Blob(['x'], { type: type ?? 'image/png' }));
     });
@@ -385,7 +389,7 @@ describe('embedded host API', () => {
 
     // The attempt cleared it; the way back put it back as it was.
     expect(stub.setHistory).toHaveBeenCalledWith([], -1);
-    expect(stub.setHistory).toHaveBeenLastCalledWith([a, b, c], 2);
+    expect(stub.setHistory).toHaveBeenLastCalledWith([a, b, c], 2, selected);
     expect(app.modified).toBe(true);
     // The export from before the attempt is of this document still: once it
     // lands, undoing to what it rendered is unmodified.
@@ -527,10 +531,10 @@ describe('embedded host API', () => {
     const { app, stub } = appWithHistory(true);
     const changes: boolean[] = [];
     app.addEventListener('modified-change', (e) => changes.push((e as CustomEvent).detail.modified));
-    (stub.hasPendingText as any).mockReturnValue(true);
+    (stub.hasUnplacedText as any).mockReturnValue(true);
     (app as any)._reportModified();
     expect(app.modified).toBe(true);
-    (stub.hasPendingText as any).mockReturnValue(false);
+    (stub.hasUnplacedText as any).mockReturnValue(false);
     (app as any)._reportModified();
     expect(changes).toEqual([true, false]);
   });
