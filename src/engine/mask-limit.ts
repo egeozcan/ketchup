@@ -9,7 +9,7 @@
 // 2. What is computed from the layer's own pixels (a fill's patch) is mixed
 //    with them pixel by pixel (limitPixels).
 
-import type { PixelRect } from '../utils/image-diff.js';
+import { intersectRect, type PixelRect } from '../utils/image-diff.js';
 import { createOffscreenCanvas, get2dContext, drawImageSafe, type AnyCanvas, type Ctx2D } from './canvas-pool.js';
 import { MASK_TILE, type Mask } from './mask.js';
 import { drawCoverage } from './mask-ops.js';
@@ -136,14 +136,24 @@ export function drawLimited(
     target.restore();
     return;
   }
+  const painted = paintLimited(region, limit, draw);
+  if (!painted) return;
+  target.save();
+  target.globalCompositeOperation = op;
+  drawImageSafe(target, painted.canvas, painted.x, painted.y);
+  target.restore();
+  painted.canvas.width = painted.canvas.height = 0;
+}
+
+/** What `draw` paints within `region`, limited, on a canvas of its own whose corner is at (x, y) of the document; null if they don't meet. */
+function paintLimited(region: PixelRect, limit: MaskLimit, draw: (ctx: Ctx2D) => void): { canvas: AnyCanvas; x: number; y: number } | null {
   const { width, height } = limit.mask;
   // All of it that is on the document, though only the part within the mask's
   // bounds is laid: a shape cut off there would come out a little different
   // along its edge than one drawn without a limit.
   const x = Math.max(0, Math.floor(region.x)), y = Math.max(0, Math.floor(region.y));
   const w = Math.min(width, Math.ceil(region.x + region.w)) - x, h = Math.min(height, Math.ceil(region.y + region.h)) - y;
-  const { bounds } = limit;
-  if (Math.max(x, bounds.x) >= Math.min(x + w, bounds.x + bounds.w) || Math.max(y, bounds.y) >= Math.min(y + h, bounds.y + bounds.h)) return;
+  if (!intersectRect({ x, y, w, h }, limit.bounds)) return null;
   const canvas = createOffscreenCanvas(w, h);
   const ctx = get2dContext(canvas);
   ctx.translate(-x, -y);
@@ -151,11 +161,35 @@ export function drawLimited(
   draw(ctx);
   ctx.restore();
   limit.apply(ctx);
-  target.save();
-  target.globalCompositeOperation = op;
-  drawImageSafe(target, canvas, x, y);
-  target.restore();
+  return { canvas, x, y };
+}
+
+/**
+ * Whether `limit` lets any of what `draw` paints within `region` through. For
+ * a change that left the layer as it was, to tell paint that missed the mask
+ * from paint of the colour that was there already.
+ */
+export function lands(region: PixelRect, limit: MaskLimit, draw: (ctx: Ctx2D) => void): boolean {
+  if (!limit.mask.touches(region)) return false;
+  const painted = paintLimited(region, limit, draw);
+  if (!painted) return false;
+  const { canvas, x, y } = painted;
+  const found = limitedAlpha(canvas, { x: 0, y: 0, w: canvas.width, h: canvas.height }, limit, x, y);
   canvas.width = canvas.height = 0;
+  return found;
+}
+
+/**
+ * Whether `canvas`, which `limit` was applied to and whose corner is at
+ * (left, top) of the document, holds anything within `region` of it.
+ */
+export function limitedAlpha(canvas: AnyCanvas, region: PixelRect, limit: MaskLimit, left = 0, top = 0): boolean {
+  const { x, y, w, h } = limit.bounds;
+  const box = intersectRect(region, { x: x - left, y: y - top, w, h });
+  if (!box) return false;
+  const { data } = get2dContext(canvas).getImageData(box.x, box.y, box.w, box.h);
+  for (let i = 3; i < data.length; i += 4) if (data[i]) return true;
+  return false;
 }
 
 /**

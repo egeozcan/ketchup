@@ -58,6 +58,13 @@ export function unionRect(a: PixelRect, b: PixelRect): PixelRect {
   return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
 }
 
+/** What two rectangles share, or null if that is nothing. */
+export function intersectRect(a: PixelRect, b: PixelRect): PixelRect | null {
+  const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+  const w = Math.min(a.x + a.w, b.x + b.w) - x, h = Math.min(a.y + a.h, b.y + b.h) - y;
+  return w > 0 && h > 0 ? { x, y, w, h } : null;
+}
+
 /**
  * Tiles arrive in stroke order. Amortize canvas readbacks without copying
  * the whole diagonal or retaining gaps in history. At most twice the tile
