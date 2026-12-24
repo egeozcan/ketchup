@@ -30,6 +30,8 @@ const FRAME_LOOPS_MS = 24;
 const SINGLE_CHANGE_FRAMES = 4;
 /** Least time a million pixels in loops are taken to need, whatever the clock says (some browsers' stands still). */
 const MIN_LOOP_PACE = 8;
+/** From how many million pixels in loops the time they took says how long more would take. */
+const LEAST_TIMED = 0.06;
 /** What a slice of the full picture may take: it starts small and grows while frames come in time. */
 const FIRST_SLICE = 4;
 const LEAST_SLICE = 1;
@@ -450,12 +452,12 @@ export class StackView {
     return full.due(visible).reduce((sum, rect) => sum + this._cost(rect, 1), 0);
   }
 
-  /** Runs what draws pictures, and learns how long loops take here. */
+  /** Runs what draws pictures, and learns how long loops take here, but not from a few pixels, which take next to nothing by themselves. */
   private _timed(run: () => void) {
     const { ms, megapixels } = loopWork;
     run();
     const pixels = loopWork.megapixels - megapixels;
-    if (pixels > 0) this._pace = Math.max(MIN_LOOP_PACE, (loopWork.ms - ms) / pixels);
+    if (pixels >= LEAST_TIMED) this._pace = Math.max(MIN_LOOP_PACE, (loopWork.ms - ms) / pixels);
   }
 
   private _makeFull(full: KeptPicture, within: PixelRect) {

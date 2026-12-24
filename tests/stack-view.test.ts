@@ -486,6 +486,21 @@ describe('the full picture or a reduced one', () => {
     expect(fits(700)).toBe(false);
   });
 
+  it('does not take what a small change costs for how long a large one takes', () => {
+    const v = view([...two(), makeAdjustment('adjust', { type: 'curves', channels: {} } as unknown as Adjustment)]);
+    // Reading and writing back take a moment, however little it is.
+    vi.mocked(renderStack).mockImplementation((_, __, { w, h }) => {
+      loopWork.megapixels += w * h / 1e6;
+      loopWork.ms += 0.5 + w * h / 1e6 * 10;
+    });
+    v.draw();
+    v.edit('a', [at(10, 10, 3, 2)]);
+    v.draw();
+    v.edit('a');
+    v.draw();
+    expect(v.shows()).toBe(1);
+  });
+
   it('is always a reduced one where the full one has no room', () => {
     room = false;
     const v = view(two());
