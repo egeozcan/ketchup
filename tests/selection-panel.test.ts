@@ -72,8 +72,15 @@ describe('the select tool\'s bar and sheet', () => {
     expect(hint('ellipse')).toBe('Drag to select, then drag inside to move');
     expect(hint('polygon')).toMatch(/corners/);
     expect(hint('wand')).toMatch(/colour/);
-    const s = settings({}, { selection: { bounds: { x: 0, y: 0, w: 5, h: 5 }, everything: false } });
-    expect(s.all('.select-hint')).toEqual([]);
+    // A drag inside adds then, or subtracts.
+    const adding = (shape: SelectOptions['shape']) => settings({ shape }, { selectMode: 'add' }).all('.select-hint')[0].textContent;
+    expect([adding('lasso'), adding('wand')]).toEqual(['Drag to select', hint('wand')]);
+    // What is gone once something is selected mustn't pull anything along: on the bar it comes last, on a phone it stays.
+    const selected = { selection: { bounds: { x: 0, y: 0, w: 5, h: 5 }, everything: false } };
+    const order = settings().all('[data-panel=selection], .select-hint').map(el => el.className.includes('hint'));
+    expect(order).toEqual([false, true]);
+    expect(settings({}, selected).all('.select-hint')).toEqual([]);
+    expect(settings({}, { ...selected, isMobile: true }).all('.select-hint').length).toBe(1);
     // A float has its own.
     expect(settings({}, { transformActive: true, getTransformValues: () => null }).all('[data-shape], [data-panel]')).toEqual([]);
   });

@@ -21,7 +21,7 @@ import { toolIcons, toolLabels, toolShortcuts } from './tool-icons.js';
 import { usesSymmetry } from './symmetry-overlay.js';
 import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
 import { SELECTION_COMMANDS, type SelectionCommand } from './selection-commands.js';
-import { renderSelectionCommands, renderSelectionControls, selectionStyles } from './selection-panel.js';
+import { renderSelectionCommands, renderSelectionControls, renderSelectionHint, selectionStyles } from './selection-panel.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import './image-menu.js';
@@ -2725,6 +2725,7 @@ export class ToolSettings extends LitElement {
         ${imageMenu}
         ${renderSelectionControls(this.ctx)}
         ${this._renderSelection()}
+        ${this.ctx.isMobile ? nothing : renderSelectionHint(this.ctx)}
       `;
     }
     const brushSize = brush.size;

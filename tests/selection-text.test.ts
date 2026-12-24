@@ -1,4 +1,4 @@
-import { render } from 'lit';
+import { nothing, render } from 'lit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Mask } from '../src/engine/mask.ts';
 import { combine, ellipsePoints, rasterise, runToEnd, soften } from '../src/engine/mask-ops.ts';
@@ -248,8 +248,16 @@ describe('text put away', () => {
 
   it('has the notices of a phone make room for a chip of two lines, and of one', async () => {
     const s = await setup();
-    s.canvas.addEventListener('selection-chip', e => { s.app._chipLines = (e as CustomEvent).detail.lines; });
-    const lines = () => { s.c.updated(); return s.app._chipLines; };
+    let bottom = 0;
+    s.canvas.addEventListener('selection-chip', e => { ({ bottom } = (e as CustomEvent).detail); });
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('long') ? 80 : 40; });
+    const root = s.c.shadowRoot ?? s.canvas.attachShadow({ mode: 'open' }), place = root.appendChild(document.createElement('div'));
+    /** Lines, from where it ends: 12 px from the top. */
+    const lines = () => {
+      render(s.c._chipShown ? s.c._renderChip() : nothing, place, { host: s.canvas });
+      s.c.updated();
+      return bottom && (bottom - 12) / 40;
+    };
     s.app._isMobile = true;
     expect(lines()).toBe(0);
     s.select(10, 10, 20, 20);
@@ -263,7 +271,8 @@ describe('text put away', () => {
     s.c._selectionTool.hush();
     s.app._isMobile = false;
     s.app._state = { ...s.app._state };
-    expect(lines()).toBe(1);
+    lines();
+    expect(bottom).toBe(s.c._vh - 12);
     s.press('Discard text');
     s.canvas.deselect();
     expect(lines()).toBe(0);

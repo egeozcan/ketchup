@@ -14,7 +14,7 @@ import {
   hitTestHandle, hitTestRotationHandle, isInsideTransform,
   getCommitCancelPositions,
   drawHandles, drawRotationHandle as drawRotationHandleUI, drawCommitCancelButtons, getCursorForPoint,
-  getHandleCursor, getDocHandlePositions, getRotationHandlePos,
+  getHandleCursor, getDocHandlePositions, getRotationHandlePos, gripsOf, type Grip,
 } from './transform-handles.js';
 
 /**
@@ -929,6 +929,14 @@ export class TransformManager {
     const m = this._matrix(), { width: w, height: h } = this._state;
     const at = (x: number, y: number): Point => ({ x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f });
     return [at(0, 0), at(w, 0), at(w, h), at(0, h)];
+  }
+
+  /** Its handles, if they show, and buttons, for what must keep off them. */
+  grips(): Grip[] {
+    const { commitCenter, cancelCenter, buttonRadius } = this.getButtons();
+    const buttons = [commitCenter, cancelCenter]
+      .map(({ x, y }) => ({ x: x * this._zoom + this._pan.x, y: y * this._zoom + this._pan.y, r: buttonRadius * this._zoom }));
+    return this._showHandles ? [...buttons, ...gripsOf(this._getCorners(), this._handleConfig, this._zoom, this._pan)] : buttons;
   }
 
   /** What a press at a point would grab, as laid out now. */

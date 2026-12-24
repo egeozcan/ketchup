@@ -332,15 +332,6 @@ export class DrawingApp extends LitElement {
       bottom: auto;
     }
 
-    /* So is the chip saying that something is selected. */
-    :host([mobile]) .notices.below-chip {
-      top: 60px;
-    }
-
-    :host([mobile]) .notices.below-long-chip {
-      top: 96px;
-    }
-
     :host([mobile]) .notices .save-banner {
       position: static;
       transform: none;
@@ -379,8 +370,8 @@ export class DrawingApp extends LitElement {
   /** What is selected, as the canvas last reported it. */
   @state() private _selection: DrawingContextValue['selection'] = null;
   @state() private _selectionBusy = false;
-  /** How many lines the canvas's chip about the selection takes, at the top on a phone; 0 while there is none. */
-  @state() private _chipLines = 0;
+  /** Where on the canvas the chip saying that something is selected ends; 0 without it. On a phone the notices are up there, too, below it. */
+  @state() private _chipBottom = 0;
   @state() private _saving = false;
   /** The view as last reported by the canvas; provided on its own context, so pan and zoom don't re-render the app. */
   private _viewport: ViewportValue = { zoom: 1, panX: 0, panY: 0, viewportWidth: 800, viewportHeight: 600 };
@@ -5045,7 +5036,7 @@ export class DrawingApp extends LitElement {
           </div>
         ` : ''}
         ${this._notice || this._showUpdateNotice || (this._isMobile && this._saveError) ? html`
-          <div class="notices ${['', 'below-chip', 'below-long-chip'][this._chipLines]}">
+          <div class="notices" style=${this._isMobile && this._chipBottom ? `top: ${this._chipBottom + 8}px` : ''}>
             ${this._isMobile ? this._renderSaveBanner() : ''}
             ${this._showUpdateNotice ? html`
               <div class="notice" role="status">
@@ -5067,7 +5058,7 @@ export class DrawingApp extends LitElement {
           ?inert=${this._readOnly || this._switching || this._replacing}
           @history-change=${this._onHistoryChange}
           @selection-change=${this._onSelectionChange}
-          @selection-chip=${(e: CustomEvent<{ lines: number }>) => { this._chipLines = e.detail.lines; }}
+          @selection-chip=${(e: CustomEvent<{ bottom: number }>) => { this._chipBottom = e.detail.bottom; }}
           @layer-undo=${this._onLayerUndo}
           @crop-commit=${this._onCropCommit}
           @transform-change=${this._onTransformChange}

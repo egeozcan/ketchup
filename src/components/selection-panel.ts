@@ -77,6 +77,18 @@ const hints: Partial<Record<SelectOptions['shape'], string>> = {
   wand: 'Click a colour to select its area',
 };
 
+/**
+ * How to begin. On the bar, where it goes once something is selected, it is
+ * the last thing there: nothing may move from under the pointer with it.
+ */
+export function renderSelectionHint(ctx: DrawingContextValue): TemplateResult | typeof nothing {
+  const { selectOptions: { shape }, selectMode } = ctx.state;
+  if (ctx.selection && !ctx.isMobile) return nothing;
+  // Only a new selection leaves a drag inside for moving.
+  const drag = selectMode === 'new' ? 'Drag to select, then drag inside to move' : 'Drag to select';
+  return html`<div class="select-hint ${shape === 'wand' ? 'wide' : ''}">${hints[shape] ?? drag}</div>`;
+}
+
 /** The select tool's shapes, modes and options, for the desktop bar and the phone's tool sheet. */
 export function renderSelectionControls(ctx: DrawingContextValue): TemplateResult {
   const { selectOptions: options, selectMode } = ctx.state, { shape } = options;
@@ -126,7 +138,7 @@ export function renderSelectionControls(ctx: DrawingContextValue): TemplateResul
         ${shape === 'wand' ? html`${check('connected')}${check('allLayers')}` : nothing}
       </div>
     `}
-    ${ctx.selection ? nothing : html`<div class="select-hint ${shape === 'wand' ? 'wide' : ''}">${hints[shape] ?? 'Drag to select, then drag inside to move'}</div>`}
+    ${ctx.isMobile ? renderSelectionHint(ctx) : nothing}
   `;
 }
 

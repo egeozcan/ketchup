@@ -75,6 +75,9 @@ const UNPLACED = {
   away: "Your text isn't in the drawing yet",
 };
 
+/** How far from the edges of the view the chip stands, in CSS pixels. */
+const CHIP_MARGIN = 12;
+
 /** How much shows of the part of a shape, text or stamp that the selection will cut off. */
 const CUT_OFF_ALPHA = 0.25;
 
@@ -1363,6 +1366,7 @@ export class DrawingCanvas extends LitElement {
     // A float's own overlay replaced the ones on the preview canvas.
     if (this._transformManager) this._guidesKey = '';
     else if (this._overlayKey !== this._guidesKey) this._renderPreview();
+    this._placeChip();
     this._ants.update();
   }
 
@@ -1529,12 +1533,33 @@ export class DrawingCanvas extends LitElement {
 
   override updated() {
     this._ants.update();
-    const lines = !this._chipShown ? 0 : this._chipIsLong && this.ctx.isMobile ? 2 : 1;
-    if (lines !== this._chipLines) {
-      this._chipLines = lines;
-      // Heard by drawing-app, whose notices make room for it on a phone; not part of the host API.
-      this.dispatchEvent(new CustomEvent('selection-chip', { detail: { lines } }));
+    this._placeChip();
+  }
+
+  /**
+   * Has the chip keep off handles and buttons, which it would take the presses
+   * of: it goes on from its place along the side of the view as far as that
+   * takes, on a phone down, else up. Never under a finger, but once that lifts.
+   */
+  private _placeChip() {
+    if (this._pointers.size > 0) return;
+    const chip = this.shadowRoot?.querySelector<HTMLElement>('.selection-chip');
+    let bottom = 0;
+    if (chip) {
+      const down = this.ctx.isMobile, { offsetWidth: w, offsetHeight: h } = chip;
+      const x = down ? (this._vw - w) / 2 : CHIP_MARGIN, last = this._vh - CHIP_MARGIN - h, home = down ? CHIP_MARGIN : last;
+      const grips = [...this._selectionTool.grips(), ...this._symmetryOverlay.grips(), ...(this._transformManager?.grips() ?? [])]
+        .filter(at => at.x > x - at.r && at.x < x + w + at.r);
+      let y = home;
+      for (let at; (at = grips.find(at => at.y > y - at.r && at.y < y + h + at.r)); ) y = down ? at.y + at.r + 1 : at.y - at.r - h - 1;
+      if (y < CHIP_MARGIN || y > last) y = home;
+      chip.style.translate = `0 ${y - home}px`;
+      bottom = y + h;
     }
+    if (bottom === this._chipBottom) return;
+    this._chipBottom = bottom;
+    // Heard by drawing-app, whose notices go below it on a phone; not part of the host API.
+    this.dispatchEvent(new CustomEvent('selection-chip', { detail: { bottom } }));
   }
 
   /** The cursor of the tool in use, where the pointer is, without a float. */
@@ -1894,8 +1919,8 @@ export class DrawingCanvas extends LitElement {
     const { message, corners, moving, jobs } = this._selectionTool;
     return message === null && !corners && !moving && !jobs.busy && (this._unplaced === 'text' || this._unplaced === 'away');
   }
-  /** How many lines of it drawing-app has made room for. */
-  private _chipLines = 0;
+  /** Where in the view it ends, as drawing-app knows; 0 without it. */
+  private _chipBottom = 0;
 
   /** Works out again what the chip says of text or a stamp outside the selection, after a change of either. */
   private _updateUnplaced() {
@@ -6277,6 +6302,7 @@ export class DrawingCanvas extends LitElement {
   /** A pointer went down or up: meanwhile the chip is out of its way, and the outline stands still under a stroke. */
   private _pointersChanged() {
     this.classList.toggle('pressed', this._pointers.size > 0);
+    this._placeChip();
     this._ants.update();
   }
 

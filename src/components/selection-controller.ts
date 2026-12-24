@@ -11,7 +11,7 @@ import {
 import { modeForKeys, type SelectMode, type SelectOptions, type SelectionShape } from '../tools/selection-options.js';
 import { selectAlike } from '../tools/wand.js';
 import {
-  drawHandles, drawRotationHandle, getHandleCursor, hitTestHandle, hitTestRotationHandle,
+  drawHandles, drawRotationHandle, getHandleCursor, gripsOf, hitTestHandle, hitTestRotationHandle, type Grip,
 } from '../transform/transform-handles.js';
 import {
   HANDLE_CONFIG_DESKTOP, HANDLE_CONFIG_TOUCH, clickSlop, type GrabKind, type TransformModifiers,
@@ -230,6 +230,12 @@ export class SelectionController {
 
   private _config() {
     return this.touchHandles ? HANDLE_CONFIG_TOUCH : HANDLE_CONFIG_DESKTOP;
+  }
+
+  /** The handles that show, for what must keep off them. */
+  grips(): Grip[] {
+    const corners = this._corners(), { zoom, panX, panY } = this._host.view();
+    return corners ? gripsOf(corners, this._config(), zoom, { x: panX, y: panY }) : [];
   }
 
   /** What is drawn depends on this besides the drag under way, whose moves draw it anyway; '' when nothing is. */
