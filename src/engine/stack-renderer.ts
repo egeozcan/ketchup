@@ -98,11 +98,11 @@ export function giveSurface(surface: Surface) {
 const tileWidth = ({ width, height }: { width: number; height: number }) => (
   width <= STACK_TILE && height <= STACK_TILE ? Math.ceil(width / 2) : STACK_TILE);
 
-/** `rect` cut along a grid of tiles, `width` wide and `STACK_TILE` high. */
-export function* tilesOf(rect: PixelRect, width: number): Generator<PixelRect> {
-  for (let row = Math.floor(rect.y / STACK_TILE); row * STACK_TILE < rect.y + rect.h; row++) {
+/** `rect` cut along a grid of tiles, `width` wide and `height` high. */
+export function* tilesOf(rect: PixelRect, width: number, height = STACK_TILE): Generator<PixelRect> {
+  for (let row = Math.floor(rect.y / height); row * height < rect.y + rect.h; row++) {
     for (let col = Math.floor(rect.x / width); col * width < rect.x + rect.w; col++) {
-      yield intersectRect(rect, { x: col * width, y: row * STACK_TILE, w: width, h: STACK_TILE })!;
+      yield intersectRect(rect, { x: col * width, y: row * height, w: width, h: height })!;
     }
   }
 }

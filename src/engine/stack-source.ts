@@ -287,10 +287,14 @@ export class ReducedCopies implements StackSource {
     // Out to whole pixels of the copy, each of which is of the document's own then.
     const x = Math.floor(rect.x * scale) * step, y = Math.floor(rect.y * scale) * step;
     const out = { x, y, w: Math.ceil((rect.x + rect.w) * scale) * step - x, h: Math.ceil((rect.y + rect.h) * scale) * step - y };
-    const box = intersectRect(out, { x: 0, y: 0, w: this._docWidth, h: this._docHeight });
+    const page = { x: 0, y: 0, w: this._docWidth, h: this._docHeight }, box = intersectRect(out, page);
     if (!box) return;
-    for (const at of stroke ? tilesOf(box, STACK_TILE) : [box]) {
-      const { image, x, y, done } = stroke ? livePixels(layer.canvas, stroke, at, 1) : { image: layer.canvas, x: 0, y: 0 };
+    // What is reduced takes on something of the pixels beside it, so a stroke's tiles are made with some to spare:
+    // with nothing there each would have an edge that is fainter.
+    const spare = Math.min(2 * step, STACK_TILE / 4), side = STACK_TILE - 2 * spare;
+    for (const at of stroke ? tilesOf(box, side, side) : [box]) {
+      const around = { x: at.x - spare, y: at.y - spare, w: at.w + 2 * spare, h: at.h + 2 * spare };
+      const { image, x, y, done } = stroke ? livePixels(layer.canvas, stroke, intersectRect(around, page)!, 1) : { image: layer.canvas, x: 0, y: 0 };
       ctx.clearRect(at.x * scale, at.y * scale, Math.ceil(at.w * scale), Math.ceil(at.h * scale));
       ctx.drawImage(image, at.x - x, at.y - y, at.w, at.h, at.x * scale, at.y * scale, at.w * scale, at.h * scale);
       done?.();
@@ -332,22 +336,41 @@ export class ReducedCopies implements StackSource {
     return copy.canvas;
   }
 
-  /** Draws the tiles of `mask` that aren't those of `before`. */
+  /** Makes the tiles of `mask` again that aren't those of `before`. */
   private _reduceMask(ctx: CanvasRenderingContext2D, mask: Mask, before?: Mask) {
-    const { scale } = this, side = MASK_TILE * scale;
+    const side = MASK_TILE * this.scale;
     ctx.fillStyle = '#ffffff';
     mask.tiles.forEach((tile, i) => {
       if (tile === (before ? before.tiles[i] : 0)) return;
       const col = i % mask.cols, row = Math.floor(i / mask.cols), x = col * side, y = row * side;
+      if (typeof tile !== 'number') {
+        const w = Math.min(MASK_TILE, mask.width - col * MASK_TILE), h = Math.min(MASK_TILE, mask.height - row * MASK_TILE);
+        ctx.putImageData(inLoops(w * h, () => reducedTile(tile, w, h, 1 / this.scale)), x, y);
+        return;
+      }
       ctx.clearRect(x, y, side, side);
-      if (tile === 255) ctx.fillRect(x, y, side, side);
-      if (typeof tile === 'number') return;
-      const rect = { x: col * MASK_TILE, y: row * MASK_TILE, w: Math.min(MASK_TILE, mask.width - col * MASK_TILE), h: Math.min(MASK_TILE, mask.height - row * MASK_TILE) };
-      const bytes = coveragePicture(mask.read(rect.x, rect.y, rect.w, rect.h), rect);
-      ctx.drawImage(bytes.image, 0, 0, rect.w, rect.h, x, y, rect.w * scale, rect.h * scale);
-      bytes.done!();
+      if (tile) ctx.fillRect(x, y, side, side);
     });
   }
+}
+
+/**
+ * The `w` × `h` bytes of a mask's tile that are on the document, each `step`²
+ * of them as one pixel, in white. They are averaged here and not by drawing
+ * them smaller, which mixes the edge of a tile by itself with the nothing
+ * beyond, and lines would show through a mask that lets everything through.
+ */
+function reducedTile(tile: Uint8Array, w: number, h: number, step: number): ImageData {
+  const image = new ImageData(Math.ceil(w / step), Math.ceil(h / step)), pixels = new Uint32Array(image.data.buffer);
+  for (let y = 0, i = 0; y < h; y += step) {
+    for (let x = 0; x < w; x += step, i++) {
+      const right = Math.min(w, x + step), bottom = Math.min(h, y + step);
+      let sum = 0;
+      for (let row = y; row < bottom; row++) for (let at = row * MASK_TILE + x, end = row * MASK_TILE + right; at < end; at++) sum += tile[at];
+      pixels[i] = (Math.round(sum / ((right - x) * (bottom - y))) << 24) | 0xffffff;
+    }
+  }
+  return image;
 }
 
 /** The pixel layers a picture of `items` reads, shown or not by their masks. */
