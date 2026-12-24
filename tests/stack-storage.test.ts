@@ -290,6 +290,10 @@ describe('what storage lost', () => {
   });
 });
 
+/** An entry with its pixels and masks spelt out, to compare. */
+const spelt = (entry: HistoryEntry) => JSON.parse(JSON.stringify(entry, (key, value) => (
+  value instanceof Mask ? covers(value) : value instanceof ImageData ? [value.width, value.height, [...value.data].join()] : value)));
+
 describe('a step of the stack in storage', () => {
   const snapshot = (id: string, mask?: LayerMask): LayerSnapshot => ({
     id, name: id, visible: true, opacity: 1, blendMode: 'normal', alphaLocked: false, imageData: new ImageData(W, H), ...(mask ? { mask } : {}),
@@ -305,9 +309,7 @@ describe('a step of the stack in storage', () => {
 
   it('comes back as it was', async () => {
     const { blobs } = new MockBackend(), entry = step();
-    const [there, back] = [entry, await deserializeHistoryEntry(structuredClone(await serializeHistoryEntry(entry, blobs)), blobs)].map(e => (
-      JSON.parse(JSON.stringify(e, (key, value) => (value instanceof Mask ? covers(value) : value instanceof ImageData ? [...value.data].join() : value)))));
-    expect(back).toEqual(there);
+    expect(spelt(await deserializeHistoryEntry(structuredClone(await serializeHistoryEntry(entry, blobs)), blobs))).toEqual(spelt(entry));
     const props: HistoryEntry = { type: 'props', layerId: 'a', before: { clipped: false }, after: { clipped: true } };
     expect(await deserializeHistoryEntry(await serializeHistoryEntry(props, blobs), blobs)).toEqual(props);
   });
@@ -359,5 +361,92 @@ describe('a step of the stack in storage', () => {
     expect(stored.bytes).toBe(historyCost(step()).bytes);
     expect([...stored.layerMasks.values()].every(bytes => bytes > 0) && stored.layerMasks.size).toBe(2);
     expect(serializedHistoryCost({ type: 'stack' } as never)).toMatchObject({ bytes: 0, layerMasks: new Map() });
+  });
+});
+
+describe('a step of layers that went together in storage', () => {
+  const image = (w: number, h: number, level = 7) => new ImageData(new Uint8ClampedArray(w * h * 4).fill(level), w, h);
+  const change = (x = 5) => ({ before: masked(oval(x), { outside: 255, linked: false }), after: masked(oval(x + 9), { outside: 255, linked: false }) });
+  const move = (): Extract<HistoryEntry, { type: 'move' }> => ({
+    type: 'move', dx: -7, dy: 3,
+    layers: [{ layerId: 'a', strips: [{ x: 0, y: 4, image: image(7, 20) }, { x: 9, y: 77, image: image(30, 3, 90) }] }, { layerId: 'b', strips: [] }],
+    masks: [{ layerId: 'a', ...change() }, { layerId: 'g', ...change(20) }],
+  });
+  const patch = (layerId: string) => ({ type: 'patch' as const, layerId, x: 3, y: 4, before: image(10, 12), after: image(10, 12, 200) });
+  const several = (): Extract<HistoryEntry, { type: 'several' }> => ({
+    type: 'several', steps: [patch('a'), { ...patch('b'), mask: change() }, { type: 'mask', layerId: 'g', ...change(20) }],
+  });
+  const both = (): HistoryEntry => ({ ...patch('a'), mask: change(), selection: { before: oval(3), after: null } });
+
+  it.each([['move', move], ['several', several], ['patch with a mask', both]])('comes back as it was: %s', async (_, make) => {
+    const { blobs } = new MockBackend(), entry = make();
+    expect(spelt(await deserializeHistoryEntry(structuredClone(await serializeHistoryEntry(entry, blobs)), blobs))).toEqual(spelt(entry));
+  });
+
+  it.each([['move', move, 4 * (7 * 20 + 30 * 3), 4], ['several', several, 4 * 4 * 10 * 12, 4], ['patch with a mask, and what is selected', both, 2 * 4 * 10 * 12 + MASK_TILE_BYTES, 2]])(
+    'counts the pixels and masks it holds, the same as stored: %s', async (_, make, bytes, masks) => {
+      const entry = make(), cost = historyCost(entry), stored = serializedHistoryCost(await serializeHistoryEntry(entry, new MockBackend().blobs));
+      expect([cost.bytes, stored.bytes]).toEqual([bytes, bytes]);
+      expect([[...cost.layerMasks.values()].reduce((sum, n) => sum + n, 0), stored.layerMasks.size]).toEqual([masks * MASK_TILE_BYTES, masks]);
+    });
+
+  it.each<[string, () => HistoryEntry, (entry: any) => void]>([
+    ['no distance', move, e => { delete e.dx; }],
+    ['half a pixel', move, e => { e.dy = 0.5; }],
+    ['no layers', move, e => { delete e.layers; }],
+    ['a layer without a name', move, e => { delete e.layers[1].layerId; }],
+    ['no strips', move, e => { e.layers[1].strips = null; }],
+    ['a strip from nowhere', move, e => { delete e.layers[0].strips[0].x; }],
+    ['a strip without its pixels', move, e => { delete e.layers[0].strips[1].image; }],
+    ['no masks', move, e => { delete e.masks; }],
+    ['a mask of no layer', move, e => { delete e.masks[0].layerId; }],
+    ['a mask that isn\'t one', move, e => { e.masks[1].after = { outside: 3 }; }],
+    ['no parts', several, e => { e.steps = {}; }],
+    ['a part of another kind', several, e => { e.steps[0] = move(); }],
+    ['a part without its pixels', several, e => { delete e.steps[1].after; }],
+    ['a part whose mask isn\'t one', several, e => { e.steps[2].before = 5; }],
+    ['nothing for a mask', both, e => { e.mask.after = 5; }],
+  ])('with %s is malformed', async (_, make, damage) => {
+    const { blobs } = new MockBackend(), record = structuredClone(await serializeHistoryEntry(make(), blobs));
+    damage(record);
+    await expect(deserializeHistoryEntry(record, blobs)).rejects.toMatchObject({ name: 'MalformedRecordError' });
+  });
+
+  it('keeps its blobs for as long as it is there, and lets go of them', async () => {
+    const s = await stackEditor('a g[b c]', { active: 'g', change: { b: { mask: masked(oval(30)) } } as Record<string, Partial<Layer>> });
+    s.canvas.enterTransformMode();
+    s.canvas.nudgeSelection(-30, 0);
+    s.canvas.commitTransform();
+    s.canvas.enterTransformMode();
+    s.canvas.setTransformValue('width', s.canvas.getTransformValues()!.width + 1);
+    s.canvas.nudgeSelection(1, 0);
+    s.canvas.commitTransform();
+    expect(s.types()).toEqual(['move', 'several']);
+    await s.save();
+    const service = new ProjectService(s.backend), kept = blobs(s.backend as MockBackend).size;
+    expect(await service.collectGarbage()).toBe(0);
+    expect(blobs(s.backend as MockBackend).size).toBe(kept);
+    const next = await s.reload();
+    for (const back of [true, true, false, false]) {
+      for (const { canvas } of [s, next]) canvas[back ? 'undo' : 'redo']();
+      expect(drawing(next)).toEqual(drawing(s));
+    }
+    await service.deleteProject(s.project.id);
+    expect(blobs(s.backend as MockBackend).size).toBe(0);
+  });
+
+  it('that lost a blob goes with what is older, and the drawing stays', async () => {
+    const s = await stackEditor('a g[b c]', { active: 'g' });
+    s.canvas.enterTransformMode();
+    s.canvas.nudgeSelection(-30, 0);
+    s.canvas.commitTransform();
+    s.ctx().setLayerVisibility('a', false);
+    await s.save();
+    const [{ entry }] = await s.records();
+    quiet();
+    blobs(s.backend as MockBackend).delete((entry as Extract<SerializedHistoryEntry, { type: 'move' }>).layers.flatMap(l => l.strips)[0].image.blobRef!);
+    const next = await s.reload();
+    expect(drawing(next)).toEqual(drawing(s));
+    expect(next.types()).toEqual(['visibility']);
   });
 });

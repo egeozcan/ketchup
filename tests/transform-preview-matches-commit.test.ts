@@ -18,7 +18,7 @@ describe('perspective preview and commit', () => {
     const displayCtx = makeCanvas(100, 100).getContext('2d')!;
     const previewDraw = vi.spyOn(displayCtx, 'drawImage');
     tm.renderTransformed(displayCtx);
-    const previewed = (tm as any)._warpCache;
+    const previewed = (tm as any)._warp._full;
 
     const layer = makeCanvas(100, 100);
     const layerCtx = layer.getContext('2d')!;
@@ -26,7 +26,7 @@ describe('perspective preview and commit', () => {
     tm.commit(layer);
 
     // Not merely an equal warp: the same one, not recomputed.
-    expect((tm as any)._warpCache).toBe(previewed);
+    expect((tm as any)._warp._full).toBe(previewed);
     expect(previewDraw).toHaveBeenCalledTimes(1);
     expect(commitDraw).toHaveBeenCalledTimes(1);
     expect(commitDraw.mock.calls[0]).toEqual(previewDraw.mock.calls[0]);
@@ -36,7 +36,7 @@ describe('perspective preview and commit', () => {
     const tm = makePerspectiveManager();
     (tm as any)._perspectiveCorners.se = { x: 20000, y: 20000 };
     tm.commit(makeCanvas(100, 100));
-    const warp = (tm as any)._warpCache.canvas as HTMLCanvasElement;
+    const warp = (tm as any)._warp._full.canvas as HTMLCanvasElement;
     expect(warp.width).toBeLessThanOrEqual(100);
     expect(warp.height).toBeLessThanOrEqual(100);
   });
@@ -45,13 +45,13 @@ describe('perspective preview and commit', () => {
     const tm = makePerspectiveManager();
     (tm as any)._perspectiveCorners.se = { x: 20000, y: 20000 };
     tm.renderTransformed(makeCanvas(300, 200).getContext('2d')!);
-    const preview = (tm as any)._draftWarpCache;
+    const preview = (tm as any)._warp._draft;
     expect(preview.scale).toBeLessThan(1);
     expect(preview.canvas.width * preview.canvas.height).toBeLessThanOrEqual(4096 * 4096);
 
     const layer = makeCanvas(100, 100);
     tm.commit(layer);
-    const committed = (tm as any)._warpCache;
+    const committed = (tm as any)._warp._full;
     expect(committed.scale).toBe(1);
     expect([committed.x, committed.y, committed.w, committed.h]).toEqual([0, 0, 100, 100]);
     tm.dispose();
@@ -61,8 +61,8 @@ describe('perspective preview and commit', () => {
     const tm = makePerspectiveManager() as any;
     vi.spyOn(tm, '_getSnapshotBounds').mockReturnValue({ x: 0, y: 0, w: 5001, h: 5001 });
     // 64 / scale is 5000.999999999999, just as at the 4096² refinement budget.
-    const warp = tm._getWarp(null, 64 * 64);
-    expect(tm._getWarp(null, 64 * 64)).toBe(warp);
+    const warp = tm._warp.get(tm._getCorners(), null, 64 * 64);
+    expect(tm._warp.get(tm._getCorners(), null, 64 * 64)).toBe(warp);
     tm.dispose();
   });
 
@@ -71,13 +71,13 @@ describe('perspective preview and commit', () => {
       const tm = makePerspectiveManager();
       (tm as any)._perspectiveCorners.se = { x, y };
       tm.renderTransformed(makeCanvas(100, 100).getContext('2d')!);
-      const atRest = (tm as any)._draftWarpCache.canvas as HTMLCanvasElement;
+      const atRest = (tm as any)._warp._draft.canvas as HTMLCanvasElement;
       expect(atRest.width * atRest.height, `${x}, ${y} at rest`).toBeLessThanOrEqual(4096 * 4096);
 
       (tm as any)._interaction = { type: 'perspective', corner: 'se', startPoint: { x: 10, y: 10 } };
       (tm as any)._perspectiveCorners.se = { x: x + 1, y };
       tm.renderTransformed(makeCanvas(100, 100).getContext('2d')!);
-      const dragged = (tm as any)._draftWarpCache.canvas as HTMLCanvasElement;
+      const dragged = (tm as any)._warp._draft.canvas as HTMLCanvasElement;
       expect(dragged.width * dragged.height, `${x}, ${y} dragged`).toBeLessThanOrEqual(1024 * 1024);
       tm.dispose();
     }
@@ -93,12 +93,12 @@ describe('perspective preview and commit', () => {
 
     (tm as any)._interaction = { type: 'perspective', corner: 'se', startPoint: { x: 1500, y: 1500 } };
     tm.renderTransformed(ctx);
-    expect((tm as any)._draftWarpCache.scale).toBeLessThan(1);
-    expect((tm as any)._warpCache).toBeNull();
+    expect((tm as any)._warp._draft.scale).toBeLessThan(1);
+    expect((tm as any)._warp._full).toBeNull();
 
     tm.onPointerUp({ x: 1500, y: 1500 });
     tm.renderTransformed(ctx);
-    await vi.waitFor(() => expect((tm as any)._warpCache?.scale).toBe(1), { timeout: 5000 });
+    await vi.waitFor(() => expect((tm as any)._warp._full?.scale).toBe(1), { timeout: 5000 });
   });
 
   it('snapshots only the part on the document, at full resolution, when clipped', () => {
@@ -107,7 +107,7 @@ describe('perspective preview and commit', () => {
     (tm as any)._interaction = { type: 'perspective', corner: 'se', startPoint: { x: 10, y: 10 } };
     const snap = tm.snapshot({ x: 0, y: 0, w: 100, h: 80 })!;
     expect([snap.x, snap.y, snap.w, snap.h]).toEqual([0, 0, 100, 80]);
-    expect((tm as any)._warpCache.scale).toBe(1);
+    expect((tm as any)._warp._full.scale).toBe(1);
     expect(tm.snapshot({ x: 500, y: -500, w: 10, h: 10 })).toBeNull();
   });
 
@@ -115,9 +115,9 @@ describe('perspective preview and commit', () => {
     const tm = makePerspectiveManager();
     (tm as any)._perspectiveCorners.se = { x: 20000, y: 20000 };
     tm.renderTransformed(makeCanvas(100, 100).getContext('2d')!);
-    expect((tm as any)._draftWarpCache.scale).toBeLessThan(1);
+    expect((tm as any)._warp._draft.scale).toBeLessThan(1);
     tm.renderTransformed(makeCanvas(100, 100).getContext('2d')!, { x: 0, y: 0, w: 100, h: 100 });
-    expect((tm as any)._warpCache.scale).toBe(1);
+    expect((tm as any)._warp._full.scale).toBe(1);
   });
 
   it('keeps the draft and the full warp apart, so autosaves redo neither', () => {
@@ -125,14 +125,14 @@ describe('perspective preview and commit', () => {
     (tm as any)._perspectiveCorners.se = { x: 20000, y: 20000 };
     const ctx = makeCanvas(100, 100).getContext('2d')!;
     tm.renderTransformed(ctx);
-    const draft = (tm as any)._draftWarpCache;
+    const draft = (tm as any)._warp._draft;
     tm.snapshot({ x: 0, y: 0, w: 100, h: 100 });
-    const full = (tm as any)._warpCache;
+    const full = (tm as any)._warp._full;
 
     tm.renderTransformed(ctx);
     tm.snapshot({ x: 0, y: 0, w: 100, h: 100 });
-    expect((tm as any)._draftWarpCache).toBe(draft);
-    expect((tm as any)._warpCache).toBe(full);
+    expect((tm as any)._warp._draft).toBe(draft);
+    expect((tm as any)._warp._full).toBe(full);
   });
 
   it('frees a draft once a full-resolution warp covers it', async () => {
@@ -140,13 +140,13 @@ describe('perspective preview and commit', () => {
     (tm as any)._interaction = { type: 'perspective', corner: 'se', startPoint: { x: 0, y: 0 }, startOffset: { x: 0, y: 0 } };
     (tm as any)._perspectiveCorners.se = { x: 2000, y: 2000 };
     tm.renderTransformed(makeCanvas(100, 100).getContext('2d')!);
-    const draft = (tm as any)._draftWarpCache;
+    const draft = (tm as any)._warp._draft;
     expect(draft.scale).toBeLessThan(1);
 
     tm.onPointerUp({ x: 0, y: 0 });
     tm.renderTransformed(makeCanvas(100, 100).getContext('2d')!);
-    await vi.waitFor(() => expect((tm as any)._warpCache?.scale).toBe(1), { timeout: 5000 });
-    expect((tm as any)._draftWarpCache).toBeNull();
+    await vi.waitFor(() => expect((tm as any)._warp._full?.scale).toBe(1), { timeout: 5000 });
+    expect((tm as any)._warp._draft).toBeNull();
     expect(draft.canvas.width).toBe(0);
   });
 
@@ -156,7 +156,7 @@ describe('perspective preview and commit', () => {
     tm.renderTransformed(makeCanvas(100, 100).getContext('2d')!, { x: 0, y: 0, w: 50, h: 50 });
     (tm as any)._perspectiveCorners.se = { x: 20000, y: 20000 };
     tm.renderTransformed(makeCanvas(100, 100).getContext('2d')!);
-    const warps = [(tm as any)._warpCache.canvas, (tm as any)._draftWarpCache.canvas] as HTMLCanvasElement[];
+    const warps = [(tm as any)._warp._full.canvas, (tm as any)._warp._draft.canvas] as HTMLCanvasElement[];
     tm.dispose();
     expect(warps.map(w => w.width)).toEqual([0, 0]);
   });
@@ -301,12 +301,12 @@ describe('a pointer cancelled during a transform gesture', () => {
     (tm as any)._interaction = { type: 'perspective', corner: 'se', startPoint: { x: 1500, y: 1500 } };
     (canvas as any)._transformManager = tm;
     canvas.composite();
-    expect((tm as any)._warpCache).toBeNull();
+    expect((tm as any)._warp._full).toBeNull();
 
     (canvas as any)._onPointerCancel({ pointerId: 1 } as PointerEvent);
 
     expect((tm as any)._perspectiveCorners.se).toEqual({ x: 30, y: 20 });
     expect((tm as any)._interaction.type).toBe('idle');
-    await vi.waitFor(() => expect((tm as any)._warpCache?.scale).toBe(1), { timeout: 5000 });
+    await vi.waitFor(() => expect((tm as any)._warp._full?.scale).toBe(1), { timeout: 5000 });
   });
 });

@@ -59,6 +59,8 @@ function view(layers: Layer[], { side = 1024, scale = 1, visible = page(side) } 
     layers, side, isHeld: false, isStroking: false,
     parts: {} as Record<string, { pixels?: LivePart; mask?: LivePart }>,
     whole: undefined as LiveContent['whole'],
+    /** What is live as it would be committed, where that is another thing than what is quick to make. */
+    exact: null as LiveContent | null,
     changed: vi.fn(),
   };
   const asked: StackViewHost = {
@@ -66,7 +68,7 @@ function view(layers: Layer[], { side = 1024, scale = 1, visible = page(side) } 
     size: () => ({ width: host.side, height: host.side }),
     revision: id => String(revisions.get(id) ?? 0),
     editsSince: (id, revision) => (edits.has(id) && Number(revision) === revisions.get(id)! - 1 ? edits.get(id)! : null),
-    live: () => (Object.keys(host.parts).length || host.whole ? { of: layer => host.parts[layer.id] ?? null, whole: host.whole } : null),
+    live: exact => (exact && host.exact ? host.exact : Object.keys(host.parts).length || host.whole ? { of: layer => host.parts[layer.id] ?? null, whole: host.whole } : null),
     held: () => host.isHeld,
     stroking: () => host.isStroking,
     changed: host.changed,
@@ -327,6 +329,106 @@ describe('what is live', () => {
   });
 });
 
+describe('layers that go together', () => {
+  const matrix = (x: number) => new DOMMatrix([1, 0, 0, 1, x, 0]);
+  /** A group of two layers and what lies on it, as large as is said. */
+  const group = (side: number, rest: Parameters<typeof makeLayer>[2] = {}) => view([
+    makeLayer(1, 1, { id: 'a' }), makeLayer(1, 1, { id: 'b', parent: 'g', ...rest }), makeLayer(1, 1, { id: 'c', parent: 'g' }),
+    makeGroup('g', { mask: { mask: Mask.rect(side, side, at(0, 0, 300, 300)), outside: 0, enabled: true, linked: true } }), makeLayer(1, 1, { id: 'd', ...multiply }),
+  ], { side, scale: side > 1024 ? 0.2 : 1 });
+  const going = (key: string, x: number): LiveContent => {
+    const part: LivePart = { key, region: null, offset: { x, y: 0 } }, parts: Record<string, { pixels?: LivePart; mask?: LivePart }> = { b: { pixels: part }, c: { pixels: part }, g: { mask: part } };
+    return { of: ({ id }) => parts[id] ?? null, whole: { id: 'g', matrix: matrix(x) } };
+  };
+  const show = (v: ReturnType<typeof view>, live: LiveContent | null) => {
+    v.host.parts = live ? Object.fromEntries(['b', 'c', 'g'].map(id => [id, live.of({ id } as Layer)!])) : {};
+    v.host.whole = live?.whole;
+  };
+  /** They are where they were shown: on other canvases, and with another mask. */
+  const letGo = (v: ReturnType<typeof view>) => {
+    show(v, null);
+    for (const layer of v.host.layers) {
+      if (layer.id === 'g') layer.mask = { ...layer.mask!, mask: Mask.rect(v.host.side, v.host.side, at(9, 0, 300, 300)) };
+      if (!('canvas' in layer) || layer.parent !== 'g') continue;
+      layer.canvas = document.createElement('canvas');
+      v.edit(layer.id);
+    }
+  };
+
+  it('are shown as they were let go of, without being made again', () => {
+    const v = group(1024), live = going('9', 9);
+    v.draw();
+    show(v, live);
+    expect(area(v.redone())).toBe(1024 * 1024);
+    letGo(v);
+    v.stack.settleAll(live);
+    expect(v.redone()).toEqual([]);
+    expect(frames).toHaveLength(0);
+    // The next change is one of its own.
+    v.edit('b', [at(5, 5)]);
+    expect(v.redone()).toEqual([at(5, 5)]);
+  });
+
+  it('are made again if they were let go of elsewhere than they showed', () => {
+    const v = group(1024);
+    v.draw();
+    show(v, going('8', 8));
+    v.draw();
+    letGo(v);
+    v.stack.settleAll(going('9', 9));
+    expect(area(v.redone())).toBe(1024 * 1024);
+  });
+
+  it('stay in the reduced picture as they are until the full one is there', () => {
+    const v = group(4096), live = going('9', 9);
+    v.draw();
+    v.host.isHeld = true;
+    show(v, going('5', 5));
+    v.draw();
+    show(v, live);
+    v.draw();
+    expect(v.shows()).toBeLessThan(1);
+    v.host.isHeld = false;
+    letGo(v);
+    v.stack.settleAll(live);
+    v.made();
+    v.draw();
+    expect([v.made(), v.shows() < 1]).toEqual([[], true]);
+    v.finish();
+    v.draw();
+    expect(v.shows()).toBe(1);
+  });
+
+  it('take five times as long as others by themselves, but not as one image', () => {
+    const scale = (rest: Parameters<typeof makeLayer>[2]) => {
+      const v = group(4096, rest);
+      v.host.isHeld = true;
+      v.draw();
+      show(v, going('5', 5));
+      v.draw();
+      return v.shows();
+    };
+    expect(scale({})).toBe(0.25);
+    // Unlinked, its mask stays where it is, so each has to be moved by itself.
+    expect(scale({ mask: { mask: Mask.rect(4096, 4096, at(0, 0, 300, 300)), outside: 0, enabled: true, linked: false } })).toBe(0.125);
+  });
+
+  it('are given whole as they will be, not as they are shown for being quick', () => {
+    const v = view(two()), part = (key: string): LiveContent => ({ of: ({ id }) => (id === 'b' ? { pixels: { key, region: null, draw: vi.fn() } } : null) });
+    v.draw();
+    v.host.parts = { b: part('quick').of(v.host.layers[1])! };
+    v.draw();
+    v.made();
+    v.host.exact = part('quick');
+    v.stack.drawWhole(v.ctx);
+    expect(v.made()).toEqual([]);
+    v.host.exact = part('exact');
+    v.stack.drawWhole(v.ctx);
+    expect(v.made()).toEqual([{ scale: 1, rect: page(1024), items: 2, onBase: false }]);
+    expect(v.redone()).toEqual([]);
+  });
+});
+
 describe('the full picture or a reduced one', () => {
   const SIDE = 4096;
   /** `n` layers of 16.8 million pixels each, all of them in the view, and Multiply on top. */
@@ -502,10 +604,13 @@ describe('the full picture or a reduced one', () => {
   });
 
   it('is always a reduced one where the full one has no room', () => {
+    const roomy = view(two());
+    roomy.draw();
+    expect(roomy.stack.cramped).toBe(false);
     room = false;
     const v = view(two());
     v.draw();
-    expect(v.shows()).toBe(0.5);
+    expect([v.shows(), v.stack.cramped]).toEqual([0.5, true]);
     v.finish();
     v.draw();
     expect(v.shows()).toBe(0.5);

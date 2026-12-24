@@ -16,6 +16,21 @@ export interface AddLayerOptions {
   endsSelection?: boolean;
 }
 
+/** Of the transform that is active. */
+export interface TransformValues {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  skewX: number;
+  skewY: number;
+  flipH: boolean;
+  flipV: boolean;
+  /** It is of a group, say: there are no lifted pixels, for what else those are good for. */
+  boxOnly?: boolean;
+}
+
 export interface DrawingContextValue {
   state: DrawingState;
   setTool: (tool: ToolType) => void;
@@ -150,7 +165,7 @@ export interface DrawingContextValue {
   /** True when the TransformManager is active */
   transformActive: boolean;
   /** Get current transform values for numeric panel, or null if not in transform mode */
-  getTransformValues: () => { x: number; y: number; width: number; height: number; rotation: number; skewX: number; skewY: number; flipH: boolean; flipV: boolean } | null;
+  getTransformValues: () => TransformValues | null;
   /** Set a transform value from the numeric panel */
   setTransformValue: (key: string, value: number | boolean) => void;
   setChildMode: (on: boolean) => void;

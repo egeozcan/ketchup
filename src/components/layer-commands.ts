@@ -9,7 +9,8 @@ export type LayerCommand =
 
 /** What can be done with a single layer's mask. */
 export type MaskCommand =
-  | 'add-mask' | 'add-hiding-mask' | 'switch-mask' | 'select-mask' | 'toggle-mask' | 'show-mask' | 'invert-mask' | 'apply-mask' | 'delete-mask';
+  | 'add-mask' | 'add-hiding-mask' | 'switch-mask' | 'select-mask' | 'toggle-mask' | 'show-mask' | 'invert-mask' | 'link-mask'
+  | 'apply-mask' | 'delete-mask';
 
 const MERGE_LABELS: Record<Merge['kind'], string> = {
   down: 'Merge down', clipped: 'Merge clipped layers', group: 'Merge group', marked: 'Merge marked layers',
@@ -78,6 +79,9 @@ export const LAYER_COMMANDS: Record<LayerCommand, {
   'toggle-mask': { label: (...on) => (theOne(...on)?.mask?.enabled === false ? 'Turn mask on' : 'Turn mask off'), refusal: needsMask },
   'show-mask': { label: 'Show mask alone', refusal: needsMask },
   'invert-mask': { label: 'Invert mask', refusal: needsMask },
+  'link-mask': {
+    label: (...on) => (theOne(...on)?.mask?.linked === false ? 'Move mask with layer' : 'Keep mask in place when the layer moves'), refusal: needsMask,
+  },
   'apply-mask': {
     label: 'Apply mask',
     refusal: (...on) => {

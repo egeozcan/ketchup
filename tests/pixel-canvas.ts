@@ -23,6 +23,9 @@ const BLENDS = new Set([
 type Box = [number, number, number, number];
 const EVERYWHERE: Box = [-Infinity, -Infinity, Infinity, Infinity];
 
+/** What is drawn scaled, turned or skewed is drawn, taking the nearest pixel, and isn't left out (see `installPixelCanvas`). */
+let drawsMatrices = false;
+
 /** Text here is a block of 4 × 8 pixels for each character that isn't white space, one every 5. */
 export const CHAR = { w: 4, h: 8, step: 5 };
 
@@ -30,18 +33,23 @@ export const CHAR = { w: 4, h: 8, step: 5 };
  * A 2D context with real RGBA pixels: put/get, clearRect, fillRect and fill of
  * a rectangle in a hex colour, clips to a rectangle, text (see CHAR), and
  * drawImage of another such canvas, all at whole-pixel offsets, with the
- * compositing operations above and every blend mode.
+ * compositing operations above and every blend mode. By a matrix only if asked
+ * for (`drawsMatrices`), and then clips are boxes round what they would be. A
+ * clip by `evenodd` leaves out the last rectangle of its path.
  */
 class PixelContext {
   private _data = new Uint8ClampedArray(0);
   private _w = -1;
   private _h = -1;
-  private _stack: { e: number; f: number; scaled: boolean; alpha: number; op: string; clip: Box }[] = [];
+  private _stack: { m: number[]; e: number; f: number; scaled: boolean; alpha: number; op: string; clip: Box; hole: Box | null }[] = [];
+  /** The matrix but for where it moves things: a, b, c, d. */
+  private _m = [1, 0, 0, 1];
   private _e = 0;
   private _f = 0;
   private _scaled = false;
   private _clip: Box = EVERYWHERE;
   private _path: Box = EVERYWHERE;
+  private _hole: Box | null = null;
   globalAlpha = 1;
   globalCompositeOperation = 'source-over';
   fillStyle: unknown = '#000';
@@ -90,27 +98,63 @@ class PixelContext {
     if (args.length === 2) [dx, dy] = args;
     else if (args.length === 4) [dx, dy, dw, dh] = args;
     else [sx, sy, sw, sh, dx, dy, dw, dh] = args;
+    if (drawsMatrices && (this._scaled || dw !== sw || dh !== sh)) {
+      const img = from.part(sx, sy, sw, sh);
+      this._layUnder(dx, dy, dw, dh, img.data, (u, v) => Math.floor(v * sh) * sw + Math.floor(u * sw));
+      return;
+    }
     // Only unscaled draws at whole pixels (a thumbnail's downscale is skipped).
     if (this._scaled || dw !== sw || dh !== sh) return;
     dx += this._e;
     dy += this._f;
     if (!Number.isInteger(dx) || !Number.isInteger(dy)) return;
     const img = from.part(sx, sy, sw, sh);
-    this._lay(dx, dy, sw, sh, i => img.data.subarray(i * 4, i * 4 + 4));
+    this._lay(dx, dy, sw, sh, img.data, i => i);
+  }
+  /** Lays the pixel of `data` that `pixel` gives for a place in a box under the matrix, 0 to 1 across it and down it. */
+  private _layUnder(x: number, y: number, w: number, h: number, data: Uint8ClampedArray, pixel: (u: number, v: number) => number) {
+    const [a, b, c, d] = this._m, { _e: e, _f: f } = this, det = a * d - b * c;
+    const [x0, y0, x1, y1] = this._boxUnder(x, y, w, h).map((v, i) => (i < 2 ? Math.floor(v) : Math.ceil(v)));
+    if (!det || x1 <= x0 || y1 <= y0) return;
+    this._lay(x0, y0, x1 - x0, y1 - y0, data, i => {
+      const px = x0 + i % (x1 - x0) + 0.5 - e, py = y0 + Math.floor(i / (x1 - x0)) + 0.5 - f;
+      const u = ((d * px - c * py) / det - x) / w, v = ((a * py - b * px) / det - y) / h;
+      return u >= 0 && u < 1 && v >= 0 && v < 1 ? pixel(u, v) : -1;
+    });
+  }
+  /** The box round a box under the matrix. */
+  private _boxUnder(x: number, y: number, w: number, h: number): Box {
+    const [a, b, c, d] = this._m, { _e: e, _f: f } = this;
+    const at = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(([x, y]) => [a * x + c * y + e, b * x + d * y + f]);
+    const round = (v: number) => Math.round(v * 1e6) / 1e6, xs = at.map(p => round(p[0])), ys = at.map(p => round(p[1]));
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
   }
   fillRect(x: number, y: number, w: number, h: number) {
+    if (drawsMatrices && this._scaled) {
+      const colour = this._colour();
+      if (colour) this._layUnder(x, y, w, h, colour, () => 0);
+      return;
+    }
     this._fillBox(x + this._e, y + this._f, w, h);
+  }
+  /** `fillStyle`, if that is a hex colour. */
+  private _colour(): Uint8ClampedArray | null {
+    const hex = typeof this.fillStyle === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(this.fillStyle) ? this.fillStyle.slice(1) : null;
+    if (!hex) return null;
+    const rgb = hex.length === 3 ? [...hex].map(c => c + c) : [hex.slice(0, 2), hex.slice(2, 4), hex.slice(4)];
+    return Uint8ClampedArray.from([...rgb.map(c => parseInt(c, 16)), 255]);
   }
   /** Paints with fillStyle in the canvas's own pixels. */
   private _fillBox(x: number, y: number, w: number, h: number) {
-    const hex = typeof this.fillStyle === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(this.fillStyle) ? this.fillStyle.slice(1) : null;
-    if (!hex || this._scaled || ![x, y, w, h].every(Number.isInteger)) return;
-    const rgb = hex.length === 3 ? [...hex].map(c => c + c) : [hex.slice(0, 2), hex.slice(2, 4), hex.slice(4)];
-    const colour = Uint8ClampedArray.from([...rgb.map(c => parseInt(c, 16)), 255]);
-    this._lay(x, y, w, h, () => colour);
+    const colour = this._colour();
+    if (!colour || this._scaled || ![x, y, w, h].every(Number.isInteger)) return;
+    this._lay(x, y, w, h, colour, () => 0);
   }
-  /** Lays pixels, given by their index in a box at (left, top), with the present operation and alpha. */
-  private _lay(left: number, top: number, w: number, h: number, pixel: (i: number) => Uint8ClampedArray) {
+  /**
+   * Lays pixels of `data` with the present operation and alpha: `pixel` says
+   * which one goes to each place in a box at (left, top), -1 for none.
+   */
+  private _lay(left: number, top: number, w: number, h: number, data: Uint8ClampedArray, pixel: (i: number) => number) {
     const blend = BLENDS.has(this.globalCompositeOperation) ? this.globalCompositeOperation as BlendMode : null;
     const share = COMPOSITES[blend ? 'source-over' : this.globalCompositeOperation];
     if (!share) return;
@@ -120,16 +164,25 @@ class PixelContext {
     const [cx0, cy0, cx1, cy1] = this._clip;
     const x0 = Math.max(0, cx0, wide ? 0 : left), x1 = Math.min(this._w, cx1, wide ? this._w : left + w);
     const y0 = Math.max(0, cy0, wide ? 0 : top), y1 = Math.min(this._h, cy1, wide ? this._h : top + h);
-    const none = new Uint8ClampedArray(4), width = this._w, alpha = this.globalAlpha;
+    const width = this._w, alpha = this.globalAlpha, over = this.globalCompositeOperation === 'source-over';
+    // Most of a canvas has nothing on it, and most of these leave that as it is.
+    const words = new Uint32Array(dst.buffer), emptyStays = ['destination-in', 'source-in', 'destination-out', 'source-atop'].includes(this.globalCompositeOperation);
+    const [hx0, hy0, hx1, hy1] = this._hole ?? [0, 0, 0, 0];
     for (let y = y0; y < y1; y++) {
       for (let x = x0; x < x1; x++) {
+        if ((emptyStays && words[y * width + x] === 0) || (x >= hx0 && x < hx1 && y >= hy0 && y < hy1)) continue;
         const inside = x >= left && x < left + w && y >= top && y < top + h;
-        let src: ArrayLike<number> = inside ? pixel((y - top) * w + x - left) : none;
-        const d = (y * width + x) * 4;
-        const a = (src[3] / 255) * alpha, da = dst[d + 3] / 255;
+        const at = inside ? pixel((y - top) * w + x - left) * 4 : -4, d = (y * width + x) * 4;
+        const a = at < 0 ? 0 : (data[at + 3] / 255) * alpha, da = dst[d + 3] / 255;
+        if (over && a === 0) continue;
+        if (over && a === 1) {
+          for (let c = 0; c < 4; c++) dst[d + c] = data[at + c];
+          continue;
+        }
         const [fs, fd] = share(a, da);
         const s = a * fs, t = da * fd, oa = s + t;
         if (t === da && s === 0) continue;
+        let src: ArrayLike<number> = at < 0 ? [0, 0, 0] : [data[at], data[at + 1], data[at + 2]];
         if (blend && da > 0) {
           const below = [dst[d] / 255, dst[d + 1] / 255, dst[d + 2] / 255] as [number, number, number];
           const mixed = blendColor(blend, below, [src[0] / 255, src[1] / 255, src[2] / 255]);
@@ -141,7 +194,9 @@ class PixelContext {
     }
   }
   beginPath() { this._path = EVERYWHERE; }
-  rect(x: number, y: number, w: number, h: number) { this._path = [x + this._e, y + this._f, x + w + this._e, y + h + this._f]; }
+  rect(x: number, y: number, w: number, h: number) {
+    this._path = drawsMatrices ? this._boxUnder(x, y, w, h) : [x + this._e, y + this._f, x + w + this._e, y + h + this._f];
+  }
   /** A path of one rectangle; nothing is filled of others. */
   fill() {
     const [x0, y0, x1, y1] = this._path;
@@ -150,34 +205,46 @@ class PixelContext {
   fillText(text: string, x: number, y: number) {
     [...text].forEach((c, i) => { if (c.trim()) this.fillRect(Math.round(x) + i * CHAR.step, Math.round(y), CHAR.w, CHAR.h); });
   }
-  clip() {
+  clip(rule?: string) {
+    if (rule === 'evenodd') {
+      this._hole = this._path;
+      return;
+    }
     const [a, b, c, d] = this._clip, [e, f, g, h] = this._path;
     this._clip = [Math.max(a, e), Math.max(b, f), Math.min(c, g), Math.min(d, h)];
   }
   save() {
     this._stack.push({
-      e: this._e, f: this._f, scaled: this._scaled, alpha: this.globalAlpha, op: this.globalCompositeOperation, clip: this._clip,
+      m: this._m, e: this._e, f: this._f, scaled: this._scaled, alpha: this.globalAlpha, op: this.globalCompositeOperation, clip: this._clip,
+      hole: this._hole,
     });
   }
   restore() {
     const s = this._stack.pop();
-    if (s) ({ e: this._e, f: this._f, scaled: this._scaled, alpha: this.globalAlpha, op: this.globalCompositeOperation, clip: this._clip } = s);
+    if (s) ({ m: this._m, e: this._e, f: this._f, scaled: this._scaled, alpha: this.globalAlpha, op: this.globalCompositeOperation, clip: this._clip, hole: this._hole } = s);
   }
   setTransform(a: number | DOMMatrix2DInit = 1, b = 0, c = 0, d = 1, e = 0, f = 0) {
     if (typeof a === 'object') ({ a = 1, b = 0, c = 0, d = 1, e = 0, f = 0 } = a);
     this._scaled = a !== 1 || b !== 0 || c !== 0 || d !== 1;
+    this._m = [a, b, c, d];
     this._e = e;
     this._f = f;
   }
   resetTransform() { this.setTransform(); }
-  translate(x: number, y: number) { this._e += x; this._f += y; }
-  scale(x: number, y: number) { if (x !== 1 || y !== 1) this._scaled = true; }
-  rotate(r: number) { if (r) this._scaled = true; }
+  translate(x: number, y: number) {
+    const [a, b, c, d] = drawsMatrices ? this._m : [1, 0, 0, 1];
+    this._e += a * x + c * y;
+    this._f += b * x + d * y;
+  }
+  scale(x: number, y: number) { if (x !== 1 || y !== 1) this.transform(x, 0, 0, y, 0, 0); }
+  rotate(r: number) { if (r) this.transform(Math.cos(r), Math.sin(r), -Math.sin(r), Math.cos(r), 0, 0); }
   transform(a: number, b: number, c: number, d: number, e: number, f: number) {
     if (a !== 1 || b !== 0 || c !== 0 || d !== 1) this._scaled = true;
     this.translate(e, f);
+    const [ma, mb, mc, md] = this._m;
+    this._m = [ma * a + mc * b, mb * a + md * b, ma * c + mc * d, mb * c + md * d];
   }
-  getTransform() { return new DOMMatrix([1, 0, 0, 1, this._e, this._f]); }
+  getTransform() { return new DOMMatrix([...(drawsMatrices ? this._m : [1, 0, 0, 1]), this._e, this._f]); }
   createPattern() { return null; }
   measureText(text: string) {
     const inked = text.trimEnd().length;
@@ -190,8 +257,14 @@ class PixelContext {
 
 const contexts = new WeakMap<HTMLCanvasElement, PixelContext>();
 
-/** Has every canvas keep its pixels, which the canvas mock doesn't, until mocks are restored. */
-export function installPixelCanvas() {
+/**
+ * Has every canvas keep its pixels, which the canvas mock doesn't, until mocks
+ * are restored. With `matrices`, what is scaled or turned is drawn too, each
+ * pixel taking the nearest of the image, so that turned over, turned by
+ * quarters or twice as large it comes out exactly.
+ */
+export function installPixelCanvas({ matrices = false } = {}) {
+  drawsMatrices = matrices;
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement, type: string) {
     if (type !== '2d') return null;
     let ctx = contexts.get(this);

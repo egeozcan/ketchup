@@ -214,6 +214,7 @@ export function makeAppCanvasStub(overrides: Record<string, unknown> = {}) {
     setTransformValue: vi.fn(),
     getFloatKey: vi.fn(() => null),
     previewFloatCommit: vi.fn(() => null),
+    previewFloatMask: vi.fn(() => null),
     getHistoryAsCommitted: vi.fn(() => ({ history: [], index: -1, selection: null })),
     getViewport: vi.fn(() => ({ zoom: 1, panX: 0, panY: 0 })),
     getViewportSize: vi.fn(() => ({ width: 800, height: 600 })),

@@ -235,11 +235,10 @@ interface Gpu {
   canvas: HTMLCanvasElement;
   gl: WebGL2RenderingContext;
   uniforms: Record<(typeof UNIFORMS)[number], WebGLUniformLocation | null>;
-  texture: WebGLTexture;
+  /** The sources warped last, the latest first: a layer's and its mask's take turns in every frame. */
+  sources: { texture: WebGLTexture; image: ImageData | null }[];
   maxTexture: number;
   tile: number;
-  /** The source now in `texture`. */
-  source: ImageData | null;
 }
 
 /** undefined: not tried yet (or lost, to try again); null: unavailable. */
@@ -292,14 +291,17 @@ function createGpu(): Gpu | null | undefined {
   ) as Gpu['uniforms'];
   gl.uniform1i(uniforms.uSrc, 0);
 
-  const texture = gl.createTexture()!;
-  gl.bindTexture(gl.TEXTURE_2D, texture);
-  // Only sampled with texelFetch, but a texture with mipmap filtering and no
-  // mipmaps is incomplete and reads as black.
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const sources = [0, 1].map(() => {
+    const texture = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    // Only sampled with texelFetch, but a texture with mipmap filtering and no
+    // mipmaps is incomplete and reads as black.
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return { texture, image: null };
+  });
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
   gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
@@ -311,7 +313,7 @@ function createGpu(): Gpu | null | undefined {
     // Try a new context next time; until then the CPU warps.
     if (gpu?.canvas === canvas) gpu = undefined;
   });
-  return { canvas, gl, uniforms, texture, maxTexture: gl.getParameter(gl.MAX_TEXTURE_SIZE) as number, tile, source: null };
+  return { canvas, gl, uniforms, sources, maxTexture: gl.getParameter(gl.MAX_TEXTURE_SIZE) as number, tile };
 }
 
 function getGpu(): Gpu | null {
@@ -345,8 +347,12 @@ export function warpPerspectiveGpu(
   const g = gpu!;
   const { gl, uniforms: u } = g;
 
-  if (g.source !== src) {
-    g.source = null;
+  // The other one's place, if it isn't there yet.
+  const source = g.sources.find(({ image }) => image === src) ?? g.sources[1];
+  if (source !== g.sources[0]) g.sources.reverse();
+  gl.bindTexture(gl.TEXTURE_2D, source.texture);
+  if (source.image !== src) {
+    source.image = null;
     // Several errors may be pending; each call clears one.
     while (gl.getError() !== gl.NO_ERROR && !gl.isContextLost());
     // Failed until known otherwise, in case the upload loses the context.
@@ -357,7 +363,7 @@ export function warpPerspectiveGpu(
     );
     if (gl.getError() !== gl.NO_ERROR || gl.isContextLost()) return false;
     failed.delete(src);
-    g.source = src;
+    source.image = src;
   }
 
   // The drawing buffer holds one tile. A browser short of memory may make it
@@ -376,7 +382,7 @@ export function warpPerspectiveGpu(
     }
     // Short of memory: free what this holds now rather than whenever it is collected.
     g.canvas.width = g.canvas.height = 1;
-    gl.deleteTexture(g.texture);
+    for (const { texture } of g.sources) gl.deleteTexture(texture);
     gl.getExtension('WEBGL_lose_context')?.loseContext();
     gpu = null;
     return false;
@@ -454,11 +460,13 @@ export function warpPerspectiveGpu(
   return !gl.isContextLost();
 }
 
-/** Frees the GPU's copy of `src`, and the tile buffer, once no more warps of it are coming. */
+/** Frees the GPU's copy of `src`, and with the last of them the tile buffer, once no more warps of it are coming. */
 export function releaseGpuSource(src: ImageData): void {
-  if (!gpu || gpu.source !== src) return;
-  const { gl } = gpu;
+  const source = gpu?.sources.find(({ image }) => image === src);
+  if (!gpu || !source) return;
+  const { gl, sources, canvas } = gpu;
+  gl.bindTexture(gl.TEXTURE_2D, source.texture);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-  gpu.source = null;
-  gpu.canvas.width = gpu.canvas.height = 1;
+  source.image = null;
+  if (sources.every(({ image }) => !image)) canvas.width = canvas.height = 1;
 }

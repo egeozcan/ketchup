@@ -7,7 +7,7 @@ import { liveSource } from '../src/engine/stack-source.ts';
 import type { HistoryEntry, Layer, LayerMask, PixelLayer } from '../src/types.ts';
 import {
   addCopy, addLayer, canDelete, canGroup, clearLayers, clippingOf, deleteLayers, duplicateLayers, flattenLayers, groupLayers,
-  mergeLayers, mergeOf, mergeVisible, cantMergeVisible, moveLayers, remakeLayers, restoreStack, toggleClipping, ungroupLayers, type StackChange,
+  mergeLayers, mergeOf, mergeVisible, cantMergeVisible, moveLayers, remakeLayers, restoreStack, toggleClipping, toggleMask, toggleMaskLink, ungroupLayers, type StackChange,
 } from '../src/utils/layer-ops.ts';
 import { makeAdjustment, makeCanvas, makeLayer } from './helpers.ts';
 import { failCanvas, installPixelCanvas } from './pixel-canvas.ts';
@@ -472,6 +472,21 @@ describe('merging all that shows', () => {
     expect(cantMergeVisible(stack('g[] adj'))).not.toBeNull();
     expect(cantMergeVisible(stack('g[a]'))).toBeNull();
     expect(mergeVisible(stack('a b', { b: HIDDEN }), 'a', SIZE)).toBeNull();
+  });
+});
+
+describe('a layer\'s mask', () => {
+  it('is turned off, or stays when the layer goes, and back, as a flag alone', () => {
+    const mask: LayerMask = { mask: Mask.rect(W, H, { x: 1, y: 1, w: 3, h: 3 }), outside: 0, enabled: true, linked: true };
+    const layers = stack('a g[b]', { a: { mask }, g: { mask } } as Record<string, Partial<Layer>>);
+    for (const id of ['a', 'g']) for (const [toggle, flag, prop] of [[toggleMask, 'enabled', 'maskEnabled'], [toggleMaskLink, 'linked', 'maskLinked']] as const) {
+      const made = toggle(layers, id)!, back = toggle(made.layers, id)!, of = ({ layers }: StackChange) => layers.find(layer => layer.id === id)!.mask;
+      expect(made.entry).toEqual({ type: 'props', layerId: id, before: { [prop]: true }, after: { [prop]: false } });
+      expect(of(made)).toEqual({ ...mask, [flag]: false });
+      expect(of(made)!.mask).toBe(mask.mask);
+      expect(of(back)).toEqual(mask);
+    }
+    expect([toggleMask(layers, 'b'), toggleMaskLink(layers, 'b')]).toEqual([null, null]);
   });
 });
 

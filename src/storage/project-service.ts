@@ -159,6 +159,15 @@ export function collectBlobRefsFromEntry(
     case 'mask':
       addMasks(e);
       break;
+    case 'move':
+      if (Array.isArray(e.layers)) for (const layer of e.layers) {
+        if (isObject(layer) && Array.isArray(layer.strips)) for (const strip of layer.strips) if (isObject(strip)) addRef(strip.image);
+      }
+      if (Array.isArray(e.masks)) e.masks.forEach(addMasks);
+      break;
+    case 'several':
+      if (Array.isArray(e.steps)) for (const step of e.steps) collectBlobRefsFromEntry(step as SerializedHistoryEntry, refs);
+      break;
     case 'stack':
       addLayers(e.removed);
       addLayers(e.added);

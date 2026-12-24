@@ -383,8 +383,6 @@ describe('what takes pixels, with a group active', () => {
       expect(s.canvas.isTransformActive()).toBe(false);
       return s.message();
     };
-    expect(says(() => s.drag(20, 20, 10, 10))).toBe(ask);
-    expect(says(() => s.canvas.enterTransformMode())).toBe(ask);
     for (const tool of ['pencil', 'eraser', 'rectangle', 'fill', 'text'] as const) {
       s.tool(tool);
       expect(says(() => s.drag(20, 20, 10, 10))).toBe(paint);

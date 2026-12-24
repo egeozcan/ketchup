@@ -42,6 +42,34 @@ export function composeMatrix(state: TransformState): DOMMatrix {
   return new DOMMatrix([matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]);
 }
 
+/** The six numbers of a 2D transform. */
+export type Affine = Pick<DOMMatrixReadOnly, 'a' | 'b' | 'c' | 'd' | 'e' | 'f'>;
+
+/** The whole pixels that points reach into, at least one. */
+export function boundsOf(points: readonly Point[]): TransformRect {
+  const xs = points.map(p => p.x), ys = points.map(p => p.y);
+  // Within a millionth of a pixel of a whole one is on it (a quarter turn's
+  // cosine is not quite 0), or the bounds grow a row of nothing.
+  const x = Math.floor(Math.min(...xs) + 1e-6), y = Math.floor(Math.min(...ys) + 1e-6);
+  return { x, y, w: Math.max(1, Math.ceil(Math.max(...xs) - 1e-6) - x), h: Math.max(1, Math.ceil(Math.max(...ys) - 1e-6) - y) };
+}
+
+/** Where a rectangle comes to lie by a matrix, in whole pixels. */
+export const boundsUnder = ({ a, b, c, d, e, f }: Affine, { x, y, w, h }: TransformRect): TransformRect => boundsOf(
+  [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(([x, y]) => ({ x: a * x + c * y + e, y: b * x + d * y + f })));
+
+/**
+ * What an image drawn by a matrix shows within a rectangle comes from here: a
+ * box round it, with the pixels that smoothing takes in beside it. Null for a
+ * matrix that leaves nothing of an image to see.
+ */
+export function sourceUnder({ a, b, c, d, e, f }: Affine, rect: TransformRect): TransformRect | null {
+  const det = a * d - b * c;
+  if (!(Math.abs(det) > 1e-10)) return null;
+  const { x, y, w, h } = boundsUnder({ a: d / det, b: -b / det, c: -c / det, d: a / det, e: (c * f - d * e) / det, f: (b * e - a * f) / det }, rect);
+  return { x: x - 2, y: y - 2, w: w + 4, h: h + 4 };
+}
+
 /**
  * Transform a point from document space to the local (untransformed) coordinate
  * system of the float. Used for hit-testing handles on a rotated/skewed selection.
@@ -160,6 +188,51 @@ export function getPerspectiveDestCorners(
     at(w + offsets.se.x, h + offsets.se.y),
     at(offsets.sw.x, h + offsets.sw.y),
   ];
+}
+
+/** How far beyond the pixels' box a warp may go on: as the map gets steeper there, by this share of what it is in the box. */
+const LEAST_STEEPNESS = 0.05;
+
+/**
+ * A warp of `box` onto the quad `dst` goes on beyond that box by the same map
+ * (a bilinear one, taken on another rectangle, is one again), but only until
+ * it folds. This is how much of `rect` it takes along: that taken in towards
+ * the box for as long as it has to be, and the corners to which it goes; null
+ * for nothing.
+ */
+export function warpBeyond(
+  box: TransformRect, dst: [Point, Point, Point, Point], rect: TransformRect,
+): { rect: TransformRect; corners: [Point, Point, Point, Point] } | null {
+  const [a, b, c, d] = dst, from = (p: Point, q: Point): Point => ({ x: q.x - p.x, y: q.y - p.y });
+  // P(u, v) = a + e·u + f·v + g·u·v, the box being 0 to 1 in both.
+  const e = from(a, b), f = from(a, d), g = { x: a.x - b.x + c.x - d.x, y: a.y - b.y + c.y - d.y };
+  const at = (x: number, y: number): Point => {
+    const u = (x - box.x) / box.w, v = (y - box.y) / box.h;
+    return { x: a.x + e.x * u + f.x * v + g.x * u * v, y: a.y + e.y * u + f.y * v + g.y * u * v };
+  };
+  // How a piece of the box is stretched there, and whether it is turned over:
+  // linear in both, so what holds at a rectangle's corners holds within it.
+  const cross = (p: Point, q: Point) => p.x * q.y - p.y * q.x, ef = cross(e, f), eg = cross(e, g), gf = cross(g, f);
+  const steepness = ({ x, y, w, h }: TransformRect) => [x, x + w].flatMap(x => [y, y + h].map(y => (
+    ef + eg * (x - box.x) / box.w + gf * (y - box.y) / box.h)));
+  const own = steepness(box), sign = Math.sign(own[0]), least = Math.min(...own.map(s => s * sign)) * LEAST_STEEPNESS;
+  const to = (t: number, edge: number, wide: number) => edge + (wide - edge) * t;
+  const x0 = Math.min(box.x, rect.x), y0 = Math.min(box.y, rect.y);
+  const x1 = Math.max(box.x + box.w, rect.x + rect.w), y1 = Math.max(box.y + box.h, rect.y + rect.h);
+  let taken = box;
+  // (One that folds within the box itself goes nowhere beyond it.)
+  for (let i = 16; i > 0 && least > 0; i--) {
+    const x = Math.ceil(to(i / 16, box.x, x0)), y = Math.ceil(to(i / 16, box.y, y0));
+    const wide = { x, y, w: Math.floor(to(i / 16, box.x + box.w, x1)) - x, h: Math.floor(to(i / 16, box.y + box.h, y1)) - y };
+    if (steepness(wide).every(s => s * sign >= least)) {
+      taken = wide;
+      break;
+    }
+  }
+  const left = Math.max(taken.x, rect.x), top = Math.max(taken.y, rect.y);
+  const right = Math.min(taken.x + taken.w, rect.x + rect.w), bottom = Math.min(taken.y + taken.h, rect.y + rect.h);
+  if (left >= right || top >= bottom) return null;
+  return { rect: { x: left, y: top, w: right - left, h: bottom - top }, corners: [at(left, top), at(right, top), at(right, bottom), at(left, bottom)] };
 }
 
 /**

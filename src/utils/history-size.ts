@@ -120,6 +120,8 @@ function layersIn(entry: HistoryEntry | SerializedHistoryEntry): (LayerSnapshot 
     case 'alpha-lock':
     case 'props':
     case 'mask':
+    case 'move':
+    case 'several':
     case 'selection':
       return [];
     default:
@@ -132,8 +134,9 @@ function layersIn(entry: HistoryEntry | SerializedHistoryEntry): (LayerSnapshot 
 function layerMasksIn(entry: HistoryEntry): LayerMask[];
 function layerMasksIn(entry: SerializedHistoryEntry): SerializedWholeMask[];
 function layerMasksIn(entry: HistoryEntry | SerializedHistoryEntry): (LayerMask | SerializedWholeMask)[] {
-  const change = entry.type === 'mask' ? entry : entry.type === 'patch' ? entry.mask : null;
-  const masks = change ? [change.before, change.after]
+  if (entry.type === 'several') return (entry.steps as HistoryEntry[]).flatMap(step => layerMasksIn(step));
+  const changes = entry.type === 'move' ? entry.masks : entry.type === 'mask' ? [entry] : entry.type === 'patch' && entry.mask ? [entry.mask] : null;
+  const masks = changes ? changes.flatMap(({ before, after }) => [before, after])
     : layersIn(entry as HistoryEntry).map(layer => ('copyOf' in layer ? null : layer.mask));
   return masks.filter(mask => !!mask);
 }
@@ -151,6 +154,10 @@ function pixelBytes(entry: HistoryEntry): number {
     case 'draw':
     case 'transform':
       return entry.before.data.byteLength + entry.after.data.byteLength;
+    case 'move':
+      return entry.layers.reduce((n, { strips }) => strips.reduce((n, { image }) => n + image.data.byteLength, n), 0);
+    case 'several':
+      return entry.steps.reduce((n, step) => n + pixelBytes(step), 0);
     default:
       return layersIn(entry).reduce((n, layer) => n + snapshotBytes(layer), 0);
   }
@@ -194,6 +201,10 @@ function serializedPixelBytes(entry: SerializedHistoryEntry): number {
     case 'draw':
     case 'transform':
       return imageBytes(entry.before) + imageBytes(entry.after);
+    case 'move':
+      return entry.layers.reduce((n, { strips }) => strips.reduce((n, { image }) => n + imageBytes(image), n), 0);
+    case 'several':
+      return entry.steps.reduce((n, step) => n + serializedPixelBytes(step), 0);
     default:
       return layersIn(entry).reduce((n, layer) => n + serializedSnapshotBytes(layer), 0);
   }

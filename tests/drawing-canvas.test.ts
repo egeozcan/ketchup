@@ -721,8 +721,8 @@ describe('DrawingCanvas', () => {
     (canvas as any)._ctx.value.state.activeTool = 'pencil';
     (canvas as any)._onPointerUp({ clientX: 60, clientY: 60, pointerId: 1 } as PointerEvent);
 
-    expect((canvas as any)._moveTempCanvas).toBeNull();
-    expect((canvas as any)._moveStartPoint).toBeNull();
+    expect((canvas as any)._move).toBeNull();
+    expect((canvas as any)._beforeDrawCanvas).toBeNull();
     expect((canvas as any)._history.length).toBeGreaterThan(0);
   });
 

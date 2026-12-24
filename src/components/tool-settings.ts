@@ -2108,7 +2108,7 @@ export class ToolSettings extends LitElement {
     if (!vals) {
       return html`<div class="section"><label>No transform active</label></div>`;
     }
-    const { x, y, width, height, rotation, skewX, skewY, flipH, flipV } = vals;
+    const { x, y, width, height, rotation, skewX, skewY, flipH, flipV, boxOnly } = vals;
     const set = (key: string, value: number | boolean) => this._ctx.value?.setTransformValue(key, value);
 
     const blurOnEnter = this._blurOnEnter;
@@ -2225,8 +2225,10 @@ export class ToolSettings extends LitElement {
           </button>
         </div>
       </div>
-      <div class="separator"></div>
-      ${this._renderDefineBrush()}
+      ${boxOnly ? nothing : html`
+        <div class="separator"></div>
+        ${this._renderDefineBrush()}
+      `}
     `;
   }
 

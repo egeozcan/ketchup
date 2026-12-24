@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  editedMask, invertLayerMask, maskContent, maskPicture, newLayerMask, patchMask, transformLayerMask, translateMask, uniformMask, withMask,
+  editedMask, invertLayerMask, maskBox, maskContent, maskPicture, newLayerMask, patchMask, sameMask, transformLayerMask, translateMask, uniformMask, withMask,
 } from '../src/engine/layer-mask.ts';
 import { Mask } from '../src/engine/mask.ts';
 import type { Layer, LayerMask } from '../src/types.ts';
@@ -83,6 +83,25 @@ describe('what a mask has on it', () => {
     expect(maskContent(newLayerMask(W, H, null, false))).toBeNull();
     expect(maskContent(newLayerMask(W, H, null, true))).toBeNull();
   });
+
+  it('lies in the box in which it differs from what is outside of it, and can be had of any part', () => {
+    const rect = { x: 250, y: 6, w: 30, h: 8 };
+    for (const hides of [false, true]) {
+      const mask = newLayerMask(W, H, Mask.rect(W, H, rect), hides), shade = hides ? 0 : 255;
+      expect(maskBox(mask)).toEqual(rect);
+      const part = maskContent(mask, { x: 248, y: 6, w: 4, h: 1 })!;
+      expect([...part.image.data]).toEqual([0, 0, 0, 0, 0, 0, 0, 0, shade, shade, shade, 255, shade, shade, shade, 255]);
+    }
+    expect([maskBox(newLayerMask(W, H, null, true)), maskBox(newLayerMask(W, H, null, false))]).toEqual([null, null]);
+  });
+});
+
+it('two masks are the same if they read the same, whatever their arrays', () => {
+  const mask = layerMask(ramp()), copy = layerMask(ramp());
+  expect(sameMask(mask, mask) && sameMask(mask, copy)).toBe(true);
+  expect(sameMask(mask, { ...copy, outside: 255 })).toBe(false);
+  expect(sameMask(mask, layerMask(patchMask(mask.mask, [{ x: 3, y: 3, image: new ImageData(new Uint8ClampedArray([9, 9, 9, 255]), 1, 1) }])))).toBe(false);
+  expect(sameMask(newLayerMask(W, H, null, false), mask)).toBe(false);
 });
 
 describe('pixels put on a mask', () => {

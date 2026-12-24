@@ -1,7 +1,7 @@
 import { grown, isShown, itemOf, stackTree, type StackItem } from '../engine/layer-tree.js';
 import { MASK_TILE, type Mask } from '../engine/mask.js';
 import { loopWork, renderStack, stackCost, type StackCost, type StackSource } from '../engine/stack-renderer.js';
-import { liveSource, pixelLayersOf, ReducedCopies, type LiveContent } from '../engine/stack-source.js';
+import { goesWhole, liveSource, pixelLayersOf, ReducedCopies, type LiveContent, type LivePart } from '../engine/stack-source.js';
 import { isPixelLayer, type Layer } from '../types.js';
 import { intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
 
@@ -297,6 +297,13 @@ interface SeenLive {
 
 const NOWHERE: PixelRect = { x: 0, y: 0, w: 0, h: 0 };
 
+/** The item that goes by a matrix, with a key for that. */
+const wholeOf = (live: LiveContent | null) => {
+  if (!live?.whole) return null;
+  const { id, matrix: { a, b, c, d, e, f } } = live.whole;
+  return { id, key: [id, a, b, c, d, e, f].join() };
+};
+
 /** The rectangles in which two masks of one size differ, by tile. */
 function maskChanges(a: Mask, b: Mask): PixelRect[] {
   const changes: PixelRect[] = [];
@@ -354,6 +361,9 @@ export class StackView {
 
   /** Whether it keeps a picture. */
   get active(): boolean { return this._size.width > 0; }
+
+  /** Whether this document's picture turned out to have no room, so that only a reduced one can be shown. */
+  get cramped(): boolean { return this._noRoom; }
 
   // ── Showing it ────────────────────────────────────────────
 
@@ -444,7 +454,18 @@ export class StackView {
 
   /** Frames it takes to make `rect` of the document at a scale. */
   private _cost(rect: PixelRect, scale: number): number {
-    return this._frames(stackCost(stackTree(this._host.layers()), rect, scale));
+    return this._frames(stackCost(stackTree(this._host.layers()), rect, scale, this._resampled(scale)));
+  }
+
+  /** How many images of a layer are resampled for a picture at a scale; undefined if that is nothing to speak of. */
+  private _resampled(scale: number): ((layer: Layer) => number) | undefined {
+    const live = this._content, whole = live?.whole && itemOf(this._host.layers(), live.whole.id);
+    if (!live || (scale < 1 && whole && goesWhole(whole))) return undefined;
+    const isResampled = (part: LivePart | undefined) => part?.matrix || (part?.offset && scale < 1);
+    return layer => {
+      const parts = live.of(layer);
+      return (isResampled(parts?.pixels) ? 1 : 0) + (isResampled(parts?.mask) ? 1 : 0);
+    };
   }
 
   /** Frames it takes to bring the full picture up to date within `visible`. */
@@ -570,11 +591,10 @@ export class StackView {
       mark(layer, region);
     }
 
-    const { id, matrix: m } = live?.whole ?? {}, key = m && [m.a, m.b, m.c, m.d, m.e, m.f].join();
-    if (id !== this._whole?.id || key !== this._whole?.key) {
-      if (this._whole) mark(this._whole.id, null);
-      this._whole = id !== undefined && key !== undefined ? { id, key } : null;
-      if (this._whole) mark(this._whole.id, null);
+    const whole = wholeOf(live), before = this._whole;
+    if (whole?.id !== before?.id || whole?.key !== before?.key) {
+      this._whole = whole;
+      for (const item of [before, whole]) if (item) mark(item.id, null);
     }
   }
 
@@ -585,24 +605,55 @@ export class StackView {
    * `rough` then says that the commit may round it otherwise, so that it is
    * made again when there is time. Not called for what a commit changes
    * beside that: it is out of date like any change.
+   *
+   * A reduced picture is made again at once, from what is on the layer now;
+   * but not if everything went along, `whole` as one image maybe: then it
+   * stays as it is until the full one is there.
    */
-  settle(layer: Layer, which: 'pixels' | 'mask', { redo = [], key, rough = false }: { redo?: readonly PixelRect[]; key?: string; rough?: boolean }) {
+  settle(layer: Layer, which: 'pixels' | 'mask', { redo = [], key, rough = false, whole = false }: {
+    redo?: readonly PixelRect[]; key?: string; rough?: boolean; whole?: boolean;
+  }) {
     const name = `${which} ${layer.id}`, was = this._live.get(name), seen = this._seen.get(layer.id);
     if (!was || !seen || (key !== undefined && was.key !== key)) return;
     this._live.delete(name);
     if (which === 'mask') seen.mask = layer.mask?.enabled ? layer.mask.mask : null;
-    else seen.revision = this._host.revision(layer.id);
+    else {
+      seen.revision = this._host.revision(layer.id);
+      // (Moving layers has them change canvases.)
+      if (isPixelLayer(layer)) seen.canvas = layer.canvas;
+    }
     const layers = this._host.layers(), committed = key === undefined ? redo : was.region;
     const reach = (rects: readonly PixelRect[] | null) => rects?.map(rect => grown(layers, layer.id, rect)) ?? [null];
     if (seen.shown) {
       for (const rect of reach(redo)) this._full?.mark(rect);
       if (rough) for (const rect of reach(was.region)) this._full?.markRough(rect);
     }
-    // A reduced picture is soon made again, now from what is on the layer.
     for (const picture of this._pictures()) {
       if (which === 'pixels') picture.copies.mark(layer.id, committed);
-      if (seen.shown) for (const rect of reach(committed)) picture.mark(0, rect);
+      if (seen.shown && ((committed && !whole) || this._noRoom)) for (const rect of reach(committed)) picture.mark(0, rect);
     }
+  }
+
+  /**
+   * The same of several parts at once, `live` being what was committed: a
+   * layer with its mask, or a group's, each of them as shown last or none.
+   */
+  settleAll(live: LiveContent, rough = false) {
+    if (!this._isShowing(live)) return;
+    for (const { layer, which, key } of this._partsOf(live)) this.settle(layer, which, { key, rough, whole: live.whole !== undefined });
+    this._whole = null;
+  }
+
+  private _partsOf(live: LiveContent) {
+    return this._host.layers().flatMap(layer => (['pixels', 'mask'] as const).flatMap(which => {
+      const part = live.of(layer)?.[which];
+      return part ? [{ layer, which, key: part.key }] : [];
+    }));
+  }
+
+  /** Whether this is what was live as it was looked at last. */
+  private _isShowing(live: LiveContent): boolean {
+    return wholeOf(live)?.key === this._whole?.key && this._partsOf(live).every(({ layer, which, key }) => this._live.get(`${which} ${layer.id}`)?.key === key);
   }
 
   // ── The full picture, bit by bit ──────────────────────────
@@ -661,7 +712,7 @@ export class StackView {
       while (!done()) {
         const block = picture.next(visible);
         if (!block) return true;
-        if (!fits(stackCost(items, picture.onDocument(block), picture.scale))) return false;
+        if (!fits(stackCost(items, picture.onDocument(block), picture.scale, this._resampled(picture.scale)))) return false;
         picture.make(block, items, source);
         picture.isMade(block);
       }
@@ -725,7 +776,9 @@ export class StackView {
   drawWhole(ctx: CanvasRenderingContext2D) {
     this._lookOver();
     const page = { x: 0, y: 0, ...this._size }, w = page.width, h = page.height;
-    if (!this._full) {
+    // A transform may just be shown by a preview that is quick to make: that isn't what it will be.
+    const live = this._full && this._host.live(true);
+    if (!this._full || (live && !this._isShowing(live))) {
       this.drawPart(ctx, { x: 0, y: 0, w, h });
       return;
     }

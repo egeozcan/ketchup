@@ -293,12 +293,18 @@ export const invertMask = (layers: readonly Layer[], id: string): StackChange | 
 export const deleteMask = (layers: readonly Layer[], id: string): StackChange | null => (
   changeLayer(layers, id, layer => layer.mask ? maskChange(layer, null) : null));
 
+const toggle = (flag: 'enabled' | 'linked', prop: 'maskEnabled' | 'maskLinked') => (layers: readonly Layer[], id: string): StackChange | null => (
+  changeLayer(layers, id, layer => {
+    if (!layer.mask) return null;
+    const before = { [prop]: layer.mask[flag] }, after = { [prop]: !layer.mask[flag] };
+    return { layer: withProps(layer, after), entry: { type: 'props', layerId: id, before, after } };
+  }));
+
 /** Turns the layer's mask off, or on again. */
-export const toggleMask = (layers: readonly Layer[], id: string): StackChange | null => changeLayer(layers, id, layer => {
-  if (!layer.mask) return null;
-  const before = { maskEnabled: layer.mask.enabled }, after = { maskEnabled: !layer.mask.enabled };
-  return { layer: withProps(layer, after), entry: { type: 'props', layerId: id, before, after } };
-});
+export const toggleMask = toggle('enabled', 'maskEnabled');
+
+/** Has the layer's mask stay where it is when the layer is moved or transformed, or go along again. */
+export const toggleMaskLink = toggle('linked', 'maskLinked');
 
 /**
  * Deletes what the mask of a layer with pixels hides, and the mask, so that

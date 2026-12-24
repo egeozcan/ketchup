@@ -197,15 +197,28 @@ export interface MaskChange {
   after: LayerMask | null;
 }
 
+/** What changed within a rectangle of a layer, or several. */
+export interface PatchStep {
+  type: 'patch'; layerId: string; parts?: { x: number; y: number; before: ImageData; after: ImageData }[]; x: number; y: number; before: ImageData; after: ImageData;
+  /** The pixels are the layer's mask's, in grey, and not its own. */
+  onMask?: true;
+  /** The layer's mask, where the step changes that too. */
+  mask?: MaskChange;
+}
+
+/** The layer gets a mask or loses it, or has another one: the pixels stay as they are. */
+export type MaskStep = { type: 'mask'; layerId: string } & MaskChange;
+
+/** Pixels that a step took off the page, and where they were. */
+export interface PixelStrip {
+  x: number;
+  y: number;
+  image: ImageData;
+}
+
 export type HistoryEntry = (
   | { type: 'draw'; layerId: string; before: ImageData; after: ImageData }
-  | {
-      type: 'patch'; layerId: string; parts?: { x: number; y: number; before: ImageData; after: ImageData }[]; x: number; y: number; before: ImageData; after: ImageData;
-      /** The pixels are the layer's mask's, in grey, and not its own. */
-      onMask?: true;
-      /** The layer's mask, where the step changes that too. */
-      mask?: MaskChange;
-    }
+  | PatchStep
   /** `active`: what was active before, where that isn't the layer below it. */
   | { type: 'add-layer'; layer: LayerSnapshot; index: number; active?: string }
   | { type: 'delete-layer'; layer: LayerSnapshot; index: number }
@@ -240,8 +253,18 @@ export type HistoryEntry = (
     }
   | { type: 'alpha-lock'; layerId: string; before: boolean; after: boolean }
   | { type: 'blend-mode'; layerId: string; before: GroupBlendMode; after: GroupBlendMode }
-  /** The layer gets a mask or loses it, or has another one: the pixels stay as they are. */
-  | ({ type: 'mask'; layerId: string } & MaskChange)
+  | MaskStep
+  /**
+   * Layers that were moved together by whole pixels. Moving them back puts all
+   * of them where they were, but for what had left the page: the strips.
+   */
+  | {
+      type: 'move'; dx: number; dy: number;
+      layers: { layerId: string; strips: PixelStrip[] }[];
+      masks: ({ layerId: string } & MaskChange)[];
+    }
+  /** What one step did to several layers, a part for each. */
+  | { type: 'several'; steps: (PatchStep | MaskStep)[] }
   /** Both sides name the same properties. */
   | { type: 'props'; layerId: string; before: LayerProps; after: LayerProps }
   | {

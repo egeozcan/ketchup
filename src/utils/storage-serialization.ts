@@ -1,6 +1,6 @@
 // src/utils/storage-serialization.ts
 import type {
-  AdjustmentLayer, GroupLayer, HistoryEntry, Layer, LayerMask, LayerSnapshot, MaskChange, PixelLayer, SelectionChange,
+  AdjustmentLayer, GroupLayer, HistoryEntry, Layer, LayerMask, LayerSnapshot, MaskChange, MaskStep, PatchStep, PixelLayer, SelectionChange,
 } from '../types.js';
 import type { BlendMode, GroupBlendMode } from '../engine/types.js';
 import type { Adjustment } from '../engine/adjustments.js';
@@ -19,6 +19,8 @@ import type {
   SerializedHistoryEntry,
   SerializedMask,
   SerializedMaskChange,
+  SerializedMaskStep,
+  SerializedPatchStep,
   SerializedSelectionChange,
   SerializedWholeMask,
 } from '../storage/types.js';
@@ -130,6 +132,18 @@ function unchangedLayerIds(order: unknown, snapshots: { id: string }[], active: 
   return order.filter(id => !changed.has(id));
 }
 
+/** Each layer that a `move` step moved, with the pixels that left the page. */
+function checkMovedLayers(list: unknown) {
+  if (!Array.isArray(list)) malformed('missing layer list');
+  for (const layer of list) {
+    if (!isObject(layer) || typeof layer.layerId !== 'string' || !Array.isArray(layer.strips)) malformed('invalid moved layer');
+    for (const strip of layer.strips) {
+      if (!isObject(strip) || !Number.isInteger(strip.x) || !Number.isInteger(strip.y)) malformed('invalid strip position');
+      checkImageDataRecord(strip.image);
+    }
+  }
+}
+
 /** Throws MalformedRecordError unless every pixel reference the entry needs is present and sized. */
 function checkHistoryRecord(entry: unknown): asserts entry is SerializedHistoryEntry {
   if (!isObject(entry)) malformed('not an object');
@@ -147,6 +161,22 @@ function checkHistoryRecord(entry: unknown): asserts entry is SerializedHistoryE
       return;
     case 'mask':
       checkMaskChange(entry);
+      return;
+    case 'move':
+      if (!Number.isInteger(entry.dx) || !Number.isInteger(entry.dy)) malformed('invalid distance');
+      checkMovedLayers(entry.layers);
+      if (!Array.isArray(entry.masks)) malformed('missing layer masks');
+      for (const mask of entry.masks) {
+        if (!isObject(mask) || typeof mask.layerId !== 'string') malformed('missing layer mask');
+        checkMaskChange(mask);
+      }
+      return;
+    case 'several':
+      if (!Array.isArray(entry.steps)) malformed('missing parts');
+      for (const step of entry.steps) {
+        if (!isObject(step) || (step.type !== 'patch' && step.type !== 'mask')) malformed('invalid part');
+        checkHistoryRecord(step);
+      }
       return;
     case 'draw':
     case 'transform':
@@ -242,6 +272,14 @@ async function deserializeImages(images: SerializedImageData[], blobs: BlobStore
   const result: ImageData[] = [];
   for (const batch of imageBatches(images)) result.push(...await readImageBatch(batch, blobs));
   return result;
+}
+
+type Strips<T> = { layerId: string; strips: { x: number; y: number; image: T }[] };
+
+async function mapStrips<T, U>(layers: Strips<T>[], blobs: BlobStore, convert: (images: T[], blobs: BlobStore) => Promise<U[]>): Promise<Strips<U>[]> {
+  const images = await convert(layers.flatMap(({ strips }) => strips.map(({ image }) => image)), blobs);
+  let at = 0;
+  return layers.map(({ layerId, strips }) => ({ layerId, strips: strips.map(({ x, y }) => ({ x, y, image: images[at++] })) }));
 }
 
 type Patch<T> = { x: number; y: number; before: T; after: T };
@@ -533,6 +571,13 @@ type OwnPart<T extends { type: string }> = T extends { type: 'selection' } ? nev
 type DrawingStep = OwnPart<HistoryEntry>;
 type SerializedDrawingStep = OwnPart<SerializedHistoryEntry>;
 
+/** One after the other, since each may hold a whole layer's pixels. */
+async function eachOf<T, U>(list: readonly T[], convert: (part: T) => Promise<U>): Promise<U[]> {
+  const converted: U[] = [];
+  for (const part of list) converted.push(await convert(part));
+  return converted;
+}
+
 export async function serializeHistoryEntry(
   entry: HistoryEntry,
   blobs: BlobStore,
@@ -562,6 +607,13 @@ async function serializeDrawingStep(entry: DrawingStep, blobs: BlobStore): Promi
       };
     case 'mask':
       return { type: 'mask', layerId: entry.layerId, ...await serializeMaskChange(entry, blobs) };
+    case 'move':
+      return {
+        type: 'move', dx: entry.dx, dy: entry.dy, layers: await mapStrips(entry.layers, blobs, serializeImages),
+        masks: await eachOf(entry.masks, async mask => ({ layerId: mask.layerId, ...await serializeMaskChange(mask, blobs) })),
+      };
+    case 'several':
+      return { type: 'several', steps: await eachOf(entry.steps, step => serializeDrawingStep(step, blobs) as Promise<SerializedPatchStep | SerializedMaskStep>) };
     case 'add-layer':
       return {
         type: 'add-layer', layer: await serializeSnapshot(entry.layer, blobs), index: entry.index,
@@ -658,6 +710,13 @@ async function deserializeDrawingStep(entry: SerializedDrawingStep, blobs: BlobS
       };
     case 'mask':
       return { type: 'mask', layerId: entry.layerId, ...await deserializeMaskChange(entry, blobs, masks) };
+    case 'move':
+      return {
+        type: 'move', dx: entry.dx, dy: entry.dy, layers: await mapStrips(entry.layers, blobs, deserializeImages),
+        masks: await eachOf(entry.masks, async mask => ({ layerId: mask.layerId, ...await deserializeMaskChange(mask, blobs, masks) })),
+      };
+    case 'several':
+      return { type: 'several', steps: await eachOf(entry.steps, step => deserializeDrawingStep(step, blobs, masks) as Promise<PatchStep | MaskStep>) };
     case 'add-layer':
       return {
         type: 'add-layer', layer: await deserializeSnapshot(entry.layer, blobs, masks), index: entry.index,

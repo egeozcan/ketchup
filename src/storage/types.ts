@@ -148,14 +148,18 @@ export interface SerializedSelectionChange {
   after: SerializedMask | null;
 }
 
+export type SerializedPatchStep = {
+  type: 'patch'; layerId: string; parts?: { x: number; y: number; before: SerializedImageData; after: SerializedImageData }[]; x: number; y: number; before: SerializedImageData; after: SerializedImageData;
+  /** The pixels are the layer's mask's, in grey. */
+  onMask?: true;
+  mask?: SerializedMaskChange;
+};
+
+export type SerializedMaskStep = { type: 'mask'; layerId: string } & SerializedMaskChange;
+
 export type SerializedHistoryEntry = (
   | { type: 'draw'; layerId: string; before: SerializedImageData; after: SerializedImageData }
-  | {
-      type: 'patch'; layerId: string; parts?: { x: number; y: number; before: SerializedImageData; after: SerializedImageData }[]; x: number; y: number; before: SerializedImageData; after: SerializedImageData;
-      /** The pixels are the layer's mask's, in grey. */
-      onMask?: true;
-      mask?: SerializedMaskChange;
-    }
+  | SerializedPatchStep
   | { type: 'add-layer'; layer: SerializedLayerSnapshot; index: number; active?: string }
   | { type: 'delete-layer'; layer: SerializedLayerSnapshot; index: number }
   | { type: 'reorder'; fromIndex: number; toIndex: number }
@@ -186,7 +190,13 @@ export type SerializedHistoryEntry = (
     }
   | { type: 'blend-mode'; layerId: string; before: string; after: string }
   | { type: 'alpha-lock'; layerId: string; before: boolean; after: boolean }
-  | ({ type: 'mask'; layerId: string } & SerializedMaskChange)
+  | SerializedMaskStep
+  | {
+      type: 'move'; dx: number; dy: number;
+      layers: { layerId: string; strips: { x: number; y: number; image: SerializedImageData }[] }[];
+      masks: ({ layerId: string } & SerializedMaskChange)[];
+    }
+  | { type: 'several'; steps: (SerializedPatchStep | SerializedMaskStep)[] }
   | { type: 'props'; layerId: string; before: LayerProps; after: LayerProps }
   | {
       type: 'stack';

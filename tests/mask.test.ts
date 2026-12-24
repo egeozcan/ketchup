@@ -98,7 +98,11 @@ describe('Mask', () => {
       // Two full tiles with an empty one between.
       maskOf(768, 256, x => (x < 256 || x >= 512 ? 255 : 0)),
     ];
-    for (const mask of some) expect(facts(mask)).toEqual(factsByHand(mask));
+    for (const mask of some) {
+      expect(facts(mask)).toEqual(factsByHand(mask));
+      // Where it doesn't cover all, as its opposite would say.
+      expect(mask.hiddenBounds()).toEqual(invert(mask).bounds);
+    }
   });
 
   it.each([[255, 128], [128, 128], [127, 64], [100, 50], [1, 1], [0, 128]])('with a peak of %i counts pixels from %i as inside', (peak, level) => {

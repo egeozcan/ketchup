@@ -5,10 +5,11 @@ import {
   HANDLE_CONFIG_DESKTOP, HANDLE_CONFIG_TOUCH, MIN_TRANSFORM_SIZE,
 } from './transform-types.js';
 import {
-  composeMatrix, docToLocal, localToDoc, getTransformCenter,
-  snapAngle, getPerspectiveDestCorners, warpPerspective,
+  boundsOf, composeMatrix, docToLocal, localToDoc, getTransformCenter,
+  snapAngle, getPerspectiveDestCorners, warpBeyond, warpPerspective,
 } from './transform-math.js';
-import { canWarpOnGpu, releaseGpuSource, warpPerspectiveGpu } from './perspective-gl.js';
+import { releaseGpuSource, warpPerspectiveGpu } from './perspective-gl.js';
+import { Warp } from './warp.js';
 import { viewCanvasSize } from '../utils/view-canvas.js';
 import {
   hitTestHandle, hitTestRotationHandle, isInsideTransform,
@@ -17,24 +18,8 @@ import {
   getHandleCursor, getDocHandlePositions, getRotationHandlePos, gripsOf, type Grip,
 } from './transform-handles.js';
 
-/**
- * The most pixels a preview warp computes, at rest and while a handle is being
- * dragged (on the GPU or the CPU). Larger warps are previewed at reduced
- * resolution: at rest, only past 4096² (about the most iOS Safari allows a
- * canvas); while dragging, sooner, to keep frames fast. Commit always warps at
- * full resolution.
- */
-const WARP_PREVIEW_PIXELS = 4096 * 4096;
-const WARP_DRAG_PIXELS = 384 * 384;
-const WARP_GPU_DRAG_PIXELS = 2048 * 2048;
 /** Copies of the float are full resolution unless absurdly large (corners dragged far off). */
 const WARP_SNAPSHOT_PIXELS = 8192 * 8192;
-
-interface WarpCache {
-  /** Exact requested document bounds, before rounding to the scaled pixel grid. */
-  coverage: TransformRect;
-  key: string; canvas: HTMLCanvasElement; x: number; y: number; w: number; h: number; scale: number;
-}
 
 const CORNERS = ['nw', 'ne', 'se', 'sw'] as const;
 
@@ -43,9 +28,9 @@ let nextManagerId = 1;
 export class TransformManager {
   private readonly _id = nextManagerId++;
   // --- Source data ---
-  private _sourceImageData: ImageData;
+  private _sourceImageData: ImageData | null;
   private _sourceRect: TransformRect;
-  private _sourceCanvas: HTMLCanvasElement;
+  private _sourceCanvas: HTMLCanvasElement | null = null;
 
   // --- Transform state ---
   private _state: TransformState;
@@ -56,21 +41,10 @@ export class TransformManager {
     nw: { x: 0, y: 0 }, ne: { x: 0, y: 0 }, se: { x: 0, y: 0 }, sw: { x: 0, y: 0 },
   };
   private _perspectiveActive = false;
-  /**
-   * The perspective-warped source, kept between composites: warping maps
-   * every pixel, and pan, zoom, hover and stroke frames composite without
-   * moving the corners. Keyed by destination corners, which (with the fixed
-   * source) fully determine every pixel, so any region of a warp is reused as
-   * long as it covers what is needed. Full-resolution warps (what commit,
-   * autosave and, below WARP_PREVIEW_PIXELS, the preview use) and reduced
-   * ones (drafts) are kept apart, so neither evicts the other: commit draws
-   * from the warp the preview showed, and repeated autosaves of a drafted
-   * float don't redo either.
-   */
-  private _cpuDraftPixels = WARP_DRAG_PIXELS;
-  private _refinement: { key: string; canvas: HTMLCanvasElement; tasks: MessageChannel } | null = null;
-  private _warpCache: WarpCache | null = null;
-  private _draftWarpCache: WarpCache | null = null;
+  /** The source in perspective. */
+  private _warp: Warp | null = null;
+  /** The warps of what goes along with the float (`warp`), whose previews change with it. */
+  private _others = new Set<Warp>();
 
   // --- Interaction ---
   private _interaction: TransformInteraction = { type: 'idle' };
@@ -84,7 +58,12 @@ export class TransformManager {
   private _pan: Point;
 
   constructor(
-    source: ImageData,
+    /**
+     * Null where nothing was lifted: this then draws the box and its handles
+     * alone, and whoever made it what goes with that (`documentMatrix`). There
+     * is no perspective then.
+     */
+    source: ImageData | null,
     sourceRect: TransformRect,
     previewCanvas: HTMLCanvasElement,
     zoom: number,
@@ -105,10 +84,13 @@ export class TransformManager {
     this._zoom = zoom;
     this._pan = pan;
 
-    this._sourceCanvas = document.createElement('canvas');
-    this._sourceCanvas.width = source.width;
-    this._sourceCanvas.height = source.height;
-    this._sourceCanvas.getContext('2d')!.putImageData(source, 0, 0);
+    if (source) {
+      this._sourceCanvas = document.createElement('canvas');
+      this._sourceCanvas.width = source.width;
+      this._sourceCanvas.height = source.height;
+      this._sourceCanvas.getContext('2d')!.putImageData(source, 0, 0);
+      this._warp = new Warp(source, this._warpReady);
+    }
 
     this._state = {
       x: sourceRect.x,
@@ -245,7 +227,7 @@ export class TransformManager {
         return;
       }
     }
-    if (!modifiers.ctrl) {
+    if (!modifiers.ctrl || (kind.length === 2 && !this._warp)) {
       this._interaction = {
         type: 'resizing', handle: kind,
         origin: { point: docPoint, state: { ...this._state } },
@@ -587,23 +569,11 @@ export class TransformManager {
     else this._render(ctx, null, this._perspectiveActive ? this._warpPixelBudget() : Infinity);
   }
 
-  /** Draws the transformed content; a perspective warp limited as in `_getWarp`. */
+  /** Draws the transformed content; a perspective warp limited as in `Warp.get`. */
   private _render(ctx: CanvasRenderingContext2D, clip: TransformRect | null, maxWarpPixels: number): void {
+    if (!this._sourceCanvas) return;
     if (this._perspectiveActive) {
-      const warp = this._getWarp(clip, maxWarpPixels);
-      if (!warp) return;
-      if (warp.scale === 1) {
-        ctx.drawImage(warp.canvas, warp.x, warp.y);
-      } else {
-        // Scaled back up, a reduced-resolution warp's edge pixels reach past the quad's bounds.
-        const b = this._getSnapshotBounds();
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(b.x, b.y, b.w, b.h);
-        ctx.clip();
-        ctx.drawImage(warp.canvas, warp.x, warp.y, warp.w, warp.h);
-        ctx.restore();
-      }
+      this._warp!.draw(ctx, this._getCorners(), clip, maxWarpPixels);
     } else {
       const matrix = this._matrix();
       ctx.save();
@@ -613,128 +583,29 @@ export class TransformManager {
     }
   }
 
-  /** Most pixels the preview warp may compute right now (see WARP_PREVIEW_PIXELS). */
-  private _warpPixelBudget(): number {
+  /** Whether the pointer is changing it, so that its preview has to be quick. */
+  get dragging(): boolean {
     const { type } = this._interaction;
-    if (type === 'idle' || type === 'button' || type === 'outside-pending' || type === 'move-pending') return WARP_PREVIEW_PIXELS;
-    return canWarpOnGpu(this._sourceImageData) ? WARP_GPU_DRAG_PIXELS : this._cpuDraftPixels;
+    return type !== 'idle' && type !== 'button' && type !== 'outside-pending' && type !== 'move-pending';
   }
 
-  /**
-   * The perspective-warped source on a canvas, with the document rectangle it
-   * covers: at least the part of the warp inside `clip` (all of it if null),
-   * at full resolution unless that would take more than `maxPixels`.
-   */
-  private _getWarp(clip: TransformRect | null, maxPixels: number): WarpCache | null {
-    const dstCorners = getPerspectiveDestCorners(this._state, this._perspectiveCorners);
-    const bounds = this._getSnapshotBounds();
-    let { x, y, w, h } = bounds;
-    if (clip) {
-      const right = Math.min(x + w, clip.x + clip.w), bottom = Math.min(y + h, clip.y + clip.h);
-      x = Math.max(x, clip.x);
-      y = Math.max(y, clip.y);
-      w = right - x;
-      h = bottom - y;
-    }
-    if (w <= 0 || h <= 0) return null;
-    // A reduced-resolution warp is the same warp of a quad scaled down, drawn
-    // scaled back up. Rounding it out to whole pixels can take it past the
-    // budget, so it shrinks until it fits.
-    let scale = Math.min(1, Math.sqrt(maxPixels / (w * h)));
-    let sx: number, sy: number, sw: number, sh: number;
-    for (;;) {
-      sx = Math.floor(x * scale);
-      sy = Math.floor(y * scale);
-      sw = Math.ceil((x + w) * scale) - sx;
-      sh = Math.ceil((y + h) * scale) - sy;
-      if (sw * sh <= maxPixels) break;
-      scale *= Math.sqrt(maxPixels / (sw * sh));
-    }
-    const key = dstCorners.map(c => `${c.x},${c.y}`).join(';');
-    const coverage = { x, y, w, h };
-    for (const cache of [this._warpCache, this._draftWarpCache]) {
-      if (!cache || cache.key !== key || cache.scale < scale) continue;
-      // Dividing scaled dimensions back to document space can undershoot
-      // by a fraction of a pixel and restart a completed CPU refinement.
-      const area = cache.coverage;
-      if (area.x <= x && area.y <= y && area.x + area.w >= x + w && area.y + area.h >= y + h) return cache;
-    }
-    if (!clip && maxPixels === WARP_PREVIEW_PIXELS && sw * sh > this._cpuDraftPixels &&
-        !canWarpOnGpu(this._sourceImageData)) {
-      if (this._refinement?.key !== key) {
-        this._cancelRefinement();
-        const canvas = document.createElement('canvas');
-        canvas.width = sw;
-        canvas.height = sh;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          const corners = dstCorners.map(c => ({ x: c.x * scale, y: c.y * scale })) as typeof dstCorners;
-          const tasks = new MessageChannel();
-          let row = 0;
-          tasks.port1.onmessage = () => {
-            if (!this._refinement || this._refinement.canvas !== canvas) return;
-            const height = Math.min(sh - row, Math.max(1, Math.floor(64 * 1024 / sw)));
-            ctx.putImageData(warpPerspective(this._sourceImageData, corners, {
-              x: sx, y: sy + row, w: sw, h: height,
-            }), 0, row);
-            row += height;
-            if (row < sh) {
-              tasks.port2.postMessage(null);
-            } else {
-              tasks.port1.close();
-              tasks.port2.close();
-              this._refinement = null;
-              const finished = { key, canvas, coverage, scale, x: sx / scale, y: sy / scale, w: sw / scale, h: sh / scale };
-              if (this._draftWarpCache) this._draftWarpCache.canvas.width = this._draftWarpCache.canvas.height = 0;
-              this._draftWarpCache = null;
-              if (scale === 1) {
-                if (this._warpCache) this._warpCache.canvas.width = this._warpCache.canvas.height = 0;
-                this._warpCache = finished;
-              } else this._draftWarpCache = finished;
-              this._previewCanvas.dispatchEvent(new Event('warp-ready'));
-            }
-          };
-          this._refinement = { key, canvas, tasks };
-          tasks.port2.postMessage(null);
-        }
-      }
-      return this._getWarp(null, this._cpuDraftPixels);
-    }
-    const cache = scale === 1 ? this._warpCache : this._draftWarpCache;
-    const scaled = scale === 1
-      ? dstCorners
-      : dstCorners.map(c => ({ x: c.x * scale, y: c.y * scale })) as typeof dstCorners;
-    // Reuse the canvas; its backing store is reallocated only on a size change.
-    const canvas = cache?.canvas ?? document.createElement('canvas');
-    if (canvas.width !== sw || canvas.height !== sh) {
-      canvas.width = sw;
-      canvas.height = sh;
-    }
-    const ctx = canvas.getContext('2d')!;
-    const region = { x: sx, y: sy, w: sw, h: sh };
-    if (!warpPerspectiveGpu(this._sourceImageData, scaled, region, ctx)) {
-      const start = performance.now();
-      ctx.putImageData(warpPerspective(this._sourceImageData, scaled, region), 0, 0);
-      const elapsed = performance.now() - start;
-      if (!clip && maxPixels <= WARP_DRAG_PIXELS && elapsed > 10) {
-        this._cpuDraftPixels = Math.max(64 * 64, Math.floor(sw * sh * 8 / elapsed));
-      }
-    }
-    const warp = { key, canvas, coverage, x: sx / scale, y: sy / scale, w: sw / scale, h: sh / scale, scale };
-    if (scale === 1) {
-      this._warpCache = warp;
-      // A draft (always of the whole float) is no longer needed once this
-      // covers the whole float too, as when a drag ends.
-      const draft = this._draftWarpCache;
-      if (draft && draft.key === key && warp.x <= bounds.x && warp.y <= bounds.y
-        && warp.x + warp.w >= bounds.x + bounds.w && warp.y + warp.h >= bounds.y + bounds.h) {
-        draft.canvas.width = draft.canvas.height = 0;
-        this._draftWarpCache = null;
-      }
-    } else {
-      this._draftWarpCache = warp;
-    }
+  /** Most pixels the preview warp may compute right now. */
+  private _warpPixelBudget(): number {
+    return this._warp!.budget(this.dragging);
+  }
+
+  private _warpReady = () => { this._previewCanvas.dispatchEvent(new Event('warp-ready')); };
+
+  /** The warp of another image, which goes along with this float: a preview of it is left off and announced as the float's own is. Whoever asks for it lets go of it with `dropWarp`. */
+  warp(image: ImageData): Warp {
+    const warp = new Warp(image, this._warpReady);
+    this._others.add(warp);
     return warp;
+  }
+
+  dropWarp(warp: Warp) {
+    this._others.delete(warp);
+    warp.dispose();
   }
 
   /**
@@ -781,7 +652,7 @@ export class TransformManager {
 
   /** The share of its full resolution at which `renderTransformed` draws a preview just now: less than 1 for a warp that is being made. */
   getPreviewScale(): number {
-    return (this._perspectiveActive && this._getWarp(null, this._warpPixelBudget())?.scale) || 1;
+    return (this._perspectiveActive && this._warp?.get(this._getCorners(), null, this._warpPixelBudget())?.scale) || 1;
   }
 
   // --- Lifecycle ---
@@ -791,14 +662,11 @@ export class TransformManager {
     if (this._perspectiveActive) {
       // Only what lands on the layer: the full warp of a corner dragged far
       // outside the document could be too large a canvas to allocate.
-      const warp = this._getWarp({ x: 0, y: 0, w: layerCanvas.width, h: layerCanvas.height }, Infinity);
-      if (warp) {
-        ctx.save();
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.drawImage(warp.canvas, warp.x, warp.y);
-        ctx.restore();
-      }
-    } else {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      this._warp?.draw(ctx, this._getCorners(), { x: 0, y: 0, w: layerCanvas.width, h: layerCanvas.height }, Infinity);
+      ctx.restore();
+    } else if (this._sourceCanvas) {
       const matrix = this._matrix();
       ctx.save();
       ctx.setTransform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
@@ -836,8 +704,26 @@ export class TransformManager {
     return result;
   }
 
-  cancel(): ImageData {
+  cancel(): ImageData | null {
     return this._sourceImageData;
+  }
+
+  /**
+   * Where what the float does to its box puts any pixel of the document: what
+   * goes along with it goes by this. (Not in perspective: see `beyond`.)
+   */
+  documentMatrix(): DOMMatrix {
+    const m = this._matrix(), { x, y, w, h } = this._sourceRect, across = this._state.width / w, down = this._state.height / h;
+    const a = m.a * across, b = m.b * across, c = m.c * down, d = m.d * down;
+    return new DOMMatrix([a, b, c, d, m.e - a * x - c * y, m.f - b * x - d * y]);
+  }
+
+  /** Whether it is laid by its four corners, and not by a matrix. */
+  get inPerspective(): boolean { return this._perspectiveActive; }
+
+  /** In perspective, how much of a rectangle of the document goes along with the float, and where its corners come to lie (`warpBeyond`). */
+  beyond(rect: TransformRect): ReturnType<typeof warpBeyond> {
+    return warpBeyond(this._sourceRect, this._getCorners(), rect);
   }
 
   hasChanged(): boolean {
@@ -890,16 +776,8 @@ export class TransformManager {
 
   // --- Private helpers ---
 
-  private _cancelRefinement() {
-    if (!this._refinement) return;
-    this._refinement.tasks.port1.close();
-    this._refinement.tasks.port2.close();
-    this._refinement.canvas.width = this._refinement.canvas.height = 0;
-    this._refinement = null;
-  }
-
   private _onChange(): void {
-    this._cancelRefinement();
+    for (const warp of [this._warp, ...this._others]) warp?.cancelRefinement();
     this.renderPreview();
   }
 
@@ -956,25 +834,11 @@ export class TransformManager {
   }
 
   private _getSnapshotBounds(): { x: number; y: number; w: number; h: number } {
-    const corners = this._getCorners();
-    const xs = corners.map(c => c.x);
-    const ys = corners.map(c => c.y);
-    // Within a millionth of a pixel of a whole one is on it (a quarter turn's
-    // cosine is not quite 0), or the bounds grow a row of nothing.
-    const x = Math.floor(Math.min(...xs) + 1e-6);
-    const y = Math.floor(Math.min(...ys) + 1e-6);
-    const w = Math.max(1, Math.ceil(Math.max(...xs) - 1e-6) - x);
-    const h = Math.max(1, Math.ceil(Math.max(...ys) - 1e-6) - y);
-    return { x, y, w, h };
+    return boundsOf(this._getCorners());
   }
 
   dispose(): void {
-    this._cancelRefinement();
-    // Release the backing stores now rather than whenever this is collected.
-    for (const cache of [this._warpCache, this._draftWarpCache]) {
-      if (cache) cache.canvas.width = cache.canvas.height = 0;
-    }
-    this._warpCache = this._draftWarpCache = null;
-    releaseGpuSource(this._sourceImageData);
+    for (const warp of [this._warp, ...this._others]) warp?.dispose();
+    this._others.clear();
   }
 }

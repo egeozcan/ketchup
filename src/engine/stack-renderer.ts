@@ -20,6 +20,7 @@ import { compileAdjustment } from './adjustments.js';
 import { blendKeepingAlpha } from './blend-math.js';
 import { MASK_TILE, type Mask } from './mask.js';
 import type { StackItem } from './layer-tree.js';
+import { sourceUnder, type Affine } from '../transform/transform-math.js';
 import { intersectRect, type PixelRect } from '../utils/image-diff.js';
 import type { AdjustmentLayer, Layer, PixelLayer } from '../types.js';
 
@@ -28,7 +29,9 @@ export interface Picture {
   image: HTMLCanvasElement;
   x: number;
   y: number;
-  matrix?: DOMMatrixReadOnly;
+  matrix?: Affine;
+  /** All there is to see on the image, in its own pixels, where that is known: with `matrix` the edge of this is the picture's. */
+  box?: PixelRect;
   /** Lets go of the image, if it was made for this one use. */
   done?(): void;
 }
@@ -87,6 +90,14 @@ export function giveSurface(surface: Surface) {
   else surface.canvas.width = surface.canvas.height = 0;
 }
 
+/**
+ * How wide the tiles of a picture are. A layer small enough to fit in one
+ * would be drawn whole for all of the picture, and rounded otherwise than for
+ * a part of it (`SURFACE_SIDE`).
+ */
+const tileWidth = ({ width, height }: { width: number; height: number }) => (
+  width <= STACK_TILE && height <= STACK_TILE ? Math.ceil(width / 2) : STACK_TILE);
+
 /** `rect` cut along a grid of tiles, `width` wide and `STACK_TILE` high. */
 export function* tilesOf(rect: PixelRect, width: number): Generator<PixelRect> {
   for (let row = Math.floor(rect.y / STACK_TILE); row * STACK_TILE < rect.y + rect.h; row++) {
@@ -114,16 +125,23 @@ export function inLoops<T>(pixels: number, run: () => T): T {
 
 /** Draws what lies within `rect` of the picture on a tile whose corner is there. */
 export function drawPicture(
-  ctx: CanvasRenderingContext2D, { image, x, y, matrix }: Picture, rect: PixelRect,
+  ctx: CanvasRenderingContext2D, { image, x, y, matrix, box }: Picture, rect: PixelRect,
   op: GlobalCompositeOperation = 'source-over', alpha = 1,
 ) {
   ctx.save();
   ctx.globalCompositeOperation = op;
   ctx.globalAlpha = alpha;
   if (matrix) {
-    ctx.translate(-rect.x, -rect.y);
-    ctx.transform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
-    ctx.drawImage(image, 0, 0);
+    // All of it, if any comes to lie here: on the GPU a part of an image is drawn a little otherwise than the whole of it.
+    const all = box ?? { x: 0, y: 0, w: image.width, h: image.height }, from = sourceUnder(matrix, rect);
+    if (from && intersectRect(from, all)) {
+      const { x, y, w, h } = all;
+      ctx.translate(-rect.x, -rect.y);
+      ctx.transform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
+      ctx.drawImage(image, x, y, w, h, x, y, w, h);
+    } else if (op === 'destination-in') {
+      ctx.clearRect(0, 0, rect.w, rect.h);
+    }
   } else if (Number.isInteger(x) && Number.isInteger(y)) {
     const part = intersectRect(rect, { x, y, w: image.width, h: image.height });
     if (part) ctx.drawImage(image, part.x - x, part.y - y, part.w, part.h, part.x - rect.x, part.y - rect.y, part.w, part.h);
@@ -133,6 +151,23 @@ export function drawPicture(
     ctx.drawImage(image, x - rect.x, y - rect.y);
   }
   ctx.restore();
+}
+
+/**
+ * Draws a layer by a matrix on a canvas of its size, wherever `rect` reaches
+ * into a tile, on the same kind of canvas and with the very calls that a stack
+ * is made with: scaled or turned, an image is drawn a little otherwise on the
+ * GPU than off it, and from place to place.
+ */
+export function drawInTiles(ctx: CanvasRenderingContext2D, picture: Picture, rect: PixelRect) {
+  const { width, height } = ctx.canvas;
+  for (const tile of tilesOf({ x: 0, y: 0, w: width, h: height }, tileWidth(ctx.canvas))) {
+    if (!intersectRect(tile, rect)) continue;
+    const { x, y, w, h } = tile, made = takeSurface();
+    drawPicture(made.ctx, picture, tile);
+    ctx.drawImage(made.canvas, 0, 0, w, h, x, y, w, h);
+    giveSurface(made);
+  }
 }
 
 /** The pixels of a picture within `rect`, by way of a canvas that is there to be read. */
@@ -320,10 +355,7 @@ export function renderStack(
 ) {
   const page = intersectRect(rect, { x: 0, y: 0, w: source.width, h: source.height });
   if (!page) return;
-  // A layer small enough to fit in a tile would be drawn whole for all of the
-  // picture, and rounded otherwise than for a part of it (`SURFACE_SIDE`).
-  const side = source.width <= STACK_TILE && source.height <= STACK_TILE ? Math.ceil(source.width / 2) : STACK_TILE;
-  for (const at of tilesOf(page, side)) {
+  for (const at of tilesOf(page, tileWidth(source))) {
     const made = takeSurface();
     if (base) made.ctx.drawImage(base, at.x, at.y, at.w, at.h, 0, 0, at.w, at.h);
     new Tile(source, at).list(items, made);
@@ -334,6 +366,9 @@ export function renderStack(
 
 // ── What that takes ─────────────────────────────────────────
 
+/** How much longer than the others a pixel takes that is made of four, in pixels. */
+const RESAMPLING = 4;
+
 /** Millions of pixels: those drawn, and those that go through loops. */
 export interface StackCost {
   drawn: number;
@@ -343,8 +378,10 @@ export interface StackCost {
 /**
  * What `renderStack` would do for `rect` of the document at `scale`, without
  * doing it. Masks are bytes at full size only; reduced ones are images.
+ * `resampled` says how many images of a layer (its pixels, its mask) are drawn
+ * by a matrix, or not on whole pixels.
  */
-export function stackCost(items: readonly StackItem[], rect: PixelRect, scale = 1): StackCost {
+export function stackCost(items: readonly StackItem[], rect: PixelRect, scale = 1, resampled?: (layer: Layer) => number): StackCost {
   const area = rect.w * rect.h * scale * scale / 1e6;
   const cost: StackCost = { drawn: area, looped: 0 };
   /** How much of the layer its mask lets through, after counting what the mask takes besides laying it. */
@@ -358,6 +395,7 @@ export function stackCost(items: readonly StackItem[], rect: PixelRect, scale = 
   const own = ({ layer, children }: StackItem, through: 'all' | 'part') => {
     if (layer.kind === 'group') list(children);
     if (through === 'part') cost.drawn += 2 * area;
+    if (resampled) cost.drawn += RESAMPLING * area * resampled(layer);
   };
   const list = (items: readonly StackItem[]) => {
     for (const item of items) {

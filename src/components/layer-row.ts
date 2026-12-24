@@ -24,6 +24,7 @@ const maskIcons = {
   toggle: icon(svg`<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3.5"/>`),
   alone: icon(svg`<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-7z" fill="currentColor"/>`),
   invert: icon(svg`<path d="M7 4v14M3.5 14.5L7 18l3.5-3.5M17 20V6M13.5 9.5L17 6l3.5 3.5"/>`),
+  link: icon(svg`<path d="M10 14l4-4M8.5 11L6 13.5a3.2 3.2 0 0 0 4.5 4.5L13 15.5M11 8.5L13.5 6a3.2 3.2 0 0 1 4.5 4.5L15.5 13"/>`),
   select: icon(svg`<rect x="4" y="5" width="16" height="14" rx="1" stroke-dasharray="3.4 2.6"/>`),
   apply: icon(svg`<path d="M5 12.5l5 5 9-11"/>`),
   delete: icon(svg`<path d="M4 6h16M18 6l-1 14H7L6 6M9 6V3h6v3"/>`),
@@ -506,12 +507,13 @@ function renderMaskCommands(layer: Layer, host: LayerRowHost) {
       aria-disabled=${layerCommandRefusal(command, host.ctx.state.layers, [layer.id]) === null ? 'false' : 'true'}
       @click=${() => host.runHere(command, layer.id)}
     >${picture}</button>`;
-  const { enabled } = layer.mask, { maskAlone } = host.ctx.state;
+  const { enabled, linked } = layer.mask, { maskAlone } = host.ctx.state;
   return html`
     <div class="mask-btns" role="group" aria-label=${`Mask of ${layer.name}`}>
       ${button('toggle-mask', maskIcons.toggle, 'Use mask', enabled, enabled ? 'Turn mask off' : 'Turn mask on')}
       ${button('show-mask', maskIcons.alone, 'Show mask alone', maskAlone, maskAlone ? 'Show the drawing again' : 'Show mask alone')}
       ${button('invert-mask', maskIcons.invert, 'Invert mask')}
+      ${button('link-mask', maskIcons.link, 'Move with layer', linked, linked ? 'Keep mask in place when the layer moves' : 'Move mask with layer')}
       ${button('select-mask', maskIcons.select, 'Select from mask')}
       ${layer.kind ? nothing : button('apply-mask', maskIcons.apply, 'Apply mask', undefined, 'Apply mask: delete what it hides')}
       ${button('delete-mask', maskIcons.delete, 'Delete mask')}

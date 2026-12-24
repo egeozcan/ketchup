@@ -48,20 +48,32 @@ export const transformLayerMask = (layerMask: LayerMask, change: DocumentTransfo
 export const invertLayerMask = (layerMask: LayerMask): LayerMask => (
   { ...layerMask, mask: invert(layerMask.mask), outside: layerMask.outside === 0 ? 255 : 0 });
 
+/** The box in which a mask differs from what is outside of it; null for nowhere. */
+export const maskBox = ({ mask, outside }: LayerMask): PixelRect | null => (outside === 0 ? mask.bounds : mask.hiddenBounds());
+
 /**
- * What a mask has on it, to be moved or transformed: the grey opposite to its
- * `outside`, as strongly as it differs from that, so that laid on it, wherever
- * that is, its edges run out into it. Null if there is nothing.
+ * What a mask has on it, or on a part of it, to be moved or transformed: the
+ * grey opposite to its `outside`, as strongly as it differs from that, so that
+ * laid on it, wherever that is, its edges run out into it. Null if there is
+ * nothing.
  */
-export function maskContent({ mask, outside }: LayerMask): { image: ImageData; rect: PixelRect } | null {
-  const on = outside === 0 ? mask : invert(mask), rect = on.bounds;
+export function maskContent(layerMask: LayerMask, rect = maskBox(layerMask)): { image: ImageData; rect: PixelRect } | null {
   if (!rect) return null;
-  const image = new ImageData(rect.w, rect.h), coverage = on.read(rect.x, rect.y, rect.w, rect.h);
+  const { mask, outside } = layerMask;
+  const image = new ImageData(rect.w, rect.h), coverage = mask.read(rect.x, rect.y, rect.w, rect.h);
   const pixels = new Uint32Array(image.data.buffer);
   // (Little-endian, as every browser's machine is: alpha is the highest byte.)
   const grey = outside === 0 ? 0xffffff : 0;
-  for (let i = 0; i < pixels.length; i++) if (coverage[i]) pixels[i] = (coverage[i] << 24) | grey;
+  for (let i = 0; i < pixels.length; i++) if (coverage[i] !== outside) pixels[i] = ((coverage[i] ^ outside) << 24) | grey;
   return { image, rect };
+}
+
+/** Whether two masks read the same everywhere, whatever arrays that is in. */
+export function sameMask(a: LayerMask, b: LayerMask): boolean {
+  return a === b || (a.outside === b.outside && a.mask.tiles.every((tile, i) => {
+    const other = b.mask.tiles[i];
+    return tile === other || (typeof tile !== 'number' && typeof other !== 'number' && tile.every((v, i) => v === other[i]));
+  }));
 }
 
 /** A small picture of a mask, from what nine places in each of its pixels read. */

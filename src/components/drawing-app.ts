@@ -23,7 +23,7 @@ import { stateBlobRefs } from '../storage/types.js';
 import { createLayerCanvas, canvasToBlob, hasPaper } from '../utils/canvas-helpers.js';
 import {
   addCopy, addLayer, addMask, applyMask, clearLayers, deleteLayers, deleteMask, duplicateLayers, flattenLayers, groupLayers, invertMask,
-  mergeLayers, mergeVisible, moveLayers, toggleClipping, toggleMask, ungroupLayers, type StackChange,
+  mergeLayers, mergeVisible, moveLayers, toggleClipping, toggleMask, toggleMaskLink, ungroupLayers, type StackChange,
 } from '../utils/layer-ops.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
 import { descendants, paintPlace, repairStack, stackTree, whiteAround, type Place } from '../engine/layer-tree.js';
@@ -2054,10 +2054,11 @@ export class DrawingApp extends LitElement {
           // (getHistoryAsCommitted), so stored layers and history agree even
           // if the page goes before the float is committed.
           const float = this.canvas?.getFloatKey() ?? null;
-          // One on a mask leaves its layer's pixels as they are.
-          const floatOnMask = float?.onMask ? this.canvas!.previewFloatCommit()! : null;
+          // One on a mask leaves its layer's pixels as they are; one of pixels
+          // may have the layer's mask go along.
+          const floatMask = float && this.canvas!.previewFloatMask();
           const floatKey = float?.onMask ? null : float;
-          const layerMasks = this._state.layers.map(layer => (floatOnMask?.layerId === layer.id ? floatOnMask.mask : layer.mask));
+          const layerMasks = this._state.layers.map(layer => (floatMask?.layerId === layer.id ? floatMask.mask : layer.mask));
           // Only the viewport moved since the last save and every layer still has
           // its stored blob: skip the full-canvas readback and hashing.
           const reuseSaved = !float
@@ -3444,7 +3445,9 @@ export class DrawingApp extends LitElement {
         return;
     }
     this.canvas?.finishWork();
-    const make = { 'toggle-mask': toggleMask, 'invert-mask': invertMask, 'apply-mask': applyMask, 'delete-mask': deleteMask }[command];
+    const make = {
+      'toggle-mask': toggleMask, 'invert-mask': invertMask, 'link-mask': toggleMaskLink, 'apply-mask': applyMask, 'delete-mask': deleteMask,
+    }[command];
     this._changeStack(({ layers }) => make(layers, id));
   }
 
@@ -3527,6 +3530,7 @@ export class DrawingApp extends LitElement {
       case 'toggle-mask':
       case 'show-mask':
       case 'invert-mask':
+      case 'link-mask':
       case 'apply-mask':
       case 'delete-mask':
         this._maskCommand(command, ids[0]);

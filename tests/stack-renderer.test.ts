@@ -3,7 +3,7 @@ import { ADJUSTMENTS, type Adjustment } from '../src/engine/adjustments.ts';
 import { stackTree } from '../src/engine/layer-tree.ts';
 import { BLEND_MODE_LABELS, type BlendMode } from '../src/engine/types.ts';
 import { Mask, MASK_TILE_BYTES } from '../src/engine/mask.ts';
-import { renderStack, stackCost, STACK_TILE, type StackSource } from '../src/engine/stack-renderer.ts';
+import { drawInTiles, renderStack, stackCost, STACK_TILE, type StackSource } from '../src/engine/stack-renderer.ts';
 import { liveSource } from '../src/engine/stack-source.ts';
 import type { Layer, LayerMask } from '../src/types.ts';
 import { makeAdjustment, makeCanvas, makeGroup, makeLayer } from './helpers.ts';
@@ -188,6 +188,27 @@ describe('renderStack', () => {
   });
 });
 
+describe('a layer drawn by a matrix in tiles', () => {
+  it('is what drawing it in one go gives, in the tiles that are asked for and no other', () => {
+    installPixelCanvas({ matrices: true });
+    const [width, height] = [700, 560], matrix = { a: 0, b: 1, c: -1, d: 0, e: 640, f: -30 }, box = { x: 60, y: 20, w: 500, h: 480 };
+    const from = makeCanvas(width, height), image = new ImageData(box.w, box.h);
+    for (let i = 0; i < image.data.length; i++) image.data[i] = i % 4 === 3 ? 255 : byte();
+    from.getContext('2d')!.putImageData(image, box.x, box.y);
+    const [tiled, whole] = [makeCanvas(width, height), makeCanvas(width, height)].map(canvas => canvas.getContext('2d')!);
+    drawInTiles(tiled, { image: from, x: 0, y: 0, matrix, box }, { x: 0, y: 0, w: 20, h: 20 });
+    whole.setTransform(0, 1, -1, 0, 640, -30);
+    whole.drawImage(from, 0, 0);
+    const read = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) => ctx.getImageData(x, y, w, h).data;
+    // (Comparing that many bytes by `toEqual` takes seconds.)
+    const same = (x: number, y: number, w: number, h: number) => { const there = read(whole, x, y, w, h); return read(tiled, x, y, w, h).every((v, i) => v === there[i]); };
+    expect(same(0, 0, STACK_TILE, STACK_TILE)).toBe(true);
+    expect(read(tiled, STACK_TILE, 0, width - STACK_TILE, height).every(v => v === 0)).toBe(true);
+    drawInTiles(tiled, { image: from, x: 0, y: 0, matrix, box }, { x: STACK_TILE, y: 0, w: 1, h: height });
+    expect(same(STACK_TILE, 0, width - STACK_TILE, height)).toBe(true);
+  });
+});
+
 describe('what a picture costs', () => {
   const page = { x: 0, y: 0, w: 1000, h: 1000 };
   const large = (id: string, rest: Parameters<typeof makeLayer>[2] = {}) => makeLayer(1000, 1000, { id, ...rest });
@@ -208,6 +229,11 @@ describe('what a picture costs', () => {
     expect(cost([a, { ...b, parent: 'g' }, makeGroup('g')])).toEqual([3, 0]);
     expect(cost([a, { ...b, parent: 'g' }, makeGroup('g', { opacity: 0.5 })])).toEqual([6, 0]);
     expect(cost([a, { ...b, parent: 'g' }, makeGroup('g', { blendMode: 'normal' })])).toEqual([4, 0]);
+  });
+
+  it('is five times as much for an image that is resampled', () => {
+    const layers = [large('a'), large('b'), { ...large('c'), visible: false }], cost = (resampled: (layer: Layer) => number) => stackCost(stackTree(layers), page, 1, resampled).drawn;
+    expect([cost(() => 0), cost(({ id }) => (id === 'b' ? 1 : 0)), cost(({ id }) => (id === 'b' ? 2 : 0)), cost(({ id }) => (id === 'c' ? 1 : 0))]).toEqual([3, 7, 11, 3]);
   });
 
   it('counts a mask only where it is neither all nor nothing', () => {

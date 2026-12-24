@@ -17,7 +17,7 @@ import { apart, drawing, H, stackEditor, W } from './stack-editor.ts';
 
 beforeEach(() => {
   installStreams();
-  installPixelCanvas();
+  installPixelCanvas({ matrices: true });
   vi.stubGlobal('requestAnimationFrame', () => 1);
   vi.stubGlobal('cancelAnimationFrame', () => undefined);
 });
@@ -58,12 +58,15 @@ it.each([1, 2, 3, 4])('a session of any kind (%i)', async seed => {
     lift: () => { s.tool('select'); s.canvas.enterTransformMode(); },
     move: () => drag('move'),
     place: () => { if (s.canvas.isTransformActive()) s.canvas.setTransformValue(pick(['x', 'y']), int(80)); },
+    turn: () => { if (s.canvas.isTransformActive()) s.canvas.setTransformValue('rotation', 90 * int(4)); },
+    mirror: () => { if (s.canvas.isTransformActive()) s.canvas.setTransformValue(pick(['flipH', 'flipV']), int(2) > 0); },
+    nudge: () => s.canvas.nudgeSelection(int(9) - 4, int(9) - 4),
     commit: () => s.canvas.commitTransform(),
     cancel: () => s.canvas.cancelTransform(),
     copy: () => { void s.canvas.copySelection(); },
     paste: () => { void s.canvas.pasteSelection(); },
     clear: () => s.ctx().clearCanvas(),
-    mask: () => command('add-mask', 'add-hiding-mask', 'toggle-mask', 'invert-mask', 'show-mask', 'switch-mask'),
+    mask: () => command('add-mask', 'add-hiding-mask', 'toggle-mask', 'invert-mask', 'show-mask', 'switch-mask', 'link-mask'),
     maskGone: () => command('apply-mask', 'delete-mask'),
     layers: () => command('duplicate', 'group', 'merge', 'clip'),
     flip: () => { void s.ctx().imageCommand(pick(['flip-h', 'flip-v'])); },
@@ -71,7 +74,7 @@ it.each([1, 2, 3, 4])('a session of any kind (%i)', async seed => {
     redo: () => s.canvas.redo(),
   };
   // (Often what makes a difference, seldom what ends it.)
-  const often = [...Object.keys(does), 'stroke', 'stroke', 'stroke', 'select', 'mask', 'mask', 'place'], done: string[] = [];
+  const often = [...Object.keys(does), 'stroke', 'stroke', 'stroke', 'select', 'mask', 'mask', 'lift', 'place', 'turn'], done: string[] = [];
   s.app._state = { ...s.app._state, useFill: true };
   for (let i = 0; i < 30; i++) {
     const what = pick(often);

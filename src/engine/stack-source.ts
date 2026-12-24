@@ -7,7 +7,9 @@
 import { inLoops, coveragePicture, drawPicture, giveSurface, maskCoverage, passesThrough, renderStack, takeSurface, tilesOf, uniformWithin, STACK_TILE, type Picture, type StackSource } from './stack-renderer.js';
 import { MASK_TILE, type Mask } from './mask.js';
 import { greyCoverage } from './mask-ops.js';
+import { coverageUnder, uniformUnder } from './mask-transform.js';
 import type { StackItem } from './layer-tree.js';
+import { boundsUnder, type Affine } from '../transform/transform-math.js';
 import { intersectRect, type PixelRect } from '../utils/image-diff.js';
 import { isPixelLayer, type Layer, type LayerMask, type PixelLayer, type Point } from '../types.js';
 
@@ -24,6 +26,10 @@ export interface LivePart {
   fresh?(): PixelRect[];
   /** Whole pixels: the layer is read as if it had been moved by this. */
   offset?: Point;
+  /** The layer is read as if it had gone by this matrix (document pixels); there is no `draw` then. */
+  matrix?: Affine;
+  /** With that, all there is on the layer (`contentBox`), so that its edges come out as they will. */
+  box?: PixelRect;
   /** On a mask: what it is under what is live, where that isn't the layer's own any more, as something was lifted out of it. */
   under?: Mask;
   /** `draw` starts from nothing (a mask: from its `outside`), not from the layer as it is. */
@@ -44,11 +50,14 @@ export interface LivePart {
 export interface LiveContent {
   of(layer: Layer): { pixels?: LivePart; mask?: LivePart } | null;
   /** This item goes by this matrix (document pixels), with its mask and all that is in it; `of` says what that does to each of them. */
-  whole?: { id: string; matrix: DOMMatrixReadOnly };
+  whole?: { id: string; matrix: Affine };
 }
 
 /** `rect` of a picture at `scale`, in document pixels. */
 const onDocument = ({ x, y, w, h }: PixelRect, scale: number): PixelRect => ({ x: x / scale, y: y / scale, w: w / scale, h: h / scale });
+
+/** A matrix for document pixels as one for the pixels of a picture at `scale`. */
+const scaled = ({ a, b, c, d, e, f }: Affine, scale: number): Affine => ({ a, b, c, d, e: e * scale, f: f * scale });
 
 function drawLive(ctx: CanvasRenderingContext2D, part: LivePart, rect: PixelRect, scale: number) {
   if (!part.draw) return;
@@ -61,7 +70,8 @@ function drawLive(ctx: CanvasRenderingContext2D, part: LivePart, rect: PixelRect
 
 /** A layer's pixels within `rect` of a picture at `scale`, of which `image` holds them as they are, with what is live. */
 function livePixels(image: HTMLCanvasElement, part: LivePart, rect: PixelRect, scale: number): Picture {
-  const { x, y } = part.offset ?? { x: 0, y: 0 };
+  const { matrix, box, offset } = part, { x, y } = offset ?? { x: 0, y: 0 };
+  if (matrix) return { image, x: 0, y: 0, matrix: scaled(matrix, scale), box: box && boundsUnder({ a: scale, b: 0, c: 0, d: scale, e: 0, f: 0 }, box) };
   const own = { image, x: x * scale, y: y * scale };
   if (!part.draw) return own;
   const made = takeSurface(part.reads ? 'read' : 'drawn');
@@ -117,8 +127,10 @@ export function liveSource(width: number, height: number, live: LiveContent | nu
     coverage(layer, rect) {
       const { mask } = layer;
       if (!mask?.enabled) return 255;
-      const part = live?.of(layer)?.mask, read = (rect: PixelRect) => maskCoverage(part?.under ?? mask.mask, rect);
-      return part ? liveCoverage(mask, part, rect, 1, this, read) : read(rect);
+      const part = live?.of(layer)?.mask, read = (rect: PixelRect) => maskCoverage(part?.under ?? mask.mask, rect), { matrix } = part ?? {};
+      if (!matrix) return part ? liveCoverage(mask, part, rect, 1, this, read) : read(rect);
+      const coverage = inLoops(rect.w * rect.h, () => coverageUnder(mask, matrix, rect));
+      return typeof coverage === 'number' ? coverage : coveragePicture(coverage, rect);
     },
   };
 }
@@ -132,7 +144,7 @@ const composes = (items: readonly StackItem[]): boolean => items.every(item => {
 });
 
 /** Whether an item can be shown moved or transformed as one image: it is made on its own, or may as well be, and every mask in it goes along. */
-function goesWhole(item: StackItem): boolean {
+export function goesWhole(item: StackItem): boolean {
   const linked = ({ layer, children, clipped }: StackItem, own = true): boolean => (
     (!layer.mask?.enabled || layer.mask.linked) && children.every(child => linked(child))
     && (!own || clipped.every(child => linked(child))));
@@ -209,6 +221,7 @@ export class ReducedCopies implements StackSource {
     const { mask } = layer;
     if (!mask?.enabled) return 255;
     const part = this._live?.of(layer)?.mask, read = (rect: PixelRect) => this._coverage(layer.id, part?.under ?? mask.mask, rect);
+    if (part?.matrix) return this._coverageUnder(layer.id, mask, part.matrix, rect);
     return part ? liveCoverage(mask, part, rect, this.scale, this, read) : read(rect);
   }
 
@@ -226,8 +239,7 @@ export class ReducedCopies implements StackSource {
       renderStack(canvas.getContext('2d')!, [{ ...item, layer: bare, clipped: [], base: null }], { x: 0, y: 0, w: this.width, h: this.height }, source);
       this._whole = { id: layer.id, canvas };
     }
-    const { a, b, c, d, e, f } = whole.matrix;
-    return { image: this._whole.canvas, x: 0, y: 0, matrix: new DOMMatrix([a, b, c, d, e * this.scale, f * this.scale]) };
+    return { image: this._whole.canvas, x: 0, y: 0, matrix: scaled(whole.matrix, this.scale) };
   }
 
   dispose() {
@@ -288,14 +300,36 @@ export class ReducedCopies implements StackSource {
   private _coverage(id: string, mask: Mask, rect: PixelRect): 0 | 255 | Picture {
     const { x, y, w, h } = onDocument(rect, this.scale);
     const all = uniformWithin(mask, intersectRect({ x, y, w, h }, { x: 0, y: 0, w: this._docWidth, h: this._docHeight })!);
+    return all ?? { image: this._maskCopy(id, mask), x: 0, y: 0 };
+  }
+
+  /** What a mask that goes by `matrix` lets through, from its copy. */
+  private _coverageUnder(id: string, layerMask: LayerMask, matrix: Affine, rect: PixelRect): 0 | 255 | Picture {
+    const all = uniformUnder(layerMask, matrix, onDocument(rect, this.scale));
     if (all !== null) return all;
+    const copy = { image: this._maskCopy(id, layerMask.mask), x: 0, y: 0, matrix: scaled(matrix, this.scale) };
+    if (!layerMask.outside) return copy;
+    // Everything beyond where the page comes to lie, and there what the mask says.
+    const made = takeSurface(), { ctx } = made, { a, b, c, d, e, f } = copy.matrix;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, rect.w, rect.h);
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.transform(a, b, c, d, e - rect.x, f - rect.y);
+    ctx.fillRect(0, 0, this._docWidth * this.scale, this._docHeight * this.scale);
+    ctx.restore();
+    drawPicture(ctx, copy, rect, 'lighter');
+    return { image: made.canvas, x: rect.x, y: rect.y, done: () => giveSurface(made) };
+  }
+
+  private _maskCopy(id: string, mask: Mask): HTMLCanvasElement {
     let copy = this._masks.get(id);
     if (copy?.of !== mask) {
       const canvas = copy?.canvas ?? this._blank();
       this._reduceMask(canvas.getContext('2d')!, mask, copy?.of);
       this._masks.set(id, copy = { canvas, of: mask });
     }
-    return { image: copy.canvas, x: 0, y: 0 };
+    return copy.canvas;
   }
 
   /** Draws the tiles of `mask` that aren't those of `before`. */

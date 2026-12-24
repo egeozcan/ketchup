@@ -31,15 +31,15 @@ describe('perspective warps on the GPU', () => {
     const tm = makeLargeManager();
     tm.renderTransformed(makeCanvas(100, 100).getContext('2d')!);
     expect(gl.warpPerspectiveGpu).toHaveBeenCalled();
-    expect((tm as any)._warpCache.scale).toBe(1);
-    expect((tm as any)._draftWarpCache).toBeNull();
+    expect((tm as any)._warp._full.scale).toBe(1);
+    expect((tm as any)._warp._draft).toBeNull();
   });
 
   it('drafts a dragged handle past 2048²', () => {
     const tm = makeLargeManager();
     (tm as any)._perspectiveCorners.se = { x: 1500, y: 1000 };
     tm.renderTransformed(makeCanvas(100, 100).getContext('2d')!);
-    const draft = (tm as any)._draftWarpCache;
+    const draft = (tm as any)._warp._draft;
     expect(draft.scale).toBeLessThan(1);
     expect(draft.canvas.width * draft.canvas.height).toBeLessThanOrEqual(2048 * 2048);
   });
@@ -48,7 +48,7 @@ describe('perspective warps on the GPU', () => {
     gpu.available = false;
     const tm = makeLargeManager();
     tm.renderTransformed(makeCanvas(100, 100).getContext('2d')!);
-    expect((tm as any)._draftWarpCache.scale).toBeLessThan(1);
+    expect((tm as any)._warp._draft.scale).toBeLessThan(1);
   });
 
   it('warps on the CPU when the GPU fails', () => {
@@ -57,7 +57,7 @@ describe('perspective warps on the GPU', () => {
     tm.onPointerUp({ x: 0, y: 0 });
     const ctx = makeCanvas(100, 100).getContext('2d')!;
     tm.renderTransformed(ctx);
-    const warp = (tm as any)._warpCache;
+    const warp = (tm as any)._warp._full;
     expect(vi.mocked(warp.canvas.getContext('2d').putImageData)).toHaveBeenCalled();
   });
 

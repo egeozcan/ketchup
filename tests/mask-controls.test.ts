@@ -92,16 +92,18 @@ describe('a layer with a mask, in the list', () => {
     const buttons = () => [...s.root.querySelectorAll<HTMLButtonElement>('.mask-btns button')];
     const says = () => buttons().map(b => [b.title, b.getAttribute('aria-pressed'), b.getAttribute('aria-disabled')]);
     expect(says()).toEqual([
-      ['Turn mask off', 'true', 'false'], ['Show mask alone', 'false', 'false'], ['Invert mask', null, 'false'], ['Select from mask', null, 'false'],
+      ['Turn mask off', 'true', 'false'], ['Show mask alone', 'false', 'false'], ['Invert mask', null, 'false'],
+      ['Keep mask in place when the layer moves', 'true', 'false'], ['Select from mask', null, 'false'],
       ['Apply mask: delete what it hides', null, 'false'], ['Delete mask', null, 'false'],
     ]);
     for (const b of buttons()) b.click();
     expect(vi.mocked(s.context.layerCommand).mock.calls).toEqual(
-      ['toggle-mask', 'show-mask', 'invert-mask', 'select-mask', 'apply-mask', 'delete-mask'].map(command => [command, ['a']]));
+      ['toggle-mask', 'show-mask', 'invert-mask', 'link-mask', 'select-mask', 'apply-mask', 'delete-mask'].map(command => [command, ['a']]));
     expect(s.row('g').querySelector('.mask-off')).not.toBeNull();
     await s.show({ activeLayerId: 'g', editMask: true, maskAlone: true });
     expect(says()).toEqual([
-      ['Turn mask on', 'false', 'false'], ['Show the drawing again', 'true', 'false'], ['Invert mask', null, 'false'], ['Select from mask', null, 'false'],
+      ['Turn mask on', 'false', 'false'], ['Show the drawing again', 'true', 'false'], ['Invert mask', null, 'false'],
+      ['Keep mask in place when the layer moves', 'true', 'false'], ['Select from mask', null, 'false'],
       ['Delete mask', null, 'false'],
     ]);
   });
