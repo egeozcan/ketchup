@@ -162,8 +162,8 @@ describe('perspective preview and commit', () => {
   });
 });
 
-describe('transform preview under a layer blend mode', () => {
-  function setup(layerOverrides: Parameters<typeof makeLayer>[2] = { blendMode: 'multiply', opacity: 0.5 }) {
+describe('transform preview on a layer that is see-through as a whole', () => {
+  function setup(layerOverrides: Parameters<typeof makeLayer>[2] = { opacity: 0.5 }) {
     const canvas = new DrawingCanvas();
     const layer = makeLayer(100, 100, layerOverrides);
     (canvas as any)._ctx = { value: { state: makeState({ layers: [layer], activeLayerId: layer.id }) } };
@@ -192,7 +192,7 @@ describe('transform preview under a layer blend mode', () => {
     return draws;
   }
 
-  it('merges the floating content into its layer before blending the layer', () => {
+  it('merges the floating content into its layer before that is made see-through', () => {
     const { canvas, layer, displayCtx, merges } = setup();
     const blended = recordDraws(displayCtx);
 
@@ -201,11 +201,11 @@ describe('transform preview under a layer blend mode', () => {
     expect(merges).toHaveLength(1);
     const scratch = merges[0].canvas;
     expect(scratch).not.toBe(layer.canvas);
-    expect(blended).toContainEqual({ src: scratch, op: 'multiply', alpha: 0.5 });
+    expect(blended).toContainEqual({ src: scratch, op: 'source-over', alpha: 0.5 });
     expect(blended.some(d => d.src === layer.canvas)).toBe(false);
   });
 
-  it('draws the float straight onto the display over a normal, opaque layer', () => {
+  it('draws the float straight onto the display over an opaque layer', () => {
     const { canvas, layer, displayCtx, merges, renderTransformed } = setup({});
     const drawn = recordDraws(displayCtx);
 
@@ -216,7 +216,7 @@ describe('transform preview under a layer blend mode', () => {
     expect(drawn.some(d => d.src === layer.canvas)).toBe(true);
   });
 
-  it('still shows the float outside the document, and only there, on a blended layer', () => {
+  it('still shows the float outside the document, and only there', () => {
     const { canvas, displayCtx, renderTransformed } = setup();
     (canvas as any)._transformManager.getBounds.mockReturnValue({ x: -10, y: 20, w: 30, h: 30 });
     const path: string[] = [];
@@ -266,7 +266,7 @@ describe('transform preview under a layer blend mode', () => {
     expect(renderTransformed).toHaveBeenCalledWith(merges[0], { x: 0, y: 0, w: 100, h: 100 });
   });
 
-  it('samples the merged layer under the layer\'s blend mode', () => {
+  it('samples the merged layer at the layer\'s opacity', () => {
     const { canvas, layer, merges } = setup();
     const realCreate = document.createElement.bind(document);
     let draws: ReturnType<typeof recordDraws> = [];
@@ -278,11 +278,11 @@ describe('transform preview under a layer blend mode', () => {
       return el;
     }) as typeof document.createElement);
 
-    (canvas as any)._ensureSamplingBuffer();
+    (canvas as any)._sampleAround(0, 0);
     vi.restoreAllMocks();
 
     expect(merges).toHaveLength(1);
-    expect(draws).toContainEqual({ src: merges[0].canvas, op: 'multiply', alpha: 0.5 });
+    expect(draws).toContainEqual({ src: merges[0].canvas, op: 'source-over', alpha: 0.5 });
     expect(draws.some(d => d.src === layer.canvas)).toBe(false);
   });
 });

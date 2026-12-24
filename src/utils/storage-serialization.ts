@@ -1,5 +1,5 @@
 // src/utils/storage-serialization.ts
-import type { Layer, LayerSnapshot, HistoryEntry, SelectionChange } from '../types.js';
+import type { LayerSnapshot, HistoryEntry, PixelLayer, PixelLayerSnapshot, SelectionChange } from '../types.js';
 import type { BlendMode } from '../engine/types.js';
 import type { Mask } from '../engine/mask.js';
 import type {
@@ -196,7 +196,9 @@ async function mapPatches<T, U>(
 // LayerSnapshot ↔ SerializedLayerSnapshot
 // ---------------------------------------------------------------------------
 
-async function serializeSnapshot(snapshot: LayerSnapshot, blobs: BlobStore): Promise<SerializedLayerSnapshot> {
+async function serializeSnapshot(layer: LayerSnapshot, blobs: BlobStore): Promise<SerializedLayerSnapshot> {
+  // Nothing makes a layer of another kind yet.
+  const snapshot = layer as PixelLayerSnapshot;
   return {
     id: snapshot.id,
     name: snapshot.name,
@@ -280,7 +282,7 @@ export async function deserializeLayer(
   width: number,
   height: number,
   blobs: BlobStore,
-): Promise<Layer> {
+): Promise<PixelLayer> {
   const blob = await blobs.get(sl.imageBlobRef);
   const canvas = await blobToCanvas(blob, width, height);
   if (sl.patches !== undefined && !Array.isArray(sl.patches)) malformed('invalid layer patches');

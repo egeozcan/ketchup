@@ -2,7 +2,7 @@ import { LitElement, html, css, nothing } from 'lit';
 import { customElement, query, state } from 'lit/decorators.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
-import type { Point, HistoryEntry, Layer, LayerSnapshot, SelectionChange, ShapeType } from '../types.js';
+import { isPixelLayer, type Point, type HistoryEntry, type Layer, type LayerSnapshot, type PixelLayer, type SelectionChange, type ShapeType } from '../types.js';
 import { isShapeTool } from '../tools/shapes.js';
 import { StampStrokeEngine } from '../engine/stamp-stroke.js';
 import { blendsInMemory, paintStroke } from '../engine/stroke-buffer-pool.js';
@@ -13,15 +13,18 @@ import { SymmetryOverlay, usesSymmetry } from './symmetry-overlay.js';
 import { WORKING, type EdgeCommand } from './selection-commands.js';
 import { SelectionController, type SelectionPixels } from './selection-controller.js';
 import { SelectionAnts } from './selection-ants.js';
-import { blendModeToCompositeOp } from '../engine/types.js';
 import type { BrushDescriptor } from '../engine/types.js';
-import { tintAlphaMask, type Ctx2D } from '../engine/canvas-pool.js';
+import { tintAlphaMask, type AnyCanvas, type Ctx2D } from '../engine/canvas-pool.js';
 import { createThrottledScheduler } from '../utils/raf-throttle.js';
 import { normalizePointerPressure, pointerTilt, pointerTwist } from '../utils/pointer-pressure.js';
 import { getDefaultDescriptor } from '../engine/brush-presets.js';
 import { Mask } from '../engine/mask.js';
 import { fromImageAt, invert, transformSelection, translate } from '../engine/mask-ops.js';
-import { MaskLimit, drawLimited, lands, removePixels, takenPixels } from '../engine/mask-limit.js';
+import { MaskLimit, drawLimited, lands, paintLimited, removePixels, takenPixels, type Painted } from '../engine/mask-limit.js';
+import { flatLayers, isShown, itemOf, lookOf } from '../engine/layer-tree.js';
+import { snapshotLayer } from '../utils/layer-snapshot.js';
+import type { LiveContent, LivePart } from '../engine/stack-source.js';
+import { StackView } from './stack-view.js';
 import { DEFAULT_FILL_TOLERANCE, layerPixels } from '../tools/fill.js';
 import type { SelectMode } from '../tools/selection-options.js';
 import { flattenedPixels } from '../tools/wand.js';
@@ -36,6 +39,7 @@ import { createLayerCanvas } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
 import { historyByteBudget, historyCost, historyThatFits } from '../utils/history-size.js';
 import { focusEditor } from '../utils/focus-editor.js';
+import { HeldPointers } from '../utils/held-pointers.js';
 import { takeDismissingPress } from '../utils/dismissing-press.js';
 import { transformPoint, untransformPoint, type DocumentTransform } from '../utils/document-transform.js';
 import { symmetryChange, transformSymmetry } from '../utils/document-symmetry.js';
@@ -56,7 +60,7 @@ function isNoOpPatch(entry: Extract<HistoryEntry, { type: 'patch' }>): boolean {
 
 function replayPatch(layers: readonly Layer[], entry: Extract<HistoryEntry, { type: 'patch' }>, side: 'before' | 'after') {
   const layer = layers.find(l => l.id === entry.layerId);
-  if (!layer || (!entry.parts && isNoOpPatch(entry))) return;
+  if (!layer || !isPixelLayer(layer) || (!entry.parts && isNoOpPatch(entry))) return;
   const ctx = layer.canvas.getContext('2d')!;
   for (const patch of [entry, ...(entry.parts ?? [])]) ctx.putImageData(patch[side], patch.x, patch.y);
 }
@@ -80,6 +84,9 @@ const CHIP_MARGIN = 12;
 
 /** How much shows of the part of a shape, text or stamp that the selection will cut off. */
 const CUT_OFF_ALPHA = 0.25;
+
+/** The part of the document round a pixel that the loupe shows. */
+const LOUPE_PIXELS = 11;
 
 /** One box round all of a region. */
 const around = (region: PixelRect | PixelRect[]): PixelRect => (Array.isArray(region) ? region.reduce(unionRect) : region);
@@ -363,6 +370,9 @@ export class DrawingCanvas extends LitElement {
   // --- Move tool state ---
   private _moveTempCanvas: HTMLCanvasElement | null = null;
   private _moveStartPoint: Point | null = null;
+  /** How far the layer has been moved, in whole pixels, and how far its own canvas shows it moved: in the stack's picture, not until it is let go of. */
+  private _movedBy: Point = { x: 0, y: 0 };
+  private _movedOnLayer: Point = this._movedBy;
 
   // --- Zoom state ---
   private _zoom = 1;
@@ -452,6 +462,24 @@ export class DrawingCanvas extends LitElement {
     shaded: () => this._shadesSelection,
   });
   private _shadesSelection = false;
+  private _heldPointers = new HeldPointers();
+  /** The picture where the layers make more than one laid on the other (`_flat`). */
+  private _stackView = new StackView({
+    layers: () => this._ctx.value?.state.layers ?? [],
+    size: () => ({ width: this._docWidth, height: this._docHeight }),
+    revision: id => this.getLayerRevision(id),
+    editsSince: (id, revision) => this.getEditsSince(id, revision),
+    live: exact => this._liveContent(exact),
+    held: () => this._pointers.size > 0 || this._heldPointers.any,
+    stroking: () => this._drawing && this._engine.getStrokePreview() !== null,
+    changed: () => this.scheduleComposite(false),
+  });
+  /** The group for which the picture is kept, though its layers may be flat now, until another layer is active. */
+  private _pictureFor: string | null = null;
+  /** A shape, text or float as it will be laid, for that picture: made once for what `key` and `scale` say. */
+  private _livePainted: { key: string; scale: number; painted: Painted | null; canvas?: AnyCanvas } | null = null;
+  /** The `key` of what was live in that picture last. */
+  private _liveShown = '';
   private _tintPreviewCanvas: HTMLCanvasElement | null = null;
   /** Viewport-size scratch for compositing the active layer with its float merged in. */
   private _transformViewCanvas: HTMLCanvasElement | null = null;
@@ -479,6 +507,8 @@ export class DrawingCanvas extends LitElement {
   /** `_tintPreviewCanvas` needs a full copy of the layer before this stroke's first merged frame. */
   private _tintPreviewNeedsCopy = true;
   private _samplingBuffer: HTMLCanvasElement | null = null;
+  /** The few pixels round the pointer, where the picture is the stack's. */
+  private _loupe: HTMLCanvasElement | null = null;
   private _altSampling = false;
 
   private _lastPointerScreenX = 0;
@@ -784,7 +814,7 @@ export class DrawingCanvas extends LitElement {
   };
 
   /** What is selected of a layer's pixels, cropped to the selection's bounds; null, after saying so, when there is nothing there. */
-  private _takeSelected(layer: Layer, selection: Mask): ImageData | null {
+  private _takeSelected(layer: PixelLayer, selection: Mask): ImageData | null {
     const image = takenPixels(layer.canvas.getContext('2d')!, selection);
     if (detectContentBounds(image)) return image;
     this._selectionTool.say(EMPTY_AREA);
@@ -851,7 +881,7 @@ export class DrawingCanvas extends LitElement {
     const layer = this._activeLayer();
     if (!layer) return;
 
-    const layerCtx = layer.canvas.getContext('2d')!;
+    const layerCtx = layer.canvas.getContext('2d')!, { key: shown } = this._liveFloat(tm, true);
     // Worked out already (a save stored the float merged): the same entry,
     // so the stack matches what is stored.
     const cached = this._floatCommitCache && this._floatCommitCache.key === this._floatCommitKey() ? this._floatCommitCache : null;
@@ -881,6 +911,7 @@ export class DrawingCanvas extends LitElement {
       this._beforeDrawCanvas = null;
       this._endFloat();
       if (entry) this._pushHistoryEntry(entry);
+      if (entry?.type === 'patch') this._stackView.settle(layer, 'pixels', { key: shown, rough: true });
       this._clearPreview();
       this.composite();
       this._dispatchTransformChange();
@@ -970,9 +1001,7 @@ export class DrawingCanvas extends LitElement {
 
   cancelTransform(): void {
     if (!this._transformManager) return;
-    const state = this._ctx.value?.state;
-    if (!state) return;
-    const layer = state.layers.find(l => l.id === state.activeLayerId);
+    const layer = this._activeLayer();
     if (!layer) return;
 
     if (this._floatIsExternalImage) {
@@ -1019,16 +1048,30 @@ export class DrawingCanvas extends LitElement {
     };
   }
 
-  private _activeLayer(): Layer | undefined {
+  /** The active layer, if it is one with pixels, which is what tools paint, move or lift. */
+  private _activeLayer(): PixelLayer | undefined {
     const state = this._ctx.value?.state;
-    return state?.layers.find(l => l.id === state.activeLayerId);
+    const layer = state?.layers.find(l => l.id === state.activeLayerId);
+    return layer && isPixelLayer(layer) ? layer : undefined;
   }
 
   private _getActiveLayerCtx(): CanvasRenderingContext2D | null {
-    const state = this._ctx.value?.state;
-    if (!state) return null;
-    const layer = state.layers.find(l => l.id === state.activeLayerId);
-    return layer?.canvas.getContext('2d') ?? null;
+    return this._activeLayer()?.canvas.getContext('2d') ?? null;
+  }
+
+  /**
+   * The layers that are to be drawn one on the other, where that is all there
+   * is to the picture (`flatLayers`); null where it takes the stack's view.
+   * That is kept for a group once it is needed until another layer is active:
+   * a slider dragged through 100% and back shouldn't have every layer
+   * flattened anew each time, for a way of drawing that is there for strokes.
+   */
+  private _flat(): readonly PixelLayer[] | null {
+    const { layers, activeLayerId } = this._ctx.value?.state ?? { layers: [], activeLayerId: '' };
+    const flat = flatLayers(layers);
+    if (this._pictureFor !== activeLayerId) this._pictureFor = null;
+    if (!flat && itemOf(layers, activeLayerId)?.layer.kind === 'group') this._pictureFor = activeLayerId;
+    return this._pictureFor === null ? flat : null;
   }
 
   public composite() {
@@ -1057,10 +1100,34 @@ export class DrawingCanvas extends LitElement {
     displayCtx.translate(this._panX, this._panY);
     displayCtx.scale(this._zoom, this._zoom);
 
-    const layers = this._ctx.value?.state.layers ?? [];
-    const activeLayerId = this._ctx.value?.state.activeLayerId ?? null;
+    const flat = this._flat();
+    if (flat) this._compositeFlat(displayCtx, flat, contentChanged);
+    else this._compositeStack(displayCtx);
+
+    // Document border
+    displayCtx.strokeStyle = 'rgba(0,0,0,0.3)';
+    displayCtx.lineWidth = 1;
+    displayCtx.strokeRect(-0.5, -0.5, this._docWidth + 1, this._docHeight + 1);
+
+    displayCtx.restore();
+
+    this._syncOverlays();
+    this.dispatchEvent(new CustomEvent('composited', {
+      bubbles: true, composed: true,
+      detail: { contentChanged },
+    }));
+    if (contentChanged) this.invalidateSamplingBuffer();
+  }
+
+  /** Draws layers that only lie one on the other, all of them in Normal. */
+  private _compositeFlat(displayCtx: CanvasRenderingContext2D, layers: readonly PixelLayer[], contentChanged: boolean) {
+    this._stackView.free();
+    this._layMove();
+    const { layers: all, activeLayerId } = this._ctx.value?.state ?? { layers: [], activeLayerId: null };
     const dynamic = this._drawing || this._transformManager;
-    const activeIndex = layers.findIndex(l => l.id === activeLayerId);
+    // One that isn't among them (a group, say) has them all under it.
+    let activeIndex = layers.findIndex(l => l.id === activeLayerId);
+    if (activeIndex < 0 && all.some(l => l.id === activeLayerId)) activeIndex = layers.length;
     const count = dynamic ? Math.max(0, activeIndex) : layers.length;
     // Use the same flattened groups in cached and live frames so filtering
     // around the active layer stays consistent as a stroke starts or ends.
@@ -1068,7 +1135,6 @@ export class DrawingCanvas extends LitElement {
     if (contentChanged) this._baseCacheKey = '';
     const cached = this._drawCachedBase(displayCtx, layers, count, activeIndex, stacks);
     if (!cached) this._drawCheckerboard(displayCtx);
-    const hasBlend = layers.some(l => l.visible && l.blendMode !== 'normal');
     if (!cached && stacks?.below) displayCtx.drawImage(stacks.below, 0, 0);
     for (let i = cached ? count : 0; i < layers.length; i++) {
       const layer = layers[i];
@@ -1079,13 +1145,10 @@ export class DrawingCanvas extends LitElement {
       const asBefore = floating && this._isFloatUnmoved();
       const transform = asBefore ? null : floating;
       // Commit merges the float onto its layer with source-over. Source-over is
-      // associative, so on a normal, opaque layer the float can follow the layer
-      // straight onto the display; otherwise the layer's blend mode and opacity
-      // must apply to the merged result, so they are merged first.
-      const mergeTransform = transform !== null && (layer.blendMode !== 'normal' || layer.opacity < 1);
-      if (hasBlend) {
-        displayCtx.globalCompositeOperation = blendModeToCompositeOp(layer.blendMode);
-      }
+      // associative, so on an opaque layer the float can follow the layer
+      // straight onto the display; otherwise the layer's opacity must apply to
+      // the merged result, so they are merged first.
+      const mergeTransform = transform !== null && layer.opacity < 1;
       // Show the in-progress stroke on top of the layer it is being drawn into.
       // Only the region the stroke has actually touched (preview.bounds) is
       // reprocessed each frame — a long stroke still repaints one rect, not the page.
@@ -1103,14 +1166,14 @@ export class DrawingCanvas extends LitElement {
       if (mergeTransform) {
         this._drawLayerWithTransformInView(displayCtx, layer, transform);
       } else if (preview && b) {
-        // Source-over is associative, so a plain stroke on an opaque, normally
-        // blended layer can go straight to the display. Erasing cannot: its
-        // destination-out would punch through the checkerboard and workspace
-        // behind the document, so it merges onto a temp copy of the layer first.
-        // Partial layer opacity and blend modes also have to merge, because the
-        // stroke's own opacity must be applied before the layer's is, and so do
-        // the brush's own mode and an alpha-locked layer.
-        const canDrawDirect = !preview.eraser && preview.mode === 'normal' && !preview.alphaLocked && layer.opacity >= 1 && layer.blendMode === 'normal';
+        // Source-over is associative, so a plain stroke on an opaque layer can
+        // go straight to the display. Erasing cannot: its destination-out would
+        // punch through the checkerboard and workspace behind the document, so
+        // it merges onto a temp copy of the layer first. Partial layer opacity
+        // also has to merge, because the stroke's own opacity must be applied
+        // before the layer's is, and so do the brush's own mode and an
+        // alpha-locked layer.
+        const canDrawDirect = !preview.eraser && preview.mode === 'normal' && !preview.alphaLocked && layer.opacity >= 1;
 
         if (canDrawDirect) {
           displayCtx.drawImage(layer.canvas, 0, 0);
@@ -1182,39 +1245,149 @@ export class DrawingCanvas extends LitElement {
         } else if (!this._floatLimit) {
           // The merged copy stops at the document edge; still show the float
           // beyond it while it is being positioned, as on a normal layer.
-          const fb = transform.getBounds();
-          const inside = fb.x >= 0 && fb.y >= 0 && fb.x + fb.w <= this._docWidth && fb.y + fb.h <= this._docHeight;
-          if (!inside) {
-            displayCtx.save();
-            displayCtx.beginPath();
-            displayCtx.rect(-1e6, -1e6, 2e6, 2e6);
-            displayCtx.rect(0, 0, this._docWidth, this._docHeight);
-            displayCtx.clip('evenodd');
-            transform.renderTransformed(displayCtx);
-            displayCtx.restore();
-          }
+          this._drawFloatOffPage(displayCtx, transform);
         }
-      }
-      if (hasBlend) {
-        displayCtx.globalCompositeOperation = 'source-over';
       }
       displayCtx.globalAlpha = 1.0;
     }
     if ((!cached || dynamic) && stacks?.above) displayCtx.drawImage(stacks.above, 0, 0);
+  }
 
-    // Document border
-    displayCtx.strokeStyle = 'rgba(0,0,0,0.3)';
-    displayCtx.lineWidth = 1;
-    displayCtx.strokeRect(-0.5, -0.5, this._docWidth + 1, this._docHeight + 1);
+  /** Draws any other stack by the picture its view keeps, in which what isn't on its layer yet is in that layer's place. */
+  private _compositeStack(displayCtx: CanvasRenderingContext2D) {
+    this._freeFlat();
+    this._drawCheckerboard(displayCtx);
+    const { layers, activeLayerId } = this.ctx.state, tm = this._transformManager, zoom = this._zoom;
+    const shown = roundOut({ x: -this._panX / zoom, y: -this._panY / zoom, w: this._vw / zoom, h: this._vh / zoom });
+    const visible = intersectRect(shown, { x: 0, y: 0, w: this._docWidth, h: this._docHeight }) ?? { x: 0, y: 0, w: 0, h: 0 };
+    this._stackView.draw(displayCtx, displayCtx.getTransform().a, visible);
+    this._liveShown = this._livePixels()?.key ?? '';
+    if (tm && !this._floatLimit && !this._isFloatUnmoved() && isShown(layers, activeLayerId)) {
+      displayCtx.globalAlpha = this._activeLayer()?.opacity ?? 1;
+      this._drawFloatOffPage(displayCtx, tm);
+      displayCtx.globalAlpha = 1;
+    }
+  }
 
-    displayCtx.restore();
+  /** Shows the part of a float that is beyond the document's edges, where its layer ends, while it is being positioned. */
+  private _drawFloatOffPage(ctx: CanvasRenderingContext2D, tm: TransformManager) {
+    const { x, y, w, h } = tm.getBounds();
+    if (x >= 0 && y >= 0 && x + w <= this._docWidth && y + h <= this._docHeight) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(-1e6, -1e6, 2e6, 2e6);
+    ctx.rect(0, 0, this._docWidth, this._docHeight);
+    ctx.clip('evenodd');
+    tm.renderTransformed(ctx);
+    ctx.restore();
+  }
 
-    this._syncOverlays();
-    this.dispatchEvent(new CustomEvent('composited', {
-      bubbles: true, composed: true,
-      detail: { contentChanged },
-    }));
-    if (contentChanged) this.invalidateSamplingBuffer();
+  /** Lets go of the canvases that only drawing flat layers takes. */
+  private _freeFlat() {
+    this._releaseLayerStacks();
+    for (const canvas of [this._baseCache, this._tintPreviewCanvas, this._samplingBuffer]) if (canvas) canvas.width = canvas.height = 0;
+    this._baseCache = this._tintPreviewCanvas = this._samplingBuffer = null;
+    this._baseCacheKey = '';
+  }
+
+  // --- What is live in the stack's picture ---
+
+  /** What isn't on its layer yet, for the picture to have it in the layer's place; `exact`: as committing it would leave it, not as a preview that has to be quick. */
+  private _liveContent(exact = false): LiveContent | null {
+    const id = this._activeLayer()?.id, pixels = this._livePixels(exact);
+    return pixels && { of: layer => (layer.id === id ? { pixels } : null) };
+  }
+
+  private _livePixels(exact = false): LivePart | null {
+    if (!this._activeLayer()) return null;
+    if (this._moveTempCanvas) return this._liveMove(this._moveTempCanvas);
+    if (this._transformManager) return this._liveFloat(this._transformManager, exact);
+    if (this._textEditing) return this.hasPendingText() ? this._liveText() : null;
+    if (!this._drawing) return null;
+    const { activeTool } = this.ctx.state;
+    return isShapeTool(activeTool) && this._shapeEnd ? this._liveShape(activeTool, this._shapeEnd) : this._liveStroke();
+  }
+
+  /** The stroke under way, laid by the call its commit makes. */
+  private _liveStroke(): LivePart | null {
+    const preview = this._engine.getStrokePreview(), bounds = preview?.bounds;
+    if (!preview || !bounds) return null;
+    const { eraser, limit } = preview, stroke = preview.canvas as HTMLCanvasElement;
+    return {
+      key: 'stroke', region: [bounds], fresh: () => this._takeStamped(), reads: blendsInMemory(preview),
+      draw: (ctx, rect) => {
+        const r = intersectRect(rect, bounds);
+        if (!r) return;
+        const color = eraser ? null : preview.color;
+        paintStroke(ctx, color === null && !limit ? stroke : this._tintStrokeRegion(stroke, r, color, limit), r, preview, rect);
+      },
+    };
+  }
+
+  /** Where the stroke's dabs have been laid since this was last asked, but for copies that may overlap in one box. */
+  private _takeStamped(): PixelRect[] {
+    return this._engine.takePreviewRegions() ?? [this._engine.takePreviewDelta()].filter(r => r !== null);
+  }
+
+  /** The layer moved by whole pixels. It is only read elsewhere, unless its canvas already shows it on the way. */
+  private _liveMove(from: HTMLCanvasElement): LivePart {
+    const { x, y } = this._movedBy, moved = { key: `move ${x},${y}`, region: null };
+    if (!this._movedOnLayer.x && !this._movedOnLayer.y) return { ...moved, offset: this._movedBy };
+    return { ...moved, replaces: true, draw: ctx => ctx.drawImage(from, x, y) };
+  }
+
+  private _liveFloat(tm: TransformManager, exact: boolean): LivePart {
+    const cut = this._transformContentMode === 'lifted' ? tm.getSourceRect() : undefined;
+    if (this._isFloatUnmoved()) {
+      return { key: 'unmoved', region: [], cut, replaces: true, draw: ctx => ctx.drawImage(this._beforeDrawCanvas!, 0, 0) };
+    }
+    const page = { x: 0, y: 0, w: this._docWidth, h: this._docHeight };
+    const limit = this._floatLimit, bounds = tm.getBounds(), lands = intersectRect(bounds, limit?.bounds ?? page);
+    const key = `${this._floatStateKey()}|${exact ? 1 : tm.getPreviewScale()}`;
+    const draw = (ctx: Ctx2D) => (exact ? tm.renderTransformed(ctx as CanvasRenderingContext2D, page) : tm.renderTransformed(ctx as CanvasRenderingContext2D));
+    return { ...this._livePaint(key, [lands, cut], bounds, limit, draw), cut };
+  }
+
+  private _liveShape(tool: ShapeType, end: Point): LivePart {
+    const { strokeColor, fillColor, useFill } = this.ctx.state, start = this._startPoint!, region = this._shapeRegion(end);
+    const key = [tool, start.x, start.y, end.x, end.y, strokeColor, fillColor, useFill, this._brushDescriptor.size, this._strokeLimit && this._selectionRevision].join('|');
+    return this._livePaint(key, [this._withinLimit(region)].flat(), around(region), this._strokeLimit, ctx => this._drawShape(ctx, tool, end));
+  }
+
+  private _liveText(): LivePart {
+    const { strokeColor } = this.ctx.state, typed = this._typedText(), limit = this._limit;
+    const page = { x: 0, y: 0, w: this._docWidth, h: this._docHeight };
+    const inked = textBounds(this.previewCanvas.getContext('2d')!, ...typed) ?? page;
+    return this._livePaint(
+      `${this._textKey()}|${strokeColor}`, [intersectRect(roundOut(inked), limit?.bounds ?? page)], inked, limit, ctx => drawText(ctx, ...typed, strokeColor));
+  }
+
+  /**
+   * What `draw`, the function that commits it, paints within `box`. It is
+   * drawn on a canvas of its own, from which the tiles of the picture take
+   * their parts: cut into tiles it would come out otherwise along its edges.
+   */
+  private _livePaint(
+    key: string, region: readonly (PixelRect | null | undefined)[], box: PixelRect, limit: MaskLimit | null, draw: (ctx: Ctx2D) => void,
+  ): LivePart {
+    return {
+      key,
+      region: region.filter(r => !!r && r.w > 0 && r.h > 0) as PixelRect[],
+      draw: (ctx, _, scale) => {
+        const last = this._livePainted;
+        if (last?.key !== key || last.scale !== scale) {
+          const painted = paintLimited(box, { width: this._docWidth, height: this._docHeight }, limit, draw, scale, last?.canvas);
+          this._livePainted = { key, scale, painted, canvas: painted?.canvas ?? last?.canvas };
+        }
+        const painted = this._livePainted!.painted;
+        if (painted) ctx.drawImage(painted.canvas as HTMLCanvasElement, painted.x, painted.y, painted.canvas.width / scale, painted.canvas.height / scale);
+      },
+    };
+  }
+
+  /** Has the picture show a shape or text as it is now, which the preview canvas does over flat layers. */
+  private _showLive() {
+    if ((this._livePixels()?.key ?? '') !== this._liveShown) this.scheduleComposite(false);
   }
 
   private _layerStacksKey: { layers: readonly Layer[]; activeIndex: number; revisions: string } | null = null;
@@ -1225,9 +1398,8 @@ export class DrawingCanvas extends LitElement {
    * The visible layers under and over the active one, each group flattened
    * into one document-size canvas. Source-over is associative, so drawing a
    * flattened group gives what drawing its layers one by one does (up to
-   * rounding and resampling), but only for normally blended layers: a group
-   * holding a blend mode, or fewer than two visible layers, has no copy
-   * (null) and is drawn layer by layer.
+   * rounding and resampling). One of fewer than two visible layers has no copy
+   * (null) and is drawn as it is.
    *
    * The copies are rebuilt when the layers array, the active layer, the
    * document size or the pixel revision of a layer in them changes. Gestures
@@ -1236,7 +1408,7 @@ export class DrawingCanvas extends LitElement {
    * revision bump (see getLayerRevision) or a new layers array.
    */
   private _layerStacks(
-    layers: readonly Layer[],
+    layers: readonly PixelLayer[],
     activeIndex: number,
   ): { below: HTMLCanvasElement | null; above: HTMLCanvasElement | null } | null {
     if (activeIndex < 0) {
@@ -1257,9 +1429,9 @@ export class DrawingCanvas extends LitElement {
     return { below: this._layerStackBelow, above: this._layerStackAbove };
   }
 
-  private _flattenLayers(group: readonly Layer[], reuse: HTMLCanvasElement | null): HTMLCanvasElement | null {
+  private _flattenLayers(group: readonly PixelLayer[], reuse: HTMLCanvasElement | null): HTMLCanvasElement | null {
     const visible = group.filter(l => l.visible);
-    if (visible.length < 2 || visible.some(l => l.blendMode !== 'normal')) {
+    if (visible.length < 2) {
       if (reuse) reuse.width = reuse.height = 0;
       return null;
     }
@@ -1414,7 +1586,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _drawCachedBase(
-    ctx: CanvasRenderingContext2D, layers: Layer[], count: number, activeIndex: number,
+    ctx: CanvasRenderingContext2D, layers: readonly PixelLayer[], count: number, activeIndex: number,
     stacks: ReturnType<DrawingCanvas['_layerStacks']>,
   ): boolean {
     if (count < 2) return false;
@@ -1447,11 +1619,9 @@ export class DrawingCanvas extends LitElement {
         const layer = layers[i];
         if (!layer.visible) continue;
         base.globalAlpha = layer.opacity;
-        base.globalCompositeOperation = blendModeToCompositeOp(layer.blendMode);
         base.drawImage(layer.canvas, 0, 0);
       }
       base.globalAlpha = 1;
-      base.globalCompositeOperation = 'source-over';
       if (count === layers.length && stacks?.above) base.drawImage(stacks.above, 0, 0);
       this._baseCacheKey = key;
     }
@@ -2020,6 +2190,7 @@ export class DrawingCanvas extends LitElement {
     // Text that found no place in the other document has none in this one.
     this.discardText();
     this._freeLimitedView();
+    this._stackView.free();
     this._maskLimit?.release();
     this._limitPreparedFor = null;
     this._history = entries;
@@ -2173,7 +2344,9 @@ export class DrawingCanvas extends LitElement {
     this._startPoint = null;
     this._strokeLimit = null;
     const wasStroke = this._beforeDrawCanvas !== null;
-    const recorded = this._pushDrawHistory(force && !limit, region);
+    const recorded = this._pushDrawHistory(force && !limit, region), layer = this._activeLayer();
+    // The picture has all of it but the last dabs.
+    if (recorded && layer) this._stackView.settle(layer, 'pixels', { redo: this._takeStamped() });
     if (limit && region && !recorded && !this._engine.landed()) this._selectionTool.say(ONLY_SELECTED);
     return wasStroke;
   }
@@ -2266,7 +2439,7 @@ export class DrawingCanvas extends LitElement {
    * and `after` are the layer within `region`, all it can change, on either
    * side of the commit. A lifted float that was changed always makes one.
    */
-  private _floatCommitEntry(layer: Layer, region: PixelRect | null, before: ImageData | null, after: ImageData | null): HistoryEntry | null {
+  private _floatCommitEntry(layer: PixelLayer, region: PixelRect | null, before: ImageData | null, after: ImageData | null): HistoryEntry | null {
     const patch = region && before && after ? changedPixelPatch(before, after, region.x, region.y) : null;
     const selected = { before: this._selection, after: this._selectionAfterFloat() };
     const selection = selected.before === selected.after ? null : selected;
@@ -2457,12 +2630,7 @@ export class DrawingCanvas extends LitElement {
       this.composite();
       if (!wasStroke) return;
     }
-    if (this._moveTempCanvas) {
-      this._moveTempCanvas = null;
-      this._moveStartPoint = null;
-      this._pushDrawHistory();
-      this.composite();
-    }
+    if (this._moveTempCanvas) this._endMove();
     // A live float is committed and that step undone, so nothing is lost for
     // good: Redo puts it back. (A float that changed nothing just ends.)
     if (this._transformManager) {
@@ -2492,12 +2660,7 @@ export class DrawingCanvas extends LitElement {
       this.composite();
       if (!wasStroke) return;
     }
-    if (this._moveTempCanvas) {
-      this._moveTempCanvas = null;
-      this._moveStartPoint = null;
-      this._pushDrawHistory();
-      this.composite();
-    }
+    if (this._moveTempCanvas) this._endMove();
     const step = this._nextStep(true);
     if (!step.length) return;
     if (this._transformManager) {
@@ -2532,7 +2695,7 @@ export class DrawingCanvas extends LitElement {
       case 'draw':
       case 'transform': {
         const layer = state.layers.find(l => l.id === entry.layerId);
-        if (layer) layer.canvas.getContext('2d')!.putImageData(entry.before, 0, 0);
+        if (layer && isPixelLayer(layer)) layer.canvas.getContext('2d')!.putImageData(entry.before, 0, 0);
         break;
       }
       case 'patch': {
@@ -2606,7 +2769,7 @@ export class DrawingCanvas extends LitElement {
       }
       case 'alpha-lock': {
         const layer = state.layers.find(l => l.id === entry.layerId);
-        if (layer) {
+        if (layer && isPixelLayer(layer)) {
           layer.alphaLocked = entry.before;
           this.dispatchEvent(new CustomEvent('layer-undo', {
             bubbles: true, composed: true,
@@ -2654,7 +2817,7 @@ export class DrawingCanvas extends LitElement {
       case 'draw':
       case 'transform': {
         const layer = state.layers.find(l => l.id === entry.layerId);
-        if (layer) layer.canvas.getContext('2d')!.putImageData(entry.after, 0, 0);
+        if (layer && isPixelLayer(layer)) layer.canvas.getContext('2d')!.putImageData(entry.after, 0, 0);
         break;
       }
       case 'patch': {
@@ -2728,7 +2891,7 @@ export class DrawingCanvas extends LitElement {
       }
       case 'alpha-lock': {
         const layer = state.layers.find(l => l.id === entry.layerId);
-        if (layer) {
+        if (layer && isPixelLayer(layer)) {
           layer.alphaLocked = entry.after;
           this.dispatchEvent(new CustomEvent('layer-undo', {
             bubbles: true, composed: true,
@@ -2795,7 +2958,7 @@ export class DrawingCanvas extends LitElement {
    * transform, so a drag costs no more than drawing the two separately, and
    * the merged result is clipped to the document, as the layer is.
    */
-  private _drawLayerWithTransformInView(ctx: CanvasRenderingContext2D, layer: Layer, tm: TransformManager): void {
+  private _drawLayerWithTransformInView(ctx: CanvasRenderingContext2D, layer: PixelLayer, tm: TransformManager): void {
     const { width, height } = ctx.canvas;
     let scratch = this._transformViewCanvas;
     if (!scratch) scratch = this._transformViewCanvas = document.createElement('canvas');
@@ -2836,7 +2999,7 @@ export class DrawingCanvas extends LitElement {
    * and sampling at document resolution. Other layers, and every layer with no
    * transform, come back as is.
    */
-  private _layerWithTransform(layer: Layer, activeLayerId: string | null): HTMLCanvasElement {
+  private _layerWithTransform(layer: PixelLayer, activeLayerId: string | null): HTMLCanvasElement {
     if (!this._transformManager || layer.id !== activeLayerId) return layer.canvas;
     if (this._isFloatUnmoved()) return this._beforeDrawCanvas!;
     const merged = createLayerCanvas(layer.canvas.width, layer.canvas.height);
@@ -2867,20 +3030,41 @@ export class DrawingCanvas extends LitElement {
       exportCtx.fillRect(0, 0, width, height);
     }
     const state = this._ctx.value?.state;
-    const layers = state?.layers ?? [];
+    const layers = leaveOut?.size ? state?.layers.map(l => (leaveOut.has(l.id) ? { ...l, visible: false } : l)) : undefined;
+    // (Without some of its layers a flat stack is still one.)
+    const flat = this._flat() && flatLayers(layers ?? state?.layers ?? []);
+    if (!flat) {
+      if (reduce < 1) this._stackView.drawReduced(exportCtx, width, height, layers);
+      else if (layers) this._stackView.drawPart(exportCtx, { x: 0, y: 0, w: width, h: height }, layers);
+      else this._stackView.drawWhole(exportCtx);
+      return exportCanvas;
+    }
     const activeLayerId = state?.activeLayerId ?? null;
-    for (const layer of layers) {
-      if (!layer.visible || leaveOut?.has(layer.id)) continue;
+    for (const layer of flat) {
+      if (!layer.visible) continue;
       exportCtx.globalAlpha = layer.opacity;
-      exportCtx.globalCompositeOperation = blendModeToCompositeOp(layer.blendMode);
       // Includes active transform content at its z-position
       const content = this._layerWithTransform(layer, activeLayerId);
       if (reduce < 1) exportCtx.drawImage(content, 0, 0, width, height);
       else exportCtx.drawImage(content, 0, 0);
-      exportCtx.globalCompositeOperation = 'source-over';
       exportCtx.globalAlpha = 1.0;
     }
     return exportCanvas;
+  }
+
+  /** Draws all layers together, reduced to `width` × `height`, for the navigator and other small pictures of the drawing. */
+  public drawSmall(ctx: CanvasRenderingContext2D, width: number, height: number) {
+    const flat = this._flat();
+    if (!flat) {
+      this._stackView.drawReduced(ctx, width, height);
+      return;
+    }
+    for (const layer of flat) {
+      if (!layer.visible) continue;
+      ctx.globalAlpha = layer.opacity;
+      ctx.drawImage(layer.canvas, 0, 0, width, height);
+    }
+    ctx.globalAlpha = 1;
   }
 
   public saveCanvas() {
@@ -3255,7 +3439,24 @@ export class DrawingCanvas extends LitElement {
 
   // --- Eyedropper helpers ---
 
-  private _ensureSamplingBuffer(): CanvasRenderingContext2D {
+  /** What all layers make together on white, to read or show the part of it round a document pixel: a canvas, and where on it the document's corner is. */
+  private _sampleAround(x: number, y: number): { ctx: CanvasRenderingContext2D; left: number; top: number } {
+    const flat = this._flat();
+    if (flat) return { ctx: this._ensureSamplingBuffer(flat), left: 0, top: 0 };
+    const ctx = (this._loupe ??= document.createElement('canvas')).getContext('2d', { willReadFrequently: true })!;
+    ctx.canvas.width = ctx.canvas.height = LOUPE_PIXELS;
+    const rect = { x: x - (LOUPE_PIXELS - 1) / 2, y: y - (LOUPE_PIXELS - 1) / 2, w: LOUPE_PIXELS, h: LOUPE_PIXELS };
+    const page = intersectRect(rect, { x: 0, y: 0, w: this._docWidth, h: this._docHeight });
+    if (page) {
+      ctx.setTransform(1, 0, 0, 1, -rect.x, -rect.y);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(page.x, page.y, page.w, page.h);
+      this._stackView.drawPart(ctx, page);
+    }
+    return { ctx, left: -rect.x, top: -rect.y };
+  }
+
+  private _ensureSamplingBuffer(layers: readonly PixelLayer[]): CanvasRenderingContext2D {
     if (!this._samplingBuffer || this._samplingBuffer.width !== this._docWidth || this._samplingBuffer.height !== this._docHeight) {
       this._samplingBuffer = document.createElement('canvas');
       this._samplingBuffer.width = this._docWidth;
@@ -3267,15 +3468,12 @@ export class DrawingCanvas extends LitElement {
       ctx.clearRect(0, 0, this._docWidth, this._docHeight);
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, this._docWidth, this._docHeight);
-      const layers = this._ctx.value?.state.layers ?? [];
       const activeLayerId = this._ctx.value?.state.activeLayerId ?? null;
       for (const layer of layers) {
         if (!layer.visible) continue;
         ctx.globalAlpha = layer.opacity;
-        ctx.globalCompositeOperation = blendModeToCompositeOp(layer.blendMode);
         // Includes active transform content at its z-position
         ctx.drawImage(this._layerWithTransform(layer, activeLayerId), 0, 0);
-        ctx.globalCompositeOperation = 'source-over';
       }
       ctx.globalAlpha = 1;
       this._samplingDirty = false;
@@ -3291,8 +3489,8 @@ export class DrawingCanvas extends LitElement {
     const sampleAll = this.ctx.state.eyedropperSampleAll;
 
     if (sampleAll) {
-      const ctx = this._ensureSamplingBuffer();
-      const data = ctx.getImageData(x, y, 1, 1).data;
+      const { ctx, left, top } = this._sampleAround(x, y);
+      const data = ctx.getImageData(x + left, y + top, 1, 1).data;
       return `#${data[0].toString(16).padStart(2, '0')}${data[1].toString(16).padStart(2, '0')}${data[2].toString(16).padStart(2, '0')}`;
     } else {
       const layerCtx = this._getActiveLayerCtx();
@@ -3321,8 +3519,9 @@ export class DrawingCanvas extends LitElement {
     // The loupe's cells are document pixels, read from what is picked from:
     // the flattened document or the active layer (not the display canvas,
     // whose device pixels differ from them by zoom and devicePixelRatio).
-    const sampleAll = this.ctx.state.eyedropperSampleAll;
-    const sourceCanvas = sampleAll ? this._ensureSamplingBuffer().canvas : this._getActiveLayerCtx()?.canvas;
+    const srcX = Math.round(docPoint.x), srcY = Math.round(docPoint.y);
+    const { ctx: source, left, top } = this.ctx.state.eyedropperSampleAll
+      ? this._sampleAround(srcX, srcY) : { ctx: this._getActiveLayerCtx(), left: 0, top: 0 };
 
     const GRID_SIZE = 88;
     const SWATCH_HEIGHT = 24;
@@ -3339,10 +3538,9 @@ export class DrawingCanvas extends LitElement {
     previewCtx.save();
     previewCtx.imageSmoothingEnabled = false;
 
-    if (sourceCanvas) {
-      const srcX = Math.round(docPoint.x);
-      const srcY = Math.round(docPoint.y);
-      previewCtx.drawImage(sourceCanvas, srcX - 5, srcY - 5, 11, 11, destX, destY, GRID_SIZE, GRID_SIZE);
+    if (source) {
+      const half = (LOUPE_PIXELS - 1) / 2;
+      previewCtx.drawImage(source.canvas, srcX + left - half, srcY + top - half, LOUPE_PIXELS, LOUPE_PIXELS, destX, destY, GRID_SIZE, GRID_SIZE);
     }
 
     previewCtx.restore();
@@ -3350,8 +3548,8 @@ export class DrawingCanvas extends LitElement {
     // Grid lines
     previewCtx.strokeStyle = 'rgba(255,255,255,0.3)';
     previewCtx.lineWidth = 0.5;
-    const cellSize = GRID_SIZE / 11;
-    for (let i = 0; i <= 11; i++) {
+    const cellSize = GRID_SIZE / LOUPE_PIXELS;
+    for (let i = 0; i <= LOUPE_PIXELS; i++) {
       const x = destX + i * cellSize;
       const y = destY + i * cellSize;
       previewCtx.beginPath();
@@ -3577,29 +3775,33 @@ export class DrawingCanvas extends LitElement {
     previewCtx.save();
     previewCtx.translate(this._panX, this._panY);
     previewCtx.scale(this._zoom, this._zoom);
-    const draw = (ctx: Ctx2D) => this._drawShape(ctx, tool, end);
+    const draw = (ctx: Ctx2D) => this._drawShape(ctx, tool, end), inPicture = !this._flat();
     if (limit) {
       // Beyond the page too, where the preview of a shape goes on as well.
       const box = around(symmetricShapeBoxes(this._strokeSymmetry, this._startPoint!, end, this._brushDescriptor.size));
-      this._drawLimitedInView(previewCtx, box, limit, draw, true);
-    } else {
+      this._drawLimitedInView(previewCtx, box, limit, draw, inPicture ? 'cut off' : 'all');
+    } else if (!inPicture) {
       draw(previewCtx);
     }
     previewCtx.restore();
     // What limits the shape would have taken the guides under it off too.
     if (limit) this._drawOverlays(previewCtx);
+    if (inPicture) this._showLive();
   }
 
   /**
    * Lays what `draw` paints within `region` (document pixels) on `target`, a
    * view canvas under a transform that maps those, as a commit under `limit`
    * leaves it. It is drawn once, on a scratch canvas like `target`, limited
-   * there, and laid with `target`'s own blend mode and alpha. `cutOff` is for
-   * a `target` that is still empty there: what the limit holds back then shows
+   * there, and laid with `target`'s own blend mode and alpha. `all` is for a
+   * `target` that is still empty there: what the limit holds back then shows
    * faintly, so that paint of alpha a comes out as a × (m + 0.25 × (1 − m))
-   * under coverage m.
+   * under coverage m. So is `cut off`, which shows that and nothing else.
    */
-  private _drawLimitedInView(target: CanvasRenderingContext2D, region: PixelRect, limit: MaskLimit, draw: (ctx: CanvasRenderingContext2D) => void, cutOff = false) {
+  private _drawLimitedInView(
+    target: CanvasRenderingContext2D, region: PixelRect, limit: MaskLimit, draw: (ctx: CanvasRenderingContext2D) => void,
+    show: 'what lands' | 'cut off' | 'all' = 'what lands',
+  ) {
     const { width, height } = target.canvas, m = target.getTransform();
     // The bitmap's pixels it takes, with those its smoothed edge may reach. Only they are worked on.
     const inView = roundOut({ x: region.x * m.a + m.e - 1, y: region.y * m.d + m.f - 1, w: region.w * m.a + 2, h: region.h * m.d + 2 });
@@ -3628,7 +3830,7 @@ export class DrawingCanvas extends LitElement {
     draw(ctx);
     ctx.restore();
     target.save();
-    if (cutOff) {
+    if (show !== 'what lands') {
       target.setTransform(1, 0, 0, 1, 0, 0);
       target.beginPath();
       target.rect(x, y, w, h);
@@ -3640,17 +3842,18 @@ export class DrawingCanvas extends LitElement {
       // The two parts add up where the limit is soft.
       target.globalCompositeOperation = 'lighter';
     }
-    limit.apply(ctx);
+    if (show !== 'cut off') limit.apply(ctx);
     ctx.restore();
-    lay();
+    if (show !== 'cut off') lay();
     target.restore();
   }
 
-  /** Lets go of the scratch canvas for limited previews once what it was for has ended. */
+  /** Lets go of the scratch canvases for what is limited or live once that has ended. */
   private _freeLimitedView() {
-    if (!this._limitedViewCanvas || this._drawing || this._textEditing || this._transformManager) return;
-    this._limitedViewCanvas.width = this._limitedViewCanvas.height = 0;
+    if (this._drawing || this._textEditing || this._transformManager) return;
+    for (const canvas of [this._limitedViewCanvas, this._livePainted?.canvas]) if (canvas) canvas.width = canvas.height = 0;
     this._limitedViewCanvas = null;
+    this._livePainted = null;
   }
 
   /** The shape under way, with its symmetry copies: the same call for the preview and the layer. */
@@ -3864,9 +4067,8 @@ export class DrawingCanvas extends LitElement {
       return;
     }
 
-    // Block drawing on invisible layers — all tools below modify the active layer
-    const activeLayer = this.ctx.state.layers.find(l => l.id === this.ctx.state.activeLayerId);
-    if (activeLayer && !activeLayer.visible) return;
+    // All tools below change the active layer's pixels: not of one that is hidden or has none
+    if (!this._activeLayer()?.visible) return;
 
     // Move tool → translate active layer
     if (activeTool === 'move') {
@@ -3879,6 +4081,7 @@ export class DrawingCanvas extends LitElement {
       // history, which nothing writes to until the move ends.
       this._moveTempCanvas = this._beforeDrawCanvas;
       this._moveStartPoint = p;
+      this._movedBy = this._movedOnLayer = { x: 0, y: 0 };
       return;
     }
 
@@ -4262,12 +4465,10 @@ export class DrawingCanvas extends LitElement {
           dx = 0;
         }
       }
-      const layerCtx = this._getActiveLayerCtx();
-      if (layerCtx) {
-        layerCtx.clearRect(0, 0, this._docWidth, this._docHeight);
-        layerCtx.drawImage(this._moveTempCanvas, Math.round(dx), Math.round(dy));
-        this.scheduleComposite();
-      }
+      this._movedBy = { x: Math.round(dx), y: Math.round(dy) };
+      const flat = this._flat() !== null;
+      if (flat) this._layMove();
+      this.scheduleComposite(flat);
       return;
     }
 
@@ -4441,23 +4642,10 @@ export class DrawingCanvas extends LitElement {
       return;
     }
 
-    // Same for the move tool: if a move drag was in progress but the tool
-    // changed, finalize it so the partial move is recorded in history.
-    if (this._moveTempCanvas && activeTool !== 'move') {
-      this._moveTempCanvas = null;
-      this._moveStartPoint = null;
-      this._pushDrawHistory(true);
-      this.composite();
-      return;
-    }
-
-    if (activeTool === 'move' && this._moveTempCanvas) {
-      this._moveTempCanvas = null;
-      this._moveStartPoint = null;
-      // Records the layer as last rendered; a click without a drag (or a drag
-      // back to the start) changes nothing and records nothing.
-      this._pushDrawHistory();
-      this.composite();
+    // Same for a move drag. A click without one (or a drag back to the start)
+    // changes nothing and records nothing.
+    if (this._moveTempCanvas) {
+      this._endMove(activeTool !== 'move');
       return;
     }
 
@@ -4474,8 +4662,28 @@ export class DrawingCanvas extends LitElement {
     this.composite();
   }
 
+  /** Has the canvas of the layer being moved show it where it is now. */
+  private _layMove() {
+    const layerCtx = this._moveTempCanvas && this._movedOnLayer !== this._movedBy ? this._getActiveLayerCtx() : null;
+    if (!layerCtx) return;
+    layerCtx.clearRect(0, 0, this._docWidth, this._docHeight);
+    layerCtx.drawImage(this._moveTempCanvas!, this._movedBy.x, this._movedBy.y);
+    this._movedOnLayer = this._movedBy;
+  }
+
+  /** Lets go of the layer being moved where it is; `force` records that even if it is where it was. */
+  private _endMove(force = false) {
+    const layer = this._activeLayer(), { key } = this._liveMove(this._moveTempCanvas!);
+    this._layMove();
+    this._moveTempCanvas = null;
+    this._moveStartPoint = null;
+    if (this._pushDrawHistory(force) && layer) this._stackView.settle(layer, 'pixels', { key });
+    this.composite();
+  }
+
   /** Draws the shape under way, let go of at `end`, on its layer. */
   private _commitShape(tool: ShapeType, end: Point) {
+    const layer = this._activeLayer(), { key } = this._liveShape(tool, end);
     // Capture before draw for shapes (they only commit on pointerup)
     this._captureBeforeDraw();
     const layerCtx = this._getActiveLayerCtx();
@@ -4489,7 +4697,11 @@ export class DrawingCanvas extends LitElement {
       region = this._withinLimit(region);
       missed = () => limit !== null && !lands(box, limit, draw);
     }
-    if (!this._pushDrawHistory(false, region) && missed()) this._selectionTool.say(ONLY_SELECTED);
+    if (this._pushDrawHistory(false, region)) {
+      if (layer) this._stackView.settle(layer, 'pixels', { key, rough: true });
+    } else if (missed()) {
+      this._selectionTool.say(ONLY_SELECTED);
+    }
     this._drawing = false;
     this._lastPoint = null;
     this._startPoint = null;
@@ -4945,16 +5157,11 @@ export class DrawingCanvas extends LitElement {
     // Snapshot before-state
     const beforeWidth = this._docWidth;
     const beforeHeight = this._docHeight;
-    const beforeLayers: LayerSnapshot[] = state.layers.map(l => {
-      const ctx = l.canvas.getContext('2d')!;
-      return {
-        id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, blendMode: l.blendMode, alphaLocked: l.alphaLocked === true,
-        imageData: ctx.getImageData(0, 0, l.canvas.width, l.canvas.height),
-      };
-    });
+    const beforeLayers = state.layers.map(l => snapshotLayer(l));
 
     // Crop each layer's canvas
     for (const layer of state.layers) {
+      if (!isPixelLayer(layer)) continue;
       const ctx = layer.canvas.getContext('2d')!;
       const cropped = ctx.getImageData(rect.x, rect.y, rect.w, rect.h);
       const newCanvas = createLayerCanvas(rect.w, rect.h);
@@ -4963,13 +5170,7 @@ export class DrawingCanvas extends LitElement {
     }
 
     // Snapshot after-state BEFORE dispatching event (avoids coupling with drawing-app state updates)
-    const afterLayers: LayerSnapshot[] = state.layers.map(l => {
-      const ctx = l.canvas.getContext('2d')!;
-      return {
-        id: l.id, name: l.name, visible: l.visible, opacity: l.opacity, blendMode: l.blendMode, alphaLocked: l.alphaLocked === true,
-        imageData: ctx.getImageData(0, 0, l.canvas.width, l.canvas.height),
-      };
-    });
+    const afterLayers = state.layers.map(l => snapshotLayer(l));
 
     // Dispatch dimension change to drawing-app (also triggers layers array refresh)
     this.dispatchEvent(new CustomEvent('crop-commit', {
@@ -5407,14 +5608,19 @@ export class DrawingCanvas extends LitElement {
 
   /** The pixels of a layer, or of all that is visible, for a selection to be made of. */
   private _selectionPixels(layerId: string | null): SelectionPixels | null {
-    const layers = () => this.ctx.state.layers.filter(l => (layerId === null ? l.visible : l.id === layerId));
-    const read = layers();
-    if (layerId !== null && !read.length) return null;
-    return {
-      source: layerId === null ? flattenedPixels(read, this._docWidth, this._docHeight) : layerPixels(read[0].canvas.getContext('2d')!),
-      // How a layer is shown matters only to how it looks among the others.
-      key: () => layers().map(l => [l.id, this.getLayerRevision(l.id), ...(layerId === null ? [l.opacity, l.blendMode] : [])]).join('|'),
-    };
+    if (layerId === null) {
+      return {
+        source: flattenedPixels(this.ctx.state.layers, this._docWidth, this._docHeight),
+        key: () => {
+          const { layers } = this.ctx.state;
+          return layers.filter(l => isShown(layers, l.id)).map(l => `${lookOf(l)} ${this.getLayerRevision(l.id)}`).join('|');
+        },
+      };
+    }
+    const layer = () => this.ctx.state.layers.find(l => l.id === layerId), read = layer();
+    if (!read || !isPixelLayer(read)) return null;
+    // How it is shown matters only to how it looks among the others.
+    return { source: layerPixels(read.canvas.getContext('2d')!), key: () => (layer() ? this.getLayerRevision(layerId) : '') };
   }
 
   /**
@@ -5622,7 +5828,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   /** Takes the selected pixels off `layer`, as a step after which `after` is selected; false if that changes nothing. */
-  private _eraseSelected(layer: Layer, after: Mask | null): boolean {
+  private _eraseSelected(layer: PixelLayer, after: Mask | null): boolean {
     const selection = this._selection!;
     this._captureBeforeDraw();
     removePixels(layer.canvas.getContext('2d')!, selection);
@@ -5706,12 +5912,7 @@ export class DrawingCanvas extends LitElement {
       this._clearPreview();
       this.composite();
     }
-    if (this._moveTempCanvas) {
-      this._moveTempCanvas = null;
-      this._moveStartPoint = null;
-      this._pushDrawHistory();
-      this.composite();
-    }
+    if (this._moveTempCanvas) this._endMove();
     // A drag that hasn't selected anything yet doesn't.
     this._selectionTool.cancel();
     if (!keepCrop) this._selectionTool.finish();
@@ -5858,6 +6059,7 @@ export class DrawingCanvas extends LitElement {
     this.addEventListener('dragleave', this._onDragLeave);
     this.addEventListener('drop', this._onDrop);
     window.addEventListener('blur', this._onWindowBlur);
+    this._heldPointers.connect();
     window.addEventListener('keydown', this._onModifierKey, true);
     window.addEventListener('keyup', this._onModifierKey, true);
     document.addEventListener('copy', this._onOtherCopy, true);
@@ -5909,6 +6111,7 @@ export class DrawingCanvas extends LitElement {
       this._endFloat();
     }
     this._freeLimitedView();
+    this._stackView.free();
     this._maskLimit?.release();
     this._ants.stop();
     this._selectionTool.jobs.cancel();
@@ -5930,6 +6133,7 @@ export class DrawingCanvas extends LitElement {
     this.removeEventListener('dragleave', this._onDragLeave);
     this.removeEventListener('drop', this._onDrop);
     window.removeEventListener('blur', this._onWindowBlur);
+    this._heldPointers.disconnect();
     window.removeEventListener('keydown', this._onModifierKey, true);
     window.removeEventListener('keyup', this._onModifierKey, true);
     document.removeEventListener('copy', this._onOtherCopy, true);
@@ -5965,13 +6169,14 @@ export class DrawingCanvas extends LitElement {
 
     // Draw text, first of all: what limits it would take the caret off too
     const limit = isBlankText(text) ? null : this._limit;
-    const typed = this._typedText();
+    const typed = this._typedText(), inPicture = !this._flat();
     if (limit) {
       const box = textBounds(previewCtx, ...typed) ?? { x: 0, y: 0, w: this._docWidth, h: this._docHeight };
-      this._drawLimitedInView(previewCtx, box, limit, ctx => drawText(ctx, ...typed, strokeColor), true);
-    } else {
+      this._drawLimitedInView(previewCtx, box, limit, ctx => drawText(ctx, ...typed, strokeColor), inPicture ? 'cut off' : 'all');
+    } else if (!inPicture) {
       drawText(previewCtx, ...typed, strokeColor);
     }
+    if (inPicture) this._showLive();
 
     // Measure for cursor and bounding box
     const metrics = measureTextBlock(previewCtx, text, fontSize, fontFamily, fontBold, fontItalic);
@@ -6175,15 +6380,17 @@ export class DrawingCanvas extends LitElement {
       drawLimited(layerCtx, inked, limit, draw);
       const patch = before && changedPixelPatch(before, layerCtx.getImageData(box.x, box.y, box.w, box.h), box.x, box.y);
       if (patch) {
+        const layer = this._activeLayer(), { key } = this._liveText();
         this._pushHistoryEntry({ type: 'patch', layerId: activeLayerId, ...patch });
+        if (layer) this._stackView.settle(layer, 'pixels', { key, rough: true });
       } else if (limit && !lands(inked, limit, draw)) {
         this._textMissed = this._textKey();
         this._updateUnplaced();
         return false;
       }
-      this.composite();
     }
     this._endTextEditing();
+    if (layerCtx) this.composite();
     return true;
   }
 
@@ -6238,6 +6445,7 @@ export class DrawingCanvas extends LitElement {
 
   private _endTextEditing() {
     this._textEditing = false;
+    this._showLive();
     this._textMissed = '';
     this._stopTextCursorBlink();
     if (this._textAreaEl) {

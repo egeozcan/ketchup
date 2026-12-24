@@ -1,4 +1,5 @@
-import type { BlendMode, BrushDescriptor } from './engine/types.js';
+import type { Adjustment } from './engine/adjustments.js';
+import type { BlendMode, BrushDescriptor, GroupBlendMode } from './engine/types.js';
 import type { Mask } from './engine/mask.js';
 import type { DocumentTransform } from './utils/document-transform.js';
 import type { SymmetryChange } from './utils/document-symmetry.js';
@@ -49,26 +50,58 @@ export interface FloatingSelection {
   rotation: number;
 }
 
-export interface Layer {
+interface LayerBase {
   id: string;
   name: string;
   visible: boolean;
   opacity: number;
+  /** The group it is in; absent at the top level. */
+  parent?: string;
+  /** Shows only where the layer below it, or the one that is clipped to in turn, has pixels (`baseOf`). */
+  clipped?: boolean;
+  mask?: LayerMask;
+}
+
+/** A layer with pixels of its own. The only kind stored records had once, so it is the one without a `kind`. */
+export interface PixelLayer extends LayerBase {
+  kind?: undefined;
   blendMode: BlendMode;
   /** Lock transparent pixels: brush strokes recolour existing pixels but never change a pixel's alpha. */
   alphaLocked: boolean;
   canvas: HTMLCanvasElement;
 }
 
-export interface LayerSnapshot {
-  id: string;
-  name: string;
-  visible: boolean;
-  opacity: number;
-  blendMode: BlendMode;
-  alphaLocked: boolean;
-  imageData: ImageData;
+export interface GroupLayer extends LayerBase {
+  kind: 'group';
+  blendMode: GroupBlendMode;
+  /** Folded in the layers list. */
+  closed?: boolean;
 }
+
+/** Changes the colours of what is below it. */
+export interface AdjustmentLayer extends LayerBase {
+  kind: 'adjustment';
+  blendMode: BlendMode;
+  adjustment: Adjustment;
+}
+
+export type Layer = PixelLayer | GroupLayer | AdjustmentLayer;
+
+/** What of a layer shows, and how much. Immutable, as its mask is: a change is another one. */
+export interface LayerMask {
+  mask: Mask;
+  /** What holds beyond the document. */
+  outside: 0 | 255;
+  enabled: boolean;
+  /** Moves with its layer. */
+  linked: boolean;
+}
+
+/** A pixel layer as history holds it: with its pixels at that time in place of its canvas. */
+export type PixelLayerSnapshot = Omit<PixelLayer, 'canvas'> & { imageData: ImageData };
+export type LayerSnapshot = PixelLayerSnapshot | GroupLayer | AdjustmentLayer;
+
+export const isPixelLayer = (layer: Layer): layer is PixelLayer => !layer.kind;
 
 export interface DrawingState {
   activeTool: ToolType;
@@ -87,6 +120,13 @@ export interface DrawingState {
   selectOptions: SelectOptions;
   /** What it does to what is selected already; for the session, not stored. */
   selectMode: SelectMode;
+  /**
+   * Bottom first. A group stands directly above the last thing in it, and what
+   * is in it is contiguous below it (see `engine/layer-tree.ts`). Where a
+   * layer's place, clipping, visibility, opacity or mode changes, or a mask
+   * comes, goes or is turned on or off, this is a new array before the next
+   * draw, since trees are kept by array.
+   */
   layers: Layer[];
   activeLayerId: string;
   layersPanelOpen: boolean;

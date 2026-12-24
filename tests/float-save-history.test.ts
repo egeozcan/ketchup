@@ -3,7 +3,7 @@ import { DrawingApp } from '../src/components/drawing-app.ts';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import type { BlobStore, SerializedHistoryEntry, SerializedImageData } from '../src/storage/types.ts';
-import type { HistoryEntry, Layer } from '../src/types.ts';
+import type { HistoryEntry, PixelLayer } from '../src/types.ts';
 import { TransformManager } from '../src/transform/transform-manager.ts';
 import * as serialization from '../src/utils/storage-serialization.ts';
 import { attachCanvasElements, makeLayer, makeState } from './helpers.ts';
@@ -24,7 +24,7 @@ function rect(color: [number, number, number], w: number, h: number) {
 }
 
 /** Where on the layer the colour is: the opaque pixels' bounding box, and how many. */
-function painted(layer: Layer) {
+function painted(layer: PixelLayer) {
   const { data } = layer.canvas.getContext('2d')!.getImageData(0, 0, W, H);
   let count = 0, minX = W, minY = H;
   for (let i = 0; i < W * H; i++) {
@@ -36,7 +36,7 @@ function painted(layer: Layer) {
   return count ? { count, x: minX, y: minY } : { count: 0 };
 }
 
-function setupCanvas(layers: Layer[]) {
+function setupCanvas(layers: PixelLayer[]) {
   const canvas = new DrawingCanvas();
   const state = makeState({ layers, activeLayerId: layers[0].id, documentWidth: W, documentHeight: H });
   (canvas as any)._ctx = { value: { state } };
@@ -65,8 +65,8 @@ function fakePixelStorage() {
       return { ...entry, before: await put(entry.before, blobs), after: await put(entry.after, blobs) } as SerializedHistoryEntry;
     }
     if (entry.type === 'add-layer') {
-      const { canvas: _c, ...meta } = entry.layer as any;
-      return { ...entry, layer: { ...meta, imageData: await put(entry.layer.imageData, blobs) } } as SerializedHistoryEntry;
+      const { canvas: _c, imageData, ...meta } = entry.layer as any;
+      return { ...entry, layer: { ...meta, imageData: await put(imageData, blobs) } } as SerializedHistoryEntry;
     }
     throw new Error(`not handled here: ${entry.type}`);
   });

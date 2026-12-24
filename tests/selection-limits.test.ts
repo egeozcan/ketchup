@@ -4,15 +4,14 @@ import { MaskLimit } from '../src/engine/mask-limit.ts';
 import { combine, ellipsePoints, rasterise, runToEnd, soften } from '../src/engine/mask-ops.ts';
 import { StampStrokeEngine } from '../src/engine/stamp-stroke.ts';
 import { AppToolbar } from '../src/components/app-toolbar.ts';
-import type { Layer } from '../src/types.ts';
+import type { Layer, PixelLayer } from '../src/types.ts';
 import { installStreams } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
-import { H, W, selectionEditor as setup } from './selection-editor.ts';
+import { H, press, selectionEditor as setup, stroke, W, type SelectionEditor as Editor } from './selection-editor.ts';
 
 // What each tool does while something is selected, with the real app and
 // canvas on contexts that keep their pixels.
 
-type Editor = Awaited<ReturnType<typeof setup>>;
 const RED = [200, 10, 20, 200], BLUE = [10, 20, 200, 150], GREEN = [0x20, 0xa0, 0x60, 255], NONE = [0, 0, 0, 0];
 const ONLY = 'Only the selected area can be painted', HIDDEN = 'This layer is hidden', EMPTY = 'The selected area of this layer is empty';
 const oval = (x: number, y: number, w: number, h: number) => rasterise(W, H, ellipsePoints({ x, y, w, h }), true);
@@ -36,27 +35,6 @@ function strays(was: Uint8ClampedArray, now: Uint8ClampedArray, whole: Uint8Clam
   }
   return n;
 }
-
-/**
- * A stroke across the page, up to its release. This canvas draws no round
- * dabs, so the middle of the stroke's box takes their place in its buffer.
- */
-function press(s: Editor, from: [number, number], to: [number, number], colour = '#000000') {
-  s.send('Down', ...from);
-  s.send('Move', (from[0] + to[0]) / 2, (from[1] + to[1]) / 2);
-  s.send('Move', ...to);
-  const engine = s.c._engine as any, box = engine.getDirtyBounds(), ctx = engine._bufferPool.current.getContext('2d');
-  ctx.fillStyle = colour;
-  ctx.globalAlpha = 0.8;
-  ctx.fillRect(box.x + 3, box.y + 3, box.w - 6, box.h - 6);
-  ctx.globalAlpha = 1;
-  return { x: box.x + 3, y: box.y + 3, w: box.w - 6, h: box.h - 6 };
-}
-const stroke = (s: Editor, from: [number, number], to: [number, number], colour?: string) => {
-  const box = press(s, from, to, colour);
-  s.send('Up', ...to);
-  return box;
-};
 
 beforeEach(() => {
   installStreams();
@@ -480,7 +458,7 @@ describe('a stamp in a selection', () => {
   };
 
   it('is cut off as it is shown, saved, exported and put down', async () => {
-    for (const layer of [{}, { blendMode: 'multiply' as const }, { opacity: 0.5 }]) {
+    for (const layer of [{}, { blendMode: 'multiply' }, { opacity: 0.5 }] as Partial<PixelLayer>[]) {
       const s = await setup({ tool: 'stamp', live: true });
       s.fill(0, 0, W, H, RED);
       change(s, layer);
@@ -491,14 +469,15 @@ describe('a stamp in a selection', () => {
       s.c._composite(false);
       const merged = s.c._layerWithTransform(s.layer(), 'l1');
       const sampled = data(merged).slice(), stored = s.canvas.previewFloatCommit()!.imageData.data;
-      const view = s.c._transformViewCanvas ? data(s.c._transformViewCanvas).slice() : null;
+      // One at half its opacity is merged with the stamp for the view, one with a blend mode for the stack's picture.
+      const merge = layer.blendMode ? s.c._stackView._full.canvas : s.c._transformViewCanvas;
+      const view = merge ? data(merge).slice() : null;
       s.key('Enter');
       const now = data(s.layer().canvas);
       const whole = was.slice();
       for (let y = 30; y < 60; y++) for (let x = 60; x < 100; x++) whole.set(GREEN, (y * W + x) * 4);
       expect(strays(was, now, whole, mask)).toBe(0);
       expect([off(sampled, now), off(stored, now)]).toEqual([0, 0]);
-      // A layer that is blended is merged with the stamp for the view first.
       expect(view === null).toBe(Object.keys(layer).length === 0);
       if (view) expect(off(view, now)).toBe(0);
       expect(s.canvas.selection).toBe(mask);

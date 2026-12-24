@@ -4,7 +4,7 @@ import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import type { Mask } from '../src/engine/mask.ts';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import type { StorageBackend } from '../src/storage/types.ts';
-import type { Layer } from '../src/types.ts';
+import { isPixelLayer, type Layer, type PixelLayer } from '../src/types.ts';
 import { attachCanvasElements, makeState } from './helpers.ts';
 
 // The real app and the real canvas, saving to and loading from a real backend,
@@ -15,8 +15,8 @@ import { attachCanvasElements, makeState } from './helpers.ts';
 export const covers = (mask: Mask | null) => mask && [mask.width, mask.height, ...mask.read(0, 0, mask.width, mask.height)].join();
 
 /** An editor with nothing open but these layers, on `backend`. Its view is as large as they are unless `view` says otherwise. */
-export function openEditor(backend: StorageBackend, layers: Layer[], view = { width: layers[0].canvas.width, height: layers[0].canvas.height }) {
-  const { width, height } = layers[0].canvas;
+export function openEditor(backend: StorageBackend, layers: Layer[], view?: { width: number; height: number }) {
+  const { width, height } = layers.find(isPixelLayer)!.canvas;
   const app = new DrawingApp() as any;
   const canvas = new DrawingCanvas();
   app._state = makeState({ layers, activeLayerId: layers[0].id, documentWidth: width, documentHeight: height });
@@ -35,15 +35,15 @@ export function openEditor(backend: StorageBackend, layers: Layer[], view = { wi
     // As a press being played back does for as long as that takes.
     set value(value) { replaced = value === context ? undefined : value; },
   } });
-  Object.defineProperties(canvas, { _vw: { value: view.width }, _vh: { value: view.height } });
-  attachCanvasElements(canvas, view.width, view.height);
+  Object.defineProperties(canvas, { _vw: { value: view?.width ?? width }, _vh: { value: view?.height ?? height } });
+  attachCanvasElements(canvas, view?.width ?? width, view?.height ?? height);
   (canvas as any).requestUpdate = vi.fn();
   canvas.addEventListener('history-change', e => app._onHistoryChange(e));
   canvas.addEventListener('selection-change', () => app._onSelectionChange());
   canvas.addEventListener('layer-undo', e => app._onLayerUndo(e));
   canvas.addEventListener('crop-commit', e => app._onCropCommit(e));
 
-  const layer = (): Layer => app._state.layers.find((l: Layer) => l.id === app._state.activeLayerId);
+  const layer = (): PixelLayer => app._state.layers.find((l: Layer) => l.id === app._state.activeLayerId);
   return {
     app, canvas, layer,
     /** The bottom layer's. */

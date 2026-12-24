@@ -4,8 +4,8 @@ import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
-import type { Layer } from '../types.js';
-import { BLEND_MODE_LABELS } from '../engine/types.js';
+import { isPixelLayer, type Layer } from '../types.js';
+import { BLEND_MODE_LABELS, type BlendMode } from '../engine/types.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import { IS_MAC, MOD_KEY } from '../utils/platform.js';
@@ -659,9 +659,13 @@ export class LayersPanel extends LitElement {
 
   // ── Lock transparency toggle ───────────────
 
+  private _isLocked(layer: Layer): boolean {
+    return isPixelLayer(layer) && layer.alphaLocked;
+  }
+
   private _toggleAlphaLock(layer: Layer, e: Event) {
     e.stopPropagation();
-    this.ctx.setLayerAlphaLocked(layer.id, !layer.alphaLocked);
+    this.ctx.setLayerAlphaLocked(layer.id, !this._isLocked(layer));
   }
 
   // ── Visibility toggle ──────────────────────
@@ -1246,11 +1250,11 @@ export class LayersPanel extends LitElement {
           <button
             class="lock-btn"
             aria-label=${`Lock transparent pixels of ${layer.name}`}
-            aria-pressed=${layer.alphaLocked ? 'true' : 'false'}
-            title=${layer.alphaLocked ? 'Unlock transparent pixels' : 'Lock transparent pixels'}
+            aria-pressed=${this._isLocked(layer) ? 'true' : 'false'}
+            title=${this._isLocked(layer) ? 'Unlock transparent pixels' : 'Lock transparent pixels'}
             @click=${(e: Event) => this._toggleAlphaLock(layer, e)}
           >
-            ${layer.alphaLocked ? this._lockClosed : this._lockOpen}
+            ${this._isLocked(layer) ? this._lockClosed : this._lockOpen}
           </button>
 
           <div class="reorder-btns">
@@ -1274,10 +1278,9 @@ export class LayersPanel extends LitElement {
             <div class="opacity-row">
               <select class="blend-mode-select"
                 aria-label=${`Blend mode of ${layer.name}`}
-                .value=${layer.blendMode}
-                @change=${(e: Event) => this.ctx.setLayerBlendMode(layer.id, (e.target as HTMLSelectElement).value as any)}>
+                @change=${(e: Event) => this.ctx.setLayerBlendMode(layer.id, (e.target as HTMLSelectElement).value as BlendMode)}>
                 ${Object.entries(BLEND_MODE_LABELS).map(([value, label]) => html`
-                  <option value=${value}>${label}</option>
+                  <option value=${value} .selected=${layer.blendMode === value}>${label}</option>
                 `)}
               </select>
             </div>
@@ -1374,7 +1377,7 @@ export class LayersPanel extends LitElement {
     const reversed = [...layers].reverse();
     thumbnails.forEach((thumb, i) => {
       const layer = reversed[i];
-      if (!layer) return;
+      if (!layer || !isPixelLayer(layer)) return;
       const key = `${layer.id}|${revisions?.getLayerRevision(layer.id) ?? ''}|${layer.opacity}|${layer.canvas.width}x${layer.canvas.height}|${thumb.width}x${thumb.height}`;
       const drawn = this._thumbDrawn.get(thumb);
       if (!all && revisions && !touched.has(layer.id) && drawn && drawn.canvas === layer.canvas && drawn.key === key) return;

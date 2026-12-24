@@ -6,7 +6,7 @@ import {
 } from '../src/utils/document-transform.ts';
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
-import type { HistoryEntry, Layer } from '../src/types.ts';
+import type { HistoryEntry, PixelLayer } from '../src/types.ts';
 import { minZoom } from '../src/utils/zoom.ts';
 import { deserializeHistoryEntry, serializeHistoryEntry } from '../src/utils/storage-serialization.ts';
 import { attachCanvasElements, makeAppCanvasStub, makeLayer, makeState } from './helpers.ts';
@@ -146,16 +146,16 @@ describe('changing the whole document', () => {
   beforeEach(() => pixelCanvases());
   afterEach(() => vi.restoreAllMocks());
 
-  function layer(id: string, image: ImageData, more: Partial<Layer> = {}): Layer {
+  function layer(id: string, image: ImageData, more: Partial<PixelLayer> = {}): PixelLayer {
     const canvas = document.createElement('canvas');
     canvas.width = image.width;
     canvas.height = image.height;
     canvas.getContext('2d')!.putImageData(image, 0, 0);
     return { id, name: id, visible: true, opacity: 1, blendMode: 'normal', alphaLocked: false, canvas, ...more };
   }
-  const read = (l: Layer) => l.canvas.getContext('2d')!.getImageData(0, 0, l.canvas.width, l.canvas.height);
+  const read = (l: PixelLayer) => l.canvas.getContext('2d')!.getImageData(0, 0, l.canvas.width, l.canvas.height);
 
-  function appWith(layers: Layer[]) {
+  function appWith(layers: PixelLayer[]) {
     const app = new DrawingApp();
     const entries: HistoryEntry[] = [];
     const stub = makeAppCanvasStub({ pushLayerOperation: vi.fn((e: HistoryEntry) => { entries.push(e); }) });
@@ -175,10 +175,10 @@ describe('changing the whole document', () => {
     app._buildContextValue().imageCommand('rotate-right');
     expect(stub.finishWork).toHaveBeenCalledTimes(1);
     expect([app._state.documentWidth, app._state.documentHeight]).toEqual([2, 3]);
-    expect(app._state.layers.map((l: Layer) => rows(read(l)))).toEqual([
+    expect(app._state.layers.map((l: PixelLayer) => rows(read(l)))).toEqual([
       [[4, 1], [5, 2], [6, 3]], [[103, 100], [104, 101], [105, 102]], [[203, 200], [204, 201], [205, 202]],
     ]);
-    expect(app._state.layers.map((l: Layer) => [l.visible, l.alphaLocked, l.opacity, l.blendMode]))
+    expect(app._state.layers.map((l: PixelLayer) => [l.visible, l.alphaLocked, l.opacity, l.blendMode]))
       .toEqual([[true, false, 1, 'normal'], [false, false, 1, 'normal'], [true, true, 0.5, 'multiply']]);
     expect(entries).toHaveLength(1);
     const entry = entries[0] as Extract<HistoryEntry, { type: 'crop' }>;
@@ -188,7 +188,7 @@ describe('changing the whole document', () => {
       new CustomEvent('layer-undo', { detail: { action: 'crop-restore', layers, width, height } }));
     restore(entry.beforeLayers, 3, 2);
     expect(app._state.documentWidth).toBe(3);
-    expect(app._state.layers.map((l: Layer) => read(l).data)).toEqual(three().map(l => read(l).data));
+    expect(app._state.layers.map((l: PixelLayer) => read(l).data)).toEqual(three().map(l => read(l).data));
     restore(entry.afterLayers, 2, 3);
     expect(rows(read(app._state.layers[0]))).toEqual([[4, 1], [5, 2], [6, 3]]);
   });
@@ -219,7 +219,7 @@ describe('changing the whole document', () => {
   it('adds white to the bottom layer only', () => {
     const { app } = appWith(three());
     expect(app._transformDocument({ type: 'canvas', width: 4, height: 2, x: 1, y: 0, fill: 'white' })).toBeNull();
-    expect(app._state.layers.map((l: Layer) => rows(read(l)))).toEqual([
+    expect(app._state.layers.map((l: PixelLayer) => rows(read(l)))).toEqual([
       [[WHITE, 1, 2, 3], [WHITE, 4, 5, 6]], [[0, 100, 101, 102], [0, 103, 104, 105]], [[0, 200, 201, 202], [0, 203, 204, 205]],
     ]);
   });

@@ -98,4 +98,15 @@ describe('the pixels of all layers', () => {
     expect(at(290, 30)[3]).toBeCloseTo(128, -1);
     expect(at(10, 30)).toEqual([0, 0, 0, 0]);
   });
+
+  it('have their blend modes, and nothing of layers that are hidden', () => {
+    const layers = [makeLayer(300, 40, { id: 'a' }), makeLayer(300, 40, { id: 'b', blendMode: 'difference' }), makeLayer(300, 40, { id: 'c', visible: false })];
+    layers.forEach(({ canvas }, i) => {
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = ['#c86432', '#326432', '#ffffff'][i];
+      ctx.fillRect(i * 20, 0, 260, 40);
+    });
+    const all = flattenedPixels(layers, 300, 40), at = (x: number, w: number) => [...all.read(x, 5, w, 1).data.slice(0, 4)];
+    expect([at(10, 1), at(100, 2), at(270, 3), at(290, 4)]).toEqual([[200, 100, 50, 255], [150, 0, 0, 255], [50, 100, 50, 255], [0, 0, 0, 0]]);
+  });
 });

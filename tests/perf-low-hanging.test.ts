@@ -94,9 +94,7 @@ describe('layers around the active one are drawn from flattened copies', () => {
     expect(flatten).toHaveBeenCalledTimes(6);
   });
 
-  it('draws a group layer by layer when it holds a blend mode or a single visible layer', () => {
-    const blended = setupCanvas([{}, { blendMode: 'multiply' }, {}, {}, {}]);
-    expect(blended.drawnLayers(false)).toEqual([0, 1, 2, -1]);
+  it('draws a group layer by layer when it holds a single visible layer', () => {
     const sparse = setupCanvas([{}, { visible: false }, {}, {}, { visible: false }]);
     expect(sparse.drawnLayers(false)).toEqual([0, 2, 3]);
   });

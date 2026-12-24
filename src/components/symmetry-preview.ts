@@ -1,7 +1,7 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, property, query } from 'lit/decorators.js';
-import { blendModeToCompositeOp } from '../engine/types.js';
 import { symmetryCentre, NO_SYMMETRY, type SymmetrySettings } from '../engine/symmetry.js';
+import type { DrawingContextValue } from '../contexts/drawing-context.js';
 import type { Layer } from '../types.js';
 import { drawGuides } from './symmetry-overlay.js';
 
@@ -27,7 +27,9 @@ export class SymmetryPreview extends LitElement {
     }
   `;
 
+  /** Drawn afresh for another one of these. */
   @property({ attribute: false }) layers: readonly Layer[] = [];
+  @property({ attribute: false }) drawSmall?: DrawingContextValue['drawSmall'];
   @property({ attribute: false }) symmetry: SymmetrySettings = NO_SYMMETRY;
   @property({ type: Number }) docWidth = 1;
   @property({ type: Number }) docHeight = 1;
@@ -49,14 +51,7 @@ export class SymmetryPreview extends LitElement {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.scale(density, density);
-    for (const layer of this.layers) {
-      if (!layer.visible) continue;
-      ctx.globalAlpha = layer.opacity;
-      ctx.globalCompositeOperation = blendModeToCompositeOp(layer.blendMode);
-      ctx.drawImage(layer.canvas, 0, 0, w, h);
-    }
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = 'source-over';
+    this.drawSmall?.(ctx, w, h);
     const c = symmetryCentre(this.symmetry, this.docWidth, this.docHeight);
     drawGuides(ctx, this.symmetry, c.x * scale, c.y * scale, w + h, 3);
   }

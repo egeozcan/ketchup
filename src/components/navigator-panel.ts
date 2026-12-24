@@ -3,7 +3,6 @@ import { createThrottledScheduler } from '../utils/raf-throttle.js';
 import { customElement, state } from 'lit/decorators.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, viewportContext, type DrawingContextValue, type ViewportValue } from '../contexts/drawing-context.js';
-import { blendModeToCompositeOp } from '../engine/types.js';
 import { focusEditor } from '../utils/focus-editor.js';
 import { MAX_ZOOM, minZoom } from '../utils/zoom.js';
 
@@ -310,18 +309,7 @@ export class NavigatorPanel extends LitElement {
       // Document area (white background)
       imgCtx.fillStyle = '#ffffff';
       imgCtx.fillRect(0, 0, iw, ih);
-      // Composite visible layers (matching main canvas blend mode handling)
-      const hasBlend = layers.some(l => l.visible && l.blendMode !== 'normal');
-      for (const layer of layers) {
-        if (!layer.visible) continue;
-        imgCtx.globalAlpha = layer.opacity;
-        if (hasBlend) {
-          imgCtx.globalCompositeOperation = blendModeToCompositeOp(layer.blendMode);
-        }
-        imgCtx.drawImage(layer.canvas, 0, 0, iw, ih);
-      }
-      imgCtx.globalAlpha = 1.0;
-      imgCtx.globalCompositeOperation = 'source-over';
+      this.ctx.drawSmall(imgCtx, iw, ih);
     }
     ctx.drawImage(docImage, this._minimapOffsetX, this._minimapOffsetY, scaledW, scaledH);
 

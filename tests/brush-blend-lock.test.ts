@@ -438,13 +438,13 @@ describe('alphaLocked persistence', () => {
     for (const type of ['add-layer', 'delete-layer'] as const) {
       const stored = await serializeHistoryEntry({ type, layer: snapshot, index: 0 }, backend.blobs);
       const back = await deserializeHistoryEntry(stored, backend.blobs) as Extract<HistoryEntry, { type: 'add-layer' }>;
-      expect(back.layer.alphaLocked).toBe(true);
+      expect(back.layer).toMatchObject({ alphaLocked: true });
     }
     const merge = await serializeHistoryEntry({
       type: 'merge', beforeLayers: [snapshot], afterLayers: [{ ...snapshot, alphaLocked: false }], previousActiveLayerId: 'a', afterActiveLayerId: 'a',
     }, backend.blobs);
     const merged = await deserializeHistoryEntry(merge, backend.blobs) as Extract<HistoryEntry, { type: 'merge' }>;
-    expect([merged.beforeLayers[0].alphaLocked, merged.afterLayers[0].alphaLocked]).toEqual([true, false]);
+    expect([merged.beforeLayers[0], merged.afterLayers[0]]).toMatchObject([{ alphaLocked: true }, { alphaLocked: false }]);
 
     const lock: HistoryEntry = { type: 'alpha-lock', layerId: 'a', before: false, after: true };
     const storedLock = await serializeHistoryEntry(lock, backend.blobs);

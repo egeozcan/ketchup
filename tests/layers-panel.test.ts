@@ -344,3 +344,38 @@ describe('LayersPanel lock transparency', () => {
     }
   });
 });
+
+describe('LayersPanel blend modes', () => {
+  it('lists every mode, shows the active layer\'s, and sets the one that is chosen', async () => {
+    const host = document.createElement('div');
+    const setLayerBlendMode = vi.fn();
+    const layers = [makeLayer(10, 10, { id: 'a' }), makeLayer(10, 10, { id: 'b', blendMode: 'luminosity' })];
+    const context = {
+      state: makeState({ layers, activeLayerId: 'b', layersPanelOpen: true }),
+      isMobile: false,
+      setLayerBlendMode,
+    } as unknown as DrawingContextValue;
+    const provider = new ContextProvider(host, { context: drawingContext, initialValue: context });
+    const panel = new LayersPanel();
+    host.append(panel);
+    document.body.append(host);
+    const list = () => panel.shadowRoot!.querySelector<HTMLSelectElement>('.blend-mode-select')!;
+    try {
+      await panel.updateComplete;
+      expect([...list().options].map(o => o.textContent!.trim())).toEqual([
+        'Normal', 'Darken', 'Multiply', 'Color Burn', 'Lighten', 'Screen', 'Color Dodge', 'Overlay', 'Soft Light', 'Hard Light',
+        'Difference', 'Exclusion', 'Hue', 'Saturation', 'Color', 'Luminosity',
+      ]);
+      // From the start, before the list's options were there to choose from.
+      expect(list().value).toBe('luminosity');
+      list().value = 'soft-light';
+      list().dispatchEvent(new Event('change'));
+      expect(setLayerBlendMode).toHaveBeenLastCalledWith('b', 'soft-light');
+      provider.setValue({ ...context, state: { ...context.state, activeLayerId: 'a' } });
+      await panel.updateComplete;
+      expect(list().value).toBe('normal');
+    } finally {
+      host.remove();
+    }
+  });
+});

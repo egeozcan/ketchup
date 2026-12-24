@@ -1,0 +1,221 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ADJUSTMENTS, type Adjustment } from '../src/engine/adjustments.ts';
+import { stackTree } from '../src/engine/layer-tree.ts';
+import { BLEND_MODE_LABELS, type BlendMode } from '../src/engine/types.ts';
+import { Mask, MASK_TILE_BYTES } from '../src/engine/mask.ts';
+import { renderStack, stackCost, STACK_TILE, type StackSource } from '../src/engine/stack-renderer.ts';
+import { liveSource } from '../src/engine/stack-source.ts';
+import type { Layer, LayerMask } from '../src/types.ts';
+import { makeAdjustment, makeCanvas, makeGroup, makeLayer } from './helpers.ts';
+import { installPixelCanvas } from './pixel-canvas.ts';
+import { referencePixel } from './stack-reference.ts';
+
+const W = 12, H = 10;
+const MODES = Object.keys(BLEND_MODE_LABELS) as BlendMode[];
+/** Those in which a pixel that is off by one gives one that is off by little more. */
+const EVEN_MODES = MODES.filter(mode => !['color-burn', 'color-dodge', 'soft-light', 'hue', 'saturation'].includes(mode));
+
+/** Numbers that look random and are the same each time. */
+function random(seed: number) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let next = random(1);
+const pick = <T,>(from: readonly T[]) => from[Math.floor(next() * from.length)];
+const byte = () => Math.floor(next() * 256);
+
+/** A layer of noise: clear, opaque and see-through pixels. `least` is the lowest alpha of any. */
+function noise(id: string, rest: Parameters<typeof makeLayer>[2] = {}, least = 0) {
+  const layer = makeLayer(W, H, { id, ...rest });
+  const pixels = new ImageData(W, H);
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    pixels.data.set([byte(), byte(), byte(), Math.max(least, pick([0, 255, byte()]))], i);
+  }
+  layer.canvas.getContext('2d')!.putImageData(pixels, 0, 0);
+  return layer;
+}
+const coverage = (rest: Partial<LayerMask> = {}): LayerMask => {
+  const tile = Uint8Array.from({ length: MASK_TILE_BYTES }, () => pick([0, 255, byte()]));
+  return { mask: Mask.tiles(W, H, [tile]), outside: 0, enabled: true, linked: true, ...rest };
+};
+
+const NEGATIVE: Adjustment = { type: 'negative', settings: {} };
+const NEUTRAL: Adjustment = { type: 'neutral', settings: {} };
+
+/** The picture of `layers` on nothing. */
+function picture(layers: readonly Layer[], rect = { x: 0, y: 0, w: W, h: H }, source: StackSource = liveSource(W, H, null)) {
+  const canvas = makeCanvas(W, H), ctx = canvas.getContext('2d')!;
+  renderStack(ctx, stackTree(layers), rect, source);
+  return ctx.getImageData(0, 0, W, H).data;
+}
+
+/** How far the picture is from the definition: premultiplied colour, and alpha. */
+function distance(layers: readonly Layer[]) {
+  const made = picture(layers), pixelsOf = new Map<HTMLCanvasElement, Uint8ClampedArray>();
+  for (const layer of layers) if (!layer.kind) pixelsOf.set(layer.canvas, layer.canvas.getContext('2d')!.getImageData(0, 0, W, H).data);
+  let colour = 0, alpha = 0;
+  for (let i = 0; i < W * H; i++) {
+    const wanted = referencePixel(layers,
+      canvas => [...pixelsOf.get(canvas)!.subarray(i * 4, i * 4 + 4)].map(v => v / 255) as [number, number, number, number],
+      ({ mask }) => mask.at(i % W, Math.floor(i / W)) / 255);
+    const a = made[i * 4 + 3] / 255;
+    alpha = Math.max(alpha, Math.abs(a - wanted[3]) * 255);
+    for (let c = 0; c < 3; c++) colour = Math.max(colour, Math.abs(made[i * 4 + c] * a - wanted[c] * wanted[3] * 255));
+  }
+  return { colour, alpha };
+}
+
+beforeEach(() => {
+  installPixelCanvas();
+  next = random(7);
+  ADJUSTMENTS.set('negative', {
+    label: 'Negative', neutral: {}, normalize: () => ({}), reach: () => 0,
+    compile: () => rgba => { for (let i = 0; i < rgba.length; i++) if (i % 4 < 3) rgba[i] = 255 - rgba[i]; },
+  });
+  ADJUSTMENTS.set('neutral', { label: 'Neutral', neutral: {}, normalize: () => ({}), reach: () => 0, compile: () => () => {} });
+});
+afterEach(() => {
+  ADJUSTMENTS.clear();
+  vi.restoreAllMocks();
+});
+
+describe('renderStack', () => {
+  it.each(MODES)('lays a layer, a group and a clipped layer in %s', mode => {
+    // A mode's own rounding is spread by division where there is little alpha, so the base has some.
+    const base = noise('a', {}, 40);
+    expect(distance([base, noise('b', { blendMode: mode, opacity: 0.8 })]).colour).toBeLessThanOrEqual(2);
+    expect(distance([base, noise('b', { parent: 'g' }), makeGroup('g', { blendMode: mode, opacity: 0.6 })]).colour).toBeLessThanOrEqual(2);
+    const clipped = distance([base, noise('b', { clipped: true, blendMode: mode, opacity: 0.8, mask: coverage() })]);
+    expect(clipped.colour).toBeLessThanOrEqual(2);
+    expect(clipped.alpha).toBeCloseTo(0);
+  });
+
+  it.each<[string, () => Layer[]]>([
+    ['a masked layer', () => [noise('a'), noise('b', { mask: coverage(), opacity: 0.7 })]],
+    ['a mask turned off', () => [noise('a'), noise('b', { mask: coverage({ enabled: false }) })]],
+    ['a passed-through group', () => [noise('a'), noise('b', { parent: 'g', blendMode: 'multiply' }), makeGroup('g', { opacity: 0.4 })]],
+    ['one with a mask', () => [noise('a'), noise('b', { parent: 'g', blendMode: 'screen' }), makeGroup('g', { mask: coverage() })]],
+    ['one with both', () => [noise('a'), noise('b', { parent: 'g', blendMode: 'color' }), makeGroup('g', { opacity: 0.6, mask: coverage() })]],
+    ['a layer clipped to a group', () => [noise('a'), noise('b', { parent: 'g' }), noise('c', { parent: 'g' }), makeGroup('g'), noise('d', { clipped: true, blendMode: 'overlay' })]],
+    ['a group clipped to a layer', () => [noise('a'), noise('b', { parent: 'g' }), makeGroup('g', { clipped: true, opacity: 0.5, mask: coverage() })]],
+    ['several clipped layers', () => [noise('a', { mask: coverage() }), noise('b', { clipped: true }), noise('c', { clipped: true, blendMode: 'hue' })]],
+    ['an adjustment', () => [noise('a'), noise('b'), makeAdjustment('c', NEGATIVE)]],
+    ['one with a mask, a mode and opacity', () => [noise('a'), makeAdjustment('c', NEGATIVE, { mask: coverage(), blendMode: 'luminosity', opacity: 0.7 })]],
+    ['a clipped adjustment', () => [noise('a'), noise('b', { opacity: 0.6, blendMode: 'darken' }), makeAdjustment('c', NEGATIVE, { clipped: true })]],
+    ['an adjustment in groups', () => [
+      noise('a'), noise('b', { parent: 'g' }), makeAdjustment('c', NEGATIVE, { parent: 'g' }), makeGroup('g'),
+      noise('d', { parent: 'h' }), makeAdjustment('e', NEGATIVE, { parent: 'h' }), makeGroup('h', { blendMode: 'normal' }),
+    ]],
+    ['an unknown adjustment', () => [noise('a'), makeAdjustment('b', NEUTRAL)]],
+  ])('shows %s', (_, layers) => {
+    expect(distance(layers()).colour).toBeLessThanOrEqual(3);
+  });
+
+  // (In parts with a seed each, since every stack takes a while.)
+  it.each([1, 2, 3])('shows whatever is put together (%i)', seed => {
+    next = random(seed);
+    let deepest = 0;
+    for (let n = 0; n < 16; n++) {
+      const layers: Layer[] = [noise('paper', {}, pick([0, 255]))];
+      const add = (parent: string | undefined, depth: number) => {
+        for (let i = 0, count = 1 + Math.floor(next() * 3); i < count; i++) {
+          const id = `${parent ?? ''}/${i}`, kind = pick(depth < 3 ? ['pixels', 'pixels', 'group', 'adjustment'] : ['pixels']);
+          const rest = {
+            parent, clipped: next() < 0.3, visible: next() < 0.9, opacity: pick([1, 1, next()]),
+            mask: next() < 0.3 ? coverage() : undefined, blendMode: pick(['normal', 'normal', ...EVEN_MODES] as const),
+          };
+          if (kind === 'group') {
+            add(id, depth + 1);
+            layers.push(makeGroup(id, { ...rest, blendMode: pick(['pass-through', 'pass-through', rest.blendMode]) }));
+          } else {
+            layers.push(kind === 'pixels' ? noise(id, rest) : makeAdjustment(id, NEGATIVE, rest));
+          }
+          deepest = Math.max(deepest, depth);
+        }
+      };
+      add(undefined, 1);
+      const { colour, alpha } = distance(layers);
+      const what = JSON.stringify(layers.map(({ id, kind, blendMode, clipped, opacity, mask, visible }) => [id, kind, blendMode, clipped, opacity, !!mask, visible]));
+      expect(alpha, what).toBeLessThanOrEqual(1.5);
+      expect(colour, what).toBeLessThanOrEqual(3);
+    }
+    expect(deepest).toBe(3);
+  });
+
+  it('gives the same picture with a group that changes nothing as without', () => {
+    const [a, b, c] = [noise('a'), noise('b', { blendMode: 'multiply' }), noise('c', { opacity: 0.5 })];
+    const inside = [a, { ...b, parent: 'g' }, { ...c, parent: 'g' }, makeGroup('g')];
+    expect(picture(inside)).toEqual(picture([a, b, c]));
+  });
+
+  it('changes no pixel by an adjustment that is neutral, of a kind not known here, or masked off', () => {
+    const layers = [noise('a'), noise('b', { blendMode: 'screen' })], plain = picture(layers);
+    expect(picture([...layers, makeAdjustment('c', NEUTRAL)])).toEqual(plain);
+    expect(picture([...layers, makeAdjustment('c', { type: 'toString', settings: {} })])).toEqual(plain);
+    expect(picture([...layers, makeAdjustment('c', NEGATIVE, { mask: { ...coverage(), mask: Mask.tiles(W, H, [0]) } })])).toEqual(plain);
+    expect(picture([...layers, makeAdjustment('c', NEGATIVE)])).not.toEqual(plain);
+  });
+
+  it('makes a part as it makes the whole, and nothing outside it', () => {
+    const layers = [noise('a'), noise('b', { blendMode: 'multiply', mask: coverage() }), noise('c', { parent: 'g' }), makeGroup('g', { opacity: 0.5 })];
+    const whole = picture(layers), rect = { x: 3, y: 2, w: 6, h: 5 }, part = picture(layers, rect);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const within = x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h, at = (y * W + x) * 4;
+        expect([...part.subarray(at, at + 4)]).toEqual(within ? [...whole.subarray(at, at + 4)] : [0, 0, 0, 0]);
+      }
+    }
+  });
+
+  it('lays the upper part of a stack on a picture of the lower', () => {
+    const layers = [noise('a'), noise('b', { blendMode: 'multiply' }), noise('c', { blendMode: 'difference' })];
+    const below = makeCanvas(W, H), canvas = makeCanvas(W, H), rect = { x: 0, y: 0, w: W, h: H }, source = liveSource(W, H, null);
+    renderStack(below.getContext('2d')!, stackTree(layers).slice(0, 2), rect, source);
+    renderStack(canvas.getContext('2d')!, stackTree(layers).slice(2), rect, source, below);
+    expect(canvas.getContext('2d')!.getImageData(0, 0, W, H).data).toEqual(picture(layers));
+  });
+
+  it('never reads a layer or the picture back, only canvases of its own', () => {
+    const layers = [noise('a'), noise('b', { clipped: true, blendMode: 'multiply' }), makeAdjustment('c', NEGATIVE)];
+    const canvas = makeCanvas(W, H);
+    const reads = [canvas, ...layers.flatMap(layer => ('canvas' in layer ? [layer.canvas] : []))].map(it => vi.spyOn(it.getContext('2d')!, 'getImageData'));
+    renderStack(canvas.getContext('2d')!, stackTree(layers), { x: 0, y: 0, w: W, h: H }, liveSource(W, H, null));
+    expect(reads.map(read => read.mock.calls.length)).toEqual([0, 0, 0]);
+  });
+});
+
+describe('what a picture costs', () => {
+  const page = { x: 0, y: 0, w: 1000, h: 1000 };
+  const large = (id: string, rest: Parameters<typeof makeLayer>[2] = {}) => makeLayer(1000, 1000, { id, ...rest });
+
+  it('is every draw by its area, and every pixel that goes through a loop', () => {
+    const cost = (layers: Layer[], scale = 1, rect = page) => {
+      const { drawn, looped } = stackCost(stackTree(layers), rect, scale);
+      return [drawn, looped].map(n => Math.round(n * 1000) / 1000);
+    };
+    const [a, b] = [large('a'), large('b')];
+    expect(cost([a, b])).toEqual([3, 0]);
+    expect(cost([a, { ...b, visible: false }])).toEqual([2, 0]);
+    expect(cost([a, b], 0.5)).toEqual([0.75, 0]);
+    expect(cost([a, b], 1, { x: 0, y: 0, w: 100, h: 100 })).toEqual([0.03, 0]);
+    expect(cost([a, makeAdjustment('n', NEGATIVE)])).toEqual([2, 1]);
+    expect(cost([a, { ...b, clipped: true }])).toEqual([4, 0]);
+    expect(cost([a, { ...b, clipped: true, blendMode: 'multiply' }])).toEqual([3, 1]);
+    expect(cost([a, { ...b, parent: 'g' }, makeGroup('g')])).toEqual([3, 0]);
+    expect(cost([a, { ...b, parent: 'g' }, makeGroup('g', { opacity: 0.5 })])).toEqual([6, 0]);
+    expect(cost([a, { ...b, parent: 'g' }, makeGroup('g', { blendMode: 'normal' })])).toEqual([4, 0]);
+  });
+
+  it('counts a mask only where it is neither all nor nothing', () => {
+    const mask = Mask.rect(1000, 1000, { x: 0, y: 0, w: 100, h: 1000 });
+    const layers = [large('a', { mask: { mask, outside: 0, enabled: true, linked: true } })];
+    const at = (rect: typeof page) => stackCost(stackTree(layers), rect);
+    expect(at({ x: 600, y: 0, w: 100, h: 100 })).toEqual({ drawn: 0.01, looped: 0 });
+    // Its bytes are read by the tile of the picture.
+    expect(at(page).looped).toBeCloseTo(STACK_TILE * 1000 / 1e6);
+  });
+});

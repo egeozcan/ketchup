@@ -1,4 +1,6 @@
 import { vi } from 'vitest';
+import { blendColor } from '../src/engine/blend-math.ts';
+import type { BlendMode } from '../src/engine/types.ts';
 
 /** How much of the source and of the destination there is in the result, by the alphas of both. */
 const COMPOSITES: Record<string, (a: number, da: number) => [number, number]> = {
@@ -11,6 +13,11 @@ const COMPOSITES: Record<string, (a: number, da: number) => [number, number]> = 
   copy: () => [1, 0],
   lighter: () => [1, 1],
 };
+/** Those that mix colours where there is something below, and are laid like `source-over`. */
+const BLENDS = new Set([
+  'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light',
+  'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity',
+]);
 
 /** Left, top, right, bottom. */
 type Box = [number, number, number, number];
@@ -22,7 +29,8 @@ export const CHAR = { w: 4, h: 8, step: 5 };
 /**
  * A 2D context with real RGBA pixels: put/get, clearRect, fillRect and fill of
  * a rectangle in a hex colour, clips to a rectangle, text (see CHAR), and
- * drawImage of another such canvas, all at whole-pixel offsets.
+ * drawImage of another such canvas, all at whole-pixel offsets, with the
+ * compositing operations above and every blend mode.
  */
 class PixelContext {
   private _data = new Uint8ClampedArray(0);
@@ -59,7 +67,9 @@ class PixelContext {
     const end = Math.min(this._h, y + h);
     for (let row = Math.max(0, y); row < end; row++) each((row * width + left) * 4, ((row - y) * w + left - x) * 4, length * 4);
   }
-  getImageData(x: number, y: number, w: number, h: number): ImageData {
+  getImageData(x: number, y: number, w: number, h: number): ImageData { return this.part(x, y, w, h); }
+  /** What `getImageData` gives, for the canvas that draws this one. */
+  part(x: number, y: number, w: number, h: number): ImageData {
     const src = this.pixels(), out = new ImageData(w, h);
     this._rows(x, y, w, h, (at, inBox, length) => out.data.set(src.subarray(at, at + length), inBox));
     return out;
@@ -85,7 +95,7 @@ class PixelContext {
     dx += this._e;
     dy += this._f;
     if (!Number.isInteger(dx) || !Number.isInteger(dy)) return;
-    const img = from.getImageData(sx, sy, sw, sh);
+    const img = from.part(sx, sy, sw, sh);
     this._lay(dx, dy, sw, sh, i => img.data.subarray(i * 4, i * 4 + 4));
   }
   fillRect(x: number, y: number, w: number, h: number) {
@@ -101,7 +111,8 @@ class PixelContext {
   }
   /** Lays pixels, given by their index in a box at (left, top), with the present operation and alpha. */
   private _lay(left: number, top: number, w: number, h: number, pixel: (i: number) => Uint8ClampedArray) {
-    const share = COMPOSITES[this.globalCompositeOperation];
+    const blend = BLENDS.has(this.globalCompositeOperation) ? this.globalCompositeOperation as BlendMode : null;
+    const share = COMPOSITES[blend ? 'source-over' : this.globalCompositeOperation];
     if (!share) return;
     const dst = this.pixels();
     // Those that take the destination away where there is no source go over all of the canvas.
@@ -113,11 +124,17 @@ class PixelContext {
     for (let y = y0; y < y1; y++) {
       for (let x = x0; x < x1; x++) {
         const inside = x >= left && x < left + w && y >= top && y < top + h;
-        const src = inside ? pixel((y - top) * w + x - left) : none, d = (y * width + x) * 4;
+        let src: ArrayLike<number> = inside ? pixel((y - top) * w + x - left) : none;
+        const d = (y * width + x) * 4;
         const a = (src[3] / 255) * alpha, da = dst[d + 3] / 255;
         const [fs, fd] = share(a, da);
         const s = a * fs, t = da * fd, oa = s + t;
         if (t === da && s === 0) continue;
+        if (blend && da > 0) {
+          const below = [dst[d] / 255, dst[d + 1] / 255, dst[d + 2] / 255] as [number, number, number];
+          const mixed = blendColor(blend, below, [src[0] / 255, src[1] / 255, src[2] / 255]);
+          src = [0, 1, 2].map(c => (1 - da) * src[c] + da * mixed[c] * 255);
+        }
         for (let c = 0; c < 3; c++) dst[d + c] = oa ? Math.round((src[c] * s + dst[d + c] * t) / oa) : 0;
         dst[d + 3] = Math.round(oa * 255);
       }

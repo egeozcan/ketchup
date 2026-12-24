@@ -76,7 +76,7 @@ export function historyCost(entry: HistoryEntry): HistoryCost {
 }
 
 const selectionBytes = (s?: SelectionChange) => (s?.before?.bytes ?? 0) + (s?.after?.bytes ?? 0);
-const snapshotBytes = (s: LayerSnapshot) => s.imageData.data.byteLength;
+const snapshotBytes = (s: LayerSnapshot) => (s.kind ? 0 : s.imageData.data.byteLength);
 
 /** Bytes of decoded pixels and masks a history entry holds in memory. */
 export function historyEntryBytes(entry: HistoryEntry): number {

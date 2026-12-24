@@ -34,6 +34,8 @@ export interface DrawingContextValue {
   endShading: () => void;
   /** Selects a layer's pixels, or combines them with the selection, without making it the active layer. */
   selectLayerPixels: (layerId: string, how: SelectMode) => void;
+  /** Draws all layers together on `target`, reduced to `width` × `height`. */
+  drawSmall: (target: CanvasRenderingContext2D, width: number, height: number) => void;
   /** False while the document can't be changed here (read-only, or another being opened). */
   imageEditable: boolean;
   /** Save: opens the export dialog standalone (in Child Mode, downloads a PNG), asks the host (`save-request`) when embedded. */

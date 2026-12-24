@@ -90,3 +90,26 @@ export async function selectionEditor({ tool = 'select', layers = 1, live = fals
     steps: () => canvas.getHistory().length,
   };
 }
+
+export type SelectionEditor = Awaited<ReturnType<typeof selectionEditor>>;
+
+/**
+ * A stroke across the page, up to its release. This canvas draws no round
+ * dabs, so the middle of the stroke's box takes their place in its buffer.
+ */
+export function press(s: SelectionEditor, from: [number, number], to: [number, number], colour = '#000000') {
+  s.send('Down', ...from);
+  s.send('Move', (from[0] + to[0]) / 2, (from[1] + to[1]) / 2);
+  s.send('Move', ...to);
+  const engine = s.c._engine as any, box = engine.getDirtyBounds(), ctx = engine._bufferPool.current.getContext('2d');
+  ctx.fillStyle = colour;
+  ctx.globalAlpha = 0.8;
+  ctx.fillRect(box.x + 3, box.y + 3, box.w - 6, box.h - 6);
+  ctx.globalAlpha = 1;
+  return { x: box.x + 3, y: box.y + 3, w: box.w - 6, h: box.h - 6 };
+}
+export const stroke = (s: SelectionEditor, from: [number, number], to: [number, number], colour?: string) => {
+  const box = press(s, from, to, colour);
+  s.send('Up', ...to);
+  return box;
+};

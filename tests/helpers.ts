@@ -1,10 +1,11 @@
 import { vi } from 'vitest';
+import type { Adjustment } from '../src/engine/adjustments.ts';
 import { getDefaultDescriptor } from '../src/engine/brush-presets.ts';
 import type { Mask } from '../src/engine/mask.ts';
 import { NO_SYMMETRY } from '../src/engine/symmetry.ts';
 import type { BrushDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, InkDescriptor, TipDescriptor } from '../src/engine/types.ts';
 import { DEFAULT_SELECT_OPTIONS, type SelectOptions } from '../src/tools/selection-options.ts';
-import type { DrawingState, Layer } from '../src/types.ts';
+import type { AdjustmentLayer, DrawingState, GroupLayer, PixelLayer } from '../src/types.ts';
 
 type BrushOverrides = Omit<Partial<BrushDescriptor>, 'tip' | 'ink' | 'dynamics' | 'jitter' | 'scatter' | 'color' | 'fade' | 'texture'> & {
   tip?: Partial<TipDescriptor>;
@@ -67,12 +68,13 @@ export function makeCanvas(width = 100, height = 100): HTMLCanvasElement {
 export function makeLayer(
   width = 100,
   height = 100,
-  overrides: Partial<Layer> = {},
-): Layer {
+  overrides: Partial<PixelLayer> = {},
+): PixelLayer {
   const canvas = overrides.canvas ?? document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   return {
+    ...overrides,
     id: overrides.id ?? 'l1',
     name: overrides.name ?? 'Layer 1',
     visible: overrides.visible ?? true,
@@ -81,6 +83,14 @@ export function makeLayer(
     alphaLocked: overrides.alphaLocked ?? false,
     canvas,
   };
+}
+
+export function makeGroup(id: string, overrides: Partial<GroupLayer> = {}): GroupLayer {
+  return { kind: 'group', id, name: id, visible: true, opacity: 1, blendMode: 'pass-through', ...overrides };
+}
+
+export function makeAdjustment(id: string, adjustment: Adjustment, overrides: Partial<AdjustmentLayer> = {}): AdjustmentLayer {
+  return { kind: 'adjustment', id, name: id, visible: true, opacity: 1, blendMode: 'normal', adjustment, ...overrides };
 }
 
 export function makeState(
@@ -260,6 +270,8 @@ export function makeTransformManagerStub(overrides: Record<string, unknown> = {}
     nudge: vi.fn(),
     getSourceRect: vi.fn(() => ({ x: 0, y: 0, w: 1, h: 1 })),
     getBounds: vi.fn(() => ({ x: 0, y: 0, w: 1, h: 1 })),
+    getStateKey: vi.fn(() => ''),
+    getPreviewScale: vi.fn(() => 1),
     onPointerDown: vi.fn(() => true),
     onPointerMove: vi.fn(() => false),
     onPointerUp: vi.fn(() => null),
