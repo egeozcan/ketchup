@@ -1,5 +1,6 @@
 import { svg } from 'lit';
 import type { ToolType } from '../types.js';
+import type { SelectionShape } from '../tools/selection-options.js';
 
 /**
  * Friendly, recognizable SVG icons for every tool.
@@ -145,6 +146,55 @@ export const toolIcons: Record<ToolType, ReturnType<typeof svg>> = {
       <path d="M2 6h4v12h12"/>
     </svg>`,
 };
+
+/** The select tool's shapes; dashed as the outline is, and the rectangle as the tool's own icon. */
+export const selectionShapeIcons: Record<SelectionShape, ReturnType<typeof svg>> = {
+  rectangle: toolIcons.select,
+
+  ellipse: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
+      <circle cx="12" cy="12" r="9" stroke-dasharray="4 3.07"/>
+    </svg>`,
+
+  // Lasso — a loop of rope with its loose end
+  lasso: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M7.4 15.6C4.7 14.6 3 12.8 3 10.5 3 6.9 7 4 12 4s9 2.9 9 6.5-4 6.5-9 6.5c-1 0-2-.1-2.9-.3"/>
+      <circle cx="7.2" cy="16.8" r="2"/>
+      <path d="M7.4 18.8c.3 1.4-.5 2.4-1.9 3"/>
+    </svg>`,
+
+  // Polygon — straight sides from corner to corner, not yet closed
+  polygon: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M15.5 19.5 5.5 18 4 7l9 3.5L20 4v11"/>
+      <circle cx="19" cy="18.5" r="2" fill="currentColor"/>
+    </svg>`,
+
+  wand: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 21 13.5 10.5"/>
+      <path d="M16 2v3M16 11v3M10 8h3M19 8h3M20.2 3.8l-2 2M11.8 3.8l2 2M20.2 12.2l-2-2"/>
+    </svg>`,
+};
+
+export const selectionShapeLabels: Record<SelectionShape, string> = {
+  rectangle: 'Rectangle',
+  ellipse: 'Ellipse',
+  lasso: 'Lasso',
+  polygon: 'Polygon',
+  wand: 'Wand',
+};
+
+/** Those that have one choose the select tool too; it alone comes with the shape it last had. */
+export const selectionShapeShortcuts: Partial<Record<SelectionShape, string>> = {
+  lasso: 'F',
+  wand: 'W',
+};
+
+export function selectionShapeForShortcut(key: string): SelectionShape | undefined {
+  return (Object.keys(selectionShapeShortcuts) as SelectionShape[]).find(shape => selectionShapeShortcuts[shape] === key.toUpperCase());
+}
 
 /** Stable toolbar icon for the combined geometric-shapes tool. */
 export const shapesIcon = svg`

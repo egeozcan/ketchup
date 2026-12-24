@@ -5,6 +5,7 @@ import type { SymmetrySettings } from '../engine/symmetry.js';
 import type { ConfirmOptions } from '../components/confirm-dialog.js';
 import type { ImageCommand } from '../components/image-commands.js';
 import type { SelectionCommand } from '../components/selection-commands.js';
+import type { SelectMode, SelectOptions } from '../tools/selection-options.js';
 import type { PixelRect } from '../utils/image-diff.js';
 import type { BlendMode, BrushDescriptor, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from '../engine/types.js';
 
@@ -17,6 +18,9 @@ export interface DrawingContextValue {
   setBrushSize: (size: number) => void;
   setStampSize: (size: number) => void;
   setFillTolerance: (tolerance: number) => void;
+  /** Changes some of the select tool's settings. */
+  setSelectOptions: (options: Partial<SelectOptions>) => void;
+  setSelectMode: (mode: SelectMode) => void;
   setStampImage: (img: HTMLImageElement | null, stampId?: string | null) => void;
   undo: () => void;
   redo: () => void;
@@ -26,6 +30,8 @@ export interface DrawingContextValue {
   imageCommand: (command: ImageCommand) => void;
   /** Does something to the selection, or with the selected pixels or the float: by the command's key or a button. Ignored mid-gesture. */
   selectionCommand: (command: SelectionCommand) => void;
+  /** Selects a layer's pixels, or combines them with the selection, without making it the active layer. */
+  selectLayerPixels: (layerId: string, how: SelectMode) => void;
   /** False while the document can't be changed here (read-only, or another being opened). */
   imageEditable: boolean;
   /** Save: opens the export dialog standalone (in Child Mode, downloads a PNG), asks the host (`save-request`) when embedded. */

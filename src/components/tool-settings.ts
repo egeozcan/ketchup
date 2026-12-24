@@ -20,6 +20,7 @@ import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { toolIcons, toolLabels, toolShortcuts } from './tool-icons.js';
 import { usesSymmetry } from './symmetry-overlay.js';
 import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
+import { renderSelectionControls, selectionStyles } from './selection-panel.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import './image-menu.js';
@@ -1238,7 +1239,7 @@ export class ToolSettings extends LitElement {
     :host([mobile]) .stamp-size-input {
       min-height: 2.75rem;
     }
-  `, symmetryStyles];
+  `, symmetryStyles, selectionStyles];
 
   @state() private _aspectLock = false;
   @state() private _recentStamps: StampEntry[] = [];
@@ -2669,7 +2670,7 @@ export class ToolSettings extends LitElement {
     const presetModified = state.isPresetModified || (!knownPreset && state.activePreset !== 'round');
     if (this._brushDropdownOpen) this.ctx.loadUserTips?.(['', ...this._openGroups]);
 
-    // Select tool: show transform controls or a hint
+    // Select tool: a float's values, or what to select with
     if (activeTool === 'select') {
       const imageMenu = this.ctx.isMobile ? nothing : html`
         <image-menu class="document-size"></image-menu>
@@ -2678,11 +2679,10 @@ export class ToolSettings extends LitElement {
       if (this._ctx.value.transformActive) {
         return html`${imageMenu}${this._renderTransformSettings()}`;
       }
-      return this._ctx.value.selection ? html`${imageMenu}${this._renderDefineBrush()}` : html`
+      return html`
         ${imageMenu}
-        <div class="section" style="padding:16px;color:#888;font-size:12px;text-align:center;line-height:1.5;">
-          Drag to select, then drag inside to move
-        </div>
+        ${renderSelectionControls(this.ctx)}
+        ${this._ctx.value.selection ? html`<div class="separator"></div>${this._renderDefineBrush()}` : nothing}
       `;
     }
     const brushSize = brush.size;

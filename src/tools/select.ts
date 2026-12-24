@@ -1,19 +1,55 @@
 import type { PixelRect } from '../utils/image-diff.js';
 import type { Point } from '../types.js';
 
-/**
- * The box being dragged out, along the inside of its edge and dashed as the
- * outline will be that takes its place. All in the view's CSS pixels.
- */
-export function drawSelectionBox(ctx: CanvasRenderingContext2D, { x, y, w, h }: PixelRect) {
+/** Strokes `trace` in black and white dashes, as the outline will be that takes its place. */
+function dashed(ctx: CanvasRenderingContext2D, trace: () => void) {
   ctx.save();
   ctx.lineWidth = 1;
+  ctx.setLineDash([4, 4]);
   for (const [colour, offset] of [['#000', 0], ['#fff', 4]] as const) {
     ctx.strokeStyle = colour;
-    ctx.setLineDash([4, 4]);
     ctx.lineDashOffset = offset;
-    ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.max(0, Math.round(w) - 1), Math.max(0, Math.round(h) - 1));
+    ctx.beginPath();
+    trace();
+    ctx.stroke();
   }
+  ctx.restore();
+}
+
+/** The box being dragged out, along the inside of its edge. All here is in the view's CSS pixels. */
+export function drawSelectionBox(ctx: CanvasRenderingContext2D, { x, y, w, h }: PixelRect) {
+  dashed(ctx, () => ctx.rect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.max(0, Math.round(w) - 1), Math.max(0, Math.round(h) - 1)));
+}
+
+/** The ellipse in the box being dragged out. */
+export function drawSelectionEllipse(ctx: CanvasRenderingContext2D, { x, y, w, h }: PixelRect) {
+  dashed(ctx, () => ctx.ellipse(x + w / 2, y + h / 2, Math.max(0, w / 2 - 0.5), Math.max(0, h / 2 - 0.5), 0, 0, Math.PI * 2));
+}
+
+/** The line of a lasso or polygon so far, and fainter, the one that would close it. */
+export function drawSelectionLine(ctx: CanvasRenderingContext2D, points: readonly Point[]) {
+  if (points.length < 2) return;
+  const first = points[0], last = points[points.length - 1];
+  dashed(ctx, () => points.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))));
+  if (points.length < 3) return;
+  ctx.save();
+  ctx.globalAlpha = 0.5;
+  dashed(ctx, () => { ctx.moveTo(last.x, last.y); ctx.lineTo(first.x, first.y); });
+  ctx.restore();
+}
+
+/** A polygon's corners: the first larger, as a press on it closes the polygon, and filled while one now would. */
+export function drawPolygonCorners(ctx: CanvasRenderingContext2D, corners: readonly Point[], touch: boolean, closes: boolean) {
+  ctx.save();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#3b82f6';
+  corners.forEach(({ x, y }, i) => {
+    ctx.fillStyle = i === 0 && closes ? '#3b82f6' : '#fff';
+    ctx.beginPath();
+    ctx.arc(x, y, i === 0 ? (touch ? 9 : 5) : touch ? 4 : 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  });
   ctx.restore();
 }
 

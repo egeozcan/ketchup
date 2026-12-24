@@ -3,6 +3,7 @@ import { getDefaultDescriptor } from '../src/engine/brush-presets.ts';
 import type { Mask } from '../src/engine/mask.ts';
 import { NO_SYMMETRY } from '../src/engine/symmetry.ts';
 import type { BrushDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, InkDescriptor, TipDescriptor } from '../src/engine/types.ts';
+import { DEFAULT_SELECT_OPTIONS, type SelectOptions } from '../src/tools/selection-options.ts';
 import type { DrawingState, Layer } from '../src/types.ts';
 
 type BrushOverrides = Omit<Partial<BrushDescriptor>, 'tip' | 'ink' | 'dynamics' | 'jitter' | 'scatter' | 'color' | 'fade' | 'texture'> & {
@@ -83,7 +84,7 @@ export function makeLayer(
 }
 
 export function makeState(
-  overrides: Omit<Partial<DrawingState>, 'brush'> & { brush?: BrushOverrides } = {},
+  overrides: Omit<Partial<DrawingState>, 'brush' | 'selectOptions'> & { brush?: BrushOverrides; selectOptions?: Partial<SelectOptions> } = {},
 ): DrawingState {
   const documentWidth = overrides.documentWidth ?? 100;
   const documentHeight = overrides.documentHeight ?? 100;
@@ -101,6 +102,8 @@ export function makeState(
     activeStampId: overrides.activeStampId ?? null,
     stampSize: overrides.stampSize ?? 120,
     fillTolerance: overrides.fillTolerance ?? 32,
+    selectOptions: { ...DEFAULT_SELECT_OPTIONS, ...overrides.selectOptions },
+    selectMode: overrides.selectMode ?? 'new',
     layers,
     activeLayerId: overrides.activeLayerId ?? layers[0]?.id ?? '',
     layersPanelOpen: overrides.layersPanelOpen ?? true,

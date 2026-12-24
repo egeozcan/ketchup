@@ -1,46 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SelectionController } from '../src/components/selection-controller.ts';
-import { Mask } from '../src/engine/mask.ts';
+import { SELECT_CURSORS } from '../src/components/selection-cursors.ts';
 import { ellipsePoints, fromImageAt, rasterise } from '../src/engine/mask-ops.ts';
-import type { Point, ToolType } from '../src/types.ts';
+import { NONE, setup } from './controller-setup.ts';
 
-type Pointer = 'mouse' | 'pen' | 'touch';
-const NONE = { shift: false, ctrl: false, alt: false };
-
-/** A controller on a document of its own, in a view with that page's middle in its middle. */
-function setup({ width = 400, height = 300, zoom = 1, view = { width: 800, height: 600 } } = {}) {
-  const at = { zoom, panX: Math.round((view.width - width * zoom) / 2), panY: Math.round((view.height - height * zoom) / 2) };
-  let selection: Mask | null = null;
-  const host = {
-    tool: vi.fn((): ToolType => 'select'),
-    selection: () => selection,
-    view: () => ({ ...at, ...view, docWidth: width, docHeight: height }),
-    editable: () => true,
-    select: vi.fn((mask: Mask | null) => {
-      selection = mask?.bounds ? mask : null;
-      controller.selectionChanged(selection);
-    }),
-    lift: vi.fn((..._: unknown[]) => true),
-    changed: vi.fn(),
-  };
-  const controller = new SelectionController(host);
-  controller.touchHandles = false;
-  /** Where a document point is in the view. */
-  const inView = (x: number, y: number): Point => ({ x: at.panX + x * at.zoom, y: at.panY + y * at.zoom });
-  return {
-    controller, host, at, inView,
-    bounds: () => selection?.bounds ?? null,
-    set: (mask: Mask | null) => { selection = mask; host.select.mockClear(); },
-    box: (x: number, y: number, w: number, h: number) => Mask.rect(width, height, { x, y, w, h }),
-    /** Presses at a document point and goes `by` CSS pixels, by one or more ways, before letting go. */
-    press(type: Pointer, x: number, y: number, by: [number, number][] = [], modifiers = NONE, during = modifiers) {
-      const from = inView(x, y);
-      controller.pointerDown(from, type, modifiers);
-      for (const [dx, dy] of by) if (!controller.pointerMove({ x: from.x + dx, y: from.y + dy }, during)) return;
-      controller.pointerUp();
-    },
-  };
-}
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
@@ -80,11 +42,12 @@ describe('dragging out a rectangle', () => {
     const shift = { ...NONE, shift: true };
     s.press('mouse', 100, 100, [[-50, 20]], shift);
     expect(s.bounds()).toEqual({ x: 50, y: 100, w: 50, h: 50 });
-    // Over something selected, one held at the press doesn't mean that …
+    // Over something selected, one held at the press doesn't mean that: it adds …
     s.press('mouse', 200, 200, [[50, 20]], shift);
-    expect(s.bounds()).toEqual({ x: 200, y: 200, w: 50, h: 20 });
+    expect(s.bounds()).toEqual({ x: 50, y: 100, w: 200, h: 120 });
     // … until it was let go of and is held again.
-    s.controller.pointerDown(s.inView(10, 10), 'mouse', shift);
+    s.set(s.box(20, 20, 5, 5));
+    s.controller.pointerDown(s.inView(10, 10), 'mouse', shift, 0);
     s.controller.pointerMove(s.inView(40, 20), shift);
     s.controller.pointerMove(s.inView(50, 20), NONE);
     s.controller.pointerMove(s.inView(50, 20), shift);
@@ -136,7 +99,7 @@ describe('dragging out a rectangle', () => {
     const label = vi.spyOn(ctx, 'fillText');
     s.controller.draw(ctx);
     expect(label).not.toHaveBeenCalled();
-    s.controller.pointerDown(s.inView(100, 100), 'mouse', NONE);
+    s.controller.pointerDown(s.inView(100, 100), 'mouse', NONE, 0);
     expect(s.controller.outlined).toBe(old);
     s.controller.pointerMove(s.inView(420, 180), NONE);
     expect(s.controller.outlined).toBeNull();
@@ -223,7 +186,7 @@ describe('a press while something is selected', () => {
 
   it('with Ctrl or Cmd inside moves only the outline, a step at the end', () => {
     const s = selected(), ctrl = { ...NONE, ctrl: true };
-    s.controller.pointerDown(s.inView(150, 140), 'mouse', ctrl);
+    s.controller.pointerDown(s.inView(150, 140), 'mouse', ctrl, 0);
     s.controller.pointerMove(s.inView(170.4, 145), ctrl);
     expect(s.controller.outlineOffset).toEqual({ x: 20, y: 5 });
     expect(s.controller.outlined!.bounds).toEqual({ x: 100, y: 100, w: 100, h: 80 });
@@ -250,9 +213,10 @@ describe('a press while something is selected', () => {
       s.press('mouse', 300, 50, [], held);
       s.press('mouse', 300, 50, [[2, 1]], held);
       expect(s.host.select).not.toHaveBeenCalled();
-      s.press('mouse', 150, 140, [[20, 10]], held);
+      s.press('mouse', 150, 140, [[90, 10]], held);
       expect(s.host.lift).not.toHaveBeenCalled();
-      expect(s.bounds()).toEqual({ x: 150, y: 140, w: 20, h: 10 });
+      expect(s.host.select).toHaveBeenCalledTimes(1);
+      expect([s.at255(160, 145), s.at255(230, 145), s.at255(110, 110)]).toEqual(held.shift ? [true, true, true] : [false, false, true]);
     }
   });
 
@@ -276,7 +240,7 @@ describe('a press while something is selected', () => {
 
   it('starts from the document point it was on, though the view moves before it is a drag', () => {
     const s = selected();
-    s.controller.pointerDown(s.inView(150, 140), 'mouse', NONE);
+    s.controller.pointerDown(s.inView(150, 140), 'mouse', NONE, 0);
     s.at.panX += 40;
     s.controller.pointerMove(s.inView(150, 160), NONE);
     expect(s.host.lift).toHaveBeenLastCalledWith('inside', { x: 150, y: 140 }, NONE);
@@ -285,7 +249,7 @@ describe('a press while something is selected', () => {
   it('that finds nothing to lift stays with the controller, which is done with it', () => {
     const s = selected();
     s.host.lift.mockReturnValue(false);
-    s.controller.pointerDown(s.inView(150, 140), 'mouse', NONE);
+    s.controller.pointerDown(s.inView(150, 140), 'mouse', NONE, 0);
     expect(s.controller.pointerMove(s.inView(170, 140), NONE)).toBe(true);
     expect(s.controller.pressed).toBe(false);
     s.controller.pointerUp();
@@ -337,7 +301,7 @@ describe('what shows', () => {
     s.set(s.box(100, 100, 100, 80));
     expect(cursor(150, 140)).toBe('move');
     expect(cursor(150, 140, { ...NONE, ctrl: true })).toBe('move');
-    expect(cursor(150, 140, { ...NONE, shift: true })).toBe('crosshair');
+    expect(cursor(150, 140, { ...NONE, shift: true })).toBe(SELECT_CURSORS.add);
     expect(cursor(300, 140)).toBe('crosshair');
     expect(cursor(100, 100)).toBe('nwse-resize');
     expect(cursor(200, 140)).toBe('ew-resize');

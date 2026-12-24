@@ -11,7 +11,7 @@ describe('the selection\'s keys', () => {
       // Not Undo, Redo, Save, nor another program's.
       expect(['z', 'y', 's', 'i', 'Delete', '0'].map(command)).toEqual(Array(6).fill(undefined));
     }
-    expect(selectionCommandForKey(key('A', { ctrlKey: true, shiftKey: true }), false)).toBe('all');
+    expect(selectionCommandForKey(key('A', { ctrlKey: true, shiftKey: true }), false)).toBe('layer-pixels');
     expect(['Delete', 'Backspace'].map(name => selectionCommandForKey(key(name), false))).toEqual(['delete', 'delete']);
     expect(selectionCommandForKey(key('c', { ctrlKey: true, altKey: true }), false)).toBeUndefined();
     // With Alt those two fill.

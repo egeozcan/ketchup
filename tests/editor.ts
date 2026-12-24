@@ -23,14 +23,18 @@ export function openEditor(backend: StorageBackend, layers: Layer[], view = { wi
   app._backend = backend;
   Object.defineProperty(app, 'canvas', { configurable: true, value: canvas });
   Object.defineProperty(app, 'updateComplete', { configurable: true, get: () => Promise.resolve(true) });
-  let context: any, contextOf: unknown;
-  Object.defineProperty(canvas, '_ctx', { value: { get value() {
-    if (contextOf !== app._state) {
-      contextOf = app._state;
-      context = app._buildContextValue();
-    }
-    return context;
-  } } });
+  let context: any, contextOf: unknown, replaced: unknown;
+  Object.defineProperty(canvas, '_ctx', { value: {
+    get value() {
+      if (contextOf !== app._state) {
+        contextOf = app._state;
+        context = app._buildContextValue();
+      }
+      return replaced ?? context;
+    },
+    // As a press being played back does for as long as that takes.
+    set value(value) { replaced = value === context ? undefined : value; },
+  } });
   Object.defineProperties(canvas, { _vw: { value: view.width }, _vh: { value: view.height } });
   attachCanvasElements(canvas, view.width, view.height);
   (canvas as any).requestUpdate = vi.fn();

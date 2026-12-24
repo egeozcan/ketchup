@@ -28,6 +28,8 @@ export interface ToolSettings {
   brushSize: number;
   stampSize?: number;
   fillTolerance?: number;
+  /** A SelectOptions, read through normalizeSelectOptions; absent in settings stored before the select tool had shapes: the defaults. */
+  selectOptions?: unknown;
   opacity?: number;
   flow?: number;
   hardness?: number;

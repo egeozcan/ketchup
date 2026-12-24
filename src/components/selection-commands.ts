@@ -1,6 +1,6 @@
 /** What can be done to the selection and with what it holds (`ctx.selectionCommand`). */
 export type SelectionCommand =
-  | 'all' | 'deselect' | 'reselect' | 'invert'
+  | 'all' | 'layer-pixels' | 'deselect' | 'reselect' | 'invert'
   | 'transform' | 'copy' | 'cut' | 'paste' | 'duplicate' | 'fill' | 'delete';
 
 /**
@@ -16,7 +16,7 @@ export function selectionCommandForKey(e: KeyboardEvent, selected: boolean): Sel
   }
   if (e.ctrlKey || e.metaKey) {
     switch (key) {
-      case 'a': return 'all';
+      case 'a': return e.shiftKey ? 'layer-pixels' : 'all';
       case 't': return 'transform';
       case 'c': return 'copy';
       case 'x': return 'cut';

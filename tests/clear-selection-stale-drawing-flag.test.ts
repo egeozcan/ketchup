@@ -37,7 +37,7 @@ describe('finishWork during a selection drag', () => {
     });
     send('_onPointerDown', 20, 20);
     send('_onPointerMove', 60, 50);
-    const box = vi.spyOn(previewCanvas.getContext('2d')!, 'strokeRect');
+    const box = vi.spyOn(previewCanvas.getContext('2d')!, 'rect');
     return { canvas, box, send, tool: c._selectionTool };
   }
 
