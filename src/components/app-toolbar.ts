@@ -11,8 +11,6 @@ import './tool-settings.js';
 import { keyIsForEditorOf } from '../utils/focus-editor.js';
 import { butterflyIcon, symmetryIcons, symmetryInUse, symmetryLabels, symmetryOf } from './symmetry-panel.js';
 
-/** Modifier-key prefix for shortcut hints: ⌘ on Apple platforms, Ctrl+ elsewhere. */
-
 const shapeToolGroup: ToolType[] = [...SHAPE_TOOLS];
 
 const toolGroups: ToolType[][] = [

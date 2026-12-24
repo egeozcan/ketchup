@@ -3,14 +3,21 @@ import { SELECT_CURSORS } from '../src/components/selection-cursors.ts';
 import type { PixelSource } from '../src/engine/mask-ops.ts';
 import { DEFAULT_SELECT_OPTIONS, normalizeSelectOptions, type SelectMode } from '../src/tools/selection-options.ts';
 import { NONE, setup, type Pointer } from './controller-setup.ts';
+import { TimedMessageChannel } from './timed-message-channel.ts';
 
 // The select tool's shapes and what they do to what is selected already, as
 // far as the controller decides it. The page is 400 × 300, shown at 100%.
 
 const SHIFT = { ...NONE, shift: true }, ALT = { ...NONE, alt: true }, BOTH = { ...NONE, shift: true, alt: true };
 
-beforeEach(() => { vi.useFakeTimers(); });
-afterEach(() => { vi.useRealTimers(); });
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal('MessageChannel', TimedMessageChannel);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 /** Pixels that have the colour `at` gives. */
 function pixels(at: (x: number, y: number) => number[], width = 400, height = 300): PixelSource {

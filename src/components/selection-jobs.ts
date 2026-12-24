@@ -38,7 +38,7 @@ export class SelectionJobs {
   private _running: Running | null = null;
   private _waiting: Waiting[] = [];
   private _settling: (() => void)[] = [];
-  private _timer: ReturnType<typeof setTimeout> | undefined;
+  private _nextSlice: MessageChannel | null = null;
   private _slowTimer: ReturnType<typeof setTimeout> | undefined;
   private _slow = false;
 
@@ -81,7 +81,7 @@ export class SelectionJobs {
       do {
         const step = work.steps.next();
         if (step.done) return this._end(() => job.done(step.value));
-        // A hidden tab's timers come once a second, and nobody waits for the page.
+        // In a hidden tab nobody waits for the page.
       } while (document.hidden || performance.now() < until);
     } catch (error) {
       // Whatever failed, nothing is left waiting for good.
@@ -91,7 +91,18 @@ export class SelectionJobs {
       }
       throw error;
     }
-    this._timer = setTimeout(() => this._advance(), 0);
+    this._later();
+  }
+
+  /** The next slice, after whatever the page has to do first. A message, since browsers hold a timer that follows on another back for 4 ms. */
+  private _later() {
+    if (!this._nextSlice) {
+      const channel = this._nextSlice = new MessageChannel();
+      channel.port1.onmessage = () => {
+        if (this._nextSlice === channel) this._advance();
+      };
+    }
+    this._nextSlice.port2.postMessage(null);
   }
 
   /** The job is over: `done` with it, then what waits, until one of those starts another. */
@@ -105,7 +116,8 @@ export class SelectionJobs {
   }
 
   private _clear() {
-    clearTimeout(this._timer);
+    this._nextSlice?.port1.close();
+    this._nextSlice = null;
     clearTimeout(this._slowTimer);
     this._running = null;
     this._slowTimer = undefined;

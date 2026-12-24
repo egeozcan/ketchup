@@ -660,6 +660,20 @@ export class DrawingCanvas extends LitElement {
     return this._textAway !== null || this.hasPendingText();
   }
 
+  /** Typed text that is not on a layer yet, for `restoreText`; null if there is none. */
+  public unplacedText(): DrawingCanvas['_textAway'] {
+    if (!this.hasPendingText()) return this._textAway;
+    const { value: text, selectionStart, selectionEnd } = this._textAreaEl!;
+    return { text, position: this._textPosition, caret: [selectionStart, selectionEnd] };
+  }
+
+  /** Has such text wait for its place again, open if the text tool is in use, in the document it was typed on. */
+  public restoreText(text: NonNullable<DrawingCanvas['_textAway']>) {
+    this._textAway = text;
+    this._syncText(false);
+    if (this._textAway) this._dispatchPendingTextChange();
+  }
+
   /** Drops typed text that is not on a layer yet. */
   public discardText() {
     const away = this._textAway !== null;
@@ -3530,8 +3544,9 @@ export class DrawingCanvas extends LitElement {
       // Beyond the page too, where the preview of a shape goes on as well.
       const box = around(symmetricShapeBoxes(this._strokeSymmetry, this._startPoint!, end, this._brushDescriptor.size));
       this._drawLimitedInView(previewCtx, box, limit, draw, true);
+    } else {
+      draw(previewCtx);
     }
-    else draw(previewCtx);
     previewCtx.restore();
     // What limits the shape would have taken the guides under it off too.
     if (limit) this._drawOverlays(previewCtx);
@@ -5004,8 +5019,8 @@ export class DrawingCanvas extends LitElement {
   /**
    * Whether the user is in the middle of something a reload would cut short
    * though nothing of it is in history yet: a crop being set up, a selection
-   * being drawn, moved or worked out, typed text, or a resize dialog asking about a dropped
-   * image.
+   * being drawn, moved or worked out, typed text, or a resize dialog asking
+   * about a dropped image.
    */
   public hasInteractionInProgress(): boolean {
     return this._cropRect !== null || this._selectionTool.pressed || this._selectionTool.unfinished || this.hasUnplacedText() || !!this._resizeDialog?.asking;
@@ -5586,9 +5601,10 @@ export class DrawingCanvas extends LitElement {
    * typed text, a stroke, a layer move and a float go onto their layer, a
    * polygon is selected, a moved outline is where it is now, and a crop being
    * set up is dropped; with `keepCrop`, for a save that isn't the end of the
-   * work, those three are kept as they are. A selection being worked out goes on. What is selected stays,
-   * and so does text of which nothing could land, all of it outside the
-   * selection, unless this is `final`: the project is going away from here.
+   * work, those three are kept as they are. A selection being worked out goes
+   * on. What is selected stays, and so does text of which nothing could land,
+   * all of it outside the selection, unless this is `final`: the project is
+   * going away from here.
    */
   public finishWork({ keepCrop = false, final = false } = {}) {
     this.finishPendingFill();
@@ -6130,10 +6146,7 @@ export class DrawingCanvas extends LitElement {
 
   private _putTextAway() {
     if (!this._textEditing) return;
-    const ta = this._textAreaEl;
-    if (ta && this.hasPendingText()) {
-      this._textAway = { text: ta.value, position: this._textPosition, caret: [ta.selectionStart, ta.selectionEnd] };
-    }
+    this._textAway = this.unplacedText();
     this._endTextEditing();
   }
 

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installStreams, makeLayer } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { H, W, selectionEditor } from './selection-editor.ts';
+import { TimedMessageChannel } from './timed-message-channel.ts';
 
 // What happens while a selection is still being worked out, in the real app
 // and canvas: what needs it waits and then happens in full, Undo and Escape
@@ -12,6 +13,7 @@ const RED = [200, 10, 20, 200];
 beforeEach(() => {
   installStreams();
   installPixelCanvas();
+  vi.stubGlobal('MessageChannel', TimedMessageChannel);
 });
 afterEach(() => {
   vi.unstubAllGlobals();

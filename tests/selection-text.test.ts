@@ -2,6 +2,7 @@ import { render } from 'lit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Mask } from '../src/engine/mask.ts';
 import { combine, ellipsePoints, rasterise, runToEnd, soften } from '../src/engine/mask-ops.ts';
+import { ProjectService } from '../src/storage/project-service.ts';
 import { installStreams } from './helpers.ts';
 import { CHAR, installPixelCanvas } from './pixel-canvas.ts';
 import { H, W, selectionEditor } from './selection-editor.ts';
@@ -411,6 +412,18 @@ describe('leaving with text that isn\'t in the drawing', () => {
       s.canvas.discardText();
       expect(s.app.modified).toBe(false);
     }
+  });
+
+  it.each([['open', true], ['away', true], ['open', false], ['away', false]] as const)('is as it was where opening another document failed: %s, saved in storage: %s', async (put, stored) => {
+    const s = await waiting(put);
+    if (!stored) Object.defineProperty(s.app, '_autosave', { value: false });
+    s.app._projectService = new ProjectService(s.app._backend);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(s.app._replaceDocument(16, 8, null, 'Failing', () => { throw new Error('paint'); })).rejects.toThrow('paint');
+    expect([s.canvas.hasUnplacedText(), s.open()]).toEqual([true, put === 'open' ? 'Keep' : null]);
+    expect(s.app.modified).toBe(true);
+    if (put === 'away') s.use('text');
+    expect(s.open()).toBe('Keep');
   });
 
   it('is dropped where the project goes elsewhere', async () => {

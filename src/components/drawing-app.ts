@@ -4261,6 +4261,8 @@ export class DrawingApp extends LitElement {
       await this._flushPendingSaveAndWait();
     }
     const previous = this._currentProject;
+    // Typed text that isn't in the drawing yet is stored nowhere.
+    const text = this.canvas?.unplacedText?.();
     // Nothing stores the previous document without autosave (embedded, in
     // memory), so a failed replacement puts this very state back.
     const keep = !this._autosave && previous && this.canvas
@@ -4326,13 +4328,16 @@ export class DrawingApp extends LitElement {
           await back;
           // Still the document it was (unless another opening replaced it
           // meanwhile): edits since its last save stay unsaved.
-          if (keep && this._enterGeneration === backGeneration && this._currentProject?.id === previous.id) {
-            // Marks (and exports in flight) from before the attempt are valid
-            // again, so the generation goes back too rather than moving on.
-            this._documentGeneration = keep.generation;
-            this._savedDocument = keep.saved;
-            this._exportedDocument = keep.exported;
-            this._reportModified();
+          if (this._enterGeneration === backGeneration && this._currentProject?.id === previous.id) {
+            if (keep) {
+              // Marks (and exports in flight) from before the attempt are valid
+              // again, so the generation goes back too rather than moving on.
+              this._documentGeneration = keep.generation;
+              this._savedDocument = keep.saved;
+              this._exportedDocument = keep.exported;
+              this._reportModified();
+            }
+            if (text) this.canvas?.restoreText(text);
           }
         } catch (backErr) {
           console.error('Could not return to the previous document:', backErr);

@@ -52,35 +52,25 @@ class PixelContext {
     }
     return this._data;
   }
+  /** Each row of a box, as far as it is on the canvas: where it begins among the pixels, and in the box, and how long it is. */
+  private _rows(x: number, y: number, w: number, h: number, each: (at: number, inBox: number, length: number) => void) {
+    const left = Math.max(0, x), length = Math.min(this._w, x + w) - left, width = this._w;
+    if (length <= 0) return;
+    const end = Math.min(this._h, y + h);
+    for (let row = Math.max(0, y); row < end; row++) each((row * width + left) * 4, ((row - y) * w + left - x) * 4, length * 4);
+  }
   getImageData(x: number, y: number, w: number, h: number): ImageData {
-    const src = this.pixels();
-    const out = new ImageData(w, h);
-    for (let row = 0; row < h; row++) {
-      for (let col = 0; col < w; col++) {
-        const sx = x + col, sy = y + row;
-        if (sx < 0 || sy < 0 || sx >= this._w || sy >= this._h) continue;
-        const s = (sy * this._w + sx) * 4, d = (row * w + col) * 4;
-        out.data.set(src.subarray(s, s + 4), d);
-      }
-    }
+    const src = this.pixels(), out = new ImageData(w, h);
+    this._rows(x, y, w, h, (at, inBox, length) => out.data.set(src.subarray(at, at + length), inBox));
     return out;
   }
   putImageData(img: ImageData, dx: number, dy: number) {
     const dst = this.pixels();
-    for (let row = 0; row < img.height; row++) {
-      for (let col = 0; col < img.width; col++) {
-        const x = dx + col, y = dy + row;
-        if (x < 0 || y < 0 || x >= this._w || y >= this._h) continue;
-        const s = (row * img.width + col) * 4;
-        dst.set(img.data.subarray(s, s + 4), (y * this._w + x) * 4);
-      }
-    }
+    this._rows(dx, dy, img.width, img.height, (at, inBox, length) => dst.set(img.data.subarray(inBox, inBox + length), at));
   }
   clearRect(x: number, y: number, w: number, h: number) {
     const dst = this.pixels();
-    for (let row = Math.max(0, y); row < Math.min(this._h, y + h); row++) {
-      for (let col = Math.max(0, x); col < Math.min(this._w, x + w); col++) dst.fill(0, (row * this._w + col) * 4, (row * this._w + col) * 4 + 4);
-    }
+    this._rows(x, y, w, h, (at, _, length) => dst.fill(0, at, at + length));
   }
   drawImage(src: unknown, ...args: number[]) {
     if (!(src instanceof HTMLCanvasElement)) return;
@@ -119,12 +109,12 @@ class PixelContext {
     const [cx0, cy0, cx1, cy1] = this._clip;
     const x0 = Math.max(0, cx0, wide ? 0 : left), x1 = Math.min(this._w, cx1, wide ? this._w : left + w);
     const y0 = Math.max(0, cy0, wide ? 0 : top), y1 = Math.min(this._h, cy1, wide ? this._h : top + h);
-    const none = new Uint8ClampedArray(4);
+    const none = new Uint8ClampedArray(4), width = this._w, alpha = this.globalAlpha;
     for (let y = y0; y < y1; y++) {
       for (let x = x0; x < x1; x++) {
         const inside = x >= left && x < left + w && y >= top && y < top + h;
-        const src = inside ? pixel((y - top) * w + x - left) : none, d = (y * this._w + x) * 4;
-        const a = (src[3] / 255) * this.globalAlpha, da = dst[d + 3] / 255;
+        const src = inside ? pixel((y - top) * w + x - left) : none, d = (y * width + x) * 4;
+        const a = (src[3] / 255) * alpha, da = dst[d + 3] / 255;
         const [fs, fd] = share(a, da);
         const s = a * fs, t = da * fd, oa = s + t;
         if (t === da && s === 0) continue;

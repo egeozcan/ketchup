@@ -22,7 +22,7 @@ With the select tool, drag to select an area; its outline marches and stays unti
 
 Once something is selected:
 
-- Drag inside the outline to move the pixels, or drag a handle to resize or turn them; the ✓ and ✗ beside them, Enter and Escape, or a click outside finish or call it off. The outline goes along, and pixels and outline are one undo step. Ctrl/Cmd+drag moves only the outline.
+- Drag inside the outline to move the pixels, or drag a handle to resize or turn them (with Shift evenly, with Alt about the middle); the ✓ and ✗ beside them, Enter and Escape, or a click outside finish or call it off. The outline goes along, and pixels and outline are one undo step. Ctrl/Cmd+drag moves only the outline.
 - The arrow keys move the pixels by 1, with Shift by 10. With the move tool, a drag from anywhere moves them.
 - Ctrl/Cmd+C, X, V and D copy, cut, paste and duplicate, Delete clears the area, and Ctrl/Cmd+T shows the transform's settings.
 - Ctrl/Cmd+A selects all and Shift+I inverts. A click outside, Escape, or *Deselect* on the canvas ends the selection, and Shift+D ends it or brings back the last one.

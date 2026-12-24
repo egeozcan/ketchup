@@ -452,14 +452,16 @@ export class TransformManager {
     this._onChange();
   }
 
-  private _handleResize(docPoint: Point, modifiers: { shift: boolean }): void {
+  private _handleResize(docPoint: Point, modifiers: { shift: boolean; alt: boolean }): void {
     const inter = this._interaction;
     if (inter.type !== 'resizing') return;
     const { handle, origin } = inter;
     const start = origin.state;
-    // In the float's own space as grabbed, where the opposite edge stays put.
+    // In the float's own space as grabbed, where the opposite edge stays put,
+    // or with Alt the middle, the opposite edge moving as far the other way.
     const from = docToLocal(origin.point, start), to = docToLocal(docPoint, start);
-    const dx = to.x - from.x, dy = to.y - from.y;
+    const sides = modifiers.alt ? 2 : 1;
+    const dx = (to.x - from.x) * sides, dy = (to.y - from.y) * sides;
     // The new extent, negative once dragged past the opposite edge (a flip).
     let newW = start.width, newH = start.height;
     if (handle.includes('e')) newW = start.width + dx;
@@ -476,10 +478,14 @@ export class TransformManager {
     if (Math.abs(newH) < minSize) newH = newH < 0 ? -minSize : minSize;
     // The new box's middle in that space: half the new extent from the
     // anchored edge (or the old middle along an axis not being resized).
-    const mid = localToDoc({
-      x: handle.includes('w') ? start.width - newW / 2 : handle.includes('e') ? newW / 2 : start.width / 2,
-      y: handle.includes('n') ? start.height - newH / 2 : handle.includes('s') ? newH / 2 : start.height / 2,
-    }, start);
+    const middle = { x: start.width / 2, y: start.height / 2 };
+    if (!modifiers.alt) {
+      if (handle.includes('e')) middle.x = newW / 2;
+      if (handle.includes('w')) middle.x = start.width - newW / 2;
+      if (handle.includes('s')) middle.y = newH / 2;
+      if (handle.includes('n')) middle.y = start.height - newH / 2;
+    }
+    const mid = localToDoc(middle, start);
     // composeMatrix pivots on the middle, so placing that keeps everything else.
     this._state.width = Math.abs(newW);
     this._state.height = Math.abs(newH);

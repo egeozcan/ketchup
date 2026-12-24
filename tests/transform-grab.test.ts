@@ -39,6 +39,28 @@ describe('a drag taken up by grab', () => {
     expect(turned.rotation).toBeCloseTo(90, 5);
   });
 
+  it('on a handle with Alt resizes about the middle, with Shift too evenly, also when turned or turned inside out', () => {
+    const resize = (tm: TransformManager, handle: 'se' | 'nw' | 'w', dx: number, dy: number, held: Partial<typeof NONE>) => {
+      tm.grab(handle, { x: 0, y: 0 }, { ...NONE, ...held });
+      tm.onPointerMove({ x: dx, y: dy }, { ...NONE, ...held });
+      return tm;
+    };
+    expect(box(resize(float(), 'se', 10, 3, { alt: true }))).toEqual([30, 27, 40, 16, 0]);
+    expect(box(resize(float(), 'nw', -10, 0, { alt: true, shift: true }))).toEqual([30, 25, 40, 20, 0]);
+    expect(box(resize(float(), 'w', 5, 9, { alt: true }))).toEqual([45, 30, 10, 10, 0]);
+    // Past the middle is a flip in place.
+    const flipped = resize(float(), 'w', 20, 0, { alt: true });
+    expect([box(flipped), flipped.flipH]).toEqual([[40, 30, 20, 10, 0], true]);
+    const turned = float();
+    turned.rotation = 90;
+    resize(turned, 'se', -3, 10, { alt: true });
+    expect([turned.x + turned.width / 2, turned.y + turned.height / 2]).toEqual([expect.closeTo(50, 6), expect.closeTo(35, 6)]);
+    expect([turned.width, turned.height]).toEqual([expect.closeTo(40, 6), expect.closeTo(16, 6)]);
+    // Alt let go of on the way: the opposite edge stays put instead.
+    turned.onPointerMove({ x: -3, y: 10 }, NONE);
+    expect([turned.width, turned.height]).toEqual([expect.closeTo(30, 6), expect.closeTo(13, 6)]);
+  });
+
   it('with Ctrl on a corner is a warp, on a side a skew', () => {
     const warped = float();
     warped.grab('ne', { x: 60, y: 30 }, { ...NONE, ctrl: true });

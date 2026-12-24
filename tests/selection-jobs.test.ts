@@ -1,16 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SelectionJobs } from '../src/components/selection-jobs.ts';
+import { TimedMessageChannel } from './timed-message-channel.ts';
 
 let clock = 0;
 
 beforeEach(() => {
   vi.useFakeTimers();
+  vi.stubGlobal('MessageChannel', TimedMessageChannel);
   clock = 0;
   vi.spyOn(performance, 'now').mockImplementation(() => clock);
 });
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -107,14 +110,17 @@ describe('a job', () => {
   });
 
   it('called off takes what waits with it, and still settles', async () => {
-    const jobs = new SelectionJobs(() => {}), { job } = work(10), run = vi.fn(), dropped = vi.fn(), settled = vi.fn();
+    const jobs = new SelectionJobs(() => {}), { job, taken } = work(10), run = vi.fn(), dropped = vi.fn(), settled = vi.fn();
     expect(jobs.cancel()).toBe(false);
     jobs.start(job);
     jobs.whenSettled(run, dropped);
     void jobs.settled().then(settled);
     expect(jobs.cancel()).toBe(true);
     await Promise.resolve();
-    expect(vi.getTimerCount()).toBe(0);
+    // Its next slice was on its way.
+    const before = taken.steps;
+    vi.runAllTimers();
+    expect(taken.steps).toBe(before);
     expect([job.done, run].map(f => f.mock.calls.length)).toEqual([0, 0]);
     expect(dropped).toHaveBeenCalledTimes(1);
     expect(settled).toHaveBeenCalledTimes(1);
