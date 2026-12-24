@@ -29,7 +29,7 @@ import { planSymmetricFill } from '../tools/symmetric-fill.js';
 import { drawCropOverlay, hitTestCropHandle, parseAspectRatio, constrainCropToRatio, type CropRect, type CropHandle } from '../tools/crop.js';
 import { drawText, isBlankText, measureTextBlock, buildFontString, textBounds, textLineBoxes, LINE_HEIGHT } from '../tools/text.js';
 import { TransformManager } from '../transform/transform-manager.js';
-import { HANDLE_CONFIG_TOUCH, clickSlop, type TransformModifiers, type TransformRect } from '../transform/transform-types.js';
+import { HANDLE_CONFIG_TOUCH, clickSlop, keepsFloat, type TransformModifiers, type TransformRect } from '../transform/transform-types.js';
 import { detectContentBounds } from '../transform/transform-math.js';
 import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
 import { createLayerCanvas } from '../utils/canvas-helpers.js';
@@ -3977,39 +3977,69 @@ export class DrawingCanvas extends LitElement {
    * press. If its pointer is still down, the rest follows as it comes.
    */
   private _playBack(press: HeldPress) {
-    const released = this._heldPress !== press, now = this._ctx.value, { state } = press.context;
+    const released = this._heldPress !== press;
     if (!released) this._heldPress = null;
     // Another document, or one of another size, has other pixels under it.
-    if (press.dropped || !now || press.epoch !== this._revisionEpoch || !now.state.layers.some(l => l.id === state.activeLayerId)) return;
-    const { _zoom, _panX, _panY, _pointers, _panning, _pinching, _lastPointerScreenX, _lastPointerScreenY } = this;
-    this._playingBack = true;
-    this._ctx.value = { ...press.context, state: { ...state, layers: now.state.layers } };
-    // Whatever pointers do at the moment (they may pan) is nothing to it.
-    Object.assign(this, { _pointers: new Map(), _panning: false, _pinching: false });
-    let clock = press.events[0].event.timeStamp;
-    // An airbrush builds up while it is held, too.
-    const passTime = (until: number) => {
-      for (; clock < until; clock += 16) if (this._drawing && this._engine.airbrushActive) this._engine.tick(clock);
-      clock = until;
-    };
-    try {
-      for (const { type, event, zoom, panX, panY } of press.events) {
-        Object.assign(this, { _zoom: zoom, _panX: panX, _panY: panY });
-        passTime(event.timeStamp);
-        if (type === 'down') this._onPointerDown(event);
-        else if (type === 'move') this._onPointerMove(event);
-        else this._onPointerUp(event);
+    if (press.dropped || press.epoch !== this._revisionEpoch) return;
+    this._asAsked(press.context, () => {
+      const { _zoom, _panX, _panY, _pointers, _panning, _pinching, _lastPointerScreenX, _lastPointerScreenY } = this;
+      this._playingBack = true;
+      // Whatever pointers do at the moment (they may pan) is nothing to it.
+      Object.assign(this, { _pointers: new Map(), _panning: false, _pinching: false });
+      let clock = press.events[0].event.timeStamp;
+      // An airbrush builds up while it is held, too.
+      const passTime = (until: number) => {
+        for (; clock < until; clock += 16) if (this._drawing && this._engine.airbrushActive) this._engine.tick(clock);
+        clock = until;
+      };
+      try {
+        for (const { type, event, zoom, panX, panY } of press.events) {
+          Object.assign(this, { _zoom: zoom, _panX: panX, _panY: panY });
+          passTime(event.timeStamp);
+          if (type === 'down') this._onPointerDown(event);
+          else if (type === 'move') this._onPointerMove(event);
+          else this._onPointerUp(event);
+        }
+        if (!released) passTime(performance.now());
+      } finally {
+        this._playingBack = false;
+        Object.assign(this, { _zoom, _panX, _panY, _pointers, _panning, _pinching, _lastPointerScreenX, _lastPointerScreenY });
+        // A float it made is where the view was then.
+        this._transformManager?.updateViewport(_zoom, { x: _panX, y: _panY });
       }
-      if (!released) passTime(performance.now());
-    } finally {
-      this._playingBack = false;
-      this._ctx.value = now;
-      Object.assign(this, { _zoom, _panX, _panY, _pointers, _panning, _pinching, _lastPointerScreenX, _lastPointerScreenY });
-    }
-    // Another tool was chosen meanwhile, which ends what this one leaves open: a text box, a stamp.
-    if (now.state.activeTool !== state.activeTool) this.finishWork({ keepCrop: true });
+    });
     this._renderPreview();
     this.composite();
+  }
+
+  /**
+   * Runs what had to wait as it would have run when it was asked for: on the
+   * layer that was active then, with the tool, colours and settings of then.
+   * Work is finished on the way there and back, as going to another layer or
+   * tool finishes it, or a float would come down on a layer it isn't from.
+   * Does nothing, and returns false, if that layer is gone.
+   */
+  private _asAsked(asked: DrawingContextValue, run: () => void): boolean {
+    const now = this._ctx.value;
+    if (!now?.state.layers.some(l => l.id === asked.state.activeLayerId)) return false;
+    const { layers, documentWidth, documentHeight } = now.state;
+    const goTo = (to: DrawingContextValue) => {
+      const { activeLayerId, activeTool } = this._ctx.value!.state, { state } = to;
+      if (state.activeLayerId !== activeLayerId
+        || (state.activeTool !== activeTool && !(keepsFloat(state.activeTool) && this._transformManager))) {
+        this._selectionTool.finish();
+        // A crop being set up meanwhile is nothing to it.
+        this.finishWork({ keepCrop: true });
+      }
+      this._ctx.value = to;
+    };
+    goTo({ ...asked, state: { ...asked.state, layers, documentWidth, documentHeight } });
+    try {
+      run();
+    } finally {
+      goTo(now);
+    }
+    return true;
   }
 
   /** Whether a press is the second of a double-click on a float's ✓ or ✗, which means nothing to the tool under it. */
@@ -5030,6 +5060,8 @@ export class DrawingCanvas extends LitElement {
     const pending = this.selectionSettled(), came = this._documentGeneration;
     if (pending) {
       await pending;
+      // Nor may it cut short a stroke begun meanwhile, and still being made.
+      while (this.isGestureActive()) await new Promise(resolve => requestAnimationFrame(resolve));
       if (came !== this._documentGeneration || !this.isConnected || this._isInert()) return;
     }
     this._selectionTool.finish();
@@ -5208,7 +5240,7 @@ export class DrawingCanvas extends LitElement {
 
   /** Makes the copied pixels a float where they were copied from. The selection ends when that is committed. */
   public pasteSelection() {
-    this.whenSettled(() => this._pasteCopied());
+    this.whenSettled(() => this._pasteCopied(), { onLayer: true });
   }
 
   private _pasteCopied() {
@@ -5309,9 +5341,9 @@ export class DrawingCanvas extends LitElement {
   /**
    * Selects a layer's pixels by how opaque they are, or adds them to the
    * selection, takes them from it, or keeps only what is in both. The layer
-   * needn't be the active one, nor shown.
+   * needn't be the active one, which it is unless it is given, nor shown.
    */
-  public selectLayerPixels(layerId: string, how: SelectMode = 'new') {
+  public selectLayerPixels(layerId = this.ctx.state.activeLayerId, how: SelectMode = 'new') {
     if (this.ctx.state.childMode) return;
     this.finishWork();
     this._selectionTool.selectLayer(layerId, how);
@@ -5329,9 +5361,17 @@ export class DrawingCanvas extends LitElement {
     };
   }
 
-  /** Runs what needs to know what is selected: at once, or when a selection still being worked out is there. Dropped if that is called off. */
-  public whenSettled(run: () => void) {
-    this._selectionTool.jobs.whenSettled(run);
+  /**
+   * Runs what needs to know what is selected: at once, or when a selection
+   * still being worked out is there. With `onLayer`, for what reads or changes
+   * the active layer, it is then done where and how it was asked for
+   * (`_asAsked`). If it never comes to that, as the selection is called off
+   * or the layer is gone, `dropped` is called.
+   */
+  public whenSettled(run: () => void, { onLayer = false, dropped }: { onLayer?: boolean; dropped?: () => void } = {}) {
+    const { jobs } = this._selectionTool, asked = this._ctx.value;
+    if (onLayer && jobs.running && asked) jobs.whenSettled(() => { if (!this._asAsked(asked, run)) dropped?.(); }, dropped);
+    else jobs.whenSettled(run, dropped);
   }
 
   /** Drops what waits for that. */

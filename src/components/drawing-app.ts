@@ -51,7 +51,8 @@ import { freeProjectName, screenSize } from './document-presets.js';
 import type { ResizeImageDialog } from './resize-image-dialog.js';
 import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
 import { IMMEDIATE_TRANSFORMS, imageCommandForKey, type ImageCommand } from './image-commands.js';
-import { nudgeForKey, selectionCommandForKey, type SelectionCommand } from './selection-commands.js';
+import { SELECTION_COMMANDS, nudgeForKey, selectionCommandForKey, type SelectionCommand } from './selection-commands.js';
+import { keepsFloat } from '../transform/transform-types.js';
 import {
   MAX_DOCUMENT_SIDE, canAllocateCanvas, documentSizeError, transformLayers, transformedSize,
   type DocumentTransform,
@@ -99,11 +100,6 @@ function hasOpaqueCorner(image: HTMLCanvasElement): boolean {
 function isSaveKey(e: KeyboardEvent): boolean {
   if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return false;
   return /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() === 's' : e.code === 'KeyS';
-}
-
-/** Tools that leave an active float as it is when chosen. */
-function keepsFloat(tool: ToolType): boolean {
-  return tool === 'select' || tool === 'hand' || tool === 'move';
 }
 
 /**
@@ -2607,10 +2603,16 @@ export class DrawingApp extends LitElement {
     this._whenSettled(() => this._runImageCommand(command));
   }
 
-  /** Runs what needs to know what is selected: at once, or when a selection still being worked out is there. */
-  private _whenSettled(run: () => void) {
-    if (this.canvas?.whenSettled) this.canvas.whenSettled(run);
-    else run();
+  /** Runs what needs to know what is selected: at once, or when a selection still being worked out is there (`DrawingCanvas.whenSettled`). */
+  private _whenSettled(run: () => void, options?: Parameters<DrawingCanvas['whenSettled']>[1]) {
+    if (!this.canvas?.whenSettled) run();
+    else if (options?.onLayer || !this._selectionSettled) this.canvas.whenSettled(run, options);
+    else this.canvas.whenSettled(() => {
+      run();
+      // What waits behind it is done at once, before the next update would
+      // tell the canvas of another size, or of layers in place of these.
+      this._provider.setValue(this._buildContextValue());
+    }, options);
   }
 
   private _runImageCommand(command: ImageCommand) {
@@ -2796,9 +2798,10 @@ export class DrawingApp extends LitElement {
     const key = e.key.toLowerCase();
     const { activeTool } = this._state;
     const command = selectionCommandForKey(e, this._selection !== null);
-    // Delete is for what is selected, whatever the tool; without that it isn't taken, and nor is Fill.
-    const takesDelete = this._selection || activeTool === 'select' || activeTool === 'stamp' || this.canvas?.isTransformActive();
-    if (command && (command === 'fill' ? this._selection : command !== 'delete' || takesDelete)) {
+    // Delete is for what is selected, or about to be, whatever the tool; without that it isn't taken, and nor is Fill.
+    const selected = this._selection || this._selectionSettled;
+    const takesDelete = selected || activeTool === 'select' || activeTool === 'stamp' || this.canvas?.isTransformActive();
+    if (command && (command === 'fill' ? selected : command !== 'delete' || takesDelete)) {
       e.preventDefault();
       // Held down, these would go back and forth, or do the same again.
       if (!(e.repeat && ['all', 'layer-pixels', 'deselect', 'reselect', 'invert', 'fill'].includes(command))) this._selectionCommand(command);
@@ -2807,7 +2810,7 @@ export class DrawingApp extends LitElement {
     const nudge = nudgeForKey(e);
     if (nudge && !usesKeys && !e.defaultPrevented && (activeTool === 'select' || activeTool === 'move') && this.canvas?.canNudge) {
       e.preventDefault();
-      if (!this.canvas.isGestureActive()) this._whenSettled(() => this.canvas.nudgeSelection(nudge.x, nudge.y));
+      if (!this.canvas.isGestureActive()) this._whenSettled(() => this.canvas.nudgeSelection(nudge.x, nudge.y), { onLayer: true });
       return;
     }
     if (ctrl && key === 'z' && !e.shiftKey) {
@@ -2945,25 +2948,30 @@ export class DrawingApp extends LitElement {
     // when that is done: the panel may be closed by then.)
     if (command !== 'invert') this.canvas.shadeSelection?.(command === 'grow' || command === 'shrink' || command === 'soften');
     // Reads the clipboard first, which has to be within the key press; what comes of that waits.
-    if (command === 'paste') void this.canvas.paste();
-    else this._whenSettled(() => this._runSelectionCommand(command));
+    if (command === 'paste') {
+      void this.canvas.paste();
+      return;
+    }
+    // The select tool shows what comes of these: the handles, a float's
+    // values. From now on, should the command have to wait: a tool chosen
+    // meanwhile is the one that is wanted.
+    if (['all', 'layer-pixels', 'move-outline', 'transform', 'duplicate'].includes(command) && this._state.activeTool !== 'select') {
+      this.canvas.cancelCrop();
+      // An active float is what gets transformed or duplicated, so it stays.
+      if ((command !== 'transform' && command !== 'duplicate') || !this.canvas.isTransformActive()) this.canvas.finishWork();
+      this._state = { ...this._state, activeTool: 'select' };
+      this._markDirty('setting');
+    }
+    this._whenSettled(() => this._runSelectionCommand(command), { onLayer: SELECTION_COMMANDS[command].onLayer });
   }
 
   private _runSelectionCommand(command: Exclude<SelectionCommand, 'paste'>) {
     const canvas = this.canvas;
     if (command === 'deselect') canvas.dropSelecting?.();
     else canvas.finishSelecting?.();
-    // The select tool shows what comes of these: the handles, a float's values.
-    if (['all', 'move-outline', 'transform', 'duplicate'].includes(command) && this._state.activeTool !== 'select') {
-      canvas.cancelCrop();
-      // An active float is what gets transformed or duplicated, so it stays.
-      if (command === 'all' || command === 'move-outline' || !canvas.isTransformActive()) canvas.finishWork();
-      this._state = { ...this._state, activeTool: 'select' };
-      this._markDirty('setting');
-    }
     switch (command) {
       case 'all': canvas.selectAll(); break;
-      case 'layer-pixels': canvas.selectLayerPixels(this._state.activeLayerId); break;
+      case 'layer-pixels': canvas.selectLayerPixels(); break;
       case 'deselect': canvas.deselect(); break;
       case 'reselect': canvas.reselect(); break;
       case 'invert': canvas.invertSelection(); break;
@@ -3397,7 +3405,8 @@ export class DrawingApp extends LitElement {
         // Also reached from a confirm answered late: nothing changes in a
         // read-only, switching or replaced document.
         if (!this._imageEditable) return;
-        this._whenSettled(() => { if (allLayers) this._clearAllLayers(); else this.canvas?.clearCanvas(); });
+        if (allLayers) this._whenSettled(() => this._clearAllLayers());
+        else this._whenSettled(() => this.canvas?.clearCanvas(), { onLayer: true });
       },
       imageCommand: (command: ImageCommand) => this._imageCommand(command),
       selectionCommand: (command: SelectionCommand) => this._selectionCommand(command),
@@ -3691,9 +3700,12 @@ export class DrawingApp extends LitElement {
       userTips: this._library?.tips ?? [],
       userPresets: this._userPresets(),
       defineBrushFromSelection: async () => {
-        if (this._selectionSettled) await this._selectionSettled;
-        this.canvas?.finishSelecting?.();
-        const image = this.canvas?.getSelectedImage();
+        const image = await new Promise<ImageData | null | undefined>(resolve => {
+          this._whenSettled(() => {
+            this.canvas?.finishSelecting?.();
+            resolve(this.canvas?.getSelectedImage());
+          }, { onLayer: true, dropped: () => resolve(null) });
+        });
         if (!image) return 'Select part of the image first.';
         const mask = maskFromImageData(image);
         if (!mask) return 'The selection has nothing to paint with: it is all white or transparent.';

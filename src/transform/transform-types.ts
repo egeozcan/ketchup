@@ -1,4 +1,4 @@
-import type { Point } from '../types.js';
+import type { Point, ToolType } from '../types.js';
 
 /** Which handle the user is dragging */
 export type HandleType = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -8,6 +8,11 @@ export type GrabKind = HandleType | 'rotate' | 'inside';
 
 /** What a press at some point means, with the commit and cancel buttons and the space around. */
 export type HitKind = GrabKind | 'commit' | 'cancel' | 'outside';
+
+/** Tools that leave an active float as it is when chosen. */
+export function keepsFloat(tool: ToolType): boolean {
+  return tool === 'select' || tool === 'hand' || tool === 'move';
+}
 
 /** Modifier keys held; `ctrl` is Cmd on a Mac too. */
 export interface TransformModifiers { shift: boolean; ctrl: boolean; alt: boolean }

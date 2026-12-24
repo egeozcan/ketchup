@@ -146,6 +146,62 @@ describe('a press while a selection is worked out', () => {
     expect(s.types()).toEqual([]);
   });
 
+  it('stays on the layer it was made on, though another is active by then', async () => {
+    for (const elsewhere of ['another', 'a new one'] as const) {
+      const s = await setup({ layers: 2 });
+      s.fill(45, 25, 10, 10, RED);
+      const before = s.pixels();
+      const [first, second] = s.app._state.layers;
+      const other = () => [...second.canvas.getContext('2d')!.getImageData(0, 0, W, H).data];
+      s.begin();
+      // The drag that lifts pixels, or takes hold of them and isn't let go yet.
+      s.send('Down', 50, 30);
+      s.send('Move', 60, 35);
+      s.send('Move', 70, 40);
+      if (elsewhere === 'another') s.app._buildContextValue().setActiveLayer('l2');
+      else s.app._buildContextValue().addLayer();
+      const active = s.app._state.activeLayerId;
+      if (elsewhere === 'another') s.send('Up', 70, 40);
+      await s.finish();
+      if (elsewhere === 'a new one') s.send('Up', 70, 40);
+      expect(s.box()).toBeNull();
+      expect(s.app._state.activeLayerId).toBe(active);
+      const at = (x: number, y: number) => [...first.canvas.getContext('2d')!.getImageData(x, y, 1, 1).data];
+      expect([at(50, 30), at(70, 40)]).toEqual([[0, 0, 0, 0], RED]);
+      expect(other().every(v => v === 0)).toBe(true);
+      expect(s.bounds()).toEqual([60, 30, 30, 30]);
+      const entry = s.canvas.getHistory().at(-1) as { type: string; layerId: string };
+      expect([entry.type, entry.layerId]).toEqual(['patch', 'l1']);
+      s.undo();
+      expect(s.pixels()).toBe(before);
+      expect(s.bounds()).toEqual([40, 20, 30, 30]);
+    }
+  });
+
+  it('is dropped where its layer is gone', async () => {
+    const s = await setup({ layers: 2, tool: 'rectangle' });
+    s.begin();
+    s.drag(45, 25, 10, 10);
+    s.app._buildContextValue().deleteLayer('l1');
+    await s.finish();
+    expect(s.types()).toEqual(['delete-layer', 'selection']);
+    expect(s.pixels()).toBe(new Array(W * H * 4).fill(0).join());
+  });
+
+  it('gives the float it makes the box and buttons of the view as it is by then', async () => {
+    const s = await setup();
+    s.fill(45, 25, 10, 10, RED);
+    s.begin();
+    s.drag(50, 30, 10, 0);
+    s.c._panX += 100;
+    s.c._panY += 40;
+    s.c._zoom = 2;
+    await s.finish();
+    expect(s.box()).toEqual([50, 20, 30, 30, 0]);
+    const manager = s.c._transformManager;
+    expect([manager._zoom, manager._pan]).toEqual([2, { x: 140, y: 60 }]);
+  });
+
   it('with the hand, the eyedropper or a crop doesn\'t wait', async () => {
     for (const tool of ['hand', 'crop', 'eyedropper'] as const) {
       const s = await setup({ tool });
@@ -205,6 +261,127 @@ describe('a command while a selection is worked out', () => {
     expect(s.box()).toBeNull();
     await s.finish();
     expect(s.box()).toEqual([40, 20, 30, 30, 0]);
+  });
+
+  it('works on the layer that was active when it was asked for, with the colour of then', async () => {
+    const commands: Record<string, (s: Awaited<ReturnType<typeof setup>>) => void> = {
+      delete: s => { s.key('Delete'); },
+      cut: s => { s.key('x', { ctrlKey: true }); },
+      nudge: s => { s.key('ArrowRight', { shiftKey: true }); },
+      duplicate: s => { s.key('d', { ctrlKey: true }); },
+      transform: s => { s.key('t', { ctrlKey: true }); },
+      fill: s => { s.key('Backspace', { altKey: true }); },
+      clear: s => { s.app._buildContextValue().clearCanvas(); },
+    };
+    for (const [name, ask] of Object.entries(commands)) {
+      const s = await setup({ layers: 2 });
+      s.app._state = { ...s.app._state, strokeColor: '#00ff00', fillColor: '#00ff00' };
+      for (const id of ['l1', 'l2']) {
+        s.app._buildContextValue().setActiveLayer(id);
+        s.fill(40, 20, 60, 30, RED);
+      }
+      s.app._buildContextValue().setActiveLayer('l1');
+      const steps = s.steps();
+      s.begin();
+      ask(s);
+      s.app._buildContextValue().setActiveLayer('l2');
+      s.app._state = { ...s.app._state, strokeColor: '#0000ff', fillColor: '#0000ff' };
+      const [first, second] = s.app._state.layers.map((l: { canvas: HTMLCanvasElement }) => (x: number, y: number) => [...l.canvas.getContext('2d')!.getImageData(x, y, 1, 1).data]);
+      await s.finish();
+      expect(s.box(), name).toBeNull();
+      expect(s.app._state.activeLayerId, name).toBe('l2');
+      // The other layer is as it was, and any step made is the first one's.
+      expect([second(45, 30), second(75, 30)], name).toEqual([RED, RED]);
+      expect(s.canvas.getHistory().slice(steps + 1).every(e => (e as { layerId?: string }).layerId === 'l1'), name).toBe(true);
+      // The duplicate comes down on what it was made of as its layer is left, as it always does.
+      const holds = { fill: [0, 255, 0, 255], duplicate: [200, 10, 20, 243], transform: RED }[name] ?? [0, 0, 0, 0];
+      expect(first(45, 30), name).toEqual(holds);
+      while (s.steps() > steps && s.canvas.getHistoryIndex() >= steps) s.undo();
+      expect([first(45, 30), first(75, 30)], name).toEqual([RED, RED]);
+    }
+  });
+
+  it('is done in turn, each on its own layer, and not where that is gone', async () => {
+    const s = await setup({ layers: 3 });
+    for (const id of ['l1', 'l2', 'l3']) {
+      s.app._buildContextValue().setActiveLayer(id);
+      s.fill(40, 20, 60, 30, RED);
+    }
+    const canvases: HTMLCanvasElement[] = s.app._state.layers.map((l: { canvas: HTMLCanvasElement }) => l.canvas);
+    const holds = () => canvases.map(c => c.getContext('2d')!.getImageData(45, 30, 1, 1).data[3]);
+    s.begin();
+    s.app._buildContextValue().setActiveLayer('l1');
+    s.key('Delete');
+    s.app._buildContextValue().setActiveLayer('l2');
+    s.key('Delete');
+    s.app._buildContextValue().setActiveLayer('l3');
+    s.app._buildContextValue().deleteLayer('l2');
+    await s.finish();
+    expect(holds()).toEqual([0, 200, 200]);
+    expect(s.app._state.activeLayerId).toBe('l3');
+  });
+
+  it('to bring in an image waits for a shape being drawn meanwhile too, which it would cut short', async () => {
+    const s = await setup({ tool: 'rectangle' });
+    s.app._state = { ...s.app._state, useFill: true, fillColor: '#ff0000' };
+    Object.defineProperty(s.canvas, 'isConnected', { value: true });
+    Object.defineProperty(s.canvas, 'updateComplete', { configurable: true, get: () => Promise.resolve(true) });
+    const image = new Image();
+    Object.defineProperties(image, { naturalWidth: { value: 10 }, naturalHeight: { value: 10 } });
+    s.begin();
+    s.send('Down', 42, 30);
+    s.send('Move', 50, 35);
+    const pasted = s.c._handleExternalImage(image, 'Pasted Image');
+    await s.finish();
+    s.send('Move', 55, 40);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    expect(s.app._state.layers).toHaveLength(1);
+    s.send('Up', 60, 45);
+    await pasted;
+    expect(s.types()).toEqual(['selection', 'patch', 'add-layer']);
+    expect(s.app._state.layers[0].canvas.getContext('2d')!.getImageData(58, 43, 1, 1).data[0]).toBe(255);
+    expect(s.canvas.isTransformActive()).toBe(true);
+  });
+
+  it('behind one that turns the image works on the layer as it is after that', async () => {
+    const s = await setup();
+    s.fill(0, 0, W, H, RED);
+    s.begin();
+    s.app._buildContextValue().imageCommand('rotate-right');
+    s.key('Delete');
+    // The canvas has its context from the provider, which has the new layers only with the app's next update or when told.
+    const provided = vi.spyOn(s.app._provider, 'setValue');
+    const erased = vi.spyOn(s.canvas, 'deleteSelection');
+    await s.finish();
+    expect(provided.mock.invocationCallOrder[0]).toBeLessThan(erased.mock.invocationCallOrder[0]);
+    expect(s.app._state.documentWidth).toBe(H);
+    expect(s.layer().canvas.getContext('2d')!.getImageData(H - 35, 55, 1, 1).data[3]).toBe(0);
+  });
+
+  it('is taken by key before anything is selected, whatever the tool', async () => {
+    const s = await setup({ tool: 'pencil' });
+    s.fill(0, 0, W, H, RED);
+    s.app._state = { ...s.app._state, strokeColor: '#00ff00' };
+    expect(s.key('Delete').defaultPrevented).toBe(false);
+    s.begin();
+    expect(s.key('Backspace', { altKey: true }).defaultPrevented).toBe(true);
+    await s.finish();
+    expect([s.at(50, 30), s.at(5, 5)]).toEqual([[0, 255, 0, 255], RED]);
+    s.begin();
+    expect(s.key('Delete').defaultPrevented).toBe(true);
+    await s.finish();
+    expect(s.at(50, 30)).toEqual([0, 0, 0, 0]);
+  });
+
+  it('has the select tool chosen where it needs it as it is asked for, not over one chosen since', async () => {
+    const s = await setup({ tool: 'pencil' });
+    s.begin();
+    s.key('a', { ctrlKey: true });
+    expect(s.app._state.activeTool).toBe('select');
+    s.tool('eraser');
+    await s.finish();
+    expect(s.app._state.activeTool).toBe('eraser');
+    expect(s.canvas.selection!.bounds).toEqual({ x: 0, y: 0, w: W, h: H });
   });
 
   it('is the whole image\'s too, and Clear, and a crop\'s Apply', async () => {
@@ -311,9 +488,11 @@ describe('a selection being worked out', () => {
 
 describe("a layer's pixels", () => {
   it('are selected by key or for any layer, which stays as active as it was, and make one step', async () => {
-    const s = await selectionEditor({ layers: 2 });
+    const s = await selectionEditor({ layers: 2, tool: 'pencil' });
     s.fill(10, 10, 20, 10, RED);
     s.key('A', { ctrlKey: true, shiftKey: true });
+    // With the tool that shows its handles, as for selecting everything.
+    expect(s.app._state.activeTool).toBe('select');
     await s.c._selectionTool.jobs.settled();
     expect(s.bounds()).toEqual([10, 10, 20, 10]);
     // As opaque as they are.

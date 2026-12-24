@@ -19,9 +19,11 @@ export const SELECTION_COMMANDS: Record<SelectionCommand, {
   needsSelection?: true;
   /** What comes of it is worked on on the canvas, so the controls get out of its way. */
   onCanvas?: true;
+  /** It reads or changes the active layer: the one that is active when it is asked for, should it have to wait. */
+  onLayer?: true;
 }> = {
   'all': { label: 'All', about: 'Select everything', keys: `${MOD_KEY}A` },
-  'layer-pixels': { label: 'Layer\'s pixels', about: 'Select what is drawn on this layer', keys: `${MOD_KEY}Shift+A` },
+  'layer-pixels': { label: 'Layer\'s pixels', about: 'Select what is drawn on this layer', keys: `${MOD_KEY}Shift+A`, onLayer: true },
   'invert': { label: 'Invert', about: 'Select what isn\'t selected', keys: 'Shift+I' },
   'move-outline': { label: 'Move outline', about: 'Move the outline without the pixels in it', needsSelection: true, onCanvas: true },
   'deselect': { label: 'Deselect', keys: 'Shift+D', needsSelection: true },
@@ -29,13 +31,13 @@ export const SELECTION_COMMANDS: Record<SelectionCommand, {
   'grow': { label: 'Grow', about: 'Move the edge out by the amount', needsSelection: true },
   'shrink': { label: 'Shrink', about: 'Move the edge in by the amount', needsSelection: true },
   'soften': { label: 'Soften', about: 'Blur the edge, by the amount to each side', needsSelection: true },
-  'transform': { label: 'Transform', about: 'Move, scale, turn or skew the selected pixels, or with nothing selected the layer', keys: `${MOD_KEY}T`, onCanvas: true },
-  'copy': { label: 'Copy', keys: `${MOD_KEY}C`, needsSelection: true },
-  'cut': { label: 'Cut', keys: `${MOD_KEY}X`, needsSelection: true },
-  'duplicate': { label: 'Duplicate', about: 'Copy the selected pixels in place, ready to be moved', keys: `${MOD_KEY}D`, needsSelection: true, onCanvas: true },
-  'paste': { label: 'Paste', keys: `${MOD_KEY}V`, onCanvas: true },
-  'fill': { label: 'Fill', about: 'Fill the selected area with the current colour', keys: 'Alt+Backspace', needsSelection: true },
-  'delete': { label: 'Delete', about: 'Delete the selected pixels', keys: 'Delete', needsSelection: true },
+  'transform': { label: 'Transform', about: 'Move, scale, turn or skew the selected pixels, or with nothing selected the layer', keys: `${MOD_KEY}T`, onCanvas: true, onLayer: true },
+  'copy': { label: 'Copy', keys: `${MOD_KEY}C`, needsSelection: true, onLayer: true },
+  'cut': { label: 'Cut', keys: `${MOD_KEY}X`, needsSelection: true, onLayer: true },
+  'duplicate': { label: 'Duplicate', about: 'Copy the selected pixels in place, ready to be moved', keys: `${MOD_KEY}D`, needsSelection: true, onCanvas: true, onLayer: true },
+  'paste': { label: 'Paste', keys: `${MOD_KEY}V`, onCanvas: true, onLayer: true },
+  'fill': { label: 'Fill', about: 'Fill the selected area with the current colour', keys: 'Alt+Backspace', needsSelection: true, onLayer: true },
+  'delete': { label: 'Delete', about: 'Delete the selected pixels', keys: 'Delete', needsSelection: true, onLayer: true },
 };
 
 /** What stands in for the selection's size, on the chip, in the panel and for a screen reader, while one is worked out. */
