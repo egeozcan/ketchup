@@ -63,7 +63,7 @@ With the polygon or wand, 1 and 2 hold too, and a click, wherever it is (on a ha
 
 **Move outline** (a command, for touch and keyboard, where there is no Ctrl-drag) arms the outline: until **Done** on the chip or Enter, drags anywhere and arrow keys move only it, panning and pinching work, and nothing is clipped at the page's edge before the end. It is one step. Escape or **Cancel** puts it back; another tool or command means Done.
 
-**Move tool** (`M`) with a selection: a drag *anywhere*, on the outline or beside it too, lifts and moves the selected pixels, and the float stays live, so a second drag doesn't pick up what is now under it. This tool only moves: neither the selection nor a float shows handles with it, the float keeps its box and ✓/✗, a drag from anywhere but those two moves it, and a click does nothing. Shift keeps to an axis. Its handles are back with the select tool. Without a selection or float it moves the layer as today.
+**Move tool** (`M`) with a selection: a drag *anywhere*, on the outline or beside it too, lifts and moves the selected pixels, and the float stays live, so a second drag doesn't pick up what is now under it. This tool only moves: neither the selection nor a float shows handles with it, the float keeps its box and ✓/✗ (its handles are back with the select tool), a drag from anywhere but those two moves it, and a click does nothing. Shift keeps to an axis. Without a selection or float it moves the layer as today.
 
 **Ctrl/Cmd+T**: with a selection lifts it; without one, or with everything selected, the layer's content as today, and then no selection is left.
 
