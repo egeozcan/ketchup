@@ -12,19 +12,22 @@ export function createOffscreenCanvas(width: number, height: number): HTMLCanvas
   return c;
 }
 
+export type AnyCanvas = HTMLCanvasElement | OffscreenCanvas;
+
+/** The 2D context of either canvas type. */
+export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
 /** Get a 2D context from either canvas type. */
 export function get2dContext(
   canvas: HTMLCanvasElement | OffscreenCanvas,
   options?: CanvasRenderingContext2DSettings,
-): CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D {
-  return canvas.getContext('2d', options)! as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+): Ctx2D {
+  return canvas.getContext('2d', options)! as Ctx2D;
 }
-
-export type AnyCanvas = HTMLCanvasElement | OffscreenCanvas;
 
 /** Type-safe drawImage that accepts both HTMLCanvasElement and OffscreenCanvas. */
 export function drawImageSafe(
-  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  ctx: Ctx2D,
   source: AnyCanvas,
   dx: number,
   dy: number,
@@ -40,7 +43,7 @@ export function drawImageSafe(
 
 /** Tint an alpha-mask canvas with a solid color using source-in compositing. */
 export function tintAlphaMask(
-  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  ctx: Ctx2D,
   color: string,
   width: number,
   height: number,

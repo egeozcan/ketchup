@@ -263,3 +263,32 @@ export function polyfillModalDialogs() {
     };
   }
 }
+
+const NativeCompression = globalThis.CompressionStream;
+const NativeDecompression = globalThis.DecompressionStream;
+
+/** jsdom's Blob has no `stream()`, which stored pixels and masks need; give it one, and restore the real streams. */
+export function installStreams() {
+  vi.stubGlobal('CompressionStream', NativeCompression);
+  vi.stubGlobal('DecompressionStream', NativeDecompression);
+  if (typeof Blob.prototype.stream !== 'function') {
+    Blob.prototype.stream = function (this: Blob) {
+      const blob = this;
+      return new ReadableStream({
+        async start(controller) {
+          controller.enqueue(new Uint8Array(await readBlob(blob)));
+          controller.close();
+        },
+      });
+    };
+  }
+}
+
+export function readBlob(blob: Blob): Promise<ArrayBuffer> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsArrayBuffer(blob);
+  });
+}

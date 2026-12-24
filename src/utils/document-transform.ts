@@ -141,7 +141,7 @@ export function scaleSteps(width: number, height: number, toWidth: number, toHei
 }
 
 /** Scaled with blending, onto a new layer canvas. */
-function scaleCanvasSmooth(src: HTMLCanvasElement, width: number, height: number): HTMLCanvasElement {
+export function scaleCanvasSmooth(src: HTMLCanvasElement, width: number, height: number): HTMLCanvasElement {
   let current = src;
   for (const [w, h] of scaleSteps(src.width, src.height, width, height)) {
     const next = allocateLayerCanvas(w, h);
