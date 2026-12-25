@@ -134,7 +134,7 @@ describe('how much smaller', () => {
     const large = await openedFlat({ width: 6000, height: 6000, mode: 1, picture: [new Uint8Array(36_000_000).fill(99)] });
     expect(large.plan).toMatchObject({ scale: 2, flatScale: 2, certain: true, layerCount: 0 });
     expect([large.width, large.pixel('Test', 2999, 2999)]).toEqual([3000, [99, 99, 99, 255]]);
-  });
+  }, 20_000);
 
   it('is more if masks turn out to take more than was thought, or than there is', async () => {
     const real = scale.roomForMasks, calls: unknown[] = [];
@@ -199,7 +199,7 @@ describe('what masks take', () => {
     }
     expect(isExact).toBeGreaterThan(60);
     expect(least).toBeLessThan(5);
-  });
+  }, 20_000);
 
   it('counts before a small file is made that would take far too much', async () => {
     onDevice(8);

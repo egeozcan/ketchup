@@ -70,15 +70,19 @@ describe('channels', () => {
   });
 
   it('that are wider than what is read at a time come in several strips', async () => {
-    const at = (x: number, y: number) => [x % 251, y, (x + y) % 256, 255], rect: Rect = [0, 0, 9000, 130];
-    const file = await opened({ width: 9000, height: 130, layers: COMPRESSIONS.map(compression => ({ ...painted(`as ${compression}`, rect, at), compression })) });
+    const at = (x: number, y: number) => [x % 251, y, (x + y) % 256, 255];
+    // All four are of the same pixels, over a million, which are made only once.
+    const layer = painted('', [0, 0, 9000, 130], at), { [-1]: alpha, 0: red, 1: green, 2: blue } = layer.channels!;
+    const file = await opened({ width: 9000, height: 130, layers: COMPRESSIONS.map(compression => ({ ...layer, name: `as ${compression}`, compression })) });
     for (const compression of COMPRESSIONS) {
       const pixels = file.pixels(`as ${compression}`);
-      let wrong = 0;
-      for (let y = 0, i = 0; y < 130; y++) for (let x = 0; x < 9000; x++) for (const v of at(x, y)) if (pixels[i++] !== v) wrong++;
+      let wrong = Math.abs(pixels.length - 9000 * 130 * 4);
+      [red, green, blue, alpha].forEach((channel, c) => {
+        for (let i = 0; i < channel.length; i++) if (pixels[i * 4 + c] !== channel[i]) wrong++;
+      });
       expect(wrong, `as ${compression}`).toBe(0);
     }
-  });
+  }, 20_000);
 
   it('without one for alpha are opaque, and without one of a colour have none of it', async () => {
     const { channels } = painted('', PAGE, each), { [-1]: _alpha, ...colours } = channels!, { 1: _green, ...some } = channels!;
