@@ -7,7 +7,9 @@ import { IndexedDBBackend } from '../src/storage/indexeddb/index.ts';
 import { MemoryBackend } from '../src/storage/memory/index.ts';
 import { ProjectService } from '../src/storage/project-service.ts';
 import type { BlobRef, StorageBackend } from '../src/storage/types.ts';
-import { addProject, HeldBlobs, mapBlobRefs, storedContents, withoutUnnamed, type ProjectContents } from '../src/utils/project-contents.ts';
+import { addProject, HeldBlobs, mapBlobRefs, noBrushes, storedContents, withoutUnnamed, type ProjectContents } from '../src/utils/project-contents.ts';
+import type { PixelLayer } from '../src/types.ts';
+import { deserializeLayers } from '../src/utils/storage-serialization.ts';
 import { contentsOf, everything, expectSame, ownBrush, PATTERN_ID, pixels, TIP_ID } from './contents.ts';
 import { installStreams, readBlob } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
@@ -181,6 +183,17 @@ describe('a stored project of which blobs are gone', () => {
     expect(out.blobs.get(out.state.layers[0].imageBlobRef!)!.size).toBe(0);
     expect([out.stamps.length, out.thumbnailRef]).toEqual([19, null]);
     expect([...out.blobs.values()].filter(blob => blob.size === 0)).toHaveLength(1);
+  });
+
+  it('has the white page that opening one shows which was made and never drawn on', async () => {
+    const backend = await started(backends[1][1]), { id } = await backend.projects.create({ name: 'New', thumbnailRef: null });
+    const { meta, state, blobs } = await storedContents(backend, id);
+    expect(meta).toMatchObject({ id, name: 'New' });
+    expect(state).toMatchObject({ canvasWidth: 800, canvasHeight: 600, layers: [{ name: 'Layer 1', visible: true }] });
+    expect([...blobs.keys()]).toEqual([state.layers[0].imageBlobRef]);
+    const { layers } = await deserializeLayers(state.layers, 800, 600, { get: async (ref: BlobRef) => blobs.get(ref)! } as never, { strict: true });
+    expect((layers[0] as PixelLayer).canvas.width).toBe(800);
+    expect(await addProject(backend, { meta, state, blobs, stamps: [], thumbnailRef: null, brushes: noBrushes() })).toMatchObject({ name: 'New' });
   });
 
   it('fails where it, or its storage, can\u2019t be read', async () => {

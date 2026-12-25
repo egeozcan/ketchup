@@ -90,6 +90,8 @@ export interface ExportChoices {
   leftOut?: string | null;
   /** White made see-through, or kept, and the kind of drawing that was chosen for: another starts afresh. */
   clearWhite?: { on: boolean; kind: string };
+  /** What its copy in a file of its own was called, without extension; none is the project's name. */
+  copyName?: string;
 }
 
 /** Of this tab, reloads included: by project id, the choices and the project's name then. */
@@ -103,14 +105,15 @@ function loadAllChoices(): Record<string, unknown> {
   return {};
 }
 
-/** What was chosen for this project before; without a file name if the project was renamed since. */
+/** What was chosen for this project before; without the names of files if the project was renamed since. */
 export function loadExportChoices(project: ExportProject | null): ExportChoices {
   const all = loadAllChoices();
   const stored = project && Object.hasOwn(all, project.id) ? all[project.id] : null;
   if (!stored || typeof stored !== 'object') return {};
-  const { projectName, fileName, size, leftOut, clearWhite } = stored as Record<string, unknown>;
+  const { projectName, fileName, copyName, size, leftOut, clearWhite } = stored as Record<string, unknown>;
   const choices: ExportChoices = {};
   if (projectName === project!.name && typeof fileName === 'string') choices.fileName = exportFileBaseName(fileName);
+  if (projectName === project!.name && typeof copyName === 'string') choices.copyName = exportFileBaseName(copyName);
   const { side, width, height } = (size ?? {}) as Record<string, unknown>;
   if ((side === 'width' || side === 'height') && typeof width === 'number' && typeof height === 'number') choices.size = { side, width, height };
   if (leftOut === null || typeof leftOut === 'string') choices.leftOut = leftOut;
@@ -120,13 +123,13 @@ export function loadExportChoices(project: ExportProject | null): ExportChoices 
 }
 
 /** Remembers them. A file name that is the project's own, or none, isn't a choice. */
-export function saveExportChoices({ id, name }: ExportProject, { fileName, ...others }: ExportChoices) {
-  const all = loadAllChoices();
+export function saveExportChoices({ id, name }: ExportProject, { fileName, copyName, ...others }: ExportChoices) {
+  const all = loadAllChoices(), given: { fileName?: string; copyName?: string } = {};
   const typed = withoutExtension(fileName ?? '').trim();
-  all[id] = {
-    ...others,
-    ...(typed && exportFileBaseName(typed) !== exportFileBaseName(name) ? { projectName: name, fileName: exportFileBaseName(typed) } : {}),
-  };
+  const isOwn = (other: string) => exportFileBaseName(other) === exportFileBaseName(name);
+  if (typed && !isOwn(typed)) given.fileName = exportFileBaseName(typed);
+  if (copyName && !isOwn(copyName)) given.copyName = exportFileBaseName(copyName);
+  all[id] = { ...others, ...given, ...(Object.keys(given).length ? { projectName: name } : {}) };
   try {
     sessionStorage.setItem(CHOICES_KEY, JSON.stringify(all));
   } catch { /* blocked or full storage: next time starts from the defaults */ }

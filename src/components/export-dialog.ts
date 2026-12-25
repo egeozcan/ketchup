@@ -3,6 +3,7 @@ import { customElement, query, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import { deepActiveElement, returnFocus } from '../utils/focus-editor.js';
 import { MAX_DOCUMENT_SIDE, parseSide, sideError } from '../utils/document-transform.js';
+import { canShareFile, downloadFile, shareFile } from '../utils/download.js';
 import {
   EXPORT_FORMATS, EXPORT_SCALES, MIN_EXPORT_QUALITY, SUMMARY_SIDE, WORTHWHILE_WHITE,
   clearWhite, createCanvas, drawScaled, encodeImage, exportFileBaseName, exportFileName, exportSizeProblem, formatFileSize,
@@ -37,8 +38,6 @@ const SCALE_LABELS: Record<ExportScale, string> = { 0.5: '0.5×', 1: '1×', 2: '
 const ENCODE_DELAY_MS = 200;
 /** How long the button says "Copied". */
 const COPIED_MS = 2500;
-/** Browsers read a download's URL some time after the click. */
-const REVOKE_DELAY_MS = 60_000;
 /** Largest encoded image decoded again to show in the preview what its compression does. */
 const MAX_PREVIEW_DECODE_PIXELS = 4096 * 4096;
 
@@ -958,12 +957,7 @@ export class ExportDialog extends LitElement {
 
   private _download() {
     return this._withImage('download', (file) => {
-      const url = URL.createObjectURL(file);
-      const link = document.createElement('a');
-      link.download = file.name;
-      link.href = url;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), REVOKE_DELAY_MS);
+      downloadFile(file);
       const source = this._source!;
       this._remember(source.project);
       this._close();
@@ -975,15 +969,10 @@ export class ExportDialog extends LitElement {
     return this._withImage('share', async (file) => {
       const source = this._source!;
       const choices = this._chosen();
-      try {
-        await navigator.share({ files: [file] });
-      } catch (err) {
-        const reason = (err as { name?: string } | null)?.name;
-        if (this._source !== source || reason === 'AbortError') return;
-        // The tap that asked was too long ago once a large image was ready.
-        this._error = reason === 'NotAllowedError'
-          ? 'The image is ready now. Press Share again.'
-          : "Couldn't share the image. Download it instead.";
+      const came = await shareFile(file);
+      if (came !== 'shared') {
+        if (this._source !== source || came === 'called off') return;
+        this._error = came === 'late' ? 'The image is ready now. Press Share again.' : "Couldn't share the image. Download it instead.";
         return;
       }
       this._remember(source.project, choices);
@@ -993,13 +982,8 @@ export class ExportDialog extends LitElement {
 
   /** Whether this device shares files of the chosen format to other apps. */
   private get _canShare(): boolean {
-    if (!window.matchMedia?.('(pointer: coarse)').matches || !navigator.canShare || !navigator.share) return false;
     const { mime, extension } = EXPORT_FORMATS[this._settings.format];
-    try {
-      return navigator.canShare({ files: [new File([''], `image.${extension}`, { type: mime })] });
-    } catch {
-      return false;
-    }
+    return canShareFile(new File([''], `image.${extension}`, { type: mime }));
   }
 
   private async _copy() {

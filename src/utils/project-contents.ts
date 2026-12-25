@@ -15,12 +15,15 @@ import {
   type StampEntry, type StorageBackend, type StoredPattern, type UserBrushPreset,
 } from '../storage/types.js';
 import type { Layer } from '../types.js';
+import { imageDataToBlob } from './canvas-helpers.js';
 import { decodeMask, encodeMask } from './mask-codec.js';
 import { brushOfRecord, freshTools, toolSettingsRecord } from './tool-settings-record.js';
 import { generateUUID } from './uuid.js';
 
 /** Longest name of a project, a layer or a brush that a file keeps. */
 export const MAX_NAME_LENGTH = 4096;
+/** The page of a project for which nobody chose a size. */
+export const FIRST_PAGE = { width: 800, height: 600 };
 /** How many recent stamps a project has at most. */
 export const MAX_STAMPS = 20;
 
@@ -227,12 +230,13 @@ export async function brushInUse(
  * A stored project, as it was saved last. Read it holding its save lock, or a
  * save may take blobs away in between; what is here then stays readable, as a
  * browser keeps a blob for whoever has it. With `library` its brush goes along.
+ * One that was made and never drawn on is only an entry in the list, and the
+ * white page that opening it shows.
  */
 export async function storedContents(backend: StorageBackend, id: string, library: BrushSource | null = null): Promise<ProjectContents> {
   const [project, record, stamps] = await Promise.all([backend.projects.get(id), backend.state.get(id), backend.stamps.list(id)]);
-  if (!project || !record) throw new StorageNotFoundError(`Project not found: ${id}`);
-  const { projectId: _id, historyIndex: _index, historyKeys: _keys, ...state } = record;
-  const own = new HeldBlobs();
+  if (!project) throw new StorageNotFoundError(`Project not found: ${id}`);
+  const own = new HeldBlobs(), state = record ? stateOf(record) : await newPage(own);
   const { activePreset } = state.toolSettings;
   const brushes = library ? await brushInUse({ brush: brushOfRecord(state.toolSettings), activePreset }, library, own) : noBrushes();
   const parts = { state, stamps, thumbnailRef: project.thumbnailRef ?? null, brushes: noBrushes() } as ProjectParts<BlobRef>;
@@ -252,8 +256,20 @@ export async function storedContents(backend: StorageBackend, id: string, librar
   return withoutUnnamed({
     ...named as ProjectContents, brushes,
     meta: { id, name: project.name, createdAt: project.createdAt, updatedAt: project.updatedAt },
-    blobs: new Map([...[...names].map(([ref, name]): [BlobRef, Blob] => [name, stored.get(ref) ?? new Blob()]), ...own.blobs]),
+    blobs: new Map([...[...names].map(([ref, name]): [BlobRef, Blob] => [name, stored.get(ref) ?? own.blobs.get(ref) ?? new Blob()]), ...own.blobs]),
   });
+}
+
+const stateOf = ({ projectId: _id, historyIndex: _index, historyKeys: _keys, ...state }: ProjectStateRecord): StoredState => state;
+
+async function newPage(blobs: BlobStore): Promise<StoredState> {
+  const { width, height } = FIRST_PAGE, paper = new ImageData(width, height);
+  paper.data.fill(255);
+  const layer: SerializedLayer = {
+    id: generateUUID(), name: 'Layer 1', visible: true, opacity: 1, blendMode: 'normal', alphaLocked: false,
+    imageBlobRef: await blobs.put(await imageDataToBlob(paper)),
+  };
+  return newProjectState([layer], width, height);
 }
 
 /** The state of a project that is made of layers alone, and is otherwise as a new one: its top layer that shows and has pixels is active. */

@@ -1,4 +1,5 @@
 import { NoInflateError } from '../utils/canvas-helpers.js';
+import { MAX_DOCUMENT_SIDE } from '../utils/document-transform.js';
 import { formatFileSize } from '../utils/export-image.js';
 import { StorageError, StorageQuotaError } from '../storage/errors.js';
 
@@ -17,6 +18,10 @@ export const TOO_LARGE_FOR_A_FILE = 'This project is too large for a file.';
 export const NOT_WRITTEN = "This project couldn't be saved as a file.";
 export const NOT_STORED = "The project couldn't be stored in this browser.";
 export const NOT_OPENED = "This file couldn't be opened.";
+export const UNREADABLE_PICTURE = "This browser can't read this picture.";
+export const NOT_COPIED = "This project couldn't be read, so there is no file of it.";
+export const NOTHING_TO_COPY = "This project is damaged: none of its layers can be read.";
+export const NO_MEMORY_FOR_COPY = "There isn't enough memory to make the file.";
 export const IS_A_BACKUP = 'This is a backup of several projects, not a single one.';
 
 /** Of a project that opened all the same: it paints round, or without its texture. */
@@ -31,6 +36,13 @@ export const partsDamaged = (parts: string): string => `Part of this file is dam
 /** `features` in the words of the newer Ketchup that has them. */
 export const withoutFeatures = (features: readonly string[]): string => (
   `This file was made by a newer Ketchup. Without the update these are missing: ${listed(features)}.`);
+
+/** What is asked before a project is opened that is more than this device was made for. */
+export const veryLarge = (layers: number, width: number, height: number): string => (
+  `This project is very large (${layers} ${layers === 1 ? 'layer' : 'layers'} of ${width} \u00d7 ${height}). It may be slow or not open at all on this device.`);
+
+export const pictureTooLarge = (width: number, height: number): string => (
+  `This picture is too large: it has ${width} \u00d7 ${height} pixels, and a side can have ${MAX_DOCUMENT_SIDE}.`);
 
 /** `missing` in bytes, where the file says enough to know. */
 export function incomplete(missing: number | null): string {
@@ -82,4 +94,11 @@ export function asFileProblem(error: unknown, { signal, size = 0 }: { signal?: A
     : NOT_OPENED;
   if (message === NOT_OPENED || message === NOT_STORED) console.error(message, error);
   return Object.assign(new FileProblem(message), { cause: error });
+}
+
+/** Why there is no file of a project, for people. */
+export function whyNotSaved(error: unknown): string {
+  if (error instanceof FileProblem) return error.message === DAMAGED ? NOTHING_TO_COPY : error.message;
+  console.error('Could not make a file of a project:', error);
+  return error instanceof RangeError ? NO_MEMORY_FOR_COPY : error instanceof StorageError || isReadError(error) ? NOT_COPIED : NOT_WRITTEN;
 }

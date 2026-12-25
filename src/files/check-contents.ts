@@ -123,9 +123,22 @@ export async function withoutParts(contents: ProjectContents, parts: readonly Da
   });
 }
 
+const namesOf = (parts: readonly DamagedPart[], kind: DamagedPart['kind']) => parts.filter(part => part.kind === kind).map(({ name }) => quoted(name));
+
+/** What a project is like without its damaged parts, as sentences: "The layer "Ink" will be empty, what was selected is missing." */
+export function whatIsLost(parts: readonly DamagedPart[]): string {
+  const layers = namesOf(parts, 'layer'), others = parts.filter(({ kind }) => kind !== 'layer');
+  const kinds = new Set(others.map(({ kind }) => kind)).size, stamps = namesOf(others, 'stamp').length;
+  const said = [
+    ...(layers.length ? [`the ${layers.length > 1 ? 'layers' : 'layer'} ${listed(layers)} will be empty`] : []),
+    ...(others.length ? [`${describeParts(others)} ${kinds > 1 || stamps > 1 ? 'are' : 'is'} missing`] : []),
+  ].join(', ');
+  return `${said[0].toUpperCase()}${said.slice(1)}.`;
+}
+
 /** Damaged parts as a sentence lists them: 'the layers "Ink" and "Shade", a part of the mask of "Head" and what was selected'. */
 export function describeParts(parts: readonly DamagedPart[]): string {
-  const of = (kind: DamagedPart['kind']) => parts.filter(part => part.kind === kind).map(({ name }) => quoted(name));
+  const of = (kind: DamagedPart['kind']) => namesOf(parts, kind);
   const layers = of('layer'), masks = of('mask'), stamps = of('stamp').length, [brush] = of('brush');
   return listed([
     ...(layers.length ? [`the ${layers.length > 1 ? 'layers' : 'layer'} ${listed(layers)}`] : []),

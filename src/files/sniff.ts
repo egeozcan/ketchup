@@ -17,6 +17,13 @@ const WINDOW_BYTES = 1 << 16;
 /** What an AVIF says of its images is some hundred bytes, and one of its first boxes; more than this isn't read. */
 const MAX_META_BYTES = 1 << 20, MAX_BOXES = 64;
 
+/** What the kind of a file is told from. */
+const KIND_BYTES = 4096;
+/** Kinds of the box that an AVIF or HEIC begins with, which films have too. */
+const PICTURE_BRANDS = ['avif', 'avis', 'heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'mif1', 'msf1'];
+/** Sizes of the header that says what a bitmap is, by its versions. */
+const BITMAP_HEADERS = [12, 40, 52, 56, 64, 108, 124];
+
 const read = async (blob: Blob, at: number, length: number) => new DataView(await blob.slice(at, at + length).arrayBuffer());
 
 /** Whether `text` stands at `at`, a character a byte. */
@@ -24,6 +31,47 @@ function says(view: DataView, at: number, text: string): boolean {
   if (at + text.length > view.byteLength) return false;
   for (let i = 0; i < text.length; i++) if (view.getUint8(at + i) !== text.charCodeAt(i)) return false;
   return true;
+}
+
+export type FileKind = 'project' | 'psd' | 'brushes' | 'picture';
+
+/**
+ * What a file is, by its first bytes, as browsers and phones know neither
+ * what a PSD nor what a project is, and rename both. Only of what these don't
+ * know is the type asked, or the name, and then only whether to try it as a
+ * picture. Null for everything else.
+ */
+export async function fileKind(file: File): Promise<FileKind | null> {
+  const head = await read(file, 0, KIND_BYTES), size = head.byteLength;
+  if (size < 4) return null;
+  // One of ours that something took for text on the way is still one, and damaged.
+  if (says(head, 0, '\x89KTC')) return 'project';
+  if (says(head, 0, '8BPS')) return size >= 6 && [1, 2].includes(head.getUint16(4)) ? 'psd' : null;
+  if (isPicture(head)) return 'picture';
+  if (isBrushes(head)) return 'brushes';
+  return file.type.startsWith('image/') || /\.svg$/i.test(file.name) ? 'picture' : null;
+}
+
+function isPicture(head: DataView): boolean {
+  return says(head, 0, '\x89PNG') || says(head, 0, '\xff\xd8\xff') || says(head, 0, 'GIF8')
+    || (says(head, 0, 'RIFF') && says(head, 8, 'WEBP'))
+    || (says(head, 0, 'BM') && head.byteLength >= 18 && BITMAP_HEADERS.includes(head.getUint32(14, true)))
+    || (says(head, 4, 'ftyp') && PICTURE_BRANDS.some(brand => says(head, 8, brand)))
+    || isSvg(head);
+}
+
+/** Drawing programs put a declaration and a comment before it. (A page of HTML can have one in it.) */
+function isSvg(head: DataView): boolean {
+  const text = new TextDecoder().decode(head);
+  return !text.includes('\0') && /<svg[\s>]/i.test(text) && !/<html[\s>]/i.test(text);
+}
+
+/** Photoshop's .abr: the old kind with its number of brushes and the type of the first, the newer one with a block of a kind that has a name. */
+function isBrushes(head: DataView): boolean {
+  if (head.byteLength < 8) return false;
+  const version = head.getUint16(0);
+  return version === 1 || version === 2 ? head.getUint16(2) > 0 && [1, 2].includes(head.getUint16(4))
+    : version >= 6 && version <= 10 && says(head, 4, '8BIM');
 }
 
 /**

@@ -289,6 +289,21 @@ async function decodeRaw(blob: Blob, raw: { width: number; height: number; body?
   return new ImageData(new Uint8ClampedArray(pixels.buffer), width, height);
 }
 
+/** A picture as a page shows it, also of kinds that `createImageBitmap` doesn't take, such as SVG. */
+export async function loadImage(blob: Blob): Promise<HTMLImageElement> {
+  const url = URL.createObjectURL(blob);
+  try {
+    return await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new PixelDecodeError('The picture could not be decoded'));
+      image.src = url;
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 /** Any picture that the browser can read; a PixelDecodeError for what it can't make sense of. */
 export async function decodePicture(blob: Blob): Promise<ImageBitmap> {
   try {
@@ -453,11 +468,10 @@ export async function imageDataToBlob(imageData: ImageData): Promise<Blob> {
   return encodePng(imageData);
 }
 
-function encodePng(imageData: ImageData): Promise<Blob> {
+async function encodePng(imageData: ImageData): Promise<Blob> {
   const canvas = document.createElement('canvas');
   canvas.width = imageData.width;
   canvas.height = imageData.height;
-  const ctx = canvas.getContext('2d')!;
-  ctx.putImageData(imageData, 0, 0);
+  contextOf(canvas).putImageData(imageData, 0, 0);
   return canvasToBlob(canvas).finally(() => freeCanvas(canvas));
 }
