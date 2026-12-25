@@ -92,6 +92,8 @@ class PixelContext {
   }
   drawImage(src: unknown, ...args: number[]) {
     if (!(src instanceof HTMLCanvasElement)) return;
+    // As browsers do, of one that was freed too.
+    if (!src.width || !src.height) throw new DOMException('The image argument is a canvas element with a width or height of 0.', 'InvalidStateError');
     const from = contexts.get(src);
     if (!from) return;
     let sx = 0, sy = 0, sw = src.width, sh = src.height, dx: number, dy: number, dw = src.width, dh = src.height;
@@ -303,4 +305,29 @@ export function failCanvas(nth: number, width: number, height: number) {
       HTMLCanvasElement.prototype.getContext = context;
     },
   };
+}
+
+/**
+ * Until mocks are restored, canvases that have a context can take no more than
+ * `limit` bytes together, however long ago they were last used: each counts
+ * until its size is set to 0, as if none were ever collected. The one that
+ * would go past it gets no context, as in Safari. Those that `counts` says no
+ * to are left out of it. For after `installPixelCanvas`.
+ */
+export function limitCanvases(limit: number, counts: (canvas: HTMLCanvasElement) => boolean = () => true) {
+  const live = new Set<HTMLCanvasElement>(), context = vi.mocked(HTMLCanvasElement.prototype.getContext).getMockImplementation()!;
+  const taken = () => [...live].reduce((bytes, { width, height }) => bytes + width * height * 4, 0);
+  const says = { limit, taken, live: () => [...live].filter(({ width }) => width > 0), refused: 0, most: 0 };
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement, ...args: unknown[]) {
+    if (!live.has(this) && counts(this)) {
+      if (taken() + this.width * this.height * 4 > says.limit) {
+        says.refused++;
+        return null;
+      }
+      live.add(this);
+      says.most = Math.max(says.most, taken());
+    }
+    return (context as (...args: unknown[]) => unknown).apply(this, args);
+  } as typeof HTMLCanvasElement.prototype.getContext);
+  return says;
 }

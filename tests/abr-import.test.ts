@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseAbr, AbrParseError } from '../src/engine/abr/index.ts';
-import { planAbrImport } from '../src/engine/abr/to-brushes.ts';
+import { planAbrImport as planImport } from '../src/engine/abr/to-brushes.ts';
 import { normalizeBrushDescriptor } from '../src/engine/brush-presets.ts';
 import { BrushLibrary, toBrushPreset } from '../src/engine/brush-library.ts';
 import { clearCustomTexturePatterns, getTexturePattern, unregisterTexturePattern } from '../src/engine/brush-texture.ts';
@@ -17,6 +17,17 @@ afterEach(() => {
   clearTipMasks();
   clearCustomTexturePatterns();
 });
+
+/** What the import makes of a file; every brush in it must be one that can be stored and read again as it is. */
+const planAbrImport: typeof planImport = async (...args) => {
+  const plan = await planImport(...args);
+  for (const { descriptor, tipKey } of plan.brushes) {
+    // (The library puts in which tip it is.)
+    const stored = tipKey ? { ...descriptor, tip: { ...descriptor.tip, imageId: tipKey } } : descriptor;
+    expect(normalizeBrushDescriptor(stored)).toEqual(stored);
+  }
+  return plan;
+};
 
 const ramp = (n: number) => Array.from({ length: n }, (_, i) => (i * 37) % 256);
 

@@ -31,7 +31,7 @@ const MAGIC = 0x4b54434d; // "KTCM"
 const VERSION = 1;
 /** Magic, version, tile side, width, height, number of data tiles, whether the rest is deflated. */
 const HEADER_BYTES = 7 * 4;
-/** Tile sides taken for real: with a smaller one, a broken header could ask for gigabytes. */
+/** Tile sides taken for real: with a smaller one, a broken header could ask for gigabytes, and so with one larger than the mask, unless it is as small as ours. */
 const MIN_TILE = 16, MAX_TILE = 4096;
 
 const EMPTY = 0, FULL = 1, FIRST_DATA = 2;
@@ -102,7 +102,7 @@ async function fromBlob({ width, height, blob }: EncodedMask): Promise<Mask> {
   checkSize(w, h);
   if (w !== width || h !== height) throw new PixelDecodeError('Stored mask is of another size than its record says');
   const places = Math.ceil(w / side) * Math.ceil(h / side);
-  if (side < MIN_TILE || side > MAX_TILE || count > places) throw new PixelDecodeError('Stored mask has impossible tiles');
+  if (side < MIN_TILE || side > Math.min(MAX_TILE, Math.max(MASK_TILE, w, h)) || count > places) throw new PixelDecodeError('Stored mask has impossible tiles');
   const length = places * 4 + count * side * side;
   const rest = blob.slice(HEADER_BYTES);
   let body: Uint8Array<ArrayBuffer>;

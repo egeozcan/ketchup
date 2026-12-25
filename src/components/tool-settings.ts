@@ -7,7 +7,7 @@ import { storageBackendContext, projectServiceContext } from '../storage/storage
 import type { StampEntry } from '../storage/types.js';
 import type { PressureCurveName, TipShape, OrientationMode, BrushDescriptor, BrushDynamics, BrushJitter, BrushPreset, BrushBlendMode, BrushTexture, TextureMode } from '../engine/types.js';
 import { BRUSH_BLEND_MODE_LABELS, TEXTURE_MODE_LABELS } from '../engine/types.js';
-import { BRUSH_PRESETS, MAX_SCATTER, MAX_SCATTER_COUNT, colorDynamicsActive, copyDescriptor, MIN_AIRBRUSH_RATE, MAX_AIRBRUSH_RATE, normalizeAirbrushRate } from '../engine/brush-presets.js';
+import { BRUSH_PRESETS, MAX_SCATTER, MAX_SCATTER_COUNT, colorDynamicsActive, copyDescriptor, MIN_AIRBRUSH_RATE, MAX_AIRBRUSH_RATE, MIN_BRUSH_SIZE, MAX_BRUSH_SIZE, normalizeAirbrushRate } from '../engine/brush-presets.js';
 import { texturePatternList } from '../engine/brush-texture.js';
 import { editedMask } from '../engine/layer-mask.js';
 import { getDefaultTipDescriptor, getTipCapabilities } from '../engine/brush-capabilities.js';
@@ -2921,8 +2921,8 @@ export class ToolSettings extends LitElement {
         <label>${activeTool === 'stamp' ? 'Stamp size' : 'Size'}</label>
         <input
           type="range"
-          min=${activeTool === 'stamp' ? MIN_STAMP_SIZE : 1}
-          max=${activeTool === 'stamp' ? MAX_STAMP_SIZE : 150}
+          min=${activeTool === 'stamp' ? MIN_STAMP_SIZE : MIN_BRUSH_SIZE}
+          max=${activeTool === 'stamp' ? MAX_STAMP_SIZE : MAX_BRUSH_SIZE}
           aria-label=${activeTool === 'stamp' ? 'Stamp size' : 'Brush size'}
           .value=${String(activeTool === 'stamp' ? stampSize : brushSize)}
           @input=${activeTool === 'stamp' ? this._onStampSize : this._onBrushSize}

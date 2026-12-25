@@ -146,6 +146,23 @@ describe('a layer with a mask, in the list', () => {
     const { data } = put.mock.calls[0][0];
     expect([data[0], data[47 * 4]]).toEqual([255, 0]);
   });
+
+  it('draws both later where the browser has no room for their canvases', async () => {
+    const context = vi.mocked(HTMLCanvasElement.prototype.getContext).getMockImplementation()!;
+    let full = true;
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement, ...args: unknown[]) {
+      return full && this.matches('.layer-thumb, .mask-thumb') ? null : (context as (...args: unknown[]) => unknown).apply(this, args);
+    } as typeof HTMLCanvasElement.prototype.getContext);
+    const s = await mount(new LayersPanel(), stateOf('a b', 'a', { a: { mask: mask() } }));
+    full = false;
+    const of = (what: string) => s.row('a').querySelector<HTMLCanvasElement>(what)!.getContext('2d')!;
+    const put = vi.spyOn(of('.mask-thumb'), 'putImageData').mockClear(), draw = vi.spyOn(of('.layer-thumb'), 'drawImage').mockClear();
+    // Each once, though nothing about the layers is another.
+    await s.show({});
+    await s.show({});
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(draw.mock.calls.length).toBeGreaterThan(0);
+  });
 });
 
 describe('the list\'s mask button', () => {

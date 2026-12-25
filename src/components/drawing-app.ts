@@ -3,7 +3,7 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import { ContextProvider } from '@lit/context';
 import { drawingContext, viewportContext, type AddLayerOptions, type DrawingContextValue, type ViewportValue } from '../contexts/drawing-context.js';
 import { isBrushBlendMode, type BlendMode, type BrushDescriptor, type GroupBlendMode, type TipDescriptor, type InkDescriptor, type BrushDynamics, type BrushJitter, type BrushScatter, type BrushColorDynamics, type BrushFade, type BrushTexture } from '../engine/types.js';
-import { copyDescriptor, getDefaultDescriptor, getPresetById, normalizeBrushDescriptor } from '../engine/brush-presets.js';
+import { copyDescriptor, getDefaultDescriptor, getPresetById, MAX_BRUSH_SIZE, MIN_BRUSH_SIZE, normalizeBrushDescriptor } from '../engine/brush-presets.js';
 import { BrushLibrary, toBrushPreset } from '../engine/brush-library.js';
 import { AbrParseError } from '../engine/abr/errors.js';
 import type { TipMask } from '../engine/tip-mask.js';
@@ -20,7 +20,7 @@ import type { DrawingCanvas } from './drawing-canvas.js';
 import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
 import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, ProjectStateRecord, SerializedLayer, SerializedLayerMask, SerializedMask, StampEntry } from '../storage/types.js';
 import { stateBlobRefs } from '../storage/types.js';
-import { createLayerCanvas, canvasToBlob, hasPaper } from '../utils/canvas-helpers.js';
+import { createLayerCanvas, canvasToBlob, freeCanvas, hasPaper, makeLayerCanvas } from '../utils/canvas-helpers.js';
 import {
   addAdjustment, addCopy, addLayer, addMask, applyMask, clearLayers, deleteLayers, deleteMask, duplicateLayers, flattenLayers, groupLayers,
   invertMask, mergeLayers, mergeVisible, moveLayers, toggleClipping, toggleMask, toggleMaskLink, ungroupLayers, type StackChange,
@@ -31,11 +31,12 @@ import { descendants, imagePlace, paintPlace, repairStack, stackTree, whiteAroun
 import { planLayerPatches } from '../utils/layer-patches.js';
 import { hashImageData } from '../utils/image-diff.js';
 import { hashImageDataOffThread } from '../utils/hash-worker.js';
-import { historyByteBudget, historyThatFits, serializedHistoryCost } from '../utils/history-size.js';
+import { historyByteBudget, historyThatFits, openingBudget, serializedHistoryCost } from '../utils/history-size.js';
+import { OpeningMark, forgetOpening, openingIsMarked, openingWasTold, tellOfOpening } from '../utils/opening-mark.js';
 import {
   serializeLayerFromImageData, serializeLayerMask, serializeLayerMeta, deserializeLayers, serializeImages,
   serializeHistoryEntry, deserializeHistoryEntry, serializeMask, deserializeMask,
-  isCorruptRecord, MalformedRecordError, type LoadedMasks, type SavedLayerMask, type SerializedPixelLayer,
+  isCorruptRecord, MalformedRecordError, type LayersOptions, type LoadedMasks, type SavedLayerMask, type SerializedPixelLayer,
 } from '../utils/storage-serialization.js';
 import { selectionShapeForShortcut, toolForShortcut, CHILD_TOOL_SET } from './tool-icons.js';
 import { DEFAULT_STAMP_SIZE, normalizeStampSize } from '../tools/stamp-size.js';
@@ -150,6 +151,10 @@ function historyRecordBlobRefs(record: ProjectHistoryRecord): BlobRef[] {
 /** Largest .abr file read (bigger libraries exist, but not for a browser to hold twice over). */
 const MAX_ABR_FILE_BYTES = 512 * 1024 * 1024;
 
+/** What is said where a new document couldn't be made. */
+const noDocumentNotice = (err: unknown) => (
+  err instanceof RangeError ? "Couldn't make a canvas that large." : "Couldn't make the document.");
+
 @customElement('drawing-app')
 export class DrawingApp extends LitElement {
   static override styles = css`
@@ -236,7 +241,7 @@ export class DrawingApp extends LitElement {
       color: #ff8a8a;
     }
 
-    /* Another tab is editing this project: shown, not editable, here. */
+    /* Another tab is editing this project, or there isn't the memory for it: not editable here. */
     .read-only {
       position: absolute;
       inset: 0;
@@ -244,9 +249,11 @@ export class DrawingApp extends LitElement {
       display: flex;
       flex-direction: column;
       align-items: center;
-      justify-content: center;
+      justify-content: safe center;
       gap: 12px;
       padding: 16px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
       background: rgba(30, 30, 30, 0.72);
       color: #eee;
       font-size: 14px;
@@ -308,6 +315,14 @@ export class DrawingApp extends LitElement {
       color: #fff;
       font-size: 14px;
       cursor: pointer;
+    }
+
+    .read-only .other-way {
+      flex: none;
+      min-height: 40px;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      /* (The toolbar shows through the overlay under a long list's end.) */
+      background: #262626;
     }
 
     drawing-canvas {
@@ -377,9 +392,9 @@ export class DrawingApp extends LitElement {
 
   private _layerCounter = 0;
 
-  private _createLayer(width: number, height: number): PixelLayer {
+  /** A new layer; a RangeError where the browser has no canvas for it. */
+  private _createLayer(width: number, height: number, canvas = makeLayerCanvas(width, height)): PixelLayer {
     this._layerCounter++;
-    const canvas = createLayerCanvas(width, height);
     return {
       id: generateUUID(),
       name: `Layer ${this._layerCounter}`,
@@ -617,7 +632,7 @@ export class DrawingApp extends LitElement {
     super();
     // whenReady() callers see the failure; nobody awaiting it is not an error.
     this._ready.catch(() => {});
-    const layer = this._createLayer(800, 600);
+    const layer = this._createLayer(800, 600, createLayerCanvas(800, 600));
     this._state = {
       activeTool: 'pencil',
       strokeColor: '#000000',
@@ -1042,18 +1057,34 @@ export class DrawingApp extends LitElement {
   /**
    * Make `meta` the current project and run `load` to bring its content in.
    * No save runs until the load finishes, since until then the canvas still
-   * holds the previous project. Once loaded, it reads as unmodified. `stored`
-   * says `load` brings in what storage holds (`_loadProject`): if that fails
-   * the project is never saved over. A fresh document's failure is rethrown.
+   * holds the previous project. Once loaded, it reads as unmodified. `load` is
+   * given the signal that calls it off: another project is opened meanwhile,
+   * or `signal` says so.
+   *
+   * `stored` says that it brings in what storage holds (`_loadProject`): if
+   * that fails the project is never saved over, and for want of memory it
+   * stays the open one, with a way to try again. A fresh document's failure is
+   * rethrown, with a blank one open in its place, unless `hasWayBack`: then
+   * nothing is done about either, as `_enterOrReturn` will.
    */
-  private async _enterProject(meta: StorageProjectMeta, load: () => Promise<void>, stored = false) {
+  private async _enterProject(
+    meta: StorageProjectMeta, load: (signal: AbortSignal) => Promise<void>, stored = false,
+    { signal, hasWayBack = false }: { signal?: AbortSignal; hasWayBack?: boolean } = {},
+  ) {
     const generation = ++this._enterGeneration;
     // Another project was opened meanwhile: this one's load must not land,
     // nor wait any longer for another tab's save.
     const superseded = () => generation !== this._enterGeneration;
     this._enterAbort?.abort();
+    this._openingMark?.end();
+    this._openingMark = null;
     const abort = this._enterAbort = new AbortController();
+    const cancel = () => abort.abort(signal!.reason);
+    signal?.addEventListener('abort', cancel);
+    if (signal?.aborted) cancel();
+    let mark: OpeningMark | null = null;
     let loadError: unknown = null;
+    let isIn = false;
     this._projectLoads++;
     this._keptElsewhere = false;
     this._stranded = false;
@@ -1061,6 +1092,7 @@ export class DrawingApp extends LitElement {
     this._overlayProjects = false;
     this._projectGone = false;
     this._noCanvas = false;
+    this._retryOpen = null;
     // A failure of the last project's saves isn't this one's.
     this._saveFailed = false;
     this._clearSaveError();
@@ -1082,18 +1114,32 @@ export class DrawingApp extends LitElement {
       else await this._saveSettled(meta.id, abort.signal);
       if (superseded()) return;
       let noCanvas = false;
+      if (stored && !this.embedded && this._ownsProject(meta.id)) mark = this._openingMark = new OpeningMark(meta.id);
       try {
-        await load();
+        abort.signal.throwIfAborted();
+        await load(abort.signal);
+        isIn = this._currentProject?.id === meta.id;
       } catch (err) {
         if (superseded()) return;
-        if (!stored) {
-          // Nothing of this project is stored, so nothing is at risk: carry
+        if (hasWayBack) throw err;
+        if (stored && err instanceof RangeError && this._currentProject?.id === meta.id) {
+          // It is all in storage, only too much for this device just now:
+          // nothing takes its place, and nothing is saved over it.
+          console.error('No memory to open the project:', err);
+          this._unsavableProjectId = meta.id;
+          this._retryOpen = () => this._switchTo(meta.id);
+          this._dirty = false;
+          noCanvas = true;
+        } else {
+          // Nothing of a new project is stored, so nothing is at risk: carry
           // on in a blank document of the default size and report the failure.
-          console.error('Could not make the document:', err);
-          loadError = err;
-          if (!this.embedded) {
-            this._notice = err instanceof RangeError
-              ? "Couldn't make a canvas that large." : "Couldn't make the document.";
+          // Over a stored one, whatever is on the canvas is never saved.
+          console.error(stored ? 'Failed to open the project:' : 'Could not make the document:', err);
+          if (stored) {
+            this._unsavableProjectId = meta.id;
+          } else {
+            loadError = err;
+            if (!this.embedded) this._notice = noDocumentNotice(err);
           }
           try {
             await this._resetToFreshProject();
@@ -1101,17 +1147,6 @@ export class DrawingApp extends LitElement {
             console.error('Could not start a blank document:', freshErr);
             noCanvas = true;
           }
-        } else {
-        // Whatever is on the canvas isn't this project's: it is never saved
-        // over it. A fresh canvas carries on (unsaved), or none at all.
-        console.error('Failed to open the project:', err);
-        this._unsavableProjectId = meta.id;
-        try {
-          await this._resetToFreshProject();
-        } catch (freshErr) {
-          console.error('Could not start a blank document:', freshErr);
-          noCanvas = true;
-        }
         }
       }
       if (superseded()) return;
@@ -1124,8 +1159,12 @@ export class DrawingApp extends LitElement {
       this._noCanvas = noCanvas;
       this._readOnly = noCanvas || !this._ownsProject(current.id);
     } finally {
+      signal?.removeEventListener('abort', cancel);
       this._projectLoads--;
       if (!superseded()) this._opening = false;
+      // It is on the screen some time after it is in.
+      if (isIn && mark && !superseded()) void Promise.resolve(this.canvas?.whenShown()).then(() => mark?.end());
+      else mark?.end();
       // Saves wait for loads to end; one may have come due meanwhile.
       if (this._projectLoads === 0 && this._dirty && !this._saveTimer && !this._savePromise) this._scheduleSave();
     }
@@ -1136,6 +1175,85 @@ export class DrawingApp extends LitElement {
     this._markSaved();
     this._rememberTabProject();
     if (loadError) throw loadError;
+  }
+
+  /** That of the project being opened, until it is on the screen. */
+  private _openingMark: OpeningMark | null = null;
+  /** "Try again" of a project that there wasn't the memory to open. */
+  private _retryOpen: (() => void) | null = null;
+
+  /**
+   * Opens `meta`, a project made for this, by `load`. If that fails, or
+   * `signal` calls it off, the project open before comes back and this one is
+   * deleted, and the error goes on. `goBack` brings that one's document in
+   * where storage doesn't have it.
+   */
+  private async _enterOrReturn(
+    meta: StorageProjectMeta, load: (signal: AbortSignal) => Promise<void>,
+    { stored = false, signal, goBack }: { stored?: boolean; signal?: AbortSignal; goBack?: () => Promise<void> } = {},
+  ) {
+    const previous = this._currentProject;
+    try {
+      await this._enterProject(meta, load, stored, { signal, hasWayBack: previous !== null });
+    } catch (err) {
+      if (previous) {
+        // Input was blocked, but a press may have begun before the block applied.
+        this.canvas?.cancelGesture();
+        // As stored now, not as it is on screen: its lock was let go of for
+        // the other's, and it may have had to make room.
+        await (goBack ? goBack() : this._enterProject(previous, () => this._loadProject(previous.id), true))
+          .catch(backErr => console.error('Could not return to the previous document:', backErr));
+        if (this._currentProject?.id !== meta.id) await this._projectService!.deleteProject(meta.id).catch(() => {});
+      }
+      // Without one to go back to it is open, in a blank document.
+      this._announceProjects();
+      this._projectList = await this._backend!.projects.list().catch(() => this._projectList);
+      throw err;
+    }
+  }
+
+  /** Opens a project by the person's choice, once the open one is stored. */
+  private _switchTo(id: string) {
+    const request = ++this._switchRequest;
+    const doSwitch = async () => {
+      if (!(await this._beginSwitch(request))) return;
+      const meta = this._projectList.find(p => p.id === id);
+      if (!meta) return;
+      await this._enterProject(meta, () => this._loadProject(id), true);
+    };
+    doSwitch()
+      .catch(err => console.error('Switch project failed:', err))
+      .finally(() => this._endSwitch(request));
+  }
+
+  /** Those projects of `list` that a page died of when they were opened last, but for one that a tab has by now. */
+  private async _leftOpenings(list: StorageProjectMeta[]): Promise<StorageProjectMeta[]> {
+    const marked = this.embedded ? [] : list.filter(p => openingIsMarked(p.id));
+    if (marked.length === 0) return marked;
+    const { held = [] } = await Promise.resolve(this._locks?.query?.()).catch(() => null) ?? {};
+    return marked.filter(p => !held.some(lock => lock.name === `ketchup-project:${p.id}`));
+  }
+
+  /** The first of `list` that may be opened without having been chosen. */
+  private async _firstToOpen(list: StorageProjectMeta[]): Promise<StorageProjectMeta | null> {
+    const left = await this._leftOpenings(list);
+    return list.find(p => !left.includes(p)) ?? null;
+  }
+
+  /** Makes a project with a blank document, where there is none to open. */
+  private async _enterNewProject(load = async () => {
+    await this._resetToFreshProject();
+    this.canvas?.resetView();
+  }) {
+    const name = freeProjectName(this._projectList.map(p => p.name));
+    const meta = await this._backend!.projects.create({ name, thumbnailRef: null });
+    this._projectList = [meta, ...this._projectList];
+    try {
+      await this._enterProject(meta, load);
+    } finally {
+      this._announceProjects();
+    }
+    this._markDirty();
   }
 
   /** The project this tab had open before a reload (standalone). */
@@ -1203,6 +1321,8 @@ export class DrawingApp extends LitElement {
   @state() private _projectGone = false;
   /** A short message about something that happened to the project list or the open project. */
   @state() private _notice = '';
+  /** A button in the notice that says `of`. */
+  private _noticeButton: { of: string; label: string; press: () => void } | null = null;
   /** Saving that work as a new project. */
   @state() private _keeping = false;
   /** Waiting to load a project another tab is still saving. */
@@ -1462,7 +1582,11 @@ export class DrawingApp extends LitElement {
    */
   private async _deleteUnlessOpenElsewhere(id: string): Promise<boolean> {
     const locks = this._locks;
-    const remove = async () => { await this._projectService!.deleteProject(id); return true; };
+    const remove = async () => {
+      await this._projectService!.deleteProject(id);
+      forgetOpening(id);
+      return true;
+    };
     if (!locks || this._projectLock?.id === id) return remove();
     return locks.request(`ketchup-project:${id}`, { ifAvailable: true }, lock => (lock ? remove() : false));
   }
@@ -1540,22 +1664,9 @@ export class DrawingApp extends LitElement {
     const list = await backend.projects.list();
     this._projectList = list;
     this._notice = `"${gone}" was deleted in another tab.`;
-    if (list.length > 0) {
-      const next = list[0];
-      await this._enterProject(next, () => this._loadProject(next.id), true);
-    } else {
-      const meta = await backend.projects.create({ name: 'Untitled', thumbnailRef: null });
-      this._projectList = [meta];
-      try {
-        await this._enterProject(meta, async () => {
-          await this._resetToFreshProject();
-          this.canvas?.resetView();
-        });
-      } finally {
-        this._announceProjects();
-      }
-      this._markDirty();
-    }
+    const next = await this._firstToOpen(list);
+    if (next) await this._enterProject(next, () => this._loadProject(next.id), true);
+    else await this._enterNewProject();
   }
 
   /**
@@ -2910,13 +3021,11 @@ export class DrawingApp extends LitElement {
         return;
       }
       const current = this._state.brush.size;
-      const maxSize = 150;
-      const minSize = 1;
       if (key === ']') {
-        const newSize = Math.min(maxSize, Math.max(current + 1, Math.round(current * 1.1)));
+        const newSize = Math.min(MAX_BRUSH_SIZE, Math.max(current + 1, Math.round(current * 1.1)));
         this._updateBrush({ size: newSize });
       } else {
-        const newSize = Math.max(minSize, Math.min(current - 1, Math.round(current / 1.1)));
+        const newSize = Math.max(MIN_BRUSH_SIZE, Math.min(current - 1, Math.round(current / 1.1)));
         this._updateBrush({ size: newSize });
       }
     } else if (!ctrl && !e.altKey && (e.key === '{' || e.key === '}')) {
@@ -3042,18 +3151,79 @@ export class DrawingApp extends LitElement {
     });
   }
 
-  private async _resetToFreshProject(width = 800, height = 600, background: string | null = '#ffffff') {
-    this.canvas?.finishWork();
-    const w = width;
-    const h = height;
-    const prevCounter = this._layerCounter;
-    this._layerCounter = 0;
-    const layer = this._createLayer(w, h);
-    // A canvas the browser can't back fails here, before the state changes.
-    if (!layer.canvas.getContext('2d')) {
-      this._layerCounter = prevCounter;
-      throw new RangeError(`This browser cannot make a ${w}\u00d7${h} canvas`);
+  /** The layers of a drawing that is kept while another takes its place, to go back to where that fails. */
+  private _keptLayers: readonly Layer[] | null = null;
+  /** Those that stand in for a drawing that was let go of: a page of one pixel. */
+  private _noLayers: readonly Layer[] | null = null;
+
+  /** Frees the canvases of layers that aren't there any more: whoever needs their pixels again has them from history or storage. */
+  private _freeLayers(layers: readonly Layer[]) {
+    const used = new Set([...this._state.layers, ...this._keptLayers ?? []].filter(isPixelLayer).map(({ canvas }) => canvas));
+    for (const layer of layers) if (isPixelLayer(layer) && !used.has(layer.canvas)) freeCanvas(layer.canvas);
+  }
+
+  /**
+   * Lets go of all that the open drawing takes, for another to be opened in
+   * its place; false if there is none to let go of (any more).
+   */
+  private async _letGoOfDocument(): Promise<boolean> {
+    const { layers } = this._state;
+    if (layers === this._noLayers || layers === this._keptLayers) return false;
+    // (Even this may get no context as long as the others are there.)
+    const page = this._createLayer(1, 1, createLayerCanvas(1, 1)), noLayers = this._noLayers = [page];
+    this._state = {
+      ...this._state, layers: noLayers, activeLayerId: page.id, ...NO_MASK_EDITED, documentWidth: 1, documentHeight: 1, childMode: false,
+    };
+    await this.updateComplete;
+    this.canvas?.setHistory([], -1);
+    // It is stored, or what isn't was given up when the other was chosen.
+    this._dirty = false;
+    this._trackLoadedProject(null, [], []);
+    this._freeLayers(layers);
+    return true;
+  }
+
+  /**
+   * Gives what `make` does, which takes a canvas of this size for each of
+   * `count` layers. Where they are too much for this device beside those of
+   * the open drawing, that is let go of first; and as nobody can say what is
+   * too much, also if a canvas is refused, whereupon `make` begins again. (Not
+   * once `signal` has called it off: the drawing may be another opening's.)
+   */
+  private async _withRoom<T>(
+    width: number, height: number, count: number, signal: AbortSignal | undefined, make: () => Promise<T>,
+  ): Promise<T> {
+    const open = this._state.layers.filter(isPixelLayer).reduce((bytes, { canvas }) => bytes + canvas.width * canvas.height * 4, 0);
+    if (open + width * height * 4 * count > openingBudget(width, height)) await this._letGoOfDocument();
+    try {
+      return await make();
+    } catch (err) {
+      if (!(err instanceof RangeError) || signal?.aborted || !(await this._letGoOfDocument())) throw err;
+      return make();
     }
+  }
+
+  /** Opens a blank document in the project that is being opened; a RangeError where the browser can't have one of this size. */
+  private async _resetToFreshProject(width = 800, height = 600, background: string | null = '#ffffff') {
+    // A later opening replaces this one.
+    const signal = this._enterAbort?.signal;
+    this.canvas?.finishWork();
+    const layer = await this._withRoom(width, height, 1, signal, async () => {
+      signal?.throwIfAborted();
+      this._layerCounter = 0;
+      return this._createLayer(width, height);
+    });
+    const replaced = this._state.layers;
+    try {
+      signal?.throwIfAborted();
+      await this._showFreshDocument(layer, background, signal);
+    } finally {
+      this._freeLayers([...replaced, layer]);
+    }
+  }
+
+  private async _showFreshDocument(layer: PixelLayer, background: string | null, signal?: AbortSignal) {
+    const { width, height } = layer.canvas;
     this._state = {
       activeTool: 'pencil',
       strokeColor: '#000000',
@@ -3073,8 +3243,8 @@ export class DrawingApp extends LitElement {
       ...NO_MASK_EDITED,
       // On phones the layers sheet would cover the toolbar, so start it closed.
       layersPanelOpen: !this._isMobile,
-      documentWidth: w,
-      documentHeight: h,
+      documentWidth: width,
+      documentHeight: height,
       cropAspectRatio: 'free',
       fontFamily: 'sans-serif',
       fontSize: 24,
@@ -3089,11 +3259,12 @@ export class DrawingApp extends LitElement {
     // Child mode, which kept the compact layout at any width, is off now.
     if (this._layoutWidth > 0) this._updateMobileLayout(this._layoutWidth);
     await this.updateComplete;
+    signal?.throwIfAborted();
     this.canvas?.setHistory([], -1);
     if (background) {
       const ctx = layer.canvas.getContext('2d')!;
       ctx.fillStyle = background;
-      ctx.fillRect(0, 0, layer.canvas.width, layer.canvas.height);
+      ctx.fillRect(0, 0, width, height);
     }
     this.canvas?.composite();
     this._dirty = false;
@@ -3104,213 +3275,20 @@ export class DrawingApp extends LitElement {
     if (this._isMobile) this._desktopLayersPanelOpen = true;
   }
 
+  /**
+   * Brings in what storage holds of the project that is being opened. Where
+   * that can't be read, which leaves it as it is, work carries on in a new
+   * project; only for want of memory, or if it is called off, this fails.
+   */
   private async _loadProject(projectId: string) {
     // Opened by `_enterProject`: a later opening replaces this one.
-    const generation = this._enterGeneration;
+    const generation = this._enterGeneration, signal = this._enterAbort?.signal;
     const superseded = () => generation !== this._enterGeneration;
     try {
-      this.canvas?.finishWork();
-      const record = await this._backend!.state.get(projectId);
-      if (superseded()) return;
-      if (!record) {
-        // Deleted by another tab (a project not yet saved still has its entry).
-        if (!(await this._backend!.projects.get(projectId).catch(() => ({})))) {
-          if (superseded()) return;
-          await this._replaceDeletedProject(projectId);
-          return;
-        }
-        await this._resetToFreshProject();
-        return;
-      }
-
-      const MAX_DIMENSION = 16384;
-      if (record.canvasWidth <= 0 || record.canvasWidth > MAX_DIMENSION ||
-          record.canvasHeight <= 0 || record.canvasHeight > MAX_DIMENSION) {
-        console.error('Invalid canvas dimensions in saved state:', record.canvasWidth, record.canvasHeight);
-        await this._resetToFreshProject();
-        return;
-      }
-
-      const blobs = this._backend!.blobs;
-      if (record.layers.length === 0) {
-        await this._resetToFreshProject();
-        return;
-      }
-      const { layers, missing, maskLost } = await deserializeLayers(record.layers, record.canvasWidth, record.canvasHeight, blobs);
-      if (superseded()) return;
-      if (layers.length === 0) throw new MalformedRecordError('None of the stored layers can be used');
-
-      const allHistoryRecords = await this._backend!.history.getEntries(projectId);
-      // An interrupted save or failed rollback can leave the new pixels
-      // paired with an old undo branch. Keep the pixels but never replay that
-      // branch. The next successful save removes its records and blobs.
-      const keys = record.historyKeys;
-      const matchingHistory = keys === undefined || (Array.isArray(keys) &&
-        keys.length === allHistoryRecords.length &&
-        allHistoryRecords.every((r, i) => (r.entryKey ?? r.index) === keys[i]));
-      const total = matchingHistory ? allHistoryRecords.length : 0;
-      // The stored index counts from the oldest stored entry, kept or not.
-      const storedIndex = Math.max(-1, Math.min(record.historyIndex ?? (total - 1), total - 1));
-      // Decode only what the undo stack has room for, by the very limits it
-      // was built under, one entry at a time so decoded pixels don't pile up
-      // beyond them. What isn't decoded is dropped from the stack, so the
-      // first save deletes it from storage too.
-      const fits = historyThatFits(
-        allHistoryRecords.slice(0, total).map(r => serializedHistoryCost(r.entry)), storedIndex, historyByteBudget());
-      const masks: LoadedMasks = new Map();
-      let loaded: { record: ProjectHistoryRecord; entry: HistoryEntry }[] = [];
-      let loadedIndex = -1;
-      for (let i = 0; i < total; i++) {
-        if (!fits[i]) continue;
-        const historyRecord = allHistoryRecords[i];
-        try {
-          loaded.push({ record: historyRecord, entry: await deserializeHistoryEntry(historyRecord.entry, blobs, masks) });
-          if (i <= storedIndex) loadedIndex = loaded.length - 1;
-        } catch (err) {
-          if (superseded()) return;
-          // Only corrupt data is dropped; any other failure fails the load,
-          // so history isn't deleted by a hiccup.
-          if (!isCorruptRecord(err)) throw err;
-          console.error('Dropping undecodable history entry:', err);
-          // Only what was selected: every other step is right without it.
-          if (historyRecord.entry?.type === 'selection') continue;
-          // An undecodable entry costs the history, not the project: drop it
-          // and everything older (or, for a redo entry, it and what follows).
-          if (i > storedIndex) break;
-          loaded = [];
-          loadedIndex = -1;
-        }
-        if (superseded()) return;
-      }
-      const history = loaded.map(l => l.entry);
-      const historyRecords = loaded.map(l => l.record);
-      let selection: Mask | null = null;
-      if (record.selection) {
-        try {
-          const mask = await deserializeMask(record.selection, blobs, masks);
-          if (mask.width !== record.canvasWidth || mask.height !== record.canvasHeight) {
-            throw new MalformedRecordError(`The selection is ${mask.width}\u00d7${mask.height} in size`);
-          }
-          selection = mask;
-        } catch (err) {
-          // Whatever the reason, an outline isn't worth the project.
-          console.error('Opening the project without its selection:', err);
-        }
-        if (superseded()) return;
-      }
-      // Revisions identify an unedited decoded canvas even for legacy blobs without hashes.
-      const layerBlobs = new Map(record.layers.flatMap(({ id, pixelHash, imageBlobRef, patches }): [string, SavedLayerBlob][] => (
-        imageBlobRef ? [[id, { hash: pixelHash ?? '', blobRef: imageBlobRef, patches }]] : [])));
-
-      // Restore layer counter to max existing layer number
-      const maxNum = layers.reduce((max, l) => {
-        const match = l.name.match(/^Layer (\d+)$/);
-        return match ? Math.max(max, parseInt(match[1])) : max;
-      }, 0);
-      this._layerCounter = maxNum;
-      // There is always a layer to paint on.
-      if (!layers.some(isPixelLayer)) layers.push(this._createLayer(record.canvasWidth, record.canvasHeight));
-      // Validate activeLayerId — fall back to the first of those if the saved
-      // ID doesn't match any loaded layer (e.g. data corruption).
-      const validActiveId = layers.some(l => l.id === record.activeLayerId)
-        ? record.activeLayerId
-        : layers.find(isPixelLayer)!.id;
-      // Restore brush descriptor from flat saved fields (backward compat)
-      const ts = record.toolSettings;
-      const restoredBrush: BrushDescriptor = normalizeBrushDescriptor({
-        size: ts.brushSize,
-        opacity: ts.opacity,
-        flow: ts.flow,
-        hardness: ts.hardness,
-        spacing: ts.spacing,
-        pressureSize: ts.pressureSize,
-        pressureOpacity: ts.pressureOpacity,
-        pressureCurve: ts.pressureCurve,
-        tip: ts.tip,
-        ink: ts.ink,
-        dynamics: ts.dynamics as BrushDynamics | undefined,
-        jitter: ts.jitter as BrushJitter | undefined,
-        scatter: ts.scatter as BrushScatter | undefined,
-        color: ts.color as BrushColorDynamics | undefined,
-        fade: ts.fade as BrushFade | undefined,
-        texture: ts.texture as BrushTexture | undefined,
-        blendMode: ts.blendMode as BrushDescriptor['blendMode'] | undefined,
-        airbrush: ts.airbrush,
-        airbrushRate: ts.airbrushRate,
-      });
-      this._state = {
-        activeTool: ts.activeTool === 'marker' as string ? 'pencil' : ts.activeTool,
-        strokeColor: ts.strokeColor,
-        fillColor: ts.fillColor,
-        useFill: ts.useFill,
-        brush: restoredBrush,
-        activePreset: ts.activePreset ?? 'round',
-        isPresetModified: ts.isPresetModified ?? false,
-        stampImage: null,
-        activeStampId: null,
-        stampSize: normalizeStampSize(ts.stampSize),
-        fillTolerance: normalizeFillTolerance(ts.fillTolerance),
-        selectOptions: normalizeSelectOptions(ts.selectOptions),
-        selectMode: this._state.selectMode,
-        layers,
-        activeLayerId: validActiveId,
-        ...NO_MASK_EDITED,
-        layersPanelOpen: record.layersPanelOpen && !this._isMobile,
-        documentWidth: record.canvasWidth,
-        documentHeight: record.canvasHeight,
-        cropAspectRatio: ts.cropAspectRatio ?? 'free',
-        fontFamily: ts.fontFamily ?? 'sans-serif',
-        fontSize: ts.fontSize ?? 24,
-        fontBold: ts.fontBold ?? false,
-        fontItalic: ts.fontItalic ?? false,
-        eyedropperSampleAll: ts.eyedropperSampleAll ?? true,
-        stabilizer: normalizeStabilizer(ts.stabilizer),
-        symmetry: normalizeSymmetry(ts.symmetry, record.canvasWidth, record.canvasHeight),
-        childMode: ts.childMode ?? false,
-      };
-      this._lastSymmetryMode = this._symmetryBeforeChild = null;
-      this._activeBeforeChild = record.activeBeforeChild ?? null;
-      // The layout the view is restored into: the size observer may not have
-      // reported yet, and a phone restored in the desktop layout gets reset.
-      // Its content width, as the observer reports it (not the safe-area padding).
-      const style = getComputedStyle(this);
-      const width = this.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      if (width > 0) this._updateMobileLayout(width);
-      if (this._isMobile) this._desktopLayersPanelOpen = record.layersPanelOpen;
-      await this.updateComplete;
-      if (superseded()) return;
-      this.canvas?.setHistory(history, loadedIndex, selection);
-      this._dirty = false;
-      const kept = new Set(historyRecords);
-      this._trackLoadedProject(projectId, history, historyRecords, layerBlobs,
-        allHistoryRecords.filter(r => !kept.has(r)), loadedIndex);
-      this._savedLayerMasks = new Map(layers.flatMap(({ id, mask }): [string, SavedLayerMask][] => {
-        const stored = record.layers.find(l => l.id === id)?.mask;
-        return mask && stored ? [[id, { mask: mask.mask, stored }]] : [];
-      }));
-      this._savedSelection = selection && { mask: selection, stored: record.selection! };
-      if (missing || maskLost) {
-        this._notice = [
-          missing && 'Some groups or adjustments of this drawing couldn\u2019t be read and are missing.',
-          maskLost && 'Part of a layer\u2019s mask couldn\u2019t be read.',
-        ].filter(Boolean).join(' ');
-      }
-      // Loaded after all: what is stored is in, and saves go on over it.
-      if (this._unsavableProjectId === projectId) this._unsavableProjectId = null;
-      // Restore saved viewport or fall back to centering for legacy records
-      if (this._state.childMode) {
-        // The whole of it always; the canvas also sees to that as its layout settles.
-        this.canvas?.showWholeDocument();
-      } else if (record.zoom != null && record.panX != null && record.panY != null) {
-        const savedSize = record.viewportWidth != null && record.viewportHeight != null
-          ? { width: record.viewportWidth, height: record.viewportHeight }
-          : undefined;
-        this.canvas?.restoreViewport(record.zoom, record.panX, record.panY, savedSize);
-      } else {
-        this.canvas?.resetView();
-      }
+      await this._loadStored(projectId, { signal });
     } catch (err) {
       if (superseded()) return;
+      if (err instanceof RangeError || signal?.aborted) throw err;
       console.error('Failed to load project:', err);
       // What is stored stays as it is: saving this blank document under its
       // id would replace it (and drop its images). Carry on in a new project,
@@ -3336,6 +3314,242 @@ export class DrawingApp extends LitElement {
       }
       if (superseded()) return;
       await this._resetToFreshProject();
+    }
+  }
+
+  /**
+   * Opens what is stored of a project, or fails with nothing left of what it
+   * made. It goes on without what is only a part (a mask's, the selection, a
+   * record that is no layer), and says so, but with `strict` fails for each of
+   * them, too. History has its own rules, by which a step that can't be read
+   * never costs the project.
+   */
+  private async _loadStored(projectId: string, options: LayersOptions = {}) {
+    const { strict = false, signal } = options;
+    this.canvas?.finishWork();
+    const record = await this._backend!.state.get(projectId);
+    signal?.throwIfAborted();
+    if (!record) {
+      if (strict) throw new MalformedRecordError('Nothing of the project is stored');
+      // Deleted by another tab (a project not yet saved still has its entry).
+      if (!(await this._backend!.projects.get(projectId).catch(() => ({})))) {
+        signal?.throwIfAborted();
+        await this._replaceDeletedProject(projectId);
+        return;
+      }
+      signal?.throwIfAborted();
+      await this._resetToFreshProject();
+      return;
+    }
+    const { canvasWidth, canvasHeight } = record;
+    const isSide = (side: number) => side > 0 && side <= MAX_DOCUMENT_SIDE;
+    if (!isSide(canvasWidth) || !isSide(canvasHeight) || record.layers.length === 0) {
+      if (strict) throw new MalformedRecordError(`The project is stored with ${record.layers.length} layers of ${canvasWidth}\u00d7${canvasHeight}`);
+      if (record.layers.length > 0) console.error('Invalid canvas dimensions in saved state:', canvasWidth, canvasHeight);
+      await this._resetToFreshProject();
+      return;
+    }
+    const count = record.layers.filter(({ imageBlobRef }) => typeof imageBlobRef === 'string').length;
+    const read = await this._withRoom(canvasWidth, canvasHeight, count, signal, () => this._readStored(projectId, record, options));
+    const replaced = this._state.layers;
+    try {
+      signal?.throwIfAborted();
+      await this._showStored(projectId, record, read, signal);
+    } finally {
+      // What was there, or, if this was called off before it took its place, what is new.
+      this._freeLayers([...replaced, ...read.layers]);
+    }
+  }
+
+  /** Decodes what is stored of a project, whose record this is; if that fails nothing is left of the canvases it made. */
+  private async _readStored(projectId: string, record: ProjectStateRecord, options: LayersOptions) {
+    const { canvasWidth, canvasHeight } = record, { strict = false, signal } = options;
+    const blobs = this._backend!.blobs;
+    const { layers, missing, maskLost } = await deserializeLayers(record.layers, canvasWidth, canvasHeight, blobs, options);
+    try {
+      if (layers.length === 0) throw new MalformedRecordError('None of the stored layers can be used');
+      // There is always a layer to paint on.
+      if (!layers.some(isPixelLayer)) layers.push(this._createLayer(canvasWidth, canvasHeight));
+
+      const allHistoryRecords = await this._backend!.history.getEntries(projectId);
+      // An interrupted save or failed rollback can leave the new pixels
+      // paired with an old undo branch. Keep the pixels but never replay that
+      // branch. The next successful save removes its records and blobs.
+      const keys = record.historyKeys;
+      const matchingHistory = keys === undefined || (Array.isArray(keys) &&
+        keys.length === allHistoryRecords.length &&
+        allHistoryRecords.every((r, i) => (r.entryKey ?? r.index) === keys[i]));
+      const total = matchingHistory ? allHistoryRecords.length : 0;
+      // The stored index counts from the oldest stored entry, kept or not.
+      const storedIndex = Math.max(-1, Math.min(record.historyIndex ?? (total - 1), total - 1));
+      // Decode only what the undo stack has room for, by the very limits it
+      // was built under, one entry at a time so decoded pixels don't pile up
+      // beyond them. What isn't decoded is dropped from the stack, so the
+      // first save deletes it from storage too.
+      const fits = historyThatFits(
+        allHistoryRecords.slice(0, total).map(r => serializedHistoryCost(r.entry)), storedIndex, historyByteBudget());
+      const masks: LoadedMasks = new Map();
+      let loaded: { record: ProjectHistoryRecord; entry: HistoryEntry }[] = [];
+      let loadedIndex = -1;
+      for (let i = 0; i < total; i++) {
+        if (!fits[i]) continue;
+        const historyRecord = allHistoryRecords[i];
+        signal?.throwIfAborted();
+        try {
+          loaded.push({ record: historyRecord, entry: await deserializeHistoryEntry(historyRecord.entry, blobs, masks) });
+          if (i <= storedIndex) loadedIndex = loaded.length - 1;
+        } catch (err) {
+          // Only corrupt data is dropped; any other failure fails the load,
+          // so history isn't deleted by a hiccup.
+          if (!isCorruptRecord(err)) throw err;
+          console.error('Dropping undecodable history entry:', err);
+          // Only what was selected: every other step is right without it.
+          if (historyRecord.entry?.type === 'selection') continue;
+          // An undecodable entry costs the history, not the project: drop it
+          // and everything older (or, for a redo entry, it and what follows).
+          if (i > storedIndex) break;
+          loaded = [];
+          loadedIndex = -1;
+        }
+      }
+      signal?.throwIfAborted();
+      let selection: Mask | null = null;
+      if (record.selection) {
+        try {
+          const mask = await deserializeMask(record.selection, blobs, masks);
+          if (mask.width !== canvasWidth || mask.height !== canvasHeight) {
+            throw new MalformedRecordError(`The selection is ${mask.width}\u00d7${mask.height} in size`);
+          }
+          selection = mask;
+        } catch (err) {
+          // Whatever the reason, an outline isn't worth the project.
+          if (strict) throw err;
+          console.error('Opening the project without its selection:', err);
+        }
+      }
+      return { layers, missing, maskLost, allHistoryRecords, loaded, loadedIndex, selection };
+    } catch (err) {
+      this._freeLayers(layers);
+      throw err;
+    }
+  }
+
+  /** Puts what was read of a project in place of the open one. */
+  private async _showStored(
+    projectId: string,
+    record: ProjectStateRecord,
+    { layers, missing, maskLost, allHistoryRecords, loaded, loadedIndex, selection }: Awaited<ReturnType<DrawingApp['_readStored']>>,
+    signal?: AbortSignal,
+  ) {
+    const history = loaded.map(l => l.entry), historyRecords = loaded.map(l => l.record);
+    // Revisions identify an unedited decoded canvas even for legacy blobs without hashes.
+    const layerBlobs = new Map(record.layers.flatMap(({ id, pixelHash, imageBlobRef, patches }): [string, SavedLayerBlob][] => (
+      imageBlobRef ? [[id, { hash: pixelHash ?? '', blobRef: imageBlobRef, patches }]] : [])));
+
+    // Restore layer counter to max existing layer number
+    const maxNum = layers.reduce((max, l) => {
+      const match = l.name.match(/^Layer (\d+)$/);
+      return match ? Math.max(max, parseInt(match[1])) : max;
+    }, 0);
+    this._layerCounter = maxNum;
+    // Validate activeLayerId — fall back to the first of those if the saved
+    // ID doesn't match any loaded layer (e.g. data corruption).
+    const validActiveId = layers.some(l => l.id === record.activeLayerId)
+      ? record.activeLayerId
+      : layers.find(isPixelLayer)!.id;
+    // Restore brush descriptor from flat saved fields (backward compat)
+    const ts = record.toolSettings;
+    const restoredBrush: BrushDescriptor = normalizeBrushDescriptor({
+      size: ts.brushSize,
+      opacity: ts.opacity,
+      flow: ts.flow,
+      hardness: ts.hardness,
+      spacing: ts.spacing,
+      pressureSize: ts.pressureSize,
+      pressureOpacity: ts.pressureOpacity,
+      pressureCurve: ts.pressureCurve,
+      tip: ts.tip,
+      ink: ts.ink,
+      dynamics: ts.dynamics as BrushDynamics | undefined,
+      jitter: ts.jitter as BrushJitter | undefined,
+      scatter: ts.scatter as BrushScatter | undefined,
+      color: ts.color as BrushColorDynamics | undefined,
+      fade: ts.fade as BrushFade | undefined,
+      texture: ts.texture as BrushTexture | undefined,
+      blendMode: ts.blendMode as BrushDescriptor['blendMode'] | undefined,
+      airbrush: ts.airbrush,
+      airbrushRate: ts.airbrushRate,
+    });
+    this._state = {
+      activeTool: ts.activeTool === 'marker' as string ? 'pencil' : ts.activeTool,
+      strokeColor: ts.strokeColor,
+      fillColor: ts.fillColor,
+      useFill: ts.useFill,
+      brush: restoredBrush,
+      activePreset: ts.activePreset ?? 'round',
+      isPresetModified: ts.isPresetModified ?? false,
+      stampImage: null,
+      activeStampId: null,
+      stampSize: normalizeStampSize(ts.stampSize),
+      fillTolerance: normalizeFillTolerance(ts.fillTolerance),
+      selectOptions: normalizeSelectOptions(ts.selectOptions),
+      selectMode: this._state.selectMode,
+      layers,
+      activeLayerId: validActiveId,
+      ...NO_MASK_EDITED,
+      layersPanelOpen: record.layersPanelOpen && !this._isMobile,
+      documentWidth: record.canvasWidth,
+      documentHeight: record.canvasHeight,
+      cropAspectRatio: ts.cropAspectRatio ?? 'free',
+      fontFamily: ts.fontFamily ?? 'sans-serif',
+      fontSize: ts.fontSize ?? 24,
+      fontBold: ts.fontBold ?? false,
+      fontItalic: ts.fontItalic ?? false,
+      eyedropperSampleAll: ts.eyedropperSampleAll ?? true,
+      stabilizer: normalizeStabilizer(ts.stabilizer),
+      symmetry: normalizeSymmetry(ts.symmetry, record.canvasWidth, record.canvasHeight),
+      childMode: ts.childMode ?? false,
+    };
+    this._lastSymmetryMode = this._symmetryBeforeChild = null;
+    this._activeBeforeChild = record.activeBeforeChild ?? null;
+    // The layout the view is restored into: the size observer may not have
+    // reported yet, and a phone restored in the desktop layout gets reset.
+    // Its content width, as the observer reports it (not the safe-area padding).
+    const style = getComputedStyle(this);
+    const width = this.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    if (width > 0) this._updateMobileLayout(width);
+    if (this._isMobile) this._desktopLayersPanelOpen = record.layersPanelOpen;
+    await this.updateComplete;
+    signal?.throwIfAborted();
+    this.canvas?.setHistory(history, loadedIndex, selection);
+    this._dirty = false;
+    const kept = new Set(historyRecords);
+    this._trackLoadedProject(projectId, history, historyRecords, layerBlobs,
+      allHistoryRecords.filter(r => !kept.has(r)), loadedIndex);
+    this._savedLayerMasks = new Map(layers.flatMap(({ id, mask }): [string, SavedLayerMask][] => {
+      const stored = record.layers.find(l => l.id === id)?.mask;
+      return mask && stored ? [[id, { mask: mask.mask, stored }]] : [];
+    }));
+    this._savedSelection = selection && { mask: selection, stored: record.selection! };
+    if (missing || maskLost) {
+      this._notice = [
+        missing && 'Some groups or adjustments of this drawing couldn\u2019t be read and are missing.',
+        maskLost && 'Part of a layer\u2019s mask couldn\u2019t be read.',
+      ].filter(Boolean).join(' ');
+    }
+    // Loaded after all: what is stored is in, and saves go on over it.
+    if (this._unsavableProjectId === projectId) this._unsavableProjectId = null;
+    // Restore saved viewport or fall back to centering for legacy records
+    if (this._state.childMode) {
+      // The whole of it always; the canvas also sees to that as its layout settles.
+      this.canvas?.showWholeDocument();
+    } else if (record.zoom != null && record.panX != null && record.panY != null) {
+      const savedSize = record.viewportWidth != null && record.viewportHeight != null
+        ? { width: record.viewportWidth, height: record.viewportHeight }
+        : undefined;
+      this.canvas?.restoreViewport(record.zoom, record.panX, record.panY, savedSize);
+    } else {
+      this.canvas?.resetView();
     }
   }
 
@@ -3696,7 +3910,7 @@ export class DrawingApp extends LitElement {
       },
       setBrushSize: (size: number) => {
         const safe = Number.isNaN(size) ? this._state.brush.size : size;
-        this._updateBrush({ size: Math.max(1, Math.min(150, safe)) });
+        this._updateBrush({ size: Math.max(MIN_BRUSH_SIZE, Math.min(MAX_BRUSH_SIZE, safe)) });
       },
       setStampSize: (size: number) => {
         this._updateStampSize(size);
@@ -3976,17 +4190,7 @@ export class DrawingApp extends LitElement {
       saving: this._saving,
       isMobile: this._isMobile,
       switchProject: (id: string) => {
-        if (id === this._currentProject?.id) return;
-        const request = ++this._switchRequest;
-        const doSwitch = async () => {
-          if (!(await this._beginSwitch(request))) return;
-          const meta = this._projectList.find(p => p.id === id);
-          if (!meta) return;
-          await this._enterProject(meta, () => this._loadProject(id), true);
-        };
-        doSwitch()
-          .catch(err => console.error('Switch project failed:', err))
-          .finally(() => this._endSwitch(request));
+        if (id !== this._currentProject?.id) this._switchTo(id);
       },
       createProject: (name: string, width: number, height: number, background = 'white') => {
         const request = ++this._switchRequest;
@@ -3996,6 +4200,7 @@ export class DrawingApp extends LitElement {
           // tab that listed it meanwhile could open it, and the delete below
           // doesn't check for that.
           const meta = await this._backend!.projects.create({ name, thumbnailRef: null });
+          this._projectList = await this._backend!.projects.list();
           if (request !== this._switchRequest) {
             // Never opened, so nothing is in it: don't leave an empty project behind.
             await this._projectService!.deleteProject(meta.id).catch(() => {});
@@ -4004,15 +4209,15 @@ export class DrawingApp extends LitElement {
             return;
           }
           try {
-            await this._enterProject(meta, async () => {
-              this._projectList = await this._backend!.projects.list();
+            await this._enterOrReturn(meta, async () => {
               await this._resetToFreshProject(width, height, background === 'white' ? '#ffffff' : null);
               this.canvas?.resetView();
             });
-          } finally {
-            // Also when its document couldn't be made: it is open, in a blank one.
-            this._announceProjects();
+          } catch (err) {
+            this._notice = noDocumentNotice(err);
+            throw err;
           }
+          this._announceProjects();
           this._markDirty();
         };
         doCreate()
@@ -4048,21 +4253,11 @@ export class DrawingApp extends LitElement {
             // The room it took may be what a failing save needed.
             if (!deletingCurrent && this._saveError) this._retrySaveNow();
             this._projectList = await this._backend!.projects.list();
+            const next = await this._firstToOpen(this._projectList);
             if (request !== this._switchRequest && deletingCurrent) return;
             if (id === this._currentProject?.id) {
-              if (this._projectList.length > 0) {
-                const next = this._projectList[0];
-                await this._enterProject(next, () => this._loadProject(next.id), true);
-              } else {
-                const meta = await this._backend!.projects.create({ name: 'Untitled', thumbnailRef: null });
-                this._projectList = [meta];
-                this._announceProjects();
-                await this._enterProject(meta, async () => {
-                  await this._resetToFreshProject();
-                  this.canvas?.resetView();
-                });
-                this._markDirty();
-              }
+              if (next) await this._enterProject(next, () => this._loadProject(next.id), true);
+              else await this._enterNewProject();
             }
           } finally {
             if (this._deletingProject === id) this._deletingProject = null;
@@ -4260,6 +4455,8 @@ export class DrawingApp extends LitElement {
     // for, whatever the host opens next.
     const rendered = this._documentReplacement.then(async () => {
       await this._ready;
+      // Not the empty page that stands in for it.
+      if (this._noCanvas) throw new RangeError("There isn't enough memory to open the document");
       // A crop being set up isn't work to commit; it stays for the user.
       this.canvas.finishWork({ keepCrop: true });
       const canvas = this.canvas.renderFlattened(background);
@@ -4440,15 +4637,15 @@ export class DrawingApp extends LitElement {
     width = Math.round(width);
     height = Math.round(height);
     checkDocumentSize(width, height);
+    const cannotFit = cannotFitMessage ?? `This browser cannot make a ${width}\u00d7${height} canvas`;
     // Refuse before anything is touched when the browser can't back a canvas
-    // this size, so the current document and project stay as they are.
-    {
-      const probe = document.createElement('canvas');
-      probe.width = width;
-      probe.height = height;
+    // this size, so the current document and project stay as they are. A
+    // stored one makes room for it, and is opened again if that isn't enough.
+    if (!this._autosave) {
+      const probe = createLayerCanvas(width, height);
       const fits = !!probe.getContext('2d');
-      probe.width = probe.height = 0;
-      if (!fits) throw new RangeError(cannotFitMessage ?? `This browser cannot make a ${width}×${height} canvas`);
+      freeCanvas(probe);
+      if (!fits) throw new RangeError(cannotFit);
     }
     // No input until the replacement (or the way back) is in: a stroke begun
     // on one document must not end on another's layer.
@@ -4457,6 +4654,8 @@ export class DrawingApp extends LitElement {
     this._confirmDialog?.dismiss();
     try {
       await this._replaceDocumentBlocked(width, height, background, name, paint);
+    } catch (err) {
+      throw err instanceof RangeError ? new RangeError(cannotFit, { cause: err }) : err;
     } finally {
       this._replacing = false;
     }
@@ -4504,48 +4703,45 @@ export class DrawingApp extends LitElement {
     // Recent stamps are the user's, not the document's; they follow along
     // before the previous project, and its stamps, are discarded.
     if (this.embedded && previous) await this._carryStamps(previous.id, meta.id);
+    this._keptLayers = keep?.state.layers ?? null;
     try {
-      await this._enterProject(meta, async () => {
+      await this._enterOrReturn(meta, async () => {
         await this._resetToFreshProject(width, height, background);
         // Painted while the load holds autosave off, so no save sees the blank layer.
         if (paint) {
           paint(this._state.layers.find(isPixelLayer)!);
           this.canvas?.composite();
         }
-      });
-    } catch (err) {
-      // The editor holds a blank stand-in for the document that failed: go
-      // back to the previous project and drop the one made for this.
-      if (previous) {
-        // Input was blocked, but a press may have begun before the block applied.
-        this.canvas?.cancelGesture();
-        try {
+      }, {
+        goBack: async () => {
           const back = keep
-            ? this._enterProject(previous, async () => {
+            ? this._enterProject(previous!, async () => {
               this._layerCounter = keep.counter;
               // The layout it had (child mode keeps the compact one at any
               // width), with the desktop panel state that layout set aside,
               // then as the width since calls for; the view goes back into it.
               this._isMobile = keep.isMobile;
               this._desktopLayersPanelOpen = keep.desktopLayersPanelOpen;
+              const failed = this._state.layers;
               this._state = keep.state;
               if (this._layoutWidth > 0) this._updateMobileLayout(this._layoutWidth);
               await this.updateComplete;
               await this.canvas?.updateComplete;
               this.canvas?.setHistory(keep.history, keep.index, keep.selection);
+              this._freeLayers(failed);
               this.canvas?.composite();
               this.canvas?.restoreViewport(keep.viewport.zoom, keep.viewport.panX, keep.viewport.panY,
                 keep.viewportSize ?? undefined);
               this._dirty = false;
-              this._trackLoadedProject(previous.id, [], []);
+              this._trackLoadedProject(previous!.id, [], []);
             })
-            : this._enterProject(previous, () => this._loadProject(previous.id), true);
+            : this._enterProject(previous!, () => this._loadProject(previous!.id), true);
           // Counted as it starts: a later opening (switch, reload) bumps it.
           const backGeneration = this._enterGeneration;
           await back;
           // Still the document it was (unless another opening replaced it
           // meanwhile): edits since its last save stay unsaved.
-          if (this._enterGeneration === backGeneration && this._currentProject?.id === previous.id) {
+          if (this._enterGeneration === backGeneration && this._currentProject?.id === previous!.id) {
             if (keep) {
               // Marks (and exports in flight) from before the attempt are valid
               // again, so the generation goes back too rather than moving on.
@@ -4556,18 +4752,12 @@ export class DrawingApp extends LitElement {
             }
             if (text) this.canvas?.restoreText(text);
           }
-        } catch (backErr) {
-          console.error('Could not return to the previous document:', backErr);
-        }
-        if (this._currentProject?.id !== meta.id) {
-          await this._projectService!.deleteProject(meta.id).catch(() => {});
-          this._announceProjects();
-        }
-      }
-      // Kept (no previous project to go back to): open, in a blank document.
-      if (this._currentProject?.id === meta.id) this._announceProjects();
-      this._projectList = await this._backend!.projects.list().catch(() => this._projectList);
-      throw err;
+        },
+      });
+    } finally {
+      const kept = this._keptLayers;
+      this._keptLayers = null;
+      if (kept) this._freeLayers(kept);
     }
     this._announceProjects();
     if (this.embedded && previous) {
@@ -4895,18 +5085,17 @@ export class DrawingApp extends LitElement {
 
   private async _bootstrapProjects() {
     this._projectList = await this._backend!.projects.list();
-    if (this._projectList.length > 0) {
-      // A reloaded tab reopens its own project (another tab may be editing
-      // the one saved last); a new tab opens the one saved last.
-      const own = this.embedded ? null : this._readTabProject();
-      const first = this._projectList.find(p => p.id === own) ?? this._projectList[0];
+    // A reloaded tab reopens its own project (another tab may be editing
+    // the one saved last); a new tab opens the one saved last.
+    const own = this.embedded ? null : this._readTabProject();
+    const wanted = this._projectList.find(p => p.id === own) ?? this._projectList[0];
+    const left = await this._leftOpenings(this._projectList);
+    const first = left.includes(wanted) ? this._projectList.find(p => !left.includes(p)) : wanted;
+    if (first) {
       await this._enterProject(first, () => this._loadProject(first.id), true);
     } else {
-      const meta = await this._backend!.projects.create({ name: 'Untitled', thumbnailRef: null });
-      this._projectList = [meta];
-      this._announceProjects();
       try {
-        await this._enterProject(meta, async () => {
+        await this._enterNewProject(async () => {
           // The first render may have measured a pre-mobile layout; fit to the real one.
           await this.updateComplete;
           await this.canvas?.updateComplete;
@@ -4916,7 +5105,15 @@ export class DrawingApp extends LitElement {
         // The editor already carries on in a blank document: not a reason to fail the app.
         console.error('Could not start the first project cleanly:', err);
       }
-      this._markDirty();
+    }
+    // Told each time that something opens in its place, and once of one that
+    // was chosen where this one would have opened anyway.
+    const closed = first === wanted ? left.find(p => !openingWasTold(p.id)) : wanted;
+    if (closed) {
+      tellOfOpening(closed.id);
+      const notice = `\u201c${closed.name}\u201d didn\u2019t finish opening last time, so it was left closed.`;
+      this._noticeButton = { of: notice, label: 'Try again', press: () => this._switchTo(closed.id) };
+      this._notice = notice;
     }
   }
 
@@ -5140,17 +5337,23 @@ export class DrawingApp extends LitElement {
   /** A file dropped on the read-only overlay isn't opened by the browser in place of the app. */
   private _ignoreDrop = (e: DragEvent) => e.preventDefault();
 
-  /** The read-only overlay's way to open another project (phone layout). */
+  /** The read-only overlay's ways to another project (phone layout, whose menu is out of reach under it). */
   private _renderOverlayProjects() {
+    const others = this._projectList.filter(p => p.id !== this._currentProject?.id);
     return html`
-      <button @click=${() => { this._overlayProjects = !this._overlayProjects; }}>Open another project</button>
-      ${this._overlayProjects ? html`
-        <div class="read-only-actions">
-          ${this._projectList.filter(p => p.id !== this._currentProject?.id).map(p => html`
-            <button @click=${() => { this._overlayProjects = false; this._buildContextValue().switchProject(p.id); }}>${p.name}</button>
-          `)}
-        </div>
+      ${others.length ? html`
+        <button class="other-way" @click=${() => { this._overlayProjects = !this._overlayProjects; }}>Open another project</button>
+        ${this._overlayProjects ? html`
+          <div class="read-only-actions">
+            ${others.map(p => html`
+              <button @click=${() => { this._overlayProjects = false; this._buildContextValue().switchProject(p.id); }}>${p.name}</button>
+            `)}
+          </div>
+        ` : ''}
       ` : ''}
+      ${this.embedded || this._state.childMode ? '' : html`
+        <button class="other-way" @click=${() => this._buildContextValue().openNewProject()}>New project</button>
+      `}
     `;
   }
 
@@ -5226,7 +5429,10 @@ export class DrawingApp extends LitElement {
                 </div>
               `}
             ` : this._noCanvas ? html`
-              <p>Couldn't make a document to edit. Open another project, or reload to try again.</p>
+              ${this._retryOpen ? html`
+                <p>There isn't enough memory to open \u201c${this._currentProject?.name}\u201d just now. It is stored and safe.</p>
+                <button @click=${this._retryOpen}>Try again</button>
+              ` : html`<p>Couldn't make a document to edit. Open another project, or reload to try again.</p>`}
               ${this._isMobile ? this._renderOverlayProjects() : ''}
             ` : this._handingOver ? html`<p>Saving, for the tab that asked to edit this project…</p>` : html`
               <p>This project is open in another tab. Changes made there are saved; this tab only shows it.</p>
@@ -5250,6 +5456,9 @@ export class DrawingApp extends LitElement {
             ${this._notice ? html`
               <div class="notice" role="status">
                 <span>${this._notice}</span>
+                ${this._noticeButton?.of === this._notice ? html`
+                  <button class="notice-action" @click=${() => { this._notice = ''; this._noticeButton!.press(); }}>${this._noticeButton.label}</button>
+                ` : ''}
                 <button aria-label="Dismiss" @click=${() => { this._notice = ''; }}>×</button>
               </div>
             ` : ''}

@@ -46,7 +46,7 @@ import { MaskCompanion, Together } from '../transform/companions.js';
 import { HANDLE_CONFIG_TOUCH, clickSlop, keepsFloat, type TransformModifiers, type TransformRect } from '../transform/transform-types.js';
 import { detectContentBounds } from '../transform/transform-math.js';
 import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
-import { createLayerCanvas } from '../utils/canvas-helpers.js';
+import { createLayerCanvas, freeCanvas } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
 import { historyByteBudget, historyCost, historyThatFits } from '../utils/history-size.js';
 import { isUnseenStep } from '../utils/unseen-step.js';
@@ -1584,8 +1584,24 @@ export class DrawingCanvas extends LitElement {
     this._composite(true);
   }
 
+  /**
+   * Settles once the drawing as it is now is on the screen: drawn, with
+   * nothing left to make of its picture, and two frames more, in which the
+   * browser gets the canvases there. Also where the canvas leaves the page.
+   */
+  public async whenShown(): Promise<void> {
+    const frame = () => new Promise<void>(resolve => { requestAnimationFrame(() => resolve()); });
+    await this.updateComplete;
+    do await frame(); while (this.isConnected && this._showsPicture && !this._stackView.isWhole);
+    await frame();
+    await frame();
+  }
+
+  /** Taken out of the page: it isn't told then of what changes, and the layers it knows of may be freed. A return draws it anew. */
+  private _isAway = false;
+
   private _composite(contentChanged: boolean) {
-    if (!this.mainCanvas) return;
+    if (!this.mainCanvas || this._isAway) return;
     this._compositeScheduler.cancel();
     this._compositeContentPending = false;
     const displayCtx = this.mainCanvas.getContext('2d', OPAQUE_VIEW)!;
@@ -1933,7 +1949,7 @@ export class DrawingCanvas extends LitElement {
    * into one document-size canvas. Source-over is associative, so drawing a
    * flattened group gives what drawing its layers one by one does (up to
    * rounding and resampling). One of fewer than two visible layers has no copy
-   * (null) and is drawn as it is.
+   * (null) and is drawn as it is, as is one that there is no canvas for.
    *
    * The copies are rebuilt when the layers array, the active layer, the
    * document size or the pixel revision of a layer in them changes. Gestures
@@ -1976,7 +1992,11 @@ export class DrawingCanvas extends LitElement {
       canvas.width = this._docWidth;
       canvas.height = this._docHeight;
     }
-    const ctx = canvas.getContext('2d')!;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      freeCanvas(canvas);
+      return null;
+    }
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -6802,6 +6822,7 @@ export class DrawingCanvas extends LitElement {
 
   override connectedCallback() {
     super.connectedCallback();
+    this._isAway = false;
 
     // Create hidden textarea for text tool input
     const ta = document.createElement('textarea');
@@ -6866,6 +6887,7 @@ export class DrawingCanvas extends LitElement {
   override disconnectedCallback() {
     this.finishPendingFill();
     super.disconnectedCallback();
+    this._isAway = true;
     // Text that couldn't be put on its layer waits for a return.
     this._putTextAway();
     if (this._textCursorInterval) {

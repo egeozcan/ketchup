@@ -7,7 +7,7 @@
 // premultiplied alpha.
 
 import type { Point } from '../types.js';
-import { createLayerCanvas } from './canvas-helpers.js';
+import { createLayerCanvas, freeCanvas } from './canvas-helpers.js';
 
 /** Longest side of a document, in pixels. */
 export const MAX_DOCUMENT_SIDE = 16384;
@@ -149,14 +149,10 @@ export function scaleCanvasSmooth(src: HTMLCanvasElement, width: number, height:
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(current, 0, 0, current.width, current.height, 0, 0, w, h);
-    if (current !== src) releaseCanvas(current);
+    if (current !== src) freeCanvas(current);
     current = next;
   }
   return current;
-}
-
-function releaseCanvas(canvas: HTMLCanvasElement) {
-  canvas.width = canvas.height = 0;
 }
 
 /**
@@ -180,7 +176,7 @@ export function allocateLayerCanvas(width: number, height: number): HTMLCanvasEl
     // Out of memory, or no pixels to read: as good as none.
   }
   if (!holds) {
-    releaseCanvas(canvas);
+    freeCanvas(canvas);
     throw new RangeError(`This browser cannot make a ${width}\u00d7${height} canvas`);
   }
   return canvas;
@@ -189,7 +185,7 @@ export function allocateLayerCanvas(width: number, height: number): HTMLCanvasEl
 /** Whether this browser can make a canvas of this size now. */
 export function canAllocateCanvas(width: number, height: number): boolean {
   try {
-    releaseCanvas(allocateLayerCanvas(width, height));
+    freeCanvas(allocateLayerCanvas(width, height));
     return true;
   } catch {
     return false;
@@ -222,7 +218,7 @@ export function transformLayers(
       canvas.getContext('2d')!.putImageData(imageData, 0, 0);
     });
   } catch (err) {
-    for (const { canvas } of out) releaseCanvas(canvas);
+    for (const { canvas } of out) freeCanvas(canvas);
     throw err;
   }
   return out;

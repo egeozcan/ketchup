@@ -1203,18 +1203,27 @@ describe('one tab edits a project at a time', () => {
     expect((editing as any)._readOnly).toBe(false);
   });
 
-  it('announces a project whose document could not be made, which carries on blank', async () => {
-    fakeLocks();
-    const { app } = await makeSavingApp();
+  it('goes back to the project before, locked again, where a new one\u2019s document could not be made', async () => {
+    const locks = fakeLocks();
+    const { app, backend, project } = await makeSavingApp();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    // The fallback blank document is made; the one asked for isn't.
-    (app as any)._resetToFreshProject = vi.fn()
-      .mockRejectedValueOnce(new RangeError('too big'))
-      .mockResolvedValue(undefined);
+    (app as any)._resetToFreshProject = vi.fn().mockRejectedValue(new RangeError('too big'));
+    const load = vi.spyOn(app as any, '_loadProject').mockResolvedValue(undefined);
     const announce = vi.spyOn(app as any, '_announceProjects');
+    const listed = (await backend.projects.list()).map(p => p.id);
+    (app as any)._projectService = { deleteProject: (id: string) => backend.projects.delete(id) };
     (app as any)._buildContextValue().createProject('Big', 100000, 100000);
-    await vi.waitFor(() => expect((app as any)._currentProject.name).toBe('Big'));
     await vi.waitFor(() => expect(announce).toHaveBeenCalled());
+    await settle();
+    expect(load.mock.calls).toEqual([[project.id]]);
+    expect((app as any)._currentProject.id).toBe(project.id);
+    expect([...locks.held.keys()]).toEqual([`ketchup-project:${project.id}`]);
+    expect((app as any)._readOnly).toBe(false);
+    expect((app as any)._notice).toBe("Couldn't make a canvas that large.");
+    // Made for this and gone again, never announced before.
+    expect((await backend.projects.list()).map(p => p.id)).toEqual(listed);
+    expect((app as any)._projectList.map((p: { id: string }) => p.id)).toEqual(listed);
+    expect(announce).toHaveBeenCalledTimes(1);
   });
 
   it('embedded, a project gone from storage leaves its unsaved work as a failed save, banner up', async () => {
@@ -1345,16 +1354,21 @@ describe('one tab edits a project at a time', () => {
     });
     await app.updateComplete;
     expect(app.shadowRoot!.querySelector('.read-only')!.textContent).toContain('Opening the project…');
-    expect(texts()).toEqual(['Open another project']);
+    expect(texts()).toEqual(['Open another project', 'New project']);
 
     buttons()[0].click();
     await app.updateComplete;
     // Only the others: the one being opened isn't offered.
-    expect(texts()).toEqual(['Open another project', 'Other']);
+    expect(texts()).toEqual(['Open another project', 'Other', 'New project']);
     buttons()[1].click();
     await app.updateComplete;
     expect(switchProject).toHaveBeenCalledWith(other.id);
-    expect(texts()).toEqual(['Open another project']);
+    expect(texts()).toEqual(['Open another project', 'New project']);
+
+    // A new one is a way on without any other.
+    Object.assign(app as any, { _projectList: [current] });
+    await app.updateComplete;
+    expect(texts()).toEqual(['New project']);
 
     // Not on the desktop layout, which has the project menu at hand.
     Object.assign(app as any, { _isMobile: false });

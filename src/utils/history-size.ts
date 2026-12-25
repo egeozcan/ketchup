@@ -9,16 +9,34 @@ const MB = 1024 * 1024;
 /** How many steps that change the drawing the undo stack holds, and how many more that only change the selection. */
 const MAX_STEPS = 50;
 
+/** The device's memory in GB, up to 8, where the browser reports it. */
+const deviceMemory = () => (typeof navigator === 'undefined' ? undefined : (navigator as Navigator & { deviceMemory?: number }).deviceMemory);
+
 /**
  * Bytes of decoded pixels the undo stack may hold. Scales with the device's
- * memory where the browser reports it (`navigator.deviceMemory`, in GB, limited
- * here to 8), otherwise assumes 4 GB.
+ * memory where the browser reports it, otherwise assumes 4 GB.
  */
 export function historyByteBudget(): number {
-  const gb = (typeof navigator !== 'undefined'
-    ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
-    : undefined) ?? 4;
-  return Math.max(64 * MB, Math.round(Math.min(8, gb) * 128) * MB);
+  return Math.max(64 * MB, Math.round(Math.min(8, deviceMemory() ?? 4) * 128) * MB);
+}
+
+/** What Safari on an iPhone or iPad lets all canvases of a page take, by its documentation. */
+const TOUCH_CANVASES = 384 * MB;
+
+/**
+ * Bytes that the layers of a document this size may take without anything
+ * being let go of, or asked, for them: 1 GB, less in proportion on a device
+ * that reports less than 8. A touch device that reports none (an iPhone or
+ * iPad) has a limit for all canvases of a page, of which drawing takes some
+ * three of the document's size besides its layers. It is only a guess: the
+ * browser may refuse a canvas sooner.
+ */
+export function openingBudget(width: number, height: number): number {
+  const gb = deviceMemory();
+  if (gb === undefined && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) {
+    return Math.max(TOUCH_CANVASES / 2, TOUCH_CANVASES - 3 * width * height * 4);
+  }
+  return Math.round(Math.min(8, gb ?? 8) / 8 * 1024) * MB;
 }
 
 /** What a step of the undo stack, live or stored, takes of its limits. */

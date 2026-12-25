@@ -232,12 +232,13 @@ export class NavigatorPanel extends LitElement {
     this._minimapScheduler.schedule();
   };
 
+  /** What it is in while it is anywhere (it can't be asked for once it has left). */
+  private _root: ShadowRoot | Document | null = null;
+
   override connectedCallback() {
     super.connectedCallback();
-    (this.getRootNode() as ShadowRoot | Document).addEventListener(
-      'composited',
-      this._onComposited,
-    );
+    this._root = this.getRootNode() as ShadowRoot | Document;
+    this._root.addEventListener('composited', this._onComposited);
     document.addEventListener('fullscreenchange', this._onFullscreenChange);
     this._lowWindow?.addEventListener('change', this._onLowWindow);
     if (this._lowWindow && this._low !== this._lowWindow.matches) this._onLowWindow();
@@ -245,10 +246,7 @@ export class NavigatorPanel extends LitElement {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
-    (this.getRootNode() as ShadowRoot | Document).removeEventListener(
-      'composited',
-      this._onComposited,
-    );
+    this._root?.removeEventListener('composited', this._onComposited);
     this._minimapScheduler.cancel();
     document.removeEventListener('fullscreenchange', this._onFullscreenChange);
     this._lowWindow?.removeEventListener('change', this._onLowWindow);

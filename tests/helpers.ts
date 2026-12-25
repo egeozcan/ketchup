@@ -202,6 +202,7 @@ export function makeAppCanvasStub(overrides: Record<string, unknown> = {}) {
     frameDocument: vi.fn(),
     showWholeDocument: vi.fn(),
     composite: vi.fn(),
+    whenShown: vi.fn(async () => {}),
     pushLayerOperation: vi.fn(),
     openStep: null,
     holdStep: vi.fn(),

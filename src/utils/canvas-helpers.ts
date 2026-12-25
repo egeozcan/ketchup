@@ -29,7 +29,8 @@ const RAW_HEADER_BYTES = 16;
 
 const MAX_RAW_DIMENSION = 16384; // the app's largest canvas side
 
-const DEFLATE_PIECE = 1 << 18;
+/** How much is deflated or inflated at a time, and what that may inflate to on average: a few milliseconds of each. */
+const PIECE_BYTES = 1 << 18, INFLATED_PIECE_BYTES = 1 << 22;
 
 /**
  * Stored pixel data that is corrupt or malformed (bad header or size, truncated
@@ -182,27 +183,28 @@ function checkRawSize(width: number, height: number) {
 }
 
 /**
- * Everything in `parts` as one deflate stream. Only for a browser that
- * `canCompress()` trusts with it. The browser compresses each piece it is
- * handed in one go, on this thread, and a blob's own stream hands over 2 MB
- * at once, which can take it 200 ms; so it is read in pieces of a few
- * milliseconds, each of which comes in a task of its own.
+ * `source` in pieces of `size` bytes, each read when it is asked for, in a task
+ * of its own. A browser deflates or inflates a piece in one go, on this thread,
+ * and a blob's own stream hands over 2 MB at once, which can take it 200 ms.
  */
-export function deflate(parts: BlobPart[]): Promise<Blob> {
-  const blob = new Blob(parts);
+function inPieces(source: Blob, size: number): ReadableStream<Uint8Array<ArrayBuffer>> {
   let at = 0;
-  const pieces = new ReadableStream<Uint8Array<ArrayBuffer>>({
+  return new ReadableStream<Uint8Array<ArrayBuffer>>({
     async pull(controller) {
-      if (at >= blob.size) {
+      if (at >= source.size) {
         controller.close();
         return;
       }
-      const piece = blob.slice(at, at + DEFLATE_PIECE);
-      at += DEFLATE_PIECE;
+      const piece = source.slice(at, at + size);
+      at += size;
       controller.enqueue(new Uint8Array(await piece.arrayBuffer()));
     },
   }, { highWaterMark: 0 });
-  return new Response(pieces.pipeThrough(new CompressionStream('deflate'))).blob();
+}
+
+/** Everything in `parts` as one deflate stream. Only for a browser that `canCompress()` trusts with it. */
+export function deflate(parts: BlobPart[]): Promise<Blob> {
+  return new Response(inPieces(new Blob(parts), PIECE_BYTES).pipeThrough(new CompressionStream('deflate'))).blob();
 }
 
 /**
@@ -218,7 +220,7 @@ export async function inflate(source: Blob | Uint8Array<ArrayBuffer>, length: nu
       controller.enqueue(source);
       controller.close();
     },
-  }) : source.stream();
+  }) : inPieces(source, Math.min(PIECE_BYTES, Math.ceil(source.size / Math.ceil(length / INFLATED_PIECE_BYTES))));
   const reader = stream.pipeThrough(new DecompressionStream('deflate')).getReader();
   let off = 0;
   try {
@@ -232,8 +234,8 @@ export async function inflate(source: Blob | Uint8Array<ArrayBuffer>, length: nu
     if (off !== out.length) throw new PixelDecodeError('Stored pixel data is truncated');
   } catch (err) {
     await reader.cancel().catch(() => undefined);
-    // A blob read failure (missing or unreadable storage) isn't a decode error.
-    if (err instanceof PixelDecodeError || isBlobReadError(err)) throw err;
+    // A blob read failure (missing or unreadable storage) isn't a decode error, nor is want of memory.
+    if (err instanceof PixelDecodeError || err instanceof RangeError || isBlobReadError(err)) throw err;
     // Otherwise the stream rejecting (a TypeError) means the deflate data is invalid.
     throw new PixelDecodeError('Stored pixel data is not valid deflate', err);
   }
@@ -295,6 +297,27 @@ export function createLayerCanvas(width: number, height: number): HTMLCanvasElem
   return canvas;
 }
 
+/** Frees what a canvas takes at once rather than whenever it is collected: browsers limit what all those of a page take together. */
+export function freeCanvas(canvas: HTMLCanvasElement) {
+  canvas.width = canvas.height = 0;
+}
+
+/** Its context, or, where the browser has no room for it beside the page's others, a RangeError and nothing left of it. */
+function contextOf(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
+  const ctx = canvas.getContext('2d');
+  if (ctx) return ctx;
+  const { width, height } = canvas;
+  freeCanvas(canvas);
+  throw new RangeError(`This browser cannot make a ${width}\u00d7${height} canvas`);
+}
+
+/** A layer's canvas that has a context; a RangeError without room for one. */
+export function makeLayerCanvas(width: number, height: number): HTMLCanvasElement {
+  const canvas = createLayerCanvas(width, height);
+  contextOf(canvas);
+  return canvas;
+}
+
 /** Whether a bottom layer is paper to draw on: most of its edge is painted, though some may be erased. */
 export function hasPaper(canvas: HTMLCanvasElement): boolean {
   const { width, height } = canvas;
@@ -314,45 +337,60 @@ export async function blobToImageData(
   height: number,
 ): Promise<ImageData> {
   const raw = await readRawHeader(blob);
-  if (raw) {
-    if (raw.width === width && raw.height === height) return decodeRaw(blob, raw);
-    // Size differs from what the record says (shouldn't happen): clip/pad like the PNG path did.
-    const src = await decodeRaw(blob, raw);
-    const canvas = document.createElement('canvas');
+  if (raw?.width === width && raw.height === height) return decodeRaw(blob, raw);
+  // A PNG, or of another size than the record says (shouldn't happen): clipped or padded on a canvas.
+  const image = raw ? await decodeRaw(blob, raw) : await decodePng(blob);
+  const canvas = document.createElement('canvas');
+  try {
     canvas.width = width;
     canvas.height = height;
-    const ctx = canvas.getContext('2d')!;
-    ctx.putImageData(src, 0, 0);
+    const ctx = contextOf(canvas);
+    layImage(ctx, image);
     return ctx.getImageData(0, 0, width, height);
+  } finally {
+    freeCanvas(canvas);
+    if (!(image instanceof ImageData)) image.close();
   }
-  const bitmap = await decodePng(blob);
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d')!;
-  ctx.drawImage(bitmap, 0, 0);
-  bitmap.close();
-  return ctx.getImageData(0, 0, width, height);
 }
 
-/** Decode a stored pixel blob (raw format or legacy PNG) onto a new canvas. */
+/** putImageData is the only canvas touch for what is stored raw, so no extra rounding on load. */
+function layImage(ctx: CanvasRenderingContext2D, image: ImageData | ImageBitmap) {
+  if (image instanceof ImageData) ctx.putImageData(image, 0, 0);
+  else ctx.drawImage(image, 0, 0);
+}
+
+/** Whether there is nothing at all in an image: laid on a new canvas it would only take up memory. */
+function isBlank({ data }: ImageData): boolean {
+  const pixels = new Uint32Array(data.buffer, data.byteOffset, data.length / 4);
+  for (let i = 0; i < pixels.length; i++) if (pixels[i] !== 0) return false;
+  return true;
+}
+
+/**
+ * Decode a stored pixel blob (raw format or legacy PNG) onto a new canvas of
+ * width x height, and onto `others`, which are new and as large. If that fails
+ * nothing is left of the canvas.
+ */
 export async function blobToCanvas(
   blob: Blob,
   width: number,
   height: number,
+  others: readonly HTMLCanvasElement[] = [],
 ): Promise<HTMLCanvasElement> {
-  const canvas = createLayerCanvas(width, height);
-  const ctx = canvas.getContext('2d')!;
-  const raw = await readRawHeader(blob);
-  if (raw) {
-    // putImageData is the only canvas touch, so no extra rounding on load.
-    ctx.putImageData(await decodeRaw(blob, raw), 0, 0);
+  const canvas = makeLayerCanvas(width, height);
+  let image: ImageData | ImageBitmap | undefined;
+  try {
+    const raw = await readRawHeader(blob);
+    image = raw ? await decodeRaw(blob, raw) : await decodePng(blob);
+    if (image instanceof ImageData && isBlank(image)) return canvas;
+    for (const each of [canvas, ...others]) layImage(contextOf(each), image);
     return canvas;
+  } catch (err) {
+    freeCanvas(canvas);
+    throw err;
+  } finally {
+    if (image && !(image instanceof ImageData)) image.close();
   }
-  const bitmap = await decodePng(blob);
-  ctx.drawImage(bitmap, 0, 0);
-  bitmap.close();
-  return canvas;
 }
 
 // Raw deflate output above this share of the pixel bytes means photo-like
@@ -389,7 +427,5 @@ function encodePng(imageData: ImageData): Promise<Blob> {
   canvas.height = imageData.height;
   const ctx = canvas.getContext('2d')!;
   ctx.putImageData(imageData, 0, 0);
-  // Its pixels are freed at once rather than whenever it is collected.
-  const release = () => { canvas.width = 0; canvas.height = 0; };
-  return canvasToBlob(canvas).finally(release);
+  return canvasToBlob(canvas).finally(() => freeCanvas(canvas));
 }

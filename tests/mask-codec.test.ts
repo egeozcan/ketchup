@@ -124,6 +124,16 @@ describe('stored masks', () => {
     expect(back.tiles.filter(t => typeof t === 'number').length).toBe(mask.tiles.filter(t => typeof t === 'number').length);
   });
 
+  it('can have tiles as large as the mask, but none larger', async () => {
+    installStreams();
+    const { encodeMask, decodeMask, PixelDecodeError } = await fresh();
+    const mask = rasterise(1024, 1024, ellipsePoints({ x: 10, y: 10, w: 1000, h: 900 }), true), stored = await encodeMask(mask);
+    const inOne = async (side: number) => altered(stored.blob!, { 2: side, 5: 1, 6: 0 }, new Blob([
+      new Uint8Array([0, 0, 0, 2]), mask.read(0, 0, side, side)] as BlobPart[]));
+    expect(same(await decodeMask({ ...stored, blob: await inOne(1024) }), mask)).toBe(true);
+    await expect(decodeMask({ ...stored, blob: await inOne(4096) })).rejects.toBeInstanceOf(PixelDecodeError);
+  });
+
   it('are refused when they make no sense', async () => {
     installStreams();
     const { encodeMask, decodeMask, PixelDecodeError } = await fresh();
