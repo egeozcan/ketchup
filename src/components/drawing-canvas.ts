@@ -2281,10 +2281,10 @@ export class DrawingCanvas extends LitElement {
    */
   private _placeChip() {
     if (this._pointers.size > 0) return;
-    const chip = this.shadowRoot?.querySelector<HTMLElement>('.selection-chip');
-    let bottom = 0;
+    const chip = this.shadowRoot?.querySelector<HTMLElement>('.selection-chip'), down = this.ctx.isMobile;
+    let taken = 0;
     if (chip) {
-      const down = this.ctx.isMobile, { offsetWidth: w, offsetHeight: h } = chip;
+      const { offsetWidth: w, offsetHeight: h } = chip;
       const x = down ? (this._vw - this.covered - w) / 2 : CHIP_MARGIN, last = this._vh - CHIP_MARGIN - h, home = down ? CHIP_MARGIN : last;
       const grips = [...this._selectionTool.grips(), ...this._symmetryOverlay.grips(), ...(this._transformManager?.grips() ?? [])]
         .filter(at => at.x > x - at.r && at.x < x + w + at.r);
@@ -2292,12 +2292,16 @@ export class DrawingCanvas extends LitElement {
       for (let at; (at = grips.find(at => at.y > y - at.r && at.y < y + h + at.r)); ) y = down ? at.y + at.r + 1 : at.y - at.r - h - 1;
       if (y < CHIP_MARGIN || y > last) y = home;
       chip.style.translate = `0 ${y - home}px`;
-      bottom = y + h;
+      // One that had to go most of the way up leaves room below it.
+      taken = down ? y + h : y > this._vh / 2 ? this._vh - y : 0;
     }
-    if (bottom === this._chipBottom) return;
-    this._chipBottom = bottom;
-    // Heard by drawing-app, whose notices go below it on a phone; not part of the host API.
-    this.dispatchEvent(new CustomEvent('selection-chip', { detail: { bottom } }));
+    // On a phone these are at the other side.
+    const buttons = down ? null : this.shadowRoot?.querySelector<HTMLElement>('.crop-actions');
+    if (buttons) taken = Math.max(taken, this._vh - buttons.offsetTop);
+    if (taken === this._edgeTaken) return;
+    this._edgeTaken = taken;
+    // Heard by drawing-app, whose notices stand clear of it; not part of the host API.
+    this.dispatchEvent(new CustomEvent('edge-taken', { detail: { taken } }));
   }
 
   /** The cursor of the tool in use, where the pointer is, without a float. */
@@ -2720,8 +2724,8 @@ export class DrawingCanvas extends LitElement {
     const mask = this._maskChip;
     return mask !== null && +!!mask.alone + +mask.off + +(mask.back !== null) + +(this._shownSelection !== null) > 1;
   }
-  /** Where in the view it ends, as drawing-app knows; 0 without it. */
-  private _chipBottom = 0;
+  /** How much of the view it, or a crop's buttons, take at the side that has the notices, the phone's top and else the bottom, as drawing-app knows. */
+  private _edgeTaken = 0;
 
   /** Works out again what the chip says of text or a stamp outside the selection, after a change of either. */
   private _updateUnplaced() {

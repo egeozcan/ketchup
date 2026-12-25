@@ -504,8 +504,8 @@ export class DrawingApp extends LitElement {
   /** What is selected, as the canvas last reported it. */
   @state() private _selection: DrawingContextValue['selection'] = null;
   @state() private _selectionBusy = false;
-  /** Where on the canvas the chip saying that something is selected ends; 0 without it. On a phone the notices are up there, too, below it. */
-  @state() private _chipBottom = 0;
+  /** How much of the canvas its chip and a crop's buttons take at the side where the notices are, which stand clear of them; 0 without. */
+  @state() private _edgeTaken = 0;
   @state() private _saving = false;
   /** The view as last reported by the canvas; provided on its own context, so pan and zoom don't re-render the app. */
   private _viewport: ViewportValue = { zoom: 1, panX: 0, panY: 0, viewportWidth: 800, viewportHeight: 600 };
@@ -6118,7 +6118,7 @@ export class DrawingApp extends LitElement {
         <app-toolbar ?inert=${this._readOnly || this._switching || this._replacing}></app-toolbar>
         <div class="canvas-area">
           ${this._notice || this._showUpdateNotice || this._saveError ? html`
-            <div class="notices" style=${this._isMobile && this._chipBottom ? `top: ${this._chipBottom + 8}px` : ''}>
+            <div class="notices" style=${this._edgeTaken ? `${this._isMobile ? 'top' : 'bottom'}: ${this._edgeTaken + 8}px` : ''}>
               ${this._renderSaveBanner()}
               ${this._showUpdateNotice ? html`
                 <div class="notice" role="status">
@@ -6143,7 +6143,7 @@ export class DrawingApp extends LitElement {
             ?inert=${this._readOnly || this._switching || this._replacing}
             @history-change=${this._onHistoryChange}
             @selection-change=${this._onSelectionChange}
-            @selection-chip=${(e: CustomEvent<{ bottom: number }>) => { this._chipBottom = e.detail.bottom; }}
+            @edge-taken=${(e: CustomEvent<{ taken: number }>) => { this._edgeTaken = e.detail.taken; }}
             @layer-undo=${this._onLayerUndo}
             @change-failed=${(e: CustomEvent<unknown>) => this._onChangeFailed(e.detail)}
             @crop-commit=${this._onCropCommit}

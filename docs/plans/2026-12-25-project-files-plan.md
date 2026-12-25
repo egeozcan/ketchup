@@ -64,7 +64,7 @@ It opens as a project with its layers: names, order, groups (open or closed, pas
 
 ### 1.6 When saving fails
 
-"Couldn't save" (the banner) and the screen that keeps work of a project taken over by another tab or deleted get *Save a copy to a file*, and so does the screen "Ketchup was updated in another window", if changes couldn't be stored before storage closed. On the desktop the banner stands at the bottom with the other notices, where the phone has them at the top: it used to lie over the tool bar, and with a button in it took the presses meant for the brush for as long as saving failed. This is where a file matters most: full storage no longer means that work is stuck in a tab. It writes what is on screen, not what is stored (§3.1), and needs nothing that isn't loaded yet, so it also works in a window that still runs the build before an update (§3.10).
+"Couldn't save" (the banner) and the screen that keeps work of a project taken over by another tab or deleted get *Save a copy to a file*, and so does the screen "Ketchup was updated in another window", if changes couldn't be stored before storage closed. On the desktop the banner stands at the bottom with the other notices, where the phone has them at the top: it used to lie over the tool bar, and with a button in it took the presses meant for the brush for as long as saving failed. At the bottom it stands above the chip and the buttons of a crop, where there are any. This is where a file matters most: full storage no longer means that work is stuck in a tab. It writes what is on screen, not what is stored (§3.1), and needs nothing that isn't loaded yet, so it also works in a window that still runs the build before an update (§3.10).
 
 ### 1.7 For hosts of the embedded editor
 

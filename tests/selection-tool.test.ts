@@ -984,10 +984,10 @@ describe('the chip', () => {
     const chip = document.createElement('div');
     chip.className = 'selection-chip';
     (s.c.shadowRoot ?? s.canvas.attachShadow({ mode: 'open' })).append(chip);
-    let bottom = 0;
-    s.canvas.addEventListener('selection-chip', e => { ({ bottom } = (e as CustomEvent).detail); });
+    let taken = 0;
+    s.canvas.addEventListener('edge-taken', e => { ({ taken } = (e as CustomEvent).detail); });
     // The view is 560 x 400, with the page from (40, 20) to (520, 380); a handle reaches 6 px, or a finger's 20.
-    const at = () => { s.c._placeChip(); return bottom - 40; };
+    const at = () => { s.c._placeChip(); return taken - 40; };
     s.app._isMobile = true;
     s.select(40, 30, 20, 20);
     expect(at()).toBe(12);
@@ -1013,9 +1013,22 @@ describe('the chip', () => {
     s.app._state = { ...s.app._state };
     s.c._selectionTool.touchHandles = false;
     s.select(40, 30, 20, 20);
-    expect(at()).toBe(348);
+    expect(at()).toBe(12);
     s.select(0, 0, W, H);
-    expect(at()).toBe(333);
+    expect(at()).toBe(27);
     expect(chip.style.translate).toBe('0 -15px');
+
+    // The buttons of a crop take their room there, too, but on a phone they aren't where the notices are.
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockReturnValue(330);
+    const buttons = document.createElement('div');
+    buttons.className = 'crop-actions';
+    chip.after(buttons);
+    expect(at()).toBe(30);
+    chip.remove();
+    expect(at()).toBe(30);
+    s.app._isMobile = true;
+    s.app._state = { ...s.app._state };
+    s.c._placeChip();
+    expect(taken).toBe(0);
   });
 });
