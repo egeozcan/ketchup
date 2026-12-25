@@ -1673,9 +1673,9 @@ export class ToolSettings extends LitElement {
     // Nor (preventDefault) a host dialog's close request.
     e.stopPropagation();
     e.preventDefault();
-    const root = this.shadowRoot!, wrap = root.querySelector(this._projectDropdownOpen ? '.project-dropdown-wrap' : '.brush-dropdown-wrap');
+    const root = this.shadowRoot, wrap = root?.querySelector(this._projectDropdownOpen ? '.project-dropdown-wrap' : '.brush-dropdown-wrap');
     // What has the focus in it goes: on from the button.
-    if (wrap?.contains(root.activeElement)) wrap.querySelector('button')!.focus();
+    if (wrap?.contains(root!.activeElement)) wrap.querySelector('button')!.focus();
     this._closeDropdown();
     this._closeBrushDropdown();
   };

@@ -93,6 +93,26 @@ describe('Desktop settings bar panels', () => {
     expect(root.activeElement).toBe(root.querySelector('button[aria-label="Color"]'));
   });
 
+  it('gives the focus back to the button of the list of brushes on Escape, but only from within it', async () => {
+    const { settings, root, click } = await renderDesktopSettings();
+    const escape = async () => {
+      root.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true, cancelable: true }));
+      await settings.updateComplete;
+      expect(root.querySelector('.brush-dropdown-panel')).toBeNull();
+    };
+    await click('.brush-dropdown-btn');
+    root.querySelector<HTMLElement>('.brush-dropdown-panel button')!.focus();
+    expect(root.querySelector('.brush-dropdown-panel')!.contains(root.activeElement)).toBe(true);
+    await escape();
+    expect(root.activeElement).toBe(root.querySelector('.brush-dropdown-btn'));
+
+    const size = root.querySelector<HTMLInputElement>('input[aria-label="Brush size"]')!;
+    await click('.brush-dropdown-btn');
+    size.focus();
+    await escape();
+    expect(root.activeElement).toBe(size);
+  });
+
   it('closes an open panel when the tool no longer offers it', async () => {
     const { settings, root, click, provider } = await renderDesktopSettings();
     await click('button[aria-label="Brush settings"]');
