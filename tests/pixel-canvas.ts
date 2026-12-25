@@ -75,6 +75,7 @@ class PixelContext {
     const end = Math.min(this._h, y + h);
     for (let row = Math.max(0, y); row < end; row++) each((row * width + left) * 4, ((row - y) * w + left - x) * 4, length * 4);
   }
+  createImageData(width: number, height: number) { return new ImageData(width, height); }
   getImageData(x: number, y: number, w: number, h: number): ImageData { return this.part(x, y, w, h); }
   /** What `getImageData` gives, for the canvas that draws this one. */
   part(x: number, y: number, w: number, h: number): ImageData {

@@ -25,6 +25,8 @@ import { usesSymmetry } from './symmetry-overlay.js';
 import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
 import { SELECTION_COMMANDS, type SelectionCommand } from './selection-commands.js';
 import { renderSelectionCommands, renderSelectionControls, renderSelectionHint, selectionStyles } from './selection-panel.js';
+import { MAX_STAMP_BYTES, MAX_STAMP_SIDE } from '../files/check-contents.js';
+import { pictureSize } from '../files/sniff.js';
 import { focusEditor, keyIsForEditorOf, leaveByEnter } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import './image-menu.js';
@@ -1466,8 +1468,7 @@ export class ToolSettings extends LitElement {
       if (!currentProjectId) return;
       const service = this._serviceCtx.value;
       if (!service) return;
-      const MAX_STAMP_SIZE = 10 * 1024 * 1024; // 10MB
-      const MAX_STAMP_DIMENSION = 4096;
+      const fits = ({ width, height }: { width: number; height: number }) => width <= MAX_STAMP_SIDE && height <= MAX_STAMP_SIDE;
       let lastEntry: StampEntry | null = null;
       let added = 0;
       let skipped = 0;
@@ -1477,19 +1478,22 @@ export class ToolSettings extends LitElement {
       try {
         for (const file of files) {
           if (this._ctx.value?.currentProject?.id !== currentProjectId) break;
-          if (file.size > MAX_STAMP_SIZE) {
-            skipped++;
-            continue;
-          }
+          let isUsable = file.size <= MAX_STAMP_BYTES;
           try {
-            const bitmap = await createImageBitmap(file);
-            if (bitmap.width > MAX_STAMP_DIMENSION || bitmap.height > MAX_STAMP_DIMENSION) {
-              skipped++;
-              bitmap.close();
-              continue;
+            if (isUsable) {
+              // One whose header says that it is too large isn't even decoded.
+              const size = await pictureSize(file);
+              isUsable = !size || fits(size);
             }
-            bitmap.close();
+            if (isUsable) {
+              const bitmap = await createImageBitmap(file);
+              isUsable = fits(bitmap);
+              bitmap.close();
+            }
           } catch {
+            isUsable = false;
+          }
+          if (!isUsable) {
             skipped++;
             continue;
           }

@@ -1,8 +1,10 @@
 import { render } from 'lit';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ToolSettings } from '../src/components/tool-settings.ts';
 import type { TipShape } from '../src/engine/types.ts';
 import { makeState } from './helpers.ts';
+import { installPictures, png } from './pictures.ts';
+import { installPixelCanvas } from './pixel-canvas.ts';
 
 function renderBrushSettings(
   shape: TipShape,
@@ -552,5 +554,34 @@ describe('ToolSettings brush pages', () => {
     expect((settings as any)._brushPage).toBe('stroke');
     key('End');
     expect((settings as any)._brushPage).toBe('stylus');
+  });
+});
+
+describe('ToolSettings uploading stamps', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('takes those that fit, and decodes none whose header says that it doesn\u2019t', async () => {
+    installPixelCanvas();
+    const decode = installPictures(), settings = new ToolSettings() as any;
+    const addStamp = vi.fn(async (_id: string, file: File) => ({ id: file.name }));
+    settings._ctx = { value: { currentProject: { id: 'p' }, state: makeState() } };
+    settings._serviceCtx = { value: { addStamp } };
+    settings._loadStamps = async () => {};
+    settings._selectStamp = async () => {};
+    const inputs: HTMLInputElement[] = [], click = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(function (this: HTMLInputElement) { inputs.push(this); });
+    settings._uploadStamp();
+    expect(click).toHaveBeenCalled();
+    const file = (name: string, content: BlobPart) => new File([content], name, { type: 'image/png' });
+    Object.defineProperty(inputs[0], 'files', { value: [
+      file('small', png(20, 10)), file('wide', png(4097, 1)), file('bomb', png(1, 30000)), file('none', 'no picture'),
+      file('largest', png(4096, 2)), file('heavy', new Uint8Array(10 * 1024 * 1024 + 1)),
+    ] });
+    await (inputs[0].onchange as unknown as () => Promise<void>)();
+    expect(addStamp.mock.calls.map(([, { name }]) => name)).toEqual(['small', 'largest']);
+    expect(decode.mock.calls.map(([blob]) => (blob as File).name)).toEqual(['small', 'none', 'largest']);
+    expect(settings._stampMessage).toBe('2 stamps added; 4 skipped (10 MB / 4096 px limit).');
   });
 });

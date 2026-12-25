@@ -96,6 +96,8 @@ export function installPictures() {
     const image = decode(new Uint8Array(await readBlob(blob)));
     if (!image) throw new DOMException('The source image could not be decoded.', 'InvalidStateError');
     const canvas = document.createElement('canvas');
+    // It isn't one of the page's own, for whoever counts those (`room`).
+    canvas.dataset.picture = '';
     canvas.width = image.width;
     canvas.height = image.height;
     canvas.getContext('2d')!.putImageData(image, 0, 0);
