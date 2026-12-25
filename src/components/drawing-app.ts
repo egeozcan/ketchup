@@ -3124,6 +3124,12 @@ export class DrawingApp extends LitElement {
       if (!e.repeat && !this._state.childMode && !this._isInOwnDialog(e)) this._commandFromKey(e, () => this._projectCommand(projectCommand));
       return;
     }
+    // A file is on its way whose dialog, which takes the key, isn't there yet.
+    if (e.key === 'Escape' && this._openFileDialog?.busy && !this._openFileDialog.open && !this._isTextEntryTarget(e)) {
+      e.preventDefault();
+      this._openFileDialog.dismiss();
+      return;
+    }
     // Shown here while another tab edits it: no edits by key either.
     if (this._readOnly || this._switching || this._replacing) return;
     if (saveKey) {

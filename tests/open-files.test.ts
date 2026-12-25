@@ -315,6 +315,39 @@ describe('the progress of an opening', () => {
     expect(dialog.open).toBe(false);
   });
 
+  it('is called off by Escape before it shows too, from the app and where nothing has the focus', async () => {
+    const { s, files } = await app();
+    s.draw(3);
+    await s.save();
+    const file = await fileOf(await project('Dragon', 3)), before = await all(s), { dialog } = dialogOf(s, 'open-file-dialog');
+    const escape = (on: EventTarget) => {
+      const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true, cancelable: true });
+      on.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    s.app.tabIndex = 0;
+    const progress = dialog.progress.bind(dialog);
+    for (const [stage, on] of [['Checking layer 2 of 3', s.app], ['Opening layer 2 of 3', s.app], ['Opening layer 3 of 3', document.body]] as [string, EventTarget][]) {
+      const taken: boolean[] = [];
+      dialog.progress = (step: string, share: number) => {
+        progress(step, share);
+        if (step !== stage || taken.length) return;
+        expect([dialog.open, dialog.busy]).toEqual([false, true]);
+        taken.push(escape(on));
+      };
+      await files.pick(file);
+      await s.opened();
+      expect(taken, stage).toEqual([true]);
+      expect(await all(s), stage).toEqual(before);
+      expect([dialog.busy, dialog.open, s.app._readOnly]).toEqual([false, false, false]);
+    }
+    // Once it is open there is nothing to call off.
+    delete dialog.progress;
+    await files.pick(file);
+    escape(s.app);
+    expect(s.name()).toBe('Dragon');
+  });
+
   it('called off late leaves the mask edited that was, and the frame of a crop where it was', async () => {
     const { s, files } = await app(), { dialog } = dialogOf(s, 'open-file-dialog');
     s.draw(3);
