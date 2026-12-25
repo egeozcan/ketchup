@@ -49,6 +49,7 @@ import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
 import { createLayerCanvas } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
 import { historyByteBudget, historyCost, historyThatFits } from '../utils/history-size.js';
+import { isUnseenStep } from '../utils/unseen-step.js';
 import { focusEditor } from '../utils/focus-editor.js';
 import { HeldPointers } from '../utils/held-pointers.js';
 import { takeDismissingPress } from '../utils/dismissing-press.js';
@@ -624,6 +625,8 @@ export class DrawingCanvas extends LitElement {
   private _undecidedPress: { down: PointerEvent; moves: PointerEvent[]; taps: boolean } | null = null;
   /** That is being acted on now. */
   private _pressDecided = false;
+  /** The layer that Child Mode added for the press under way, which goes again if that turns out to start a pinch after all. */
+  private _addedByPress: string | null = null;
   /** The held tap is being carried out now, after its finger lifted. */
   private _replayingTap = false;
   /** The press still down that waits for what is being selected; those let go of wait too, in line with the commands (`whenSettled`). */
@@ -3178,21 +3181,19 @@ export class DrawingCanvas extends LitElement {
 
   /**
    * The entries Undo takes back now, newest first, or with `forward` those
-   * Redo brings back. That is one, except in Child Mode, where nothing shows
-   * what is selected, nor an empty layer: there a step has to change the
-   * drawing, and goes past ones that only changed the selection or added a
-   * layer to get to it. Redo takes along those that follow too, so that it
+   * Redo brings back. That is one, except in Child Mode, which shows nothing
+   * but the picture: there a step has to change that, and goes past others
+   * (`isUnseenStep`) to get to it. Redo takes along those that follow too, so that it
    * leaves everything as Undo found it.
    */
   private _nextStep(forward: boolean): HistoryEntry[] {
     const at = this._historyIndex + 1;
     const ahead = forward ? this._history.slice(at) : this._history.slice(0, at).reverse();
     if (!this._ctx.value?.state.childMode) return ahead.slice(0, 1);
-    const unseen = (entry: HistoryEntry | undefined) => entry?.type === 'selection' || entry?.type === 'add-layer';
-    const drawn = ahead.findIndex(entry => !unseen(entry));
+    const drawn = ahead.findIndex(entry => !isUnseenStep(entry));
     if (drawn < 0) return [];
     let end = drawn + 1;
-    while (forward && unseen(ahead[end])) end++;
+    while (forward && ahead[end] && isUnseenStep(ahead[end])) end++;
     return ahead.slice(0, end);
   }
 
@@ -4669,7 +4670,10 @@ export class DrawingCanvas extends LitElement {
       this._capture(e);
       return;
     }
+    const { layers } = this.ctx.state;
+    this._addedByPress = null;
     if (!this._takePlace(activeTool !== 'eraser' && activeTool !== 'move')) return;
+    if (this.ctx.state.layers.length > layers.length) this._addedByPress = this.ctx.state.activeLayerId;
 
     // Move tool → translate the active layer, its mask, or a group
     if (activeTool === 'move') {
@@ -5476,9 +5480,12 @@ export class DrawingCanvas extends LitElement {
 
     this._symmetryOverlay.cancel();
     this._selectionTool.cancel();
-    // The pixels a pinch's first finger lifted go back with it.
+    // The pixels a pinch's first finger lifted go back with it, and the layer goes that was added for its paint.
     if (this._liftedByPress && revert) this.cancelTransform();
     this._liftedByPress = false;
+    const last = this._history[this._historyIndex];
+    if (revert && last?.type === 'add-layer' && last.layer.id === this._addedByPress) this._takeLayerBack(last.layer.id);
+    this._addedByPress = null;
 
     // Cancel panning
     if (this._panning) {
@@ -6693,16 +6700,20 @@ export class DrawingCanvas extends LitElement {
    */
   public cancelExternalFloat() {
     if (!this._floatIsExternalImage) return;
-    const layerId = this.ctx.state.activeLayerId;
-    let active: string | undefined;
     this._endFloat();
     this._beforeDrawCanvas = null;
     this._clearPreview();
     this._dispatchTransformChange();
+    this._takeLayerBack(this.ctx.state.activeLayerId);
+  }
 
-    // Roll back the add-layer entry and any subsequent entries that target
-    // this layer (rename, visibility, opacity, etc.), so canceling leaves
-    // the undo stack clean as if the paste never happened.
+  /**
+   * Takes away a layer that was only added for what is called off: its
+   * add-layer entry goes, with any later ones of it (rename, visibility,
+   * opacity), so that the undo stack is as if there had been none.
+   */
+  private _takeLayerBack(layerId: string) {
+    let active: string | undefined;
     if (this._historyIndex >= 0) {
       let addLayerIdx = -1;
       for (let i = this._historyIndex; i >= 0; i--) {

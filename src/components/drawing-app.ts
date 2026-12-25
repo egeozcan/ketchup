@@ -2074,7 +2074,7 @@ export class DrawingApp extends LitElement {
           const pixelLayers = this._state.layers.filter(isPixelLayer);
           const snapshotWidth = this._state.documentWidth;
           const snapshotHeight = this._state.documentHeight;
-          const snapshotActiveLayerId = this._state.activeLayerId;
+          const snapshotActiveLayerId = this._state.activeLayerId, snapshotActiveBeforeChild = this._activeBeforeChild;
           const snapshotLayersPanelOpen = this._desktopLayersPanelOpen ?? this._state.layersPanelOpen;
 
           // A float is stored as committing it would leave things: merged into
@@ -2366,6 +2366,7 @@ export class DrawingApp extends LitElement {
             canvasHeight: snapshotHeight,
             layers,
             activeLayerId: snapshotActiveLayerId,
+            ...(snapshotActiveBeforeChild !== null ? { activeBeforeChild: snapshotActiveBeforeChild } : {}),
             ...(selection ? { selection } : {}),
             layersPanelOpen: snapshotLayersPanelOpen,
             historyIndex,
@@ -3084,7 +3085,7 @@ export class DrawingApp extends LitElement {
       symmetry: { ...NO_SYMMETRY },
       childMode: false,
     };
-    this._lastSymmetryMode = this._symmetryBeforeChild = null;
+    this._lastSymmetryMode = this._symmetryBeforeChild = this._activeBeforeChild = null;
     // Child mode, which kept the compact layout at any width, is off now.
     if (this._layoutWidth > 0) this._updateMobileLayout(this._layoutWidth);
     await this.updateComplete;
@@ -3268,6 +3269,7 @@ export class DrawingApp extends LitElement {
         childMode: ts.childMode ?? false,
       };
       this._lastSymmetryMode = this._symmetryBeforeChild = null;
+      this._activeBeforeChild = record.activeBeforeChild ?? null;
       // The layout the view is restored into: the size observer may not have
       // reported yet, and a phone restored in the desktop layout gets reset.
       // Its content width, as the observer reports it (not the safe-area padding).
@@ -4343,7 +4345,6 @@ export class DrawingApp extends LitElement {
     this._structured = false;
     this._adjusting = !this._isMobile;
     if (this._isMobile) this._desktopAdjusting = true;
-    this._activeBeforeChild = null;
     this._savedDocument = this._markDocument();
     this._exportedDocument = null;
     this._reportModified();

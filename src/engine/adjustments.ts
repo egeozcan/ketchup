@@ -15,7 +15,7 @@ type Run = (rgba: Uint8ClampedArray) => void;
 
 export interface AdjustmentKind {
   label: string;
-  /** The settings that change nothing, with which a new one starts. */
+  /** The settings that change nothing, with which a new one starts. (Invert has none, and always does the same.) */
   neutral: Settings;
   /** Settings to go by, whatever was stored: only these are given to the other two. */
   normalize(stored: unknown): Settings;

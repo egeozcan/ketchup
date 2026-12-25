@@ -10,6 +10,7 @@ import { renderStack } from '../src/engine/stack-renderer.ts';
 import { liveSource } from '../src/engine/stack-source.ts';
 import type { BlendMode } from '../src/engine/types.ts';
 import { isPixelLayer, type Layer, type ToolType } from '../src/types.ts';
+import { isUnseenStep } from '../src/utils/unseen-step.ts';
 import { installStreams, makeCanvas } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { stroke } from './selection-editor.ts';
@@ -171,7 +172,7 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
     redo: () => { for (let i = int(3); i >= 0; i--) s.canvas.redo(); },
   };
   const often = [...Object.keys(does), 'make', 'make', 'order', 'order', 'stroke', 'stroke', 'stroke', 'choose', 'chooseMask', 'move', 'transform', 'adjust', 'opacity'];
-  const done: string[] = [];
+  const done: string[] = [], unseen: string[] = [];
   s.app._state = { ...s.app._state, useFill: true };
 
   for (let i = 1; i <= 60; i++) {
@@ -187,6 +188,14 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
       for (const { id } of layers()) expect(itemOf(layers(), id), id).not.toBeNull();
       expect(apart(picture(s), madeAnew(s))).toBe(0);
       const was = thereAndBack(s);
+      // What Child Mode's Undo takes for a step that shows in nothing shows in nothing.
+      const last = s.canvas.getHistory()[s.canvas.getHistoryIndex()], looked = picture(s);
+      if (last && isUnseenStep(last)) {
+        unseen.push(last.type);
+        s.canvas.undo();
+        expect(apart(picture(s), looked), last.type).toBe(0);
+        s.canvas.redo();
+      }
       if (i % 12) continue;
 
       // Opened from what is stored, there is the same at every step; also if it was saved with something floating.
@@ -213,5 +222,6 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
     }
   }
   expect(s.canvas.getHistory().length).toBeGreaterThan(20);
+  expect(new Set(unseen).size).toBeGreaterThan(2);
   s.canvas.disconnectedCallback();
 }, 60_000);

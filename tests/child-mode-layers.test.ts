@@ -5,7 +5,7 @@ import { Mask } from '../src/engine/mask.ts';
 import type { Layer, PixelLayer, ToolType } from '../src/types.ts';
 import { installStreams, makeLayer } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
-import { drawing, H, stackEditor, stackNames, stackText, W, type StackEditor } from './stack-editor.ts';
+import { apart, drawing, H, picture, stackEditor, stackNames, stackText, W, type StackEditor } from './stack-editor.ts';
 import { press } from './selection-editor.ts';
 
 // What a child paints has to show: a press, the bucket, the eraser, a paste
@@ -98,6 +98,50 @@ describe('a press with a painting tool', () => {
     expect(undoRedo(s)).toEqual([true, false]);
   });
 
+  it('has Undo and Redo change the picture each time, going past what a parent only arranged', async () => {
+    const s = await stackEditor('a b c', { active: 'b' });
+    s.fill(0, 0, 4, 4, [1, 2, 3, 255]);
+    const ctx = () => s.ctx();
+    ctx().setLayerAlphaLocked('b', true);
+    ctx().layerCommand('group', ['b', 'c']);
+    const group = s.app._state.activeLayerId;
+    ctx().layerCommand('add-mask', [group]);
+    ctx().layerCommand('link-mask', [group]);
+    ctx().addAdjustment('levels');
+    ctx().renameLayer('a', 'Paper');
+    expect(steps(s)).toBe('patch,alpha-lock,stack,mask,props,stack,rename');
+    ctx().setChildMode(true);
+    const all = drawing(s), looked = picture(s);
+    expect(undoRedo(s)).toEqual([true, false]);
+    ctx().undo();
+    expect([s.canvas.getHistoryIndex(), ...undoRedo(s)]).toEqual([-1, false, true]);
+    expect(apart(picture(s), looked)).toBeGreaterThan(0);
+    ctx().redo();
+    expect(drawing(s).layers).toEqual(all.layers);
+    expect(undoRedo(s)).toEqual([true, false]);
+    // What does change it is a step.
+    ctx().setChildMode(false);
+    const changes: [string, () => void][] = [
+      ['props', () => ctx().layerCommand('clip', ['c'])],
+      ['mask', () => ctx().layerCommand('add-hiding-mask', ['b'])],
+      ['props', () => ctx().layerCommand('toggle-mask', ['b'])],
+      ['mask', () => ctx().layerCommand('invert-mask', [group])],
+      ['stack', () => ctx().layerCommand('ungroup', [group])],
+      ['stack', () => ctx().addAdjustment('invert')],
+    ];
+    for (const [type, change] of changes) {
+      const at = s.canvas.getHistoryIndex();
+      change();
+      expect([s.canvas.getHistoryIndex(), s.canvas.getHistory().at(-1)!.type]).toEqual([at + 1, type]);
+      ctx().setChildMode(true);
+      ctx().undo();
+      expect(s.canvas.getHistoryIndex()).toBe(at);
+      ctx().redo();
+      expect(s.canvas.getHistoryIndex()).toBe(at + 1);
+      ctx().setChildMode(false);
+    }
+  });
+
   it('has a layer to paint on after Undo and after a reload, whatever those made active', async () => {
     const s = await child('a g[b]', { active: 'g' });
     press(s, [30, 60], [80, 60]);
@@ -125,6 +169,30 @@ describe('a press with a painting tool', () => {
     s.send('Up', 30, 60, { type: 'touch' });
     expect(drawing(s)).toEqual(before);
     expect(steps(s)).toBe('');
+  });
+
+  it.each<[ToolType]>([['pencil'], ['rectangle']])('takes the layer away again that came with a drag of the %s, if that turns into a pinch', async tool => {
+    const s = await child('a g[b]', { active: 'g', tool }), before = drawing(s);
+    s.send('Down', 30, 60, { type: 'touch' });
+    s.send('Move', 50, 60, { type: 'touch' });
+    expect(stackNames(s)).toBe('a g[b] Layer 2 (Layer 2)');
+    s.send('Down', 80, 60, { id: 2, type: 'touch' });
+    s.send('Move', 90, 60, { id: 2, type: 'touch' });
+    s.send('Up', 90, 60, { id: 2, type: 'touch' });
+    s.send('Up', 50, 60, { type: 'touch' });
+    expect(drawing(s)).toEqual(before);
+    expect([steps(s), s.canvas.getHistoryIndex()]).toEqual(['', -1]);
+    // One that came with a drag that was let go of stays, and leaving goes back to what was active.
+    s.drag(30, 60, 30, 0, { type: 'touch' });
+    s.send('Down', 30, 70, { type: 'touch' });
+    s.send('Move', 50, 70, { type: 'touch' });
+    s.send('Down', 80, 60, { id: 2, type: 'touch' });
+    s.send('Up', 80, 60, { id: 2, type: 'touch' });
+    s.send('Up', 50, 70, { type: 'touch' });
+    // (What it painted is only seen in a browser.)
+    expect(steps(s)).toBe('add-layer');
+    s.ctx().setChildMode(false);
+    expect(s.app._state.activeLayerId).toBe('g');
   });
 
   it('is played back from its start once the finger moves or lifts', async () => {
@@ -167,6 +235,20 @@ describe('leaving Child Mode', () => {
     cleared.ctx().setChildMode(false);
     expect(cleared.app._state.layers).toHaveLength(1);
     expect(cleared.app._state.activeLayerId).toBe(cleared.app._state.layers[0].id);
+  });
+
+  it('has it active after a reload too, and once left no longer knows of it', async () => {
+    const s = await child('a g[b]', { active: 'g' });
+    s.drag(30, 60, 40, 0);
+    await s.save();
+    const next = await s.reload();
+    expect(stackNames(next)).toBe('a g[b] Layer 2 (Layer 2)');
+    next.app._buildContextValue().setChildMode(false);
+    expect(next.app._state.activeLayerId).toBe('g');
+    next.app._state = { ...next.app._state, activeLayerId: 'a' };
+    next.app._buildContextValue().setChildMode(true);
+    next.app._buildContextValue().setChildMode(false);
+    expect(next.app._state.activeLayerId).toBe('a');
   });
 
   it('keeps the active one where a child painted on that', async () => {
