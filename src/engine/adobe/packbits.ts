@@ -15,7 +15,8 @@ export function unpackRows(r: ByteReader, rows: number, rowBytes: number, out: U
   }
 }
 
-function unpackRow(src: Uint8Array, dst: Uint8Array): void {
+/** Unpacks one row into `dst`, as far as it goes and there is room, and says how many bytes that were. */
+export function unpackRow(src: Uint8Array, dst: Uint8Array): number {
   let i = 0, o = 0;
   while (i < src.length && o < dst.length) {
     const n = (src[i++] << 24) >> 24;
@@ -31,4 +32,5 @@ function unpackRow(src: Uint8Array, dst: Uint8Array): void {
       o += count;
     }
   }
+  return o;
 }

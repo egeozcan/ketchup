@@ -6,7 +6,7 @@ import {
 import { getDefaultTipDescriptor } from '../brush-capabilities.js';
 import { MAX_PATTERN_ID_LENGTH, MAX_PATTERN_SIDE } from '../brush-texture.js';
 import type { BrushBlendMode, BrushDescriptor, OrientationMode, TextureMode } from '../types.js';
-import { getBool, getEnum, getNumber, getObject, getString, type DescObject } from './descriptor.js';
+import { getBool, getEnum, getNumber, getObject, getString, type DescObject } from '../adobe/descriptor.js';
 import { parseAbrEvents } from './parse.js';
 import { AbrParseError } from './errors.js';
 import type { AbrPattern, AbrPreset, AbrSample } from './types.js';

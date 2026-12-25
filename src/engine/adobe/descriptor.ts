@@ -1,11 +1,11 @@
-import { AbrParseError, ABR_LIMITS } from './errors.js';
+import { AdobeParseError, DESCRIPTOR_LIMITS } from './errors.js';
 import { ByteReader } from './reader.js';
 
 /**
- * Photoshop's Action Descriptor, the tagged tree the presets of a v6+ ABR are
- * written as: an object holds keyed values, each of a type named by a four
- * character OSType. Only what brush presets use is kept in a useful shape;
- * the rest is read to get past it.
+ * Photoshop's Action Descriptor, the tagged tree that the presets of a v6+ ABR
+ * and the newer blocks of a PSD are written as: an object holds keyed values,
+ * each of a type named by a four character OSType. Only what those readers use
+ * is kept in a useful shape; the rest is read to get past it.
  */
 export type DescValue =
   | number
@@ -45,23 +45,23 @@ export interface DescBudget {
 /** A key or class id: a 32-bit length, 0 meaning four characters follow instead. */
 function readId(r: ByteReader): string {
   const n = r.u32();
-  if (n > ABR_LIMITS.maxStringLength) throw new AbrParseError('The file holds a name that is too long.');
+  if (n > DESCRIPTOR_LIMITS.maxStringLength) throw new AdobeParseError('The file holds a name that is too long.');
   return String.fromCharCode(...r.bytes(n === 0 ? 4 : n));
 }
 
 function count(budget: DescBudget, n = 1) {
   budget.nodes += n;
-  if (budget.nodes > ABR_LIMITS.maxDescriptorNodes) throw new AbrParseError('The brush settings in this file are too large.');
+  if (budget.nodes > DESCRIPTOR_LIMITS.maxDescriptorNodes) throw new AdobeParseError('The settings in this file are too large.');
 }
 
 export function readDescriptorBody(r: ByteReader, depth: number, budget: DescBudget): DescObject {
-  if (depth > ABR_LIMITS.maxDescriptorDepth) throw new AbrParseError('The brush settings in this file are nested too deeply.');
-  const name = r.unicode(ABR_LIMITS.maxStringLength);
+  if (depth > DESCRIPTOR_LIMITS.maxDescriptorDepth) throw new AdobeParseError('The settings in this file are nested too deeply.');
+  const name = r.unicode(DESCRIPTOR_LIMITS.maxStringLength);
   const classId = readId(r);
   const items = new Map<string, DescValue>();
   const n = r.u32();
   // Each item takes at least 8 bytes, so a count the rest can't hold is a lie.
-  if (n > r.remaining / 8) throw new AbrParseError('The brush settings in this file are damaged.');
+  if (n > r.remaining / 8) throw new AdobeParseError('The settings in this file are damaged.');
   count(budget, n);
   for (let i = 0; i < n; i++) {
     const key = readId(r);
@@ -76,10 +76,21 @@ export function readValue(r: ByteReader, type: string, depth: number, budget: De
     case 'Objc':
     case 'GlbO':
       return readDescriptorBody(r, depth + 1, budget);
-    case 'VlLs': {
-      if (depth + 1 > ABR_LIMITS.maxDescriptorDepth) throw new AbrParseError('The brush settings in this file are nested too deeply.');
+    case 'ObAr':
+      // Several objects at once, each of whose values is a list; behind how many they are it is written like one.
+      r.u32();
+      return readDescriptorBody(r, depth + 1, budget);
+    case 'UnFl': {
+      r.fourCC();
       const n = r.u32();
-      if (n > r.remaining / 4) throw new AbrParseError('The brush settings in this file are damaged.');
+      if (n > r.remaining / 8) throw new AdobeParseError('The settings in this file are damaged.');
+      count(budget, n);
+      return Array.from({ length: n }, () => r.f64());
+    }
+    case 'VlLs': {
+      if (depth + 1 > DESCRIPTOR_LIMITS.maxDescriptorDepth) throw new AdobeParseError('The settings in this file are nested too deeply.');
+      const n = r.u32();
+      if (n > r.remaining / 4) throw new AdobeParseError('The settings in this file are damaged.');
       const list: DescValue[] = [];
       for (let i = 0; i < n; i++) list.push(readValue(r, r.fourCC(), depth + 1, budget));
       return list;
@@ -89,7 +100,7 @@ export function readValue(r: ByteReader, type: string, depth: number, budget: De
     case 'UntF':
       return { kind: 'unit', unit: r.fourCC(), value: r.f64() };
     case 'TEXT':
-      return r.unicode(ABR_LIMITS.maxStringLength);
+      return r.unicode(DESCRIPTOR_LIMITS.maxStringLength);
     case 'enum':
       return { kind: 'enum', enumType: readId(r), value: readId(r) };
     case 'long':
@@ -100,9 +111,10 @@ export function readValue(r: ByteReader, type: string, depth: number, budget: De
       return r.u8() !== 0;
     case 'type':
     case 'GlbC':
-      r.unicode(ABR_LIMITS.maxStringLength);
+      r.unicode(DESCRIPTOR_LIMITS.maxStringLength);
       return readId(r);
     case 'alis':
+    case 'Pth ':
     case 'tdta': {
       const n = r.u32();
       return r.bytes(n);
@@ -111,36 +123,36 @@ export function readValue(r: ByteReader, type: string, depth: number, budget: De
       return readReference(r, budget);
     default:
       // Without knowing a type's size nothing after it can be found.
-      throw new AbrParseError(`The brush settings use a value type this reader doesn't know ("${type.replace(/[^\x20-\x7e]/g, '?')}").`);
+      throw new AdobeParseError(`The settings in this file use a value type this reader doesn't know ("${type.replace(/[^\x20-\x7e]/g, '?')}").`);
   }
 }
 
 /** A reference is read to get past it; its parts are kept as a list of text. */
 function readReference(r: ByteReader, budget: DescBudget): DescValue {
   const n = r.u32();
-  if (n > r.remaining / 4) throw new AbrParseError('The brush settings in this file are damaged.');
+  if (n > r.remaining / 4) throw new AdobeParseError('The settings in this file are damaged.');
   const out: DescValue[] = [];
   for (let i = 0; i < n; i++) {
     const type = r.fourCC();
     count(budget);
     switch (type) {
       case 'prop':
-        r.unicode(ABR_LIMITS.maxStringLength);
+        r.unicode(DESCRIPTOR_LIMITS.maxStringLength);
         readId(r);
         out.push(readId(r));
         break;
       case 'Clss':
-        r.unicode(ABR_LIMITS.maxStringLength);
+        r.unicode(DESCRIPTOR_LIMITS.maxStringLength);
         out.push(readId(r));
         break;
       case 'Enmr':
-        r.unicode(ABR_LIMITS.maxStringLength);
+        r.unicode(DESCRIPTOR_LIMITS.maxStringLength);
         readId(r);
         readId(r);
         out.push(readId(r));
         break;
       case 'rele':
-        r.unicode(ABR_LIMITS.maxStringLength);
+        r.unicode(DESCRIPTOR_LIMITS.maxStringLength);
         readId(r);
         out.push(r.i32());
         break;
@@ -149,12 +161,12 @@ function readReference(r: ByteReader, budget: DescBudget): DescValue {
         out.push(r.i32());
         break;
       case 'name':
-        r.unicode(ABR_LIMITS.maxStringLength);
+        r.unicode(DESCRIPTOR_LIMITS.maxStringLength);
         readId(r);
-        out.push(r.unicode(ABR_LIMITS.maxStringLength));
+        out.push(r.unicode(DESCRIPTOR_LIMITS.maxStringLength));
         break;
       default:
-        throw new AbrParseError('The brush settings hold a reference this reader cannot follow.');
+        throw new AdobeParseError('The settings in this file hold a reference this reader cannot follow.');
     }
   }
   return out;

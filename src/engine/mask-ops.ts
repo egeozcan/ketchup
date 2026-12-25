@@ -90,6 +90,19 @@ function invertTile(tile: MaskTile): MaskTile {
   return out;
 }
 
+/** What two masks one on the other let through: `a · b / 255` for each pixel. Tiles that one of them leaves as they are in the other are shared with it. */
+export function multiply(a: Mask, b: Mask): Mask {
+  if (a.width !== b.width || a.height !== b.height) throw new RangeError('Masks of different sizes cannot be multiplied');
+  return Mask.tiles(a.width, a.height, a.tiles.map((p, i) => {
+    const q = b.tiles[i];
+    if (p === 0 || q === 255) return p;
+    if (typeof p === 'number' || q === 0) return q;
+    const out = new Uint8Array(MASK_TILE_BYTES);
+    for (let i = 0; i < out.length; i++) out[i] = Math.round(p[i] * (q as Uint8Array)[i] / 255);
+    return out;
+  }));
+}
+
 /** What wasn't covered, in the measure it wasn't. */
 export function invert(mask: Mask): Mask {
   // A tile that stands in several places does so afterwards too.
@@ -290,12 +303,33 @@ export function ellipsePoints(box: PixelRect): Point[] {
  * which the line crosses itself is a guess.)
  */
 export function rasterise(width: number, height: number, points: readonly Point[], smooth: boolean): Mask {
+  return runToEnd(areaInside(width, height, [points], { rule: 'nonzero', smooth }));
+}
+
+/** By which rule of a filled path a pixel is inside: wherever the lines go round it at all, or where they do so an odd number of times, so that one within another cuts a hole. */
+export type FillRule = 'nonzero' | 'even-odd';
+
+/** The area inside several closed lines together, as `rasterise` makes that of one. Only the tiles of their box are gone through. */
+export function* areaInside(
+  width: number, height: number, lines: readonly (readonly Point[])[], { rule, smooth = true }: { rule: FillRule; smooth?: boolean },
+): Generator<void, Mask> {
+  const coverageOf = (sum: number) => coverage(rule === 'nonzero' ? Math.min(1, Math.abs(sum)) : 1 - Math.abs(1 - Math.abs(sum) % 2), smooth);
   const cols = tilesAlong(width);
-  const tiles: MaskTile[] = [];
+  const tiles: MaskTile[] = new Array(cols * tilesAlong(height)).fill(0);
+  let left = Infinity, right = -Infinity, first = Infinity, bottom = -Infinity;
+  for (const line of lines) {
+    for (const { x, y } of line) {
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      first = Math.min(first, y);
+      bottom = Math.max(bottom, y);
+    }
+  }
+  const colOf = (x: number) => Math.max(0, Math.min(cols, Math.floor(x / MASK_TILE)));
   const spare: Float32Array[] = [];
   // What each row's sum has come to at the tile's left side.
   const sums = new Float64Array(MASK_TILE);
-  for (let top = 0; top < height; top += MASK_TILE) {
+  for (let top = Math.max(0, Math.floor(first / MASK_TILE) * MASK_TILE); top < Math.min(height, bottom); top += MASK_TILE) {
     const h = Math.min(MASK_TILE, height - top);
     /** For each tile a side runs through, what its pixels add to the sum of their row. */
     const added = new Map<number, Float32Array>();
@@ -305,36 +339,46 @@ export function rasterise(width: number, height: number, points: readonly Point[
       if (!tile) added.set(col, tile = spare.pop()?.fill(0) ?? new Float32Array(MASK_TILE_BYTES));
       tile[(y << MASK_TILE_SHIFT) + x - (col << MASK_TILE_SHIFT)] += amount;
     };
-    points.forEach((a, i) => {
-      const b = points[(i + 1) % points.length];
-      if (a.y < b.y) addSide(a, b, 1, top, h, width, add);
-      else if (a.y > b.y) addSide(b, a, -1, top, h, width, add);
-    });
+    for (const line of lines) {
+      for (let i = 0; i < line.length; i++) {
+        const a = line[i], b = line[i + 1 === line.length ? 0 : i + 1];
+        if (Math.max(a.y, b.y) <= top || Math.min(a.y, b.y) >= top + h) continue;
+        if (a.y < b.y) addSide(a, b, 1, top, h, width, add);
+        else if (a.y > b.y) addSide(b, a, -1, top, h, width, add);
+      }
+    }
     sums.fill(0);
-    for (let col = 0; col < cols; col++) {
-      const tile = added.get(col);
+    let gone = 0;
+    for (let col = colOf(left); col < cols && col <= colOf(right); col++) {
+      const at = (top / MASK_TILE) * cols + col, tile = added.get(col);
+      if (!tile) {
+        // Each row is the same all along: mostly all of them all in or all out.
+        const value = coverageOf(sums[0]);
+        if ((value === 0 || value === 255) && sums.subarray(0, h).every(sum => coverageOf(sum) === value)) {
+          tiles[at] = value;
+          continue;
+        }
+      }
       const out = new Uint8Array(MASK_TILE_BYTES);
       if (tile) {
         for (let y = 0, i = 0; y < h; y++) {
-          let sum = sums[y], value = coverageOf(sum, smooth);
+          let sum = sums[y], value = coverageOf(sum);
           for (const end = i + MASK_TILE; i < end; i++) {
-            if (tile[i] !== 0) value = coverageOf(sum += tile[i], smooth);
+            if (tile[i] !== 0) value = coverageOf(sum += tile[i]);
             out[i] = value;
           }
           sums[y] = sum;
         }
       } else {
-        // Each row is the same all along: mostly all of them all in or all out.
-        const value = coverageOf(sums[0], smooth);
-        if ((value === 0 || value === 255) && sums.subarray(0, h).every(sum => coverageOf(sum, smooth) === value)) {
-          tiles.push(value);
-          continue;
-        }
-        for (let y = 0; y < h; y++) out.fill(coverageOf(sums[y], smooth), y * MASK_TILE, (y + 1) * MASK_TILE);
+        for (let y = 0; y < h; y++) out.fill(coverageOf(sums[y]), y * MASK_TILE, (y + 1) * MASK_TILE);
       }
-      tiles.push(out);
+      // (Here rather than all at once as the mask is made.)
+      tiles[at] = normaliseTile(out, Math.min(MASK_TILE, width - col * MASK_TILE), h);
+      gone += MASK_TILE_BYTES;
+      if (gone % CHUNK_PIXELS === 0) yield;
     }
     spare.push(...added.values());
+    yield;
   }
   return Mask.tiles(width, height, tiles);
 }
@@ -367,11 +411,8 @@ function addSide(a: Point, b: Point, turn: 1 | -1, top: number, h: number, width
   }
 }
 
-/** 0 to 255 for a pixel round which the line goes `sum` times. */
-function coverageOf(sum: number, smooth: boolean): number {
-  const share = Math.min(1, Math.abs(sum));
-  return smooth ? Math.round(share * 255) : share < 0.5 ? 0 : 255;
-}
+/** 0 to 255 for a pixel of which `share` is inside. */
+const coverage = (share: number, smooth: boolean): number => (smooth ? Math.round(share * 255) : share < 0.5 ? 0 : 255);
 
 // ── A layer's pixels ──────────────────────────────────────
 

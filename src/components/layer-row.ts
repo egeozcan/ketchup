@@ -4,7 +4,7 @@
 
 import { css, html, nothing, svg, type TemplateResult } from 'lit';
 import type { DrawingContextValue } from '../contexts/drawing-context.js';
-import { ADJUSTMENTS, adjustmentLabel } from '../engine/adjustments.js';
+import { ADJUSTMENTS, adjustmentLabel, whyWithoutEffect } from '../engine/adjustments.js';
 import { depthOf, isAtEnd, isShown, itemOf } from '../engine/layer-tree.js';
 import { BLEND_MODE_LABELS, type GroupBlendMode } from '../engine/types.js';
 import { isPixelLayer, type Layer } from '../types.js';
@@ -632,7 +632,7 @@ export function renderLayerRow(layer: Layer, layers: readonly Layer[], host: Lay
         ${compact ? nothing : html`${lock}${steps()}`}
       </div>
       ${layer.kind === 'adjustment' && !ADJUSTMENTS.has(layer.adjustment.type) ? html`
-        <div class="layer-note" title="It was made by a newer Ketchup. It is kept, but changes nothing here.">${adjustmentLabel(layer.adjustment)}</div>` : nothing}
+        <div class="layer-note" title=${whyWithoutEffect(layer.adjustment)}>${adjustmentLabel(layer.adjustment)}</div>` : nothing}
       ${isActive ? html`
         <div class="opacity-row">
           <select class="blend-mode-select" aria-label=${`Blend mode of ${name}`}

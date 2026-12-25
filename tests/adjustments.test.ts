@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ADJUSTMENTS, CHANNELS, adjustmentLabel, compileAdjustment, curveOf, curveThrough, sameAdjustment, type Adjustment, type Curve, type CurvePoint,
-  type Tone,
+  ADJUSTMENTS, CHANNELS, adjustmentLabel, compileAdjustment, curveOf, curveThrough, sameAdjustment, whyWithoutEffect,
+  type Adjustment, type Curve, type CurvePoint, type Tone,
 } from '../src/engine/adjustments.ts';
 
 // Each kind against its formula as docs/plans/2026-12-24-layer-stack-plan.md
@@ -50,8 +50,10 @@ describe('every kind', () => {
 
   it('goes by sound settings, whatever was stored', () => {
     const stray: unknown[] = [null, undefined, 7, 'x', [], {}, { brightness: 'x', contrast: NaN, hue: Infinity, red: 3, rgb: [], shadows: 'no', tint: null }];
-    for (const { neutral, normalize } of ADJUSTMENTS.values()) {
-      for (const stored of stray) expect(normalize(stored)).toEqual(neutral);
+    for (const [type, { neutral, normalize }] of ADJUSTMENTS) {
+      // Where nothing is stored of the order it is the one there was before it could be told.
+      const unset = type === 'hue-saturation' ? { ...neutral, lightnessFirst: false } : neutral;
+      for (const stored of stray) expect(normalize(stored)).toEqual(unset);
       expect(normalize(JSON.parse(JSON.stringify(neutral)))).toEqual(neutral);
     }
     const sound = (type: string, stored: unknown) => ADJUSTMENTS.get(type)!.normalize(stored);
@@ -61,7 +63,7 @@ describe('every kind', () => {
     });
     expect(sound('levels', { blue: { black: 90, white: 90, gamma: 1.236 } })).toMatchObject({ blue: { black: 90, white: 91, gamma: 1.24 } });
     expect(sound('hue-saturation', { hue: 500, saturation: -200, colorize: 1, tint: { saturation: -5 } })).toEqual({
-      hue: 180, saturation: -100, lightness: 0, colorize: false, tint: { hue: 0, saturation: 0, lightness: 0 },
+      hue: 180, saturation: -100, lightness: 0, colorize: false, tint: { hue: 0, saturation: 0, lightness: 0 }, lightnessFirst: false,
     });
     expect(sound('color-balance', { midtones: [10, '3', -900, 8], keepBrightness: false })).toEqual({
       shadows: [0, 0, 0], midtones: [10, 0, -100], highlights: [0, 0, 0], keepBrightness: false,
@@ -79,6 +81,17 @@ describe('every kind', () => {
     expect(sameAdjustment({ type: 'curves', settings: {} }, { type: 'levels', settings: {} })).toBe(false);
     expect(sameAdjustment({ type: 'invert', settings: {} }, { type: 'invert', settings: { x: 1 } })).toBe(true);
     expect(sameAdjustment({ type: 'vibrance', settings: {} }, { type: 'vibrance', settings: {} })).toBe(false);
+  });
+
+  it('names what only Photoshop has, and says why that changes nothing', () => {
+    const vibrance = { type: 'psd:vibA', settings: { block: '' } };
+    expect(adjustmentLabel(vibrance)).toBe('Vibrance, from Photoshop');
+    expect(whyWithoutEffect(vibrance)).toContain('Ketchup has no such adjustment');
+    expect(compileAdjustment(vibrance)).toBeNull();
+    for (const type of ['psd:levl', 'psd:', 'vibA', 'mist']) {
+      expect(adjustmentLabel({ type, settings: {} })).toBe('Unknown adjustment');
+      expect(whyWithoutEffect({ type, settings: {} })).toContain('newer Ketchup');
+    }
   });
 });
 
@@ -184,18 +197,35 @@ function rgbOf([h, s, l]: Rgb): Rgb {
 }
 
 describe('hue and saturation', () => {
+  const lighter = (rgb: Rgb, lightness: number) => rgb.map(v => (lightness < 0 ? v * (1 + lightness / 100) : v + (1 - v) * lightness / 100)) as Rgb;
   const shifted = (hue: number, saturation: number, lightness: number) => (rgb: Rgb): Rgb => {
-    const [h, S, L] = hslOf(rgb), s = saturation / 100, l = lightness / 100;
+    const [h, S, L] = hslOf(rgb), s = saturation / 100;
     let out = rgbOf([h + hue / 360, S, L]);
     if (S > 0 && s > 0) out = out.map(v => v + (v - L) * (1 / (s + S >= 1 ? S : 1 - s) - 1)) as Rgb;
     if (S > 0 && s < 0) out = out.map(v => L + (v - L) * (1 + s)) as Rgb;
-    return out.map(v => (l < 0 ? v * (1 + l) : v + (1 - v) * l)) as Rgb;
+    return lighter(out, lightness);
   };
 
   it.each([
     [180, 0, 0], [-180, 0, 0], [60, 0, 0], [-37, 0, 0], [0, 100, 0], [0, -100, 0], [0, 50, 0], [0, -50, 0], [0, 0, 100], [0, 0, -100], [0, 0, 30], [120, 60, -40],
   ])('of %i, %i and %i follow the formula, for colours it has met and for others', (hue, saturation, lightness) => {
     expectFormula('hue-saturation', { hue, saturation, lightness }, shifted(hue, saturation, lightness), [...GREYS, ...COLOURS, ...COLOURS]);
+  });
+
+  it.each([[0, 40, 30], [-50, 100, -60], [120, -30, 50], [10, 0, -20], [0, 0, 100]])('of %i, %i and %i change the lightness before the rest where that is set', (hue, saturation, lightness) => {
+    expectFormula('hue-saturation', { hue, saturation, lightness, lightnessFirst: true }, rgb => (
+      // (White is just that, and not a hair less.)
+      shifted(hue, saturation, 0)(lighter(rgb, lightness).map(v => Number(v.toFixed(12))) as Rgb)));
+  });
+
+  it('are of the new order as they start, which counts for nothing until there is lightness', () => {
+    const type = 'hue-saturation', { neutral } = ADJUSTMENTS.get(type)!, same = (a: object, b: object) => sameAdjustment({ type, settings: { ...a } }, { type, settings: { ...b } });
+    expect(neutral).toMatchObject({ lightnessFirst: true });
+    expect(same({}, neutral)).toBe(true);
+    expect(same({ saturation: 20, tint: { lightness: 9 } }, { ...neutral, saturation: 20, tint: { lightness: 9 } })).toBe(true);
+    expect(same({ saturation: 20, lightness: 9 }, { ...neutral, saturation: 20, lightness: 9 })).toBe(false);
+    expect(same({ colorize: true, tint: { lightness: 9 } }, { colorize: true, tint: { lightness: 9 }, lightnessFirst: true })).toBe(false);
+    expect(same({ colorize: true, lightness: 9 }, { colorize: true, lightness: 9, lightnessFirst: true })).toBe(true);
   });
 
   it('leave every grey as it is, white paper too, at any hue and saturation', () => {
@@ -207,9 +237,10 @@ describe('hue and saturation', () => {
   });
 
   it.each([[0, 25, 0], [-140, 100, 0], [200 - 360, 60, 35], [90, 0, -20]])('colorize with a tint of %i, %i and %i, whatever else is set', (hue, saturation, lightness) => {
-    const l = lightness / 100;
-    expectFormula('hue-saturation', { hue: 77, saturation: -5, lightness: 9, colorize: true, tint: { hue, saturation, lightness } }, rgb => (
-      rgbOf([(hue + 360) / 360, saturation / 100, hslOf(rgb)[2]]).map(v => (l < 0 ? v * (1 + l) : v + (1 - v) * l)) as Rgb));
+    const settings = { hue: 77, saturation: -5, lightness: 9, colorize: true, tint: { hue, saturation, lightness } };
+    const tinted = (rgb: Rgb) => rgbOf([(hue + 360) / 360, saturation / 100, hslOf(rgb)[2]]);
+    expectFormula('hue-saturation', settings, rgb => lighter(tinted(rgb), lightness));
+    expectFormula('hue-saturation', { ...settings, lightnessFirst: true }, rgb => tinted(lighter(rgb, lightness)));
   });
 });
 

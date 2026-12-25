@@ -1,10 +1,10 @@
 import { AbrParseError, ABR_LIMITS } from './errors.js';
-import { ByteReader } from './reader.js';
-import { unpackRows } from './packbits.js';
+import { ByteReader } from '../adobe/reader.js';
+import { unpackRows } from '../adobe/packbits.js';
 import {
   readDescriptorBody, readValue, getObject, getString, getNumber, getBool,
   type DescObject, type DescBudget,
-} from './descriptor.js';
+} from '../adobe/descriptor.js';
 import type { AbrEvent, AbrPattern, AbrPreset, AbrSample, AbrSummary, AbrTip } from './types.js';
 
 // Reads Photoshop brush libraries. Two families exist:

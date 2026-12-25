@@ -1,8 +1,8 @@
-import { AbrParseError } from './errors.js';
+import { AdobeParseError } from './errors.js';
 
 /**
  * A big-endian cursor over bytes where every read is checked against the end,
- * so a short or lying file raises `AbrParseError` rather than reading past it
+ * so a short or lying file raises `AdobeParseError` rather than reading past it
  * (a DataView would throw a RangeError, which is not ours to leak).
  */
 export class ByteReader {
@@ -35,7 +35,7 @@ export class ByteReader {
   /** Throws unless `n` more bytes are there. */
   need(n: number): void {
     if (!Number.isInteger(n) || n < 0 || this.pos + n > this.end) {
-      throw new AbrParseError('The file ends unexpectedly (it may be damaged or cut short).');
+      throw new AdobeParseError('The file ends unexpectedly (it may be damaged or cut short).');
     }
   }
 
@@ -45,7 +45,7 @@ export class ByteReader {
   }
 
   seek(pos: number): void {
-    if (!Number.isInteger(pos) || pos < 0 || pos > this.end) throw new AbrParseError('A record points outside the file.');
+    if (!Number.isInteger(pos) || pos < 0 || pos > this.end) throw new AdobeParseError('A record points outside the file.');
     this.pos = pos;
   }
 
@@ -82,6 +82,13 @@ export class ByteReader {
     return v;
   }
 
+  f32(): number {
+    this.need(4);
+    const v = this._view.getFloat32(this.pos);
+    this.pos += 4;
+    return v;
+  }
+
   f64(): number {
     this.need(8);
     const v = this._view.getFloat64(this.pos);
@@ -93,6 +100,14 @@ export class ByteReader {
   i64(): number {
     this.need(8);
     const v = Number(this._view.getBigInt64(this.pos));
+    this.pos += 8;
+    return v;
+  }
+
+  /** The same without a sign, as lengths are. */
+  u64(): number {
+    this.need(8);
+    const v = Number(this._view.getBigUint64(this.pos));
     this.pos += 8;
     return v;
   }
@@ -125,7 +140,7 @@ export class ByteReader {
   /** A UTF-16BE string with a 32-bit length in characters in front; trailing NULs are dropped. */
   unicode(maxChars: number): string {
     const n = this.u32();
-    if (n > maxChars) throw new AbrParseError('The file holds a text that is too long.');
+    if (n > maxChars) throw new AdobeParseError('The file holds a text that is too long.');
     this.need(n * 2);
     let s = '';
     for (let i = 0; i < n; i++) s += String.fromCharCode(this.u16());

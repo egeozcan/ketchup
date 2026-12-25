@@ -166,6 +166,10 @@ describe('the editor of adjustments', () => {
     const row = s.panel().shadowRoot!.querySelector('.layer-row.active')!;
     expect(row.querySelector('.adjust-btn')).toBeNull();
     expect(row.querySelector('.layer-note')!.textContent).toBe('Unknown adjustment');
+    s.app._state = { ...s.app._state, layers: [layers[0], makeAdjustment(layers[1].id, { type: 'psd:blwh', settings: { block: 'AAE=' } }, { name: 'Grey' })] };
+    await s.settled();
+    const note = s.panel().shadowRoot!.querySelector<HTMLElement>('.layer-row.active .layer-note')!;
+    expect([note.textContent, note.title]).toEqual(['Black and white, from Photoshop', 'Ketchup has no such adjustment. It is kept, but changes nothing here.']);
   });
 });
 
@@ -372,6 +376,31 @@ describe('the fields', () => {
     await s.settled();
     expect(s.field('Hue')[1].value).toBe('90');
     expect(s.settings()).toMatchObject({ hue: 90, colorize: false, tint: { hue: -40, saturation: 25 } });
+  });
+
+  it('of hue and saturation keep the order that a drawing was made with, until they are reset', async () => {
+    const s = await mounted(['hue-saturation']), reset = () => s.inEditor<HTMLButtonElement>('[aria-label="Reset"]');
+    expect(s.settings()).toMatchObject({ lightnessFirst: true });
+    // As one was stored before there was an order, and hasn't been touched.
+    const { lightnessFirst: _new, ...old } = s.settings(), { layers } = s.app._state;
+    s.app._state = { ...s.app._state, layers: [layers[0], { ...layers[1], adjustment: { type: 'hue-saturation', settings: old } }] };
+    await s.settled();
+    expect(reset().getAttribute('aria-disabled')).toBe('true');
+    await s.set(s.field('Lightness')[1], '30');
+    await s.set(s.field('Saturation')[1], '40');
+    expect(s.settings()).toMatchObject({ saturation: 40, lightness: 30, lightnessFirst: false });
+    // Through nothing, too.
+    await s.set(s.field('Lightness')[1], '0');
+    await s.set(s.field('Lightness')[1], '10');
+    expect(s.settings()).toMatchObject({ saturation: 40, lightness: 10, lightnessFirst: false });
+    await s.click(reset());
+    expect(s.settings()).toMatchObject({ saturation: 0, lightness: 0, lightnessFirst: true });
+    await s.set(s.field('Lightness')[1], '10');
+    expect(s.settings()).toMatchObject({ lightness: 10, lightnessFirst: true });
+    s.app.canvas.undo();
+    s.app.canvas.undo();
+    await s.settled();
+    expect(s.settings()).toMatchObject({ saturation: 40, lightness: 10, lightnessFirst: false });
   });
 
   it('of the levels hold black below white, for each colour by itself', async () => {

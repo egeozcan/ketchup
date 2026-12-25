@@ -275,6 +275,12 @@ describe('restoring', () => {
     fakeLocks();
     const s = await app(), other = await start(s.app._backend), list = listOf(s);
     s.draw(2);
+    // Before the count, since a save is announced to the other tab as well.
+    await s.save();
+    clearTimeout(s.app._saveAnnounceTimer);
+    s.app._saveAnnounceTimer = undefined;
+    s.app._lastSaveAnnounce = Date.now();
+    await settle();
     const looks = s.looks(), refresh = vi.spyOn(other.app, '_refreshProjects');
     await ink(s);
     const library = await libraryContents(s.app._library);
