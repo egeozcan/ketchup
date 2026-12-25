@@ -193,6 +193,8 @@ export const psdReportStyles = css`
 
 const CAPTIONS: Record<PsdPicture, string> = { saved: 'As saved in the file', ours: 'As it opens here' };
 const HEADINGS: Record<keyof PsdNotes, string> = { looks: 'Looks different', becomes: 'Becomes pixels', also: 'Also not kept' };
+/** Of the second picture and the lists where they are on its layers, but it is to be opened as one picture, which looks as the first one does. */
+const LAYERS_CAPTION = 'With its layers', WITH_LAYERS = ' with its layers';
 const DIFFERS = 'It differs from the saved picture';
 
 /** "3508 × 4961 · 24 layers" */
@@ -208,6 +210,8 @@ export function psdNews(report: PsdReport, before: PsdReport | null): string {
   return [...news.slice(0, more > 1 ? 3 : 4), ...(more > 1 ? [`And ${more} more`] : [])].map(sentence => `${sentence}.`).join(' ');
 }
 
+const isOnTheOther = ({ ways }: PsdReport, { way }: PsdLook): boolean => way?.as === 'flat' && ways.some(({ as }) => as === 'layers');
+
 /** The pictures and the lists. */
 export function renderPsdReport(report: PsdReport, look: PsdLook, host: PsdReportHost): TemplateResult {
   const { saved, ours, reading, lead, notes } = report, enlarged = look.enlarged && report[look.enlarged] && look.enlarged;
@@ -217,12 +221,14 @@ export function renderPsdReport(report: PsdReport, look: PsdLook, host: PsdRepor
     ${shown.length ? html`<div class="pictures ${shown.length < 2 ? 'one' : ''}">
       ${shown.map(([picture, what]) => renderPicture(report, picture, what!, look, host))}
     </div>` : ''}
-    ${(['looks', 'becomes', 'also'] as const).map(list => renderList(list, notes, look, host))}
+    ${(['looks', 'becomes', 'also'] as const).map(list => renderList(
+      list, `${HEADINGS[list]}${list !== 'also' && isOnTheOther(report, look) ? WITH_LAYERS : ''}`, notes, look, host))}
   </div>`;
 }
 
-function renderPicture({ width, height, differs }: PsdReport, picture: PsdPicture, what: ImageData | string, { enlarged }: PsdLook, host: PsdReportHost) {
-  const caption = CAPTIONS[picture], ratio = `aspect-ratio: ${width} / ${height}`;
+function renderPicture(report: PsdReport, picture: PsdPicture, what: ImageData | string, look: PsdLook, host: PsdReportHost) {
+  const { width, height, differs } = report, { enlarged } = look;
+  const caption = picture === 'ours' && isOnTheOther(report, look) ? LAYERS_CAPTION : CAPTIONS[picture], ratio = `aspect-ratio: ${width} / ${height}`;
   return html`<figure>
     ${typeof what === 'string' ? html`<div class="shown" style=${ratio}>${what}</div>` : html`
       <button type="button" class="shown" style=${ratio} aria-pressed=${enlarged === picture} aria-label=${`${caption}, larger`}
@@ -234,7 +240,7 @@ function renderPicture({ width, height, differs }: PsdReport, picture: PsdPictur
 
 const chevron = html`<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 1l4 4-4 4"/></svg>`;
 
-function renderList(list: keyof PsdNotes, notes: PsdNotes, { unfolded }: PsdLook, { unfold }: PsdReportHost) {
+function renderList(list: keyof PsdNotes, heading: string, notes: PsdNotes, { unfolded }: PsdLook, { unfold }: PsdReportHost) {
   const lines = notes[list], isUnfolded = unfolded.has(list);
   if (!lines.length) return '';
   // What doesn't show is only named, unless there is nothing else to say.
@@ -243,7 +249,7 @@ function renderList(list: keyof PsdNotes, notes: PsdNotes, { unfolded }: PsdLook
     <button type="button" class="fold" aria-expanded=${isUnfolded} @click=${() => unfold(list, !isUnfolded)}>${label}</button>`;
   const shown = lines.slice(0, isUnfolded ? MOST_LINES : FIRST_LINES), rest = lines.length - shown.length;
   return html`<section class="notes">
-    <h3 id=${`list-${list}`}>${isFolded ? toggle(html`${chevron}${HEADINGS[list]} (${lines.length})`) : HEADINGS[list]}</h3>
+    <h3 id=${`list-${list}`}>${isFolded ? toggle(html`${chevron}${heading} (${lines.length})`) : heading}</h3>
     ${isFolded && !isUnfolded ? '' : html`
       <ul aria-labelledby=${`list-${list}`}>${shown.map(line => html`<li>${line}</li>`)}</ul>
       ${!rest ? !isFolded && isUnfolded ? toggle('Show fewer') : '' : isUnfolded ? html`<p>\u2026 and ${rest} more</p>` : toggle(`\u2026 and ${rest} more`)}`}

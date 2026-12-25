@@ -91,6 +91,24 @@ describe('the report', () => {
     expect(d.spoken()).toBe('It differs from the saved picture.');
   });
 
+  it('is on its layers, and says so once it is to be opened as one picture', async () => {
+    const notes = said({ looks: ['a'], becomes: ['b'], also: ['c'] }), d = await asked(report({ reading: null, ours: image(0, 0, 250), differs: true, notes }));
+    const choose = async (i: number) => {
+      d.all<HTMLInputElement>('.choice input')[i].click();
+      await d.shown();
+      return [d.texts('figcaption'), Object.keys(d.lists()), d.all('.shown')[1].getAttribute('aria-label')];
+    };
+    const layers = [['As saved in the file', 'As it opens here. It differs from the saved picture'], ['Looks different', 'Becomes pixels', 'Also not kept (1)'], 'As it opens here, larger'];
+    expect(await choose(1)).toEqual([
+      ['As saved in the file', 'With its layers. It differs from the saved picture'],
+      ['Looks different with its layers', 'Becomes pixels with its layers', 'Also not kept (1)'], 'With its layers, larger']);
+    expect(await choose(0)).toEqual(layers);
+    // Where that is the only way, the lists are on it.
+    d.dialog.updatePsd(report({ reading: null, ways: [way('flat')], notes }));
+    await d.shown();
+    expect([d.texts('figcaption'), Object.keys(d.lists())]).toEqual([['As saved in the file'], ['Looks different', 'Becomes pixels', 'Also not kept (1)']]);
+  });
+
   it('shows one picture as large as it can be while that is pressed', async () => {
     const d = await asked(report({ reading: null, ours: image(0, 0, 250) }));
     const [, ours] = d.all<HTMLButtonElement>('.shown');
