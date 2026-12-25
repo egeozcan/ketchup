@@ -163,7 +163,7 @@ export class Together {
 
   /** What changes on each layer: what it has on it is drawn by the matrix, as it was for the picture, on a canvas all of them share. */
   private _patches(layers: readonly PixelLayer[]): PatchStep[] {
-    if (!this._boxes.size) return [];
+    if (!this._boxes.size || !layers.length) return [];
     const { width, height } = layers[0].canvas, page = { x: 0, y: 0, w: width, h: height };
     const matrix = this._box.documentMatrix();
     const spare = allocateLayerCanvas(width, height), ctx = spare.getContext('2d')!;

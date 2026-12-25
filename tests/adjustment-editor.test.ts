@@ -296,6 +296,38 @@ describe('the fields', () => {
     expect(s.types()).toHaveLength(3);
   });
 
+  it('make one step of an arrow key, however long it is held', async () => {
+    const s = await mounted(['brightness-contrast']);
+    const key = (field: HTMLInputElement, type: string, more: KeyboardEventInit = {}) => field.dispatchEvent(new KeyboardEvent(type, { key: 'ArrowRight', bubbles: true, composed: true, ...more }));
+    for (const field of s.field('Brightness')) {
+      const { brightness } = s.settings(), steps = s.types().length;
+      // As in a browser, where each repeat brings both events.
+      for (let i = 1; i <= 40; i++) {
+        key(field, 'keydown', { repeat: i > 1 });
+        await s.set(field, String(brightness + i));
+      }
+      expect([s.settings().brightness, s.types().length]).toEqual([brightness + 40, steps]);
+      key(field, 'keyup');
+      expect(s.types()).toHaveLength(steps + 1);
+      // Nor is one that changes nothing a step.
+      key(field, 'keydown');
+      key(field, 'keyup');
+      expect(s.types()).toHaveLength(steps + 1);
+    }
+    // Leaving the field ends it too, as where the window loses the keyboard.
+    const [slider] = s.field('Contrast');
+    key(slider, 'keydown');
+    await s.set(slider, '1');
+    expect([s.app.canvas.openStep === null, s.types().length]).toEqual([false, 3]);
+    slider.dispatchEvent(new FocusEvent('blur'));
+    expect([s.app.canvas.openStep === null, s.types().length]).toEqual([true, 4]);
+    for (const brightness of [80, 40, 0]) {
+      s.app.canvas.undo();
+      await s.settled();
+      if (brightness !== 80) expect(s.settings()).toEqual({ brightness, contrast: 0 });
+    }
+  });
+
   it('are taken back by Reset, as one step, which is off with nothing set', async () => {
     const s = await mounted(['brightness-contrast']), reset = s.inEditor('[aria-label="Reset"]');
     expect(reset.getAttribute('aria-disabled')).toBe('true');
@@ -458,7 +490,13 @@ describe('the curve', () => {
       chosen: () => root.querySelector('.point.chosen')?.getAttribute('aria-label') ?? null,
       number: (name: string) => root.querySelector<HTMLInputElement>(`input[aria-label="${name} of the point"]`)!,
       button: (name: string) => root.querySelector<HTMLButtonElement>(`button[aria-label="${name} point"]`)!,
-      async press(key: string, more?: KeyboardEventInit) { const used = await s.key(key, more); await settled(); return used; },
+      /** Presses a key and lets go of it. */
+      async press(key: string, more?: KeyboardEventInit) {
+        const used = await s.key(key, more);
+        s.focused()?.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, composed: true }));
+        await settled();
+        return used;
+      },
     };
   }
 
@@ -535,6 +573,18 @@ describe('the curve', () => {
     await s.send('pointerup', 120, 150);
     expect(s.points()).toHaveLength(2);
     expect(s.types()).toEqual(['stack']);
+  });
+
+  it('makes one step of an arrow key that is held on a point', async () => {
+    const s = await curve();
+    s.buttons()[0].focus();
+    for (let i = 0; i < 30; i++) await s.key('ArrowUp', { repeat: i > 0 });
+    expect([s.points()[0], s.types()]).toEqual([[0, 30], ['stack']]);
+    s.buttons()[0].dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowUp', bubbles: true, composed: true }));
+    expect(s.types()).toEqual(['stack', 'props']);
+    // Its release anywhere else is none.
+    s.buttons()[0].dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowUp', bubbles: true, composed: true }));
+    expect(s.types()).toHaveLength(2);
   });
 
   it('is set by keys alone, each a step, which the app sees nothing of', async () => {

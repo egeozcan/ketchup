@@ -8,6 +8,7 @@ import { ADJUSTMENTS, adjustmentLabel } from '../engine/adjustments.js';
 import { depthOf, isAtEnd, isShown, itemOf } from '../engine/layer-tree.js';
 import { BLEND_MODE_LABELS, type GroupBlendMode } from '../engine/types.js';
 import { isPixelLayer, type Layer } from '../types.js';
+import { inOneStep } from '../utils/held-key.js';
 import { MOD_KEY } from '../utils/platform.js';
 import { layerCommandRefusal, layerCommandTitle, type LayerCommand, type MaskCommand } from './layer-commands.js';
 
@@ -579,11 +580,9 @@ function renderPicture(layer: Layer, host: LayerRowHost, withBadge: boolean) {
     ${withBadge && layer.alphaLocked ? html`<span class="lock-badge" title="Transparent pixels are locked">${lockClosed}</span>` : nothing}`;
 }
 
-/** What a slider in percent is at, 0 to 1. */
-const percentOf = (e: Event) => Number((e.target as HTMLInputElement).value) / 100;
-
 export function renderLayerRow(layer: Layer, layers: readonly Layer[], host: LayerRowHost, look: LayerListLook): TemplateResult {
   const { ctx } = host, { id, name } = layer, { compact, marks, moving } = look;
+  const setOpacity = inOneStep(({ value }, done) => ctx.setLayerOpacity(id, Number(value) / 100, done));
   const { activeLayerId } = ctx.state, isActive = id === activeLayerId, isMarked = marks?.has(id) ?? false;
   const item = itemOf(layers, id), base = item?.base?.layer, group = item?.parent?.layer, inset = insetOf(depthOf(layers, id));
   let holdsActive = false;
@@ -647,8 +646,7 @@ export function renderLayerRow(layer: Layer, layers: readonly Layer[], host: Lay
         </div>
         <div class="opacity-row">
           <input type="range" min="0" max="100" aria-label=${`Opacity of ${name}`} .value=${String(Math.round(layer.opacity * 100))}
-            @input=${(e: Event) => ctx.setLayerOpacity(id, percentOf(e), false)}
-            @change=${(e: Event) => ctx.setLayerOpacity(id, percentOf(e), true)}
+            @input=${setOpacity} @change=${setOpacity} @keydown=${setOpacity} @keyup=${setOpacity} @blur=${setOpacity}
           />
           <span class="opacity-value">${Math.round(layer.opacity * 100)}%</span>
           ${compact ? steps() : nothing}

@@ -61,7 +61,7 @@ The half-filled circle button in the panel lists them; the new layer goes above 
 
 - Each starts neutral (but Invert), so adding one changes nothing until a slider moves. It has opacity, blend mode (Luminosity on Curves keeps the colours), visibility and clipping like any layer. It never changes how see-through anything is.
 - It always comes with a mask: showing everything, or made from the selection. As it has no pixels, **painting with it active paints on that mask** (Hide first); no need to choose anything.
-- The editor is live. A drag of a slider is one undo step; so is each arrow key press, as for opacity now. *Reset* returns to neutral, *Compare* shows the picture without the layer while held (nothing is recorded, saved or exported so).
+- The editor is live. A drag of a slider is one undo step; so is each press of an arrow key, however long it is held (as for opacity; each repeat being one pushed the drawing's own steps out of history). *Reset* returns to neutral, *Compare* shows the picture without the layer while held (nothing is recorded, saved or exported so).
 - Black and white is saturation −100. An adjustment with nothing below it does nothing.
 
 ### 1.5 What the known commands do

@@ -4,6 +4,7 @@ import { live } from 'lit/directives/live.js';
 import { curveThrough, MAX_CURVE_POINTS, type Channel, type Curve, type CurvePoint } from '../engine/adjustments.js';
 import { histogramPath } from '../engine/histogram.js';
 import { leaveByEnter, selectWhenPressed } from '../utils/focus-editor.js';
+import { inOneStep } from '../utils/held-key.js';
 import { adjustmentFieldStyles, CHANNEL_COLOURS } from './adjustment-styles.js';
 
 /** How near a point a press takes hold of it, in CSS pixels, by mouse or pen and by a finger. */
@@ -96,6 +97,8 @@ export class CurveEditor extends LitElement {
   private _drag: { pointerId: number; index: number; others: Curve; by: CurvePoint; was: Curve; now: Curve } | null = null;
   /** The point that gets the keyboard's focus once it is there. */
   private _toFocus: number | null = null;
+  /** Whether an arrow key that is held has moved a point. */
+  private _byKey = false;
 
   override willUpdate(changed: Map<string, unknown>) {
     if (changed.has('channel') && changed.get('channel') !== undefined) this._chosen = this._drag = null;
@@ -193,10 +196,10 @@ export class CurveEditor extends LitElement {
 
   // ── By key and with the fields ─────────────
 
-  private _moveTo(index: number, input: number, output: number) {
+  private _moveTo(index: number, input: number, output: number, done = true) {
     const others = this.curve.filter((_, i) => i !== index), [min, max] = roomAt(others, index);
     this._chosen = index;
-    this._ask(withPoint(others, index, [Math.round(between(input, min, max)), Math.round(between(output, 0, 255))]), true);
+    this._ask(withPoint(others, index, [Math.round(between(input, min, max)), Math.round(between(output, 0, 255))]), done);
   }
 
   private _remove(index: number) {
@@ -232,18 +235,26 @@ export class CurveEditor extends LitElement {
       const [x, y] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key] ?? [0, 0];
       if (!x && !y) return;
       const by = e.shiftKey ? 10 : 1, [input, output] = this.curve[index];
-      this._moveTo(index, input + x * by, output + y * by);
+      this._byKey = true;
+      this._moveTo(index, input + x * by, output + y * by, false);
     }
     // These would act on the drawing, too.
     e.preventDefault();
     e.stopPropagation();
   }
 
-  private _onNumber(which: 0 | 1, e: Event) {
-    const field = e.target as HTMLInputElement, value = field.valueAsNumber, index = this._chosen, point = index === null ? undefined : this.curve[index];
+  /** However long an arrow key is held, what it does is one step. */
+  private _onKeyEnd = () => {
+    if (!this._byKey) return;
+    this._byKey = false;
+    this._ask(this.curve, true);
+  };
+
+  private _onNumber(which: 0 | 1, value: number, done: boolean) {
+    const index = this._chosen, point = index === null ? undefined : this.curve[index];
     if (index !== null && point && Number.isFinite(value)) {
       const [input, output] = point;
-      this._moveTo(index, which === 0 ? value : input, which === 1 ? value : output);
+      this._moveTo(index, which === 0 ? value : input, which === 1 ? value : output, done);
     }
     // What was typed may be more than there was room for.
     this.requestUpdate();
@@ -255,10 +266,14 @@ export class CurveEditor extends LitElement {
     const { curve, counts, _chosen: chosen } = this, line = curveThrough(curve), colour = CHANNEL_COLOURS[this.channel];
     const path = Array.from({ length: 129 }, (_, i) => Math.min(255, i * 2)).map(x => `${x} ${(255 - line(x)).toFixed(1)}`).join('L');
     const point = chosen === null ? undefined : curve[chosen];
-    const field = (label: string, name: string, which: 0 | 1) => html`
+    const field = (label: string, name: string, which: 0 | 1) => {
+      const change = inOneStep(({ valueAsNumber }, done) => this._onNumber(which, valueAsNumber, done));
+      return html`
       <label>${label}
         <input class="number" type="number" min="0" max="255" step="1" aria-label=${name} ?disabled=${!point}
-          .value=${live(point ? String(point[which]) : '')} @pointerdown=${selectWhenPressed} @keydown=${leaveByEnter} @change=${(e: Event) => this._onNumber(which, e)} /></label>`;
+          .value=${live(point ? String(point[which]) : '')} @pointerdown=${selectWhenPressed} @keydown=${(e: KeyboardEvent) => { change(e); leaveByEnter(e); }}
+          @change=${change} @keyup=${change} @blur=${change} /></label>`;
+    };
     return html`
       <div class="graph" role="group" aria-label="Curve" aria-describedby="how"
         @mousedown=${(e: Event) => e.preventDefault()}
@@ -278,6 +293,7 @@ export class CurveEditor extends LitElement {
           <button class="point ${i === chosen ? 'chosen' : ''}" style=${`left: ${input / 2.55}%; bottom: ${output / 2.55}%`}
             aria-label=${`Point ${i + 1} of ${curve.length}: from ${input} to ${output}`} aria-pressed=${String(i === chosen)}
             @focus=${() => { this._chosen = i; }} @keydown=${(e: KeyboardEvent) => this._onKeyDown(i, e)}
+            @keyup=${this._onKeyEnd} @blur=${this._onKeyEnd}
           ></button>`)}
       </div>
       <div class="row">

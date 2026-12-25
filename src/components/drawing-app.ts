@@ -3639,8 +3639,8 @@ export class DrawingApp extends LitElement {
       case 'delete': {
         this._acceptPastedImage();
         const { layers, activeLayerId } = this._state;
-        // Work on a layer that stays goes on.
-        if (ids.some(id => id === activeLayerId || descendants(layers, id).some(layer => layer.id === activeLayerId))) this.canvas?.finishWork();
+        // Work on a layer that stays goes on, but not on a group, of whose layers one may go.
+        if (this.canvas?.transformsGroup || ids.some(id => id === activeLayerId || descendants(layers, id).some(layer => layer.id === activeLayerId))) this.canvas?.finishWork();
         break;
       }
       default:

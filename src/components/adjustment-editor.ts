@@ -12,6 +12,7 @@ import { histogramPath, type Histogram } from '../engine/histogram.js';
 import type { AdjustmentLayer } from '../types.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import { leaveByEnter, selectWhenPressed } from '../utils/focus-editor.js';
+import { inOneStep } from '../utils/held-key.js';
 import { adjustmentFieldStyles, CHANNEL_COLOURS } from './adjustment-styles.js';
 import type { CurveChange } from './curve-editor.js';
 import './curve-editor.js';
@@ -441,27 +442,28 @@ export class AdjustmentEditor extends LitElement {
   // ── Fields ─────────────────────────────────
 
   private _number(name: string, value: number, min: number, max: number, set: (value: number) => Settings, step = 1) {
+    const change = inOneStep(({ valueAsNumber: typed }, done) => {
+      if (Number.isFinite(typed)) this._set(set(between(typed, min, max)), done);
+      else this.requestUpdate();
+    });
     return html`
       <input class="number" type="number" min=${min} max=${max} step=${step} aria-label=${name} .value=${live(step < 1 ? value.toFixed(2) : String(value))}
-        @pointerdown=${selectWhenPressed} @keydown=${leaveByEnter}
-        @change=${(e: Event) => {
-          const typed = (e.target as HTMLInputElement).valueAsNumber;
-          if (Number.isFinite(typed)) this._set(set(between(typed, min, max)), true);
-          else this.requestUpdate();
-        }} />`;
+        @pointerdown=${selectWhenPressed} @keydown=${(e: KeyboardEvent) => { change(e); leaveByEnter(e); }}
+        @change=${change} @keyup=${change} @blur=${change} />`;
   }
 
   private _sliders(sliders: readonly Slider[]) {
     return html`
       <div class="sliders">
-        ${sliders.map(({ label, end, name = label, value, min = -100, max = 100, track, set }) => html`
+        ${sliders.map(({ label, end, name = label, value, min = -100, max = 100, track, set }) => {
+          const change = inOneStep(({ valueAsNumber }, done) => this._set(set(valueAsNumber), done));
+          return html`
           <span>${label}</span>
           <input type="range" class=${end ? '' : 'wide'} min=${min} max=${max} aria-label=${name} style=${track ? `--track: ${track}` : nothing}
-            .value=${live(String(value))}
-            @input=${(e: Event) => this._set(set((e.target as HTMLInputElement).valueAsNumber), false)}
-            @change=${(e: Event) => this._set(set((e.target as HTMLInputElement).valueAsNumber), true)} />
+            .value=${live(String(value))} @input=${change} @change=${change} @keydown=${change} @keyup=${change} @blur=${change} />
           ${end ? html`<span>${end}</span>` : nothing}
-          ${this._number(name, value, min, max, set)}`)}
+          ${this._number(name, value, min, max, set)}`;
+        })}
       </div>`;
   }
 

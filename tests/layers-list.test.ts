@@ -442,8 +442,15 @@ it('makes one step of all that the opacity slider is dragged through, and one of
   expect([s.app._state.layers[1].opacity, opacities()]).toEqual([0.4, []]);
   await set('40', 'change');
   expect(opacities()).toEqual(['b 1 0.4']);
-  // By key both events come with each press.
-  for (const value of ['39', '38']) for (const type of ['input', 'change']) await set(value, type);
+  // By key both events come with each press, and with each repeat of one that is held.
+  const key = (type: string) => slider().dispatchEvent(new KeyboardEvent(type, { key: 'ArrowLeft', bubbles: true }));
+  for (const held of [['39'], ['38.6', '38.3', '38']]) {
+    for (const value of held) {
+      key('keydown');
+      for (const type of ['input', 'change']) await set(value, type);
+    }
+    key('keyup');
+  }
   expect(opacities()).toEqual(['b 1 0.4', 'b 0.4 0.39', 'b 0.39 0.38']);
   // Dragged back to where it was, it was nothing.
   await set('70');

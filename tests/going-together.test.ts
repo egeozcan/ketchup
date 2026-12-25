@@ -590,6 +590,21 @@ describe('a group with masks, groups and adjustments in it', () => {
     }
   });
 
+  it('is transformed before layers in it are deleted, the last of them too', async () => {
+    for (const [, make] of CHANGES) {
+      const s = await cornered('a g[b]', { active: 'g' }), before = drawing(s);
+      s.canvas.enterTransformMode();
+      make(s);
+      expect(s.canvas.isTransformActive()).toBe(true);
+      s.ctx().layerCommand('delete', ['b']);
+      expect([s.canvas.isTransformActive(), s.steps(), s.text()]).toEqual([false, 2, 'a g[] (g)']);
+      s.canvas.finishWork();
+      s.canvas.undo();
+      s.canvas.undo();
+      expect(drawing(s)).toEqual(before);
+    }
+  });
+
   it('is dragged by the folder, also right after it got its mask, and the mask alone by that', async () => {
     const s = await cornered('a g[b c]', { active: 'g', tool: 'move' });
     s.select(20, 20, 40, 40);
