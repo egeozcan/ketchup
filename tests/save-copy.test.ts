@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { copyFileName, describeContents } from '../src/components/save-file-dialog.ts';
-import { readKetchupFile } from '../src/files/ketchup-file.ts';
+import { openKetchupFile, readKetchupFile, type KetchupBackup } from '../src/files/ketchup-file.ts';
 import { IndexedDBBackend } from '../src/storage/indexeddb/indexeddb-backend.ts';
 import { StorageNotFoundError, StorageQuotaError } from '../src/storage/errors.ts';
-import type { PixelLayer } from '../src/types.ts';
+import type { Layer, PixelLayer } from '../src/types.ts';
 import { storedContents } from '../src/utils/project-contents.ts';
 import { deserializeLayers } from '../src/utils/storage-serialization.ts';
 import { everything } from './contents.ts';
@@ -102,6 +102,38 @@ describe('a copy of a project', () => {
     s.context().projectCommand('save-copy');
     expect(order).toEqual(['finishStroke', 'commitPendingText']);
     expect(await pixel((await download(s)).contents, 5)).toEqual([5, 0, 255, 200]);
+  });
+
+  it.each(['save-copy', 'back-up'] as const)('has what is being done to a group, as it shows (%s)', async command => {
+    const s = await app(), pixels = (layers: Layer[]) => [...(layers.find(l => l.name === 'Dots') as PixelLayer).canvas.getContext('2d')!.getImageData(0, 0, SIDE, SIDE).data].join();
+    s.context().renameLayer(s.context().addLayer(), 'Dots');
+    await s.app.updateComplete;
+    s.draw(5);
+    s.context().layerCommand('group');
+    await s.app.updateComplete;
+    const before = pixels(s.layers());
+    s.context().selectionCommand('transform');
+    s.app.canvas.setTransformValue('x', 40);
+    expect(s.app.canvas.transformsGroup).toBe(true);
+    s.context().projectCommand(command);
+    let state, blobs;
+    if (command === 'save-copy') ({ state, blobs } = (await download(s)).contents);
+    else {
+      const { dialog, button } = dialogOf(s, 'save-file-dialog');
+      await vi.waitFor(() => expect(dialog._backup).toBeTruthy());
+      await dialog.updateComplete;
+      button('Download').click();
+      const { projects: [project] } = await openKetchupFile(downloads.at(-1)!.file) as KetchupBackup;
+      ({ state, blobs } = await project.read());
+    }
+    const { layers } = await deserializeLayers(state.layers, SIDE, SIDE, { get: async (ref: string) => blobs.get(ref as never)! } as never);
+    expect(pixels(layers)).not.toBe(before);
+    expect(pixels(layers)).toBe(pixels(s.layers()));
+    expect((layers.find(l => l.name === 'Dots') as PixelLayer).canvas.getContext('2d')!.getImageData(40, 0, 1, 1).data[3]).toBe(200);
+    // As a step, like typed text.
+    expect(s.app.canvas.isTransformActive()).toBe(false);
+    s.app.canvas.undo();
+    expect(pixels(s.layers())).toBe(before);
   });
 
   it('is called what it was called the last time, as long as the project keeps its name', async () => {

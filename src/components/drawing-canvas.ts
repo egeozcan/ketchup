@@ -797,6 +797,11 @@ export class DrawingCanvas extends LitElement {
   /** Whether that is of a group with all in it, or of masks alone: nothing floats then. */
   public get transformsGroup(): boolean { return this._together !== null; }
 
+  /** Has a transform of that kind done, or, without the memory for it, called off, as anything else that goes on to other work: `committedLayers` leaves it out. A float stays. */
+  public finishGroupTransform() {
+    if (this._together) this._endTransform();
+  }
+
   /**
    * While text is being edited, puts the keyboard back in it (a click on a
    * font control took it away). Returns whether text is being edited.
@@ -3171,9 +3176,10 @@ export class DrawingCanvas extends LitElement {
   /**
    * The drawing's layers as committing what is in the works would leave them,
    * for whoever takes the drawing away as a whole: a float is on its layer or
-   * mask, and a layer that is being dragged is where it was. The masks are
-   * there at once, the pixels when they are asked for, so that only one
-   * layer's need be in memory at a time.
+   * mask, and a layer that is being dragged is where it was. The transform of
+   * a group is left out, as by a save, so it is to be finished first
+   * (`finishGroupTransform`). The masks are there at once, the pixels when they
+   * are asked for, so that only one layer's need be in memory at a time.
    */
   public committedLayers(): CommittedLayer[] {
     const floatMask = this.previewFloatMask(), revisionOf = (id: string) => {

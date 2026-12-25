@@ -4657,7 +4657,7 @@ export class DrawingApp extends LitElement {
     });
   }
 
-  /** Text being typed is on screen, and so is a stroke another finger or the pen still draws. */
+  /** Text being typed is on screen, and so are a stroke another finger or the pen still draws and what is being done to a group. */
   private _finishForFile() {
     this.canvas.finishStroke();
     this.canvas.commitPendingText();
@@ -4669,6 +4669,7 @@ export class DrawingApp extends LitElement {
   }
 
   /** Offers all projects and the brush library in one file: each project as it was stored last, once the open one is stored. */
+    this.canvas.finishGroupTransform();
   private _backUpAll() {
     const dialog = this._saveFileDialog, open = this._currentProject, isLive = this._hasContent;
     if (!dialog || !this._backend || dialog.open) return;
