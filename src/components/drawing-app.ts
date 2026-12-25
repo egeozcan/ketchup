@@ -3524,7 +3524,7 @@ export class DrawingApp extends LitElement {
       if (superseded()) return;
       if (err instanceof RangeError || signal?.aborted) throw err;
       console.error('Failed to load project:', err);
-      this._sayUnreadable(projectId);
+      if (!this._isClosed(err)) this._sayUnreadable(projectId);
       if (previous) {
         await this._returnTo(previous);
         return;
@@ -3556,6 +3556,11 @@ export class DrawingApp extends LitElement {
     }
   }
 
+  /** Whether that is all there is to an error: another window updated storage, for which there is a screen, and nothing is wrong with what is stored. */
+  private _isClosed(err: unknown): boolean {
+    return this._storageClosed || err instanceof StorageClosedError;
+  }
+
   /** Says that a stored project can't be opened, and offers what is left of it. */
   private _sayUnreadable(id: string) {
     const project = this._projectList.find(p => p.id === id) ?? this._currentProject;
@@ -3572,7 +3577,7 @@ export class DrawingApp extends LitElement {
       file = new File([await writeKetchupFile(await this._holdingSaveLock(id, () => storedContents(this._backend!, id, this._library)))], name);
     } catch (err) {
       console.error('Could not read what is left of a project:', err);
-      this._say(`Nothing of ${quoted(name)} can be read.`);
+      if (!this._isClosed(err)) this._say(`Nothing of ${quoted(name)} can be read.`);
       return;
     }
     await this.openFiles([file]);
@@ -4839,6 +4844,12 @@ export class DrawingApp extends LitElement {
       else this._showPassingNotice(`Opened ${quoted(this._currentProject!.name)}.`);
     } catch (err) {
       if (signal.aborted) return;
+      // It may even have been stored: a reload, which the screen asks for, shows that.
+      if (this._isClosed(err)) {
+        console.error('Storage was closed before the file was open:', err);
+        dialog.dismiss();
+        return;
+      }
       dialog.fail((asFileProblem(err, { signal, size }) as FileProblem).message, !(err instanceof NotLoaded) ? null
         : err.isUpdated ? { label: 'Reload', press: () => { void this._reloadForUpdate(); } } : { label: 'Try again', press: () => { void this.openFiles([file]); } });
     }

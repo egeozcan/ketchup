@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { StorageClosedError } from '../src/storage/errors.ts';
 import type { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import type { ProjectMeta as StorageProjectMeta, SerializedMask } from '../src/storage/types.ts';
 import type { PixelLayer } from '../src/types.ts';
 import * as historySize from '../src/utils/history-size.ts';
 import { openingIsMarked } from '../src/utils/opening-mark.ts';
+import { filesOf } from './files-app.ts';
 import { makeGroup } from './helpers.ts';
 import { backendOf, installWholeApp, PAGE, room, settle, SIDE, start } from './whole-app.ts';
 
@@ -415,6 +417,38 @@ describe('a project of which a part can\u2019t be read', () => {
     expect([lost[0], lost[2]]).toEqual([whole[0], whole[2]]);
     expect(lost[1]).not.toMatch(/[1-9]/);
     expect(await s.names()).toEqual(['P0', 'P0 2', 'P1']);
+  });
+
+  describe('is no such thing where another window has just updated storage, for which there is a screen', () => {
+    const closes = (s: Awaited<ReturnType<typeof start>>) => async () => {
+      s.app._enterStorageClosed();
+      throw new StorageClosedError('Storage was upgraded by another window; reload to use it', true);
+    };
+    const says = (s: Awaited<ReturnType<typeof start>>) => [notice(s) ?? null, s.screen()?.textContent!.includes('Reload this one to keep editing.')];
+
+    it('as it was to be opened, nor as what is left of it was', async () => {
+      const backend = await backendOf(), { s, projects: [a] } = await stored(backend, [2, 1]);
+      const get = vi.spyOn(backend.state, 'get').mockImplementation(closes(s));
+      vi.spyOn(backend.projects, 'create').mockImplementation(closes(s));
+      vi.spyOn(backend.projects, 'get').mockImplementation(closes(s));
+      await s.open(a.meta);
+      expect(get).toHaveBeenCalled();
+      expect(says(s)).toEqual([null, true]);
+      await s.app._openWhatIsLeft(a.meta);
+      await s.app.updateComplete;
+      expect(says(s)).toEqual([null, true]);
+    });
+
+    it('nor as a file was, which may even have been stored', async () => {
+      const backend = await backendOf(), s = await start(backend), file = new File([await s.app.exportProject()], 'Mine.ketchup');
+      s.draw(5);
+      await s.save();
+      const add = vi.spyOn(backend.state, 'save').mockImplementation(closes(s)), dialog = s.app.shadowRoot.querySelector('open-file-dialog'), fail = vi.spyOn(dialog, 'fail');
+      await filesOf(s).pick(file);
+      expect(add).toHaveBeenCalled();
+      expect(fail).not.toHaveBeenCalled();
+      expect([dialog.busy, dialog.open, ...says(s)]).toEqual([false, false, null, true]);
+    });
   });
 
   it('says so of the one that a start would open, in a new one with a name of its own', async () => {
