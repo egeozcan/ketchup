@@ -1,4 +1,7 @@
+import type { CSSResult } from 'lit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ConfirmDialog } from '../src/components/confirm-dialog.ts';
+import { DrawingApp } from '../src/components/drawing-app.ts';
 import { readPictureFile } from '../src/files/open-file.ts';
 import { StorageQuotaError } from '../src/storage/errors.ts';
 import type { PixelLayer } from '../src/types.ts';
@@ -43,6 +46,15 @@ const places: [string, (s: App) => EventTarget][] = [
   ['the toolbar', s => s.app.shadowRoot.querySelector('app-toolbar')],
   ['what is beside the app', () => document.body],
 ];
+
+it.each([
+  ['a notice', DrawingApp, '.notices span'], ['a screen over the drawing', DrawingApp, '.read-only'], ['a question', ConfirmDialog, 'p'],
+])('%s breaks within a name that has no spaces, or its buttons would be off a phone\u2019s screen', (_what, { styles }, selector) => {
+  // (jsdom lays nothing out: that they are on it was looked at in a browser.)
+  const { cssText } = styles as CSSResult, at = cssText.indexOf(`\n    ${selector} {`);
+  expect(at).toBeGreaterThan(0);
+  expect(cssText.slice(at, cssText.indexOf('}', at))).toContain('overflow-wrap: anywhere;');
+});
 
 describe('what a file is, whatever its name and type say', () => {
   const brushes = new File([of(big(6, 2), big(2, 2), text('8BIMsamp'))], 'Leaves.abr');

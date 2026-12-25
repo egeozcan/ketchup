@@ -324,6 +324,7 @@ export class DrawingApp extends LitElement {
       font-size: 14px;
       text-align: center;
     }
+      overflow-wrap: anywhere;
 
     /* Round all that takes a file, while one is dragged over it. */
     .drop-frame {
@@ -371,6 +372,12 @@ export class DrawingApp extends LitElement {
     }
 
     .notice .notice-action {
+    /* A long file name without a space in it would push the buttons, and itself, off a phone's screen. */
+    .notices span {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
       padding: 4px 10px;
       border-radius: 4px;
       background: #4a90d9;
