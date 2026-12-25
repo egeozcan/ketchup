@@ -37,7 +37,7 @@ import { StackView } from './stack-view.js';
 import { DEFAULT_FILL_TOLERANCE, layerPixels } from '../tools/fill.js';
 import type { SelectMode } from '../tools/selection-options.js';
 import { flattenedPixels } from '../tools/wand.js';
-import { whatHidesLayer, whatHidesPaint } from '../tools/unseen-paint.js';
+import { whatHidesLayer, whatHidesPaint, type PaintedPatch } from '../tools/unseen-paint.js';
 import { planSymmetricFill } from '../tools/symmetric-fill.js';
 import { drawCropOverlay, hitTestCropHandle, parseAspectRatio, constrainCropToRatio, type CropRect, type CropHandle } from '../tools/crop.js';
 import { drawText, isBlankText, measureTextBlock, buildFontString, textBounds, textLineBoxes, LINE_HEIGHT } from '../tools/text.js';
@@ -998,6 +998,8 @@ export class DrawingCanvas extends LitElement {
     this.composite();
     this.requestUpdate();
     this._dispatchTransformChange();
+    const target = image && mode === 'inserted' ? this._edited() : null;
+    if (target) this._sayIfUnseen(target, { x: rect.x, y: rect.y, before: null, after: image! });
     // Undo can now cancel it. There is nothing to save yet for pixels only
     // lifted, which until they are moved are where they were.
     this._notifyHistory(mode === 'inserted');
@@ -1135,6 +1137,7 @@ export class DrawingCanvas extends LitElement {
     }
     if (!done) return;
     let { entry } = done;
+    const placed = entry && this._transformContentMode === 'inserted' ? this._edited() : null;
     deselect &&= this._floatSelection !== 'stay' && this._selection !== null;
     if (deselect) {
       const selection = { before: this._selection, after: null };
@@ -1155,6 +1158,7 @@ export class DrawingCanvas extends LitElement {
       // the transform still changes whether Undo/Redo should be enabled.
       this._notifyHistory();
       if (done.missed) this._selectionTool.say(ONLY_SELECTED);
+      else if (placed) this._sayIfUnseen(placed, true);
     } finally {
       this._committingAsPreviewed = false;
     }
@@ -1450,11 +1454,17 @@ export class DrawingCanvas extends LitElement {
     return this._edited()?.mask ? { stroke: maskColor, fill: maskColor } : { stroke: strokeColor, fill: fillColor };
   }
 
-  /** Says so if nothing shows of what was just painted on a layer, as masks or its base hide all of it. */
-  private _sayIfUnseen({ layer, mask }: Pick<Target, 'layer' | 'mask'>) {
+  /**
+   * Says so if nothing shows of what was just painted on a layer, or is or was
+   * `placed` there, as masks or its base hide all of it.
+   */
+  private _sayIfUnseen({ layer, mask }: Pick<Target, 'layer' | 'mask'>, placed: PaintedPatch | boolean = false) {
     const entry = this._history[this._historyIndex];
-    if (mask || entry?.type !== 'patch' || this.ctx.state.childMode) return;
-    const why = whatHidesPaint(this.ctx.state.layers, layer, [entry, ...(entry.parts ?? [])], this._docWidth, this._docHeight);
+    if (mask || this.ctx.state.childMode) return;
+    const patches = typeof placed === 'object' ? [placed] : entry?.type === 'patch' ? [entry, ...(entry.parts ?? [])] : [];
+    const { layers } = this.ctx.state;
+    const why = (placed ? whatHidesLayer(layers, layer.id) : null)
+      ?? whatHidesPaint(layers, layer, patches, this._docWidth, this._docHeight, placed ? 'placed' : 'painted');
     if (why) this._selectionTool.say(why);
   }
 
@@ -2660,8 +2670,9 @@ export class DrawingCanvas extends LitElement {
    */
   private get _chipShown(): boolean {
     if (!this._ctx.value || this._ctx.value.state.childMode || this._ctx.value.imageEditable === false) return false;
-    if (this._cropRect || this._symmetryOverlay.placing || this._floatHidesSelection) return false;
+    if (this._cropRect || this._symmetryOverlay.placing) return false;
     const { message, corners, jobs } = this._selectionTool;
+    if (this._floatHidesSelection) return message !== null;
     return message !== null || corners > 0 || jobs.busy || this._shownSelection !== null || this._textAway !== null || this._maskChip !== null;
   }
   /** Whether the chip has more than one button beside what it says, which on a phone go on a line of their own. */
@@ -6038,7 +6049,7 @@ export class DrawingCanvas extends LitElement {
 
     // Create new layer via context. A paste ends the selection, here in the
     // step that adds the layer, which cancelling the image takes back.
-    if (this.ctx.addLayer(name, { endsSelection: this._shownSelection !== null }) === null) return;
+    if (this.ctx.addLayer(name, { endsSelection: this._shownSelection !== null, image: true }) === null) return;
     await this.updateComplete;
 
     // Preserve the established undo barrier for deleting an uncommitted
@@ -6213,7 +6224,7 @@ export class DrawingCanvas extends LitElement {
     // Where neither the active layer's pixels nor its mask take them they come
     // on a layer of their own, as an image from outside does, which goes with
     // them if they are dropped.
-    if (!this._takePlace(true) || (!this._edited(true) && this.ctx.addLayer(PASTED, { endsSelection: ends }) === null)) return;
+    if (!this._takePlace(true) || (!this._edited(true) && this.ctx.addLayer(PASTED, { endsSelection: ends, image: true }) === null)) return;
     if (!this._target()) return;
     this._floatIsExternalImage = !layers.some(layer => layer.id === this.ctx.state.activeLayerId);
     // Keep the pre-paste snapshot until the float is either committed or
@@ -7239,7 +7250,7 @@ export class DrawingCanvas extends LitElement {
       unplaced === 'away' ? button('Edit text', '', this._onChipEditText) : nothing,
       mask?.off ? button('Turn on', 'Turn mask on', this._onChipTurnOn) : nothing,
       mask?.back ? button(mask.back, `${mask.back} (Shift+M)`, this._onChipEditLayer) : nothing,
-      this._shownSelection ? button('Deselect', 'Deselect (Esc)', this._onChipDeselect, !unplaced && !mask) : nothing,
+      this._shownSelection && !this._floatHidesSelection ? button('Deselect', 'Deselect (Esc)', this._onChipDeselect, !unplaced && !mask) : nothing,
       unplaced === 'text' || unplaced === 'away' ? button('Discard text', '', this._onChipDiscardText) : nothing,
     ].filter(b => b !== nothing);
     return html`

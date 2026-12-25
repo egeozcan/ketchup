@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseOf, descendants, flatLayers, insideOf, isList, isShown, itemOf, layersBelow, newPlace, paintPlace, placeAt, repairStack, stackTree, stepPlace, whiteAround } from '../src/engine/layer-tree.ts';
+import { baseOf, descendants, flatLayers, imagePlace, insideOf, isList, isShown, itemOf, layersBelow, newPlace, paintPlace, placeAt, repairStack, stackTree, stepPlace, whiteAround, type Place } from '../src/engine/layer-tree.ts';
 import { Mask } from '../src/engine/mask.ts';
 import type { Layer } from '../src/types.ts';
 import { makeAdjustment, makeGroup, makeLayer } from './helpers.ts';
@@ -229,6 +229,25 @@ describe('another place for layers', () => {
     expect(newPlace(layers, 'h')).toEqual({ parent: null, above: 'h' });
     expect(newPlace(stack('g[]'), 'g')).toEqual({ parent: 'g', above: null });
     expect(newPlace(layers, 'gone')).toEqual({ parent: null, above: null });
+  });
+
+  it.each<[string, string, string[], Place]>([
+    ['a b', 'a', [], { parent: null, above: 'a' }],
+    // Above all that is clipped to the base, whichever of them is active.
+    ['a+b+c d', 'a', [], { parent: null, above: 'c' }],
+    ['a+b+c d', 'b', [], { parent: null, above: 'c' }],
+    ['a+b+c', 'c', [], { parent: null, above: 'c' }],
+    ['a g[b+c]+d e', 'b', [], { parent: 'g', above: 'c' }],
+    ['g[]', 'g', [], { parent: 'g', above: null }],
+    // Outside a group that is hidden, or that is clipped to something hidden.
+    ['a g[h[b] c]+d e', 'b', ['h'], { parent: 'g', above: 'h' }],
+    ['a g[h[b] c]+d e', 'b', ['g'], { parent: null, above: 'd' }],
+    ['a g[h[b] c]+d e', 'g', ['g', 'h'], { parent: null, above: 'd' }],
+    ['a+g[b] c', 'b', ['a'], { parent: null, above: 'g' }],
+    // Beside a layer that is hidden itself.
+    ['a g[b] c', 'b', ['b'], { parent: 'g', above: 'b' }],
+  ])('has a place for an image in "%s" with %s active where that shows (hidden: %s)', (text, active, hidden, place) => {
+    expect(imagePlace(stack(text).map(layer => (hidden.includes(layer.id) ? { ...layer, visible: false } : layer)), active)).toEqual(place);
   });
 
   it('is a list as long as there are only pixel layers, none in a group or clipped', () => {

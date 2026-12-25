@@ -26,11 +26,12 @@ export function whatHidesLayer(layers: readonly Layer[], id: string): string | n
   return null;
 }
 
-/** What a step has changed on a layer, with its corner on the document. */
-interface PaintedPatch {
+/** What a step has changed on a layer, or what is about to be put on it, with its corner on the document. */
+export interface PaintedPatch {
   x: number;
   y: number;
-  before: ImageData;
+  /** Null: nothing. */
+  before: ImageData | null;
   after: ImageData;
 }
 
@@ -47,19 +48,23 @@ const SQUARE = 128;
 
 /**
  * What hides everything that was just painted on `layer`, whose `patches`
- * history has: its own mask, what it is clipped to, or the mask of a group it
+ * history has, or is `placed` on it: its own mask, what it is clipped to, or the mask of a group it
  * is in, or the same for one of those groups; of several the last that let
  * nothing more through. Null if some of it shows, or nothing was painted
  * (only erased).
  */
-export function whatHidesPaint(layers: readonly Layer[], layer: Layer, patches: readonly PaintedPatch[], width: number, height: number): string | null {
-  const sieves = sievesOver(layers, layer, width, height);
+export function whatHidesPaint(
+  layers: readonly Layer[], layer: Layer, patches: readonly PaintedPatch[], width: number, height: number, how: 'painted' | 'placed' = 'painted',
+): string | null {
+  const sieves = sievesOver(layers, layer, width, height, `hides what you ${how} here`);
   if (!sieves.length) return null;
   let furthest = -1;
   for (const patch of patches) {
-    for (let y = 0; y < patch.after.height; y += SQUARE) {
-      for (let x = 0; x < patch.after.width; x += SQUARE) {
-        const part = { x, y, w: Math.min(SQUARE, patch.after.width - x), h: Math.min(SQUARE, patch.after.height - y) };
+    // (What is put down may reach beyond the document.)
+    const right = Math.min(patch.after.width, width - patch.x), bottom = Math.min(patch.after.height, height - patch.y);
+    for (let y = Math.max(0, -patch.y); y < bottom; y += SQUARE) {
+      for (let x = Math.max(0, -patch.x); x < right; x += SQUARE) {
+        const part = { x, y, w: Math.min(SQUARE, right - x), h: Math.min(SQUARE, bottom - y) };
         let left = paintedIn(patch, part);
         if (!left) continue;
         const stoppedBy = sieves.findIndex(sieve => !(left = letThrough(left!, sieve.read({ ...part, x: patch.x + x, y: patch.y + y }))));
@@ -74,11 +79,12 @@ export function whatHidesPaint(layers: readonly Layer[], layer: Layer, patches: 
 /** 255 for every pixel of a part that was painted, and wasn't only made less; null for none. */
 function paintedIn({ before, after }: PaintedPatch, { x, y, w, h }: PixelRect): Uint8Array | null {
   const painted = new Uint8Array(w * h);
-  const was = new Uint32Array(before.data.buffer, before.data.byteOffset), is = new Uint32Array(after.data.buffer, after.data.byteOffset);
+  const was = before && new Uint32Array(before.data.buffer, before.data.byteOffset), is = new Uint32Array(after.data.buffer, after.data.byteOffset);
   let any = false;
   for (let row = 0; row < h; row++) {
     for (let i = (y + row) * after.width + x, to = row * w; to < (row + 1) * w; i++, to++) {
-      if (is[i] === was[i] || !(is[i] >>> 24) || is[i] >>> 24 < was[i] >>> 24) continue;
+      const old = was ? was[i] : 0;
+      if (is[i] === old || !(is[i] >>> 24) || is[i] >>> 24 < old >>> 24) continue;
       painted[to] = 255;
       any = true;
     }
@@ -97,12 +103,12 @@ function letThrough(paint: Uint8Array, coverage: Uint8Array): Uint8Array | null 
 }
 
 /** All that lies between paint on a layer and the picture and can hide it, from the inside out. */
-function sievesOver(layers: readonly Layer[], layer: Layer, width: number, height: number): Sieve[] {
+function sievesOver(layers: readonly Layer[], layer: Layer, width: number, height: number, hides: string): Sieve[] {
   const sieves: Sieve[] = [], byMask = (mask: Mask) => ({ x, y, w, h }: PixelRect) => mask.read(x, y, w, h);
   for (let at = itemOf(layers, layer.id) ?? null; at; at = at.parent) {
     const { mask, name } = at.layer, base = at.base;
     if (mask?.enabled) {
-      sieves.push({ says: at.layer === layer ? 'The mask hides what you painted here' : `The mask of "${name}" hides what you painted here`, read: byMask(mask.mask) });
+      sieves.push({ says: at.layer === layer ? `The mask ${hides}` : `The mask of "${name}" ${hides}`, read: byMask(mask.mask) });
     }
     if (!base) continue;
     const says = `"${name}" is clipped to "${base.layer.name}", which has nothing here`;

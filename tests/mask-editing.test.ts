@@ -589,6 +589,50 @@ describe('paint that nobody sees', () => {
     expect(await at('a b', 'b', {})).toBeNull();
   });
 
+  it('is said of what is put down there, as it comes and once it is down', async () => {
+    const left = { ...hides(), mask: Mask.rect(W, H, { x: 0, y: 0, w: 60, h: 90 }) };
+    const image = Object.assign(document.createElement('canvas'), { width: 30, height: 20, naturalWidth: 30, naturalHeight: 20 });
+    image.getContext('2d')!.fillRect(0, 0, 30, 20);
+    const drop = async (text: string, active: string, change: Record<string, Partial<Layer>>, x: number) => {
+      const s = await stackEditor(text, { active, change }), said: (string | null)[] = [];
+      Object.defineProperty(s.canvas, 'updateComplete', { value: Promise.resolve(true) });
+      await s.c._handleExternalImage(image, 'Photo');
+      said.push(s.message());
+      s.c._selectionTool.hush();
+      s.canvas.setTransformValue('x', x);
+      s.canvas.commitTransform();
+      return [...said, s.message()];
+    };
+    const hidden = 'The mask of "g" hides what you placed here';
+    // It comes in the middle, at 45, 35, and reaches 15 pixels into what shows.
+    expect(await drop('a g[b]', 'b', { g: { mask: left } }, 80)).toEqual([null, hidden]);
+    expect(await drop('a g[b]', 'b', { g: { mask: { ...left, mask: Mask.rect(W, H, { x: 0, y: 0, w: 40, h: 90 }) } } }, -10)).toEqual([hidden, null]);
+    // Where it isn't put into what is hidden, or cut off, there is nothing to say.
+    expect(await drop('a+c g[b]', 'b', { g: { visible: false } }, 80)).toEqual([null, null]);
+    expect(await drop('a+c', 'a', {}, 80)).toEqual([null, null]);
+  });
+
+  it('is said of what is pasted on a layer that doesn\'t show there', async () => {
+    const paste = async (text: string, change: Record<string, Partial<Layer>> = {}) => {
+      const s = await stackEditor(text, { active: 'a', tool: 'pencil', change });
+      stroke(s, [80, 80], [110, 80]);
+      s.select(80, 70, 30, 20);
+      s.canvas.copySelection();
+      s.canvas.deselect();
+      s.ctx().setActiveLayer('b');
+      s.canvas.pasteSelection();
+      const said = s.message();
+      expect(s.c._chipShown).toBe(said !== null);
+      s.c._selectionTool.hush();
+      s.canvas.commitTransform();
+      return [said, s.message()];
+    };
+    const clipped = '"b" is clipped to "c", which has nothing here', off = 'This layer is hidden';
+    expect(await paste('a c+b')).toEqual([clipped, clipped]);
+    expect(await paste('a b', { b: { visible: false } })).toEqual([off, off]);
+    expect(await paste('a b')).toEqual([null, null]);
+  });
+
   it('isn\'t said of what shows in part, or of what was only erased', async () => {
     const s = await stackEditor('a', { tool: 'pencil', change: { a: { mask: { ...hides(), mask: Mask.rect(W, H, { x: 0, y: 0, w: 60, h: 90 }) } } } });
     stroke(s, [50, 70], [80, 70]);

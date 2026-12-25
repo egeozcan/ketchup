@@ -16,6 +16,8 @@ import type { BrushDescriptor, GroupBlendMode, TipDescriptor, InkDescriptor, Bru
 export interface AddLayerOptions {
   /** In the same undo step nothing is selected any more (a paste). */
   endsSelection?: boolean;
+  /** It is for an image, and goes where that shows (`imagePlace`). */
+  image?: boolean;
 }
 
 /** Of the transform that is active. */

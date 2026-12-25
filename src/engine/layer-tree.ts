@@ -282,6 +282,24 @@ export function newPlace(layers: readonly Layer[], activeId: string): Place {
 }
 
 /**
+ * Where a layer with an image on it goes, which is meant to be seen at once:
+ * where a new one would, but not into a group that is hidden, nor among what is
+ * clipped to a base, which would cut it off.
+ */
+export function imagePlace(layers: readonly Layer[], activeId: string): Place {
+  let { parent, above } = newPlace(layers, activeId);
+  for (let group = parent === null ? null : itemOf(layers, parent) ?? null; group; group = group.parent) {
+    if (group.layer.visible && group.base?.layer.visible !== false) continue;
+    parent = group.layer.parent ?? null;
+    above = group.layer.id;
+  }
+  const drafts = new StackDraft(layers), siblings = drafts.siblings(parent === null ? null : drafts.get(parent)!);
+  let at = siblings.findIndex(({ layer }) => layer.id === above) + 1;
+  while (siblings[at]?.clipped) at++;
+  return { parent, above: siblings[at - 1]?.layer.id ?? null };
+}
+
+/**
  * The layer that Child Mode paints on, so that what is painted shows: the
  * active one where paint shows by itself, else the topmost of all if it does
  * there. Null where a layer has to be added on top for it. One further down

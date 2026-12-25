@@ -27,7 +27,7 @@ import {
 } from '../utils/layer-ops.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
 import { ADJUSTMENTS, sameAdjustment, type Adjustment } from '../engine/adjustments.js';
-import { descendants, paintPlace, repairStack, stackTree, whiteAround, type Place } from '../engine/layer-tree.js';
+import { descendants, imagePlace, paintPlace, repairStack, stackTree, whiteAround, type Place } from '../engine/layer-tree.js';
 import { planLayerPatches } from '../utils/layer-patches.js';
 import { hashImageData } from '../utils/image-diff.js';
 import { hashImageDataOffThread } from '../utils/hash-worker.js';
@@ -3479,14 +3479,14 @@ export class DrawingApp extends LitElement {
   }
 
   /** Adds an empty layer and makes it the active one: in Child Mode, which shows no layers, on top of all. Returns its id, or null. */
-  private _addLayer(name?: string, { endsSelection = false }: AddLayerOptions = {}): string | null {
+  private _addLayer(name?: string, { endsSelection = false, image = false }: AddLayerOptions = {}): string | null {
     this.canvas?.finishWork();
     const counted = this._layerCounter;
     const added = this._changeStack(({ layers, activeLayerId, childMode, documentWidth, documentHeight }) => {
       const layer = this._createLayer(documentWidth, documentHeight);
       if (name) layer.name = name;
       const change = addLayer(
-        layers, activeLayerId, layer, childMode ? { parent: null, above: layers.at(-1)?.id ?? null } : undefined);
+        layers, activeLayerId, layer, childMode ? { parent: null, above: layers.at(-1)?.id ?? null } : image ? imagePlace(layers, activeLayerId) : undefined);
       const selected = endsSelection ? this.canvas?.selection : null;
       return selected ? { ...change, entry: { ...change.entry, selection: { before: selected, after: null } } } : change;
     });
