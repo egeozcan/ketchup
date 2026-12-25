@@ -134,6 +134,10 @@ describe('how much smaller', () => {
     const large = await openedFlat({ width: 6000, height: 6000, mode: 1, picture: [new Uint8Array(36_000_000).fill(99)] });
     expect(large.plan).toMatchObject({ scale: 2, flatScale: 2, certain: true, layerCount: 0 });
     expect([large.width, large.pixel('Test', 2999, 2999)]).toEqual([3000, [99, 99, 99, 255]]);
+    // Or as large as it is, if that is asked for, and smaller too.
+    expect(large.plan).toMatchObject({ leastScale: 1, leastFlatScale: 1 });
+    expect(await large.plan.flat({ scale: 1 })).toMatchObject({ scale: 1, contents: { state: { canvasWidth: 6000, canvasHeight: 6000 } } });
+    expect(await large.plan.flat({ scale: 60 })).toMatchObject({ scale: 60, contents: { state: { canvasWidth: 100 } } });
   }, 20_000);
 
   it('is more if masks turn out to take more than was thought, or than there is', async () => {
@@ -155,6 +159,8 @@ describe('how much smaller', () => {
   it('is never less than the sides allow, whatever is asked for', async () => {
     const plan = await planOf({ width: 33_000, height: 2, isLarge: true, layers: [{ name: 'A' }] });
     expect((await plan.layers({ scale: 1 })).scale).toBe(3);
+    const flat = await planOf({ width: 33_000, height: 1, isLarge: true, mode: 1, picture: [new Uint8Array(33_000).fill(9)] });
+    expect([flat.leastFlatScale, (await flat.flat({ scale: 1 })).scale]).toEqual([3, 3]);
   });
 
   it("doesn't go on for ever where even a page of one tile takes too much", async () => {

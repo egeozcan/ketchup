@@ -345,8 +345,12 @@ describe('pixels that Photoshop makes of something else', () => {
     }));
     const white = same.map(px => px.map(() => 255));
     expect((await opened(of([paper, title], { picture: same }))).result).toMatchObject({ matches: true, notes: { looks: [] } });
-    expect((await opened(of([paper, title], { picture: white }))).result).toMatchObject({ matches: false, notes: { looks: ['Soft edges of the text “Title” can be a shade off'] } });
+    expect((await opened(of([paper, title], { picture: white }))).result).toMatchObject({ matches: false, isUnexplained: false, notes: { looks: ['Soft edges of the text “Title” can be a shade off'] } });
     expect((await opened(of([paper, { ...title, blocks: { ...title.blocks, knko: [1] } }], { picture: white }))).looks).toEqual(['Knockout of “Title” is missing']);
+    // What a hidden layer lacks is no reason, and without one that is known too.
+    const hidden = { ...red, name: 'Old', flags: 2, blocks: { knko: [1] } };
+    expect((await opened(of([paper, red, hidden], { picture: white }))).result).toMatchObject({ matches: false, isUnexplained: true, notes: { looks: ['Knockout of “Old”, which is hidden, is missing'] } });
+    expect((await opened(of([paper, red], { picture: same }))).result).toMatchObject({ matches: true, isUnexplained: false });
   });
 });
 

@@ -99,7 +99,7 @@ describe('a file that was cut short or changed', () => {
     const whole = await writePsd(everything()), text = Array.from(whole, c => String.fromCharCode(c)).join(''), at = text.indexOf('8BIMnorm', text.indexOf('8BIMnorm') + 1);
     whole[at] = 0;
     const plan = (await tried(new Blob([whole as BlobPart])))!;
-    expect(plan).toMatchObject({ layerCount: 0, whyFlat: 'The list of its layers is damaged', hasPicture: true, certain: false });
+    expect(plan).toMatchObject({ layerCount: 0, whyFlat: 'The list of its layers is damaged', hasPicture: true, certain: true });
     await expect(plan.layers()).rejects.toThrow();
     const none = await writePsd(everything({ picture: undefined, resources: { 1057: [0, 0, 0, 1, 0] } }));
     none[Array.from(none, c => String.fromCharCode(c)).join('').indexOf('8BIMnorm')] = 0;

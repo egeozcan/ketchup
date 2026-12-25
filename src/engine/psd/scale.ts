@@ -20,6 +20,8 @@ export interface Scales {
   least: number;
   /** As one picture. */
   flat: number;
+  /** The same if it might take as much as any project, which a page may. */
+  leastFlat: number;
 }
 
 /** How many bytes the masks may take on a page beside so many canvases, less than 0 if those alone take too much. `isTried`: it may be all that any project may. */
@@ -50,5 +52,5 @@ export async function scalesFor(list: readonly ListedLayer[], header: PsdHeader,
     }
     return room >= 0;
   });
-  return { layered, least, flat: await leastFrom(from, page => roomForMasks(1, page, false) >= 0) };
+  return { layered, least, flat: await leastFrom(from, page => roomForMasks(1, page, false) >= 0), leastFlat: from };
 }

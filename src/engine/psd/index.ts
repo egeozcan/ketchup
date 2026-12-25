@@ -31,6 +31,8 @@ export interface PsdResult {
   picture: ImageData;
   /** Whether that is what the file's own picture shows; null where there is nothing to compare. */
   matches: boolean | null;
+  /** It isn't, and nothing in the notes says why. */
+  isUnexplained: boolean;
   /** All there is to say, now with what only the pixels tell. */
   notes: PsdNotes;
   /** It is as large as the file at 1/scale: smaller than was asked for if it took more than there is room for. */
@@ -52,12 +54,13 @@ export interface PsdPlan {
   readonly scale: number;
   /** The same if this device had room for as much as any project may take. `layers` can be asked for it, but may still give less. */
   readonly leastScale: number;
-  /** As one picture. */
+  /** As one picture, and that if this device had the room. */
   readonly flatScale: number;
+  readonly leastFlatScale: number;
   /** What is lost with its layers, and what as one picture. */
   readonly notes: PsdNotes;
   readonly flatNotes: PsdNotes;
-  /** By what is known already the person has to be asked: something looks different or becomes pixels, or it has to be smaller. */
+  /** By what is known already the person has to be asked: something looks different or becomes pixels, its layers can't be opened, or it has to be smaller. */
   readonly certain: boolean;
   sizeAt(scale: number): { width: number; height: number };
   /** The file's own picture on white, at most 640 pixels a side; null if it has none or that is damaged. */
@@ -65,7 +68,7 @@ export interface PsdPlan {
   /** The project with its layers, if it has any. Told how many of them are done. */
   layers(options?: SliceOptions & { scale?: number }): Promise<PsdResult>;
   /** The project with its picture as the only layer, if it has one. Told how many of its rows are done. */
-  flat(options?: SliceOptions): Promise<PsdResult>;
+  flat(options?: SliceOptions & { scale?: number }): Promise<PsdResult>;
 }
 
 /** Reads what is in a PSD, but none of its pixels. Fails with a `FileProblem` where nothing of it can be opened. */
@@ -137,6 +140,7 @@ class Plan implements PsdPlan {
   readonly scale: number;
   readonly leastScale: number;
   readonly flatScale: number;
+  readonly leastFlatScale: number;
   readonly notes: PsdNotes;
   readonly flatNotes: PsdNotes;
   readonly certain: boolean;
@@ -145,7 +149,7 @@ class Plan implements PsdPlan {
 
   constructor(
     private _name: string, private _structure: PsdStructure, private _colours: FileColours, private _list: readonly ListedLayer[],
-    readonly whyFlat: string | null, private _notes: Notes, private _flatNotes: Notes, { layered, least, flat }: Scales, private _own: OwnPicture | null,
+    readonly whyFlat: string | null, private _notes: Notes, private _flatNotes: Notes, { layered, least, flat, leastFlat }: Scales, private _own: OwnPicture | null,
   ) {
     const { header } = _structure, hasLayers = _list.length > 0;
     this.width = header.width;
@@ -153,12 +157,13 @@ class Plan implements PsdPlan {
     this.layerCount = _list.length;
     this.hasPicture = _own !== null;
     this.scale = hasLayers ? layered : flat;
-    this.leastScale = hasLayers ? least : flat;
+    this.leastScale = hasLayers ? least : leastFlat;
     this.flatScale = flat;
+    this.leastFlatScale = leastFlat;
     this.notes = _notes.sentences();
     this.flatNotes = _flatNotes.sentences();
     // As its picture a file without layers is all it was, whatever is said of that.
-    this.certain = this.scale > 1 || (hasLayers && this.notes.looks.length + this.notes.becomes.length > 0);
+    this.certain = this.scale > 1 || whyFlat !== null || (hasLayers && this.notes.looks.length + this.notes.becomes.length > 0);
     this._grid = gridFor(header, _list.length);
   }
 
@@ -194,10 +199,10 @@ class Plan implements PsdPlan {
         if (room < 0 || !await made.make(list, room, slices)) continue;
         const picture = onWhite(await made.picture(slices)), saved = await this.saved({ signal });
         for (const { layer: { id, noted, wasCut } } of list) if (wasCut && await made.paintsOnNothing(id, slices)) notes.add('uncut', noted);
-        const matches = saved && isSamePicture(picture, saved);
+        const matches = saved && isSamePicture(picture, saved), isUnsaid = matches === false && !notes.explain, said = notes.sentences(isUnsaid);
         return {
           contents: await this._contents(made.records, made.blobs, page, picture, signal), picture, matches,
-          notes: notes.sentences(matches === false && !notes.explain), scale,
+          isUnexplained: isUnsaid && said.looks.length === notes.sentences().looks.length, notes: said, scale,
         };
       } finally {
         made.free();
@@ -205,9 +210,9 @@ class Plan implements PsdPlan {
     }
   }
 
-  async flat({ signal, onProgress }: SliceOptions = {}): Promise<PsdResult> {
+  async flat({ signal, onProgress, scale: asked = this.flatScale }: SliceOptions & { scale?: number } = {}): Promise<PsdResult> {
     if (!this._own) throw new Error('This file has no picture of its own.');
-    const page = this._page(this.flatScale), notes = this._flatNotes.copy(), blobs = new HeldBlobs();
+    const scale = Math.max(asked, this.leastFlatScale), page = this._page(scale), notes = this._flatNotes.copy(), blobs = new HeldBlobs();
     const { image, small, isWhole } = await this._own.flat(page, this._grid, new Slices({ signal, onProgress }));
     if (!isWhole) notes.add('pictureDamaged');
     const record: SerializedPixelLayer = {
@@ -215,7 +220,7 @@ class Plan implements PsdPlan {
       imageBlobRef: await blobs.put(await imageDataToBlob(image)),
     };
     const picture = onWhite(small);
-    return { contents: await this._contents([record], blobs, page, picture, signal), picture, matches: null, notes: notes.sentences(), scale: this.flatScale };
+    return { contents: await this._contents([record], blobs, page, picture, signal), picture, matches: null, isUnexplained: false, notes: notes.sentences(), scale };
   }
 
   private async _contents(layers: SerializedLayer[], blobs: HeldBlobs, { width, height }: Page, picture: ImageData, signal?: AbortSignal): Promise<ProjectContents> {
