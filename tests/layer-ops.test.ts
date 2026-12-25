@@ -37,7 +37,7 @@ const read = (canvas: HTMLCanvasElement) => canvas.getContext('2d')!.getImageDat
 
 function picture(layers: readonly Layer[]) {
   const canvas = makeCanvas(W, H);
-  renderStack(canvas.getContext('2d')!, stackTree(layers), { x: 0, y: 0, w: W, h: H }, liveSource(W, H, null));
+  renderStack(canvas.getContext('2d')!, stackTree(layers), { x: 0, y: 0, w: W, h: H }, liveSource(W, H, null, layers));
   return read(canvas);
 }
 /** The most two pictures are apart, colours counted as much as they show. */
@@ -544,7 +544,7 @@ describe('one layer in place of all', () => {
     expect(made.layers[0]).toEqual({ id: 'a', name: 'a', visible: true, opacity: 1, blendMode: 'normal', alphaLocked: false, canvas: expect.anything() });
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, W, H);
-    renderStack(ctx, stackTree(layers), { x: 0, y: 0, w: W, h: H }, liveSource(W, H, null));
+    renderStack(ctx, stackTree(layers), { x: 0, y: 0, w: W, h: H }, liveSource(W, H, null, layers));
     expect([...read((made.layers[0] as PixelLayer).canvas)]).toEqual([...read(white)]);
     expect(flattenLayers(stack('a'), 'a', SIZE)).toBeNull();
     expect(flattenLayers(stack('a b'), 'a', SIZE)!.entry).not.toHaveProperty('beforeOrder');

@@ -55,7 +55,7 @@ function tileUnder(layerMask: LayerMask, matrix: Affine, rect: PixelRect): 0 | 2
   const image = new ImageData(w, h), strength = new Uint32Array(image.data.buffer), from = mask.read(x, y, w, h);
   // (Alpha is the highest byte, as everywhere this runs; with `outside` 255 a byte's opposite is all its bits turned over.)
   for (let i = 0; i < from.length; i++) strength[i] = (from[i] ^ outside) << 24;
-  const canvas = createLayerCanvas(w, h), made = takeSurface('read'), { a, b, c, d, e, f } = matrix;
+  const canvas = createLayerCanvas(w, h), made = takeSurface(rect, 'read'), { a, b, c, d, e, f } = matrix;
   canvas.getContext('2d')!.putImageData(image, 0, 0);
   made.ctx.setTransform(a, b, c, d, e - rect.x, f - rect.y);
   made.ctx.drawImage(canvas, x, y);

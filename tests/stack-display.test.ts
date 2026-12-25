@@ -31,7 +31,7 @@ const made = () => {
 function picture(layers: readonly Layer[], w = W, h = H) {
   const canvas = makeCanvas(w, h), ctx = canvas.getContext('2d')!, stack = makeCanvas(w, h);
   const calls = vi.mocked(renderStack).mock.calls.length;
-  renderStack(stack.getContext('2d')!, stackTree(layers), { x: 0, y: 0, w, h }, liveSource(w, h, null));
+  renderStack(stack.getContext('2d')!, stackTree(layers), { x: 0, y: 0, w, h }, liveSource(w, h, null, layers));
   vi.mocked(renderStack).mock.calls.splice(calls);
   ctx.fillStyle = '#3a3a3a';
   ctx.fillRect(0, 0, w, h);

@@ -401,7 +401,7 @@ describe('layers that go together', () => {
   });
 
   it('stay in the reduced picture as they are until the full one is there', () => {
-    const v = group(4096), live = going('9', 9);
+    const v = group(6144), live = going('9', 9);
     v.draw();
     v.host.isHeld = true;
     show(v, going('5', 5));
@@ -512,6 +512,29 @@ describe('the full picture or a reduced one', () => {
     v.draw();
     expect(v.shows()).toBe(1);
     expect(v.made()).toEqual([]);
+  });
+
+  it('makes the full one at once when a drag ends if that takes four frames\' time, not five', () => {
+    for (const [n, drawn, atOnce] of [[2, true, true], [2, false, true], [3, true, false], [3, false, false]] as const) {
+      const v = large(n);
+      v.draw();
+      v.host.isHeld = true;
+      opacity(v, 0.5);
+      v.draw();
+      expect(v.shows()).toBeLessThan(1);
+      v.host.isHeld = false;
+      v.host.changed.mockClear();
+      if (drawn) {
+        v.draw();
+        expect(v.shows() === 1).toBe(atOnce);
+        continue;
+      }
+      // Nothing has it drawn at the release: the first frame that notices asks for it.
+      v.made();
+      vi.advanceTimersByTime(100);
+      tick();
+      expect([v.host.changed.mock.calls.length, v.made().some(({ scale }) => scale === 1)]).toEqual(atOnce ? [1, false] : [0, true]);
+    }
   });
 
   it('is never coarser than half the view, and never finer than a half', () => {

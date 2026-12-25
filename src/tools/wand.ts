@@ -69,7 +69,7 @@ export function flattenedPixels(layers: readonly Layer[], width: number, height:
         }
       } else {
         ctx.setTransform(1, 0, 0, 1, -x, -y);
-        renderStack(ctx, stackTree(layers), { x, y, w, h }, liveSource(width, height, null));
+        renderStack(ctx, stackTree(layers), { x, y, w, h }, liveSource(width, height, null, layers));
       }
       return ctx.getImageData(0, 0, w, h);
     },

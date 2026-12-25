@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ADJUSTMENTS, type Adjustment } from '../src/engine/adjustments.ts';
 import { stackTree } from '../src/engine/layer-tree.ts';
 import { BLEND_MODE_LABELS, type BlendMode } from '../src/engine/types.ts';
-import { Mask, MASK_TILE_BYTES } from '../src/engine/mask.ts';
-import { drawInTiles, renderStack, stackCost, STACK_TILE, type StackSource } from '../src/engine/stack-renderer.ts';
-import { liveSource } from '../src/engine/stack-source.ts';
+import { Mask, MASK_TILE, MASK_TILE_BYTES } from '../src/engine/mask.ts';
+import { drawInTiles, giveSurface, renderStack, stackCost, STACK_TILE, takeSurface, type StackSource } from '../src/engine/stack-renderer.ts';
+import { liveSource, readsLayers } from '../src/engine/stack-source.ts';
 import type { AdjustmentLayer, Layer, LayerMask } from '../src/types.ts';
 import { makeAdjustment, makeCanvas, makeGroup, makeLayer } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
@@ -47,7 +47,7 @@ const NEGATIVE: Adjustment = { type: 'negative', settings: {} };
 const NEUTRAL: Adjustment = { type: 'neutral', settings: {} };
 
 /** The picture of `layers` on nothing. */
-function picture(layers: readonly Layer[], rect = { x: 0, y: 0, w: W, h: H }, source: StackSource = liveSource(W, H, null)) {
+function picture(layers: readonly Layer[], rect = { x: 0, y: 0, w: W, h: H }, source: StackSource = liveSource(W, H, null, layers)) {
   const canvas = makeCanvas(W, H), ctx = canvas.getContext('2d')!;
   renderStack(ctx, stackTree(layers), rect, source);
   return ctx.getImageData(0, 0, W, H).data;
@@ -197,18 +197,37 @@ describe('renderStack', () => {
 
   it('lays the upper part of a stack on a picture of the lower', () => {
     const layers = [noise('a'), noise('b', { blendMode: 'multiply' }), noise('c', { blendMode: 'difference' })];
-    const below = makeCanvas(W, H), canvas = makeCanvas(W, H), rect = { x: 0, y: 0, w: W, h: H }, source = liveSource(W, H, null);
+    const below = makeCanvas(W, H), canvas = makeCanvas(W, H), rect = { x: 0, y: 0, w: W, h: H }, source = liveSource(W, H, null, layers);
     renderStack(below.getContext('2d')!, stackTree(layers).slice(0, 2), rect, source);
     renderStack(canvas.getContext('2d')!, stackTree(layers).slice(2), rect, source, below);
     expect(canvas.getContext('2d')!.getImageData(0, 0, W, H).data).toEqual(picture(layers));
   });
 
-  it('never reads a layer or the picture back, only canvases of its own', () => {
-    const layers = [noise('a'), noise('b', { clipped: true, blendMode: 'multiply' }), makeAdjustment('c', NEGATIVE)];
-    const canvas = makeCanvas(W, H);
-    const reads = [canvas, ...layers.flatMap(layer => ('canvas' in layer ? [layer.canvas] : []))].map(it => vi.spyOn(it.getContext('2d')!, 'getImageData'));
-    renderStack(canvas.getContext('2d')!, stackTree(layers), { x: 0, y: 0, w: W, h: H }, liveSource(W, H, null));
-    expect(reads.map(read => read.mock.calls.length)).toEqual([0, 0, 0]);
+  it('draws a part of a layer, or reads it where the layers are more than the GPU holds, and never reads the picture', () => {
+    const layers = [noise('a'), noise('b', { clipped: true, blendMode: 'multiply' }), noise('c'), makeAdjustment('d', NEGATIVE)];
+    const canvases = layers.flatMap(layer => ('canvas' in layer ? [layer.canvas] : [])), draw = Object.getPrototypeOf(makeCanvas(1, 1).getContext('2d')!);
+    // (A page that fits in a tile is made in two halves.)
+    const part = { x: W / 2 + 1, y: 2, w: 3, h: 5 };
+    const made = [liveSource(W, H, null, layers), { ...liveSource(4000, 5000, null, layers), width: W, height: H }].map(source => {
+      const canvas = makeCanvas(W, H), [picture, ...reads] = [canvas, ...canvases].map(it => vi.spyOn(it.getContext('2d')!, 'getImageData'));
+      const drawn = vi.spyOn(draw, 'drawImage');
+      renderStack(canvas.getContext('2d')!, stackTree(layers), part, source);
+      expect(picture).not.toHaveBeenCalled();
+      const calls = [reads.map(read => read.mock.calls), drawn.mock.calls.filter(([image]) => canvases.includes(image as HTMLCanvasElement)).length];
+      vi.restoreAllMocks();
+      return { calls, pixels: canvas.getContext('2d')!.getImageData(0, 0, W, H).data };
+    });
+    expect(made.map(({ calls }) => calls)).toEqual([
+      [[[], [], []], 3],
+      [canvases.map(() => [[part.x, part.y, part.w, part.h]]), 0],
+    ]);
+    expect(made[1].pixels).toEqual(made[0].pixels);
+  });
+
+  it('counts the layers that show as those the GPU has to hold', () => {
+    const layers = ['a', 'b', 'c', 'd'].map(id => makeLayer(4, 4, { id })), three = layers.slice(1);
+    const reads = (layers: Layer[]) => readsLayers(layers, 4000, 4000);
+    expect([reads(layers), reads(three), reads([makeLayer(4, 4, { id: 'e', visible: false }), ...three, makeGroup('g'), makeAdjustment('n', NEGATIVE)])]).toEqual([true, false, false]);
   });
 });
 
@@ -230,6 +249,23 @@ describe('a layer drawn by a matrix in tiles', () => {
     expect(read(tiled, STACK_TILE, 0, width - STACK_TILE, height).every(v => v === 0)).toBe(true);
     drawInTiles(tiled, { image: from, x: 0, y: 0, matrix, box }, { x: STACK_TILE, y: 0, w: 1, h: height });
     expect(same(STACK_TILE, 0, width - STACK_TILE, height)).toBe(true);
+  });
+});
+
+describe('scratch canvases', () => {
+  it('are small for a small rectangle, but always larger than it, and blank each time', () => {
+    const sides = [120, MASK_TILE, MASK_TILE + 1, STACK_TILE].map(w => {
+      const taken = takeSurface({ w, h: 10 }, 'read'), { width, height } = taken.canvas;
+      taken.ctx.fillRect(0, 0, width, height);
+      giveSurface(taken);
+      const again = takeSurface({ w: 10, h: w }, 'read');
+      expect(again).toBe(taken);
+      expect(again.ctx.getImageData(0, 0, width, height).data.some(byte => byte > 0)).toBe(false);
+      giveSurface(again);
+      expect(height).toBe(width);
+      return width;
+    });
+    expect(sides).toEqual([MASK_TILE + 1, MASK_TILE + 1, STACK_TILE + 1, STACK_TILE + 1]);
   });
 });
 
@@ -258,6 +294,12 @@ describe('what a picture costs', () => {
   it('is five times as much for an image that is resampled', () => {
     const layers = [large('a'), large('b'), { ...large('c'), visible: false }], cost = (resampled: (layer: Layer) => number) => stackCost(stackTree(layers), page, 1, resampled).drawn;
     expect([cost(() => 0), cost(({ id }) => (id === 'b' ? 1 : 0)), cost(({ id }) => (id === 'b' ? 2 : 0)), cost(({ id }) => (id === 'c' ? 1 : 0))]).toEqual([3, 7, 11, 3]);
+  });
+
+  it('is three times as much for a layer that is read, unless that is resampled', () => {
+    const layers = [large('a'), large('b', { parent: 'g' }), makeGroup('g', { blendMode: 'normal' }), { ...large('c'), visible: false }, makeAdjustment('n', NEGATIVE)];
+    const cost = (read: boolean, resampled?: (layer: Layer) => number) => stackCost(stackTree(layers), page, 1, resampled, read);
+    expect([cost(false), cost(true), cost(true, ({ id }) => (id === 'b' ? 1 : 0))].map(({ drawn, looped }) => [drawn, looped])).toEqual([[4, 1], [8, 1], [10, 1]]);
   });
 
   it('counts a mask only where it is neither all nor nothing', () => {

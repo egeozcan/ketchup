@@ -80,3 +80,38 @@ it('a stroke is reduced with the pixels beside each part of it there, or its edg
   expect(drawn.reduce((sum, { w, h }) => sum + w * h, 0)).toBe(226 * 250);
   expect(pixels(image)).toEqual(was);
 });
+
+it.each([1 / 2, 1 / 4, 1 / 8])('a small part of a layer that has changed is averaged to %f by its pixels, up to the edge of the page', scale => {
+  const width = 181, height = 157, step = 1 / scale, layer = makeLayer(width, height), ctx = layer.canvas.getContext('2d')!;
+  const copies = new ReducedCopies(width, height, scale), all = { x: 0, y: 0, w: copies.width, h: copies.height };
+  const { image } = copies.pixels(layer, all), was = pixels(image).slice();
+
+  const noise = new ImageData(width, height);
+  noise.data.forEach((_, i) => { noise.data[i] = i % 4 === 3 ? [0, 255, i * 31 % 256][i % 3] : i * 97 % 256; });
+  ctx.putImageData(noise, 0, 0);
+  const draw = vi.spyOn(image.getContext('2d')!, 'drawImage');
+  const inside = { x: 9, y: 17, w: 50, h: 23 }, corner = { x: 141, y: 101, w: 40, h: 56 };
+  copies.mark(layer.id, [inside, corner]);
+  copies.pixels(layer, all);
+  // Drawing it takes the whole layer to the GPU, for each part.
+  expect(draw).not.toHaveBeenCalled();
+
+  const now = pixels(image), wrong: string[] = [];
+  const touched = ({ x, y, w, h }: PixelRect, u: number, v: number) => (
+    (u + 1) * step > x && u * step < x + w && (v + 1) * step > y && v * step < y + h);
+  for (let y = 0, i = 0; y < copies.height; y++) for (let x = 0; x < copies.width; x++, i += 4) {
+    let meant = was.slice(i, i + 4);
+    if (touched(inside, x, y) || touched(corner, x, y)) {
+      const sum = [0, 0, 0, 0];
+      let n = 0;
+      for (let v = y * step; v < Math.min(height, (y + 1) * step); v++) for (let u = x * step; u < Math.min(width, (x + 1) * step); u++, n++) {
+        const at = (v * width + u) * 4, alpha = noise.data[at + 3];
+        for (let c = 0; c < 3; c++) sum[c] += noise.data[at + c] * alpha;
+        sum[3] += alpha;
+      }
+      meant = Uint8ClampedArray.from([0, 1, 2].map(c => Math.round(sum[c] / (sum[3] || 1))).concat(Math.round(sum[3] / n)));
+    }
+    if (meant.some((byte, c) => byte !== now[i + c])) wrong.push(`${x},${y}: ${now.slice(i, i + 4)}, not ${meant}`);
+  }
+  expect(wrong).toEqual([]);
+});

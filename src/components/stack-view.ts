@@ -1,7 +1,7 @@
 import { grown, isShown, itemOf, stackTree, type StackItem } from '../engine/layer-tree.js';
 import { MASK_TILE, type Mask } from '../engine/mask.js';
 import { loopWork, renderStack, stackCost, type StackCost, type StackSource } from '../engine/stack-renderer.js';
-import { goesWhole, liveSource, pixelLayersOf, ReducedCopies, type LiveContent, type LivePart } from '../engine/stack-source.js';
+import { goesWhole, liveSource, pixelLayersOf, readsLayers, ReducedCopies, type LiveContent, type LivePart } from '../engine/stack-source.js';
 import { isPixelLayer, type Layer } from '../types.js';
 import { intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
 
@@ -26,7 +26,7 @@ export interface StackViewHost {
 /** What a frame may take: millions of pixels drawn, or milliseconds in loops, or shares of both. */
 const FRAME_DRAWN = 16;
 const FRAME_LOOPS_MS = 24;
-/** So many frames may a single change take that isn't part of a drag: a moment's wait disturbs less than a picture that goes soft and sharp again. */
+/** So many frames may a single change take that isn't part of a drag, and what the view still lacks after one: a moment's wait disturbs less than a picture that goes soft, or stays so for longer. */
 const SINGLE_CHANGE_FRAMES = 4;
 /** Least time a million pixels in loops are taken to need, whatever the clock says (some browsers' stands still). */
 const MIN_LOOP_PACE = 8;
@@ -384,7 +384,7 @@ export class StackView {
     }
     this._wasHeld = held;
     const full = this._fullPicture();
-    if (full && this._showsReduced && !held && this._share(full, visible) <= 1) this._showsReduced = false;
+    if (full && this._showsReduced && !held && this._share(full, visible) <= SINGLE_CHANGE_FRAMES) this._showsReduced = false;
     if (full && !this._showsReduced) {
       // A stroke is small, and must not have the picture go soft. The rest has a frame's time.
       const limit = this._showsFull && this._host.stroking() ? Infinity : held ? 1 : SINGLE_CHANGE_FRAMES;
@@ -456,7 +456,12 @@ export class StackView {
 
   /** Frames it takes to make `rect` of the document at a scale. */
   private _cost(rect: PixelRect, scale: number): number {
-    return this._frames(stackCost(stackTree(this._host.layers()), rect, scale, this._resampled(scale)));
+    return this._frames(this._stackCost(stackTree(this._host.layers()), rect, scale));
+  }
+
+  private _stackCost(items: readonly StackItem[], rect: PixelRect, scale: number): StackCost {
+    const { width, height } = this._size, read = scale === 1 && readsLayers(this._host.layers(), width, height);
+    return stackCost(items, rect, scale, this._resampled(scale), read);
   }
 
   /** How many images of a layer are resampled for a picture at a scale; undefined if that is nothing to speak of. */
@@ -496,7 +501,7 @@ export class StackView {
   }
 
   private _source(): StackSource {
-    return liveSource(this._size.width, this._size.height, this._content);
+    return liveSource(this._size.width, this._size.height, this._content, this._host.layers());
   }
 
   // ── Finding what is out of date ───────────────────────────
@@ -683,6 +688,10 @@ export class StackView {
     }
     this._lookOver();
     this._lowest = null;
+    if (this._showsReduced && !this._lastSlice && this._share(full, this._view.visible) <= SINGLE_CHANGE_FRAMES) {
+      this._host.changed();
+      return;
+    }
     const gap = now - this._lastSlice;
     if (!this._lastSlice) this._slice = FIRST_SLICE;
     else if (gap <= FRAME_IN_TIME_MS) this._slice = Math.min(LARGEST_SLICE, this._slice * 2);
@@ -714,7 +723,7 @@ export class StackView {
       while (!done()) {
         const block = picture.next(visible);
         if (!block) return true;
-        if (!fits(stackCost(items, picture.onDocument(block), picture.scale, this._resampled(picture.scale)))) return false;
+        if (!fits(this._stackCost(items, picture.onDocument(block), picture.scale))) return false;
         picture.make(block, items, source);
         picture.isMade(block);
       }
@@ -791,7 +800,7 @@ export class StackView {
   /** The same within `rect` of the document, or of a stack made of some of the layers, bringing nothing up to date. */
   drawPart(ctx: CanvasRenderingContext2D, rect: PixelRect, layers = this._host.layers()) {
     const { width, height } = this._host.size();
-    renderStack(ctx, stackTree(layers), rect, liveSource(width, height, this._host.live(true)));
+    renderStack(ctx, stackTree(layers), rect, liveSource(width, height, this._host.live(true), layers));
   }
 
   /**

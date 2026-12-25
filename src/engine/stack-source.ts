@@ -4,7 +4,7 @@
 // being done to them: a layer with what is live on it in its place, at the
 // document's size or from reduced copies.
 
-import { inLoops, coveragePicture, drawPicture, giveSurface, maskCoverage, renderStack, takeSurface, tilesOf, uniformWithin, STACK_TILE, type Picture, type StackSource } from './stack-renderer.js';
+import { coveragePicture, drawPicture, giveSurface, inLoops, maskCoverage, renderStack, takeSurface, tilesOf, uniformWithin, STACK_TILE, type Picture, type StackSource } from './stack-renderer.js';
 import { MASK_TILE, type Mask } from './mask.js';
 import { greyCoverage } from './mask-ops.js';
 import { coverageUnder, uniformUnder } from './mask-transform.js';
@@ -69,12 +69,12 @@ function drawLive(ctx: CanvasRenderingContext2D, part: LivePart, rect: PixelRect
 }
 
 /** A layer's pixels within `rect` of a picture at `scale`, of which `image` holds them as they are, with what is live. */
-function livePixels(image: HTMLCanvasElement, part: LivePart, rect: PixelRect, scale: number): Picture {
+function livePixels(image: HTMLCanvasElement, part: LivePart, rect: PixelRect, scale: number, read = false): Picture {
   const { matrix, box, offset } = part, { x, y } = offset ?? { x: 0, y: 0 };
   if (matrix) return { image, x: 0, y: 0, matrix: scaled(matrix, scale), box: box && boundsUnder({ a: scale, b: 0, c: 0, d: scale, e: 0, f: 0 }, box) };
-  const own = { image, x: x * scale, y: y * scale };
+  const own = { image, x: x * scale, y: y * scale, read };
   if (!part.draw) return own;
-  const made = takeSurface(part.reads ? 'read' : 'drawn');
+  const made = takeSurface(rect, part.reads ? 'read' : 'drawn');
   if (!part.replaces) drawPicture(made.ctx, own, rect);
   drawLive(made.ctx, part, rect, scale);
   return { image: made.canvas, x: rect.x, y: rect.y, done: () => giveSurface(made) };
@@ -97,7 +97,7 @@ function liveCoverage(
     if (typeof inside === 'number' && (all || inside === outside)) return inside;
     if (typeof inside !== 'number' && all) return { ...inside, x: inside.x + dx, y: inside.y + dy };
   }
-  const { w, h } = rect, made = takeSurface('read'), { ctx } = made;
+  const { w, h } = rect, made = takeSurface(rect, 'read'), { ctx } = made;
   const fill = (level: number, x: number, y: number, w: number, h: number) => {
     ctx.fillStyle = level ? '#ffffff' : '#000000';
     ctx.fillRect(x, y, w, h);
@@ -116,13 +116,24 @@ function liveCoverage(
   return coveragePicture(coverage, rect);
 }
 
-/** The layers at the document's size, with what is live on them. */
-export function liveSource(width: number, height: number, live: LiveContent | null): StackSource {
+/**
+ * How many pixels of layers a browser is sure to hold on to on the GPU: Chrome
+ * did with 65 million (262 MB), and with 79 copied all of them for each tile.
+ */
+const HELD_PIXELS = 48e6;
+
+/** Whether the layers of a drawing are more than that, so that tiles take their parts of them by reading (`partOfLayer`). Without a GPU that takes three times as long as drawing them. */
+export const readsLayers = (layers: readonly Layer[], width: number, height: number): boolean => (
+  layers.filter(layer => layer.visible && isPixelLayer(layer)).length * width * height > HELD_PIXELS);
+
+/** The layers at the document's size, with what is live on them. `layers`: all that the picture may be made of. */
+export function liveSource(width: number, height: number, live: LiveContent | null, layers: readonly Layer[]): StackSource {
+  const read = readsLayers(layers, width, height);
   return {
     width, height,
     pixels(layer, rect) {
       const part = live?.of(layer)?.pixels;
-      return part ? livePixels(layer.canvas, part, rect, 1) : { image: layer.canvas, x: 0, y: 0 };
+      return part ? livePixels(layer.canvas, part, rect, 1, read) : { image: layer.canvas, x: 0, y: 0, read };
     },
     coverage(layer, rect) {
       const { mask } = layer;
@@ -289,6 +300,12 @@ export class ReducedCopies implements StackSource {
     const out = { x, y, w: Math.ceil((rect.x + rect.w) * scale) * step - x, h: Math.ceil((rect.y + rect.h) * scale) * step - y };
     const page = { x: 0, y: 0, w: this._docWidth, h: this._docHeight }, box = intersectRect(out, page);
     if (!box) return;
+    if (!stroke && box.w * box.h <= STACK_TILE ** 2) {
+      // Undoing a stroke names dozens of these, and drawing any of them takes all of the layer to the GPU (`partOfLayer`).
+      const { x, y, w, h } = box, pixels = layer.canvas.getContext('2d')!.getImageData(x, y, w, h);
+      ctx.putImageData(inLoops(w * h, () => reducedPixels(pixels, step)), x * scale, y * scale);
+      return;
+    }
     // What is reduced takes on something of the pixels beside it, so a stroke's tiles are made with some to spare:
     // with nothing there each would have an edge that is fainter.
     const spare = Math.min(2 * step, STACK_TILE / 4), side = STACK_TILE - 2 * spare;
@@ -314,7 +331,7 @@ export class ReducedCopies implements StackSource {
     const copy = { image: this._maskCopy(id, layerMask.mask), x: 0, y: 0, matrix: scaled(matrix, this.scale) };
     if (!layerMask.outside) return copy;
     // Everything beyond where the page comes to lie, and there what the mask says.
-    const made = takeSurface(), { ctx } = made, { a, b, c, d, e, f } = copy.matrix;
+    const made = takeSurface(rect), { ctx } = made, { a, b, c, d, e, f } = copy.matrix;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, rect.w, rect.h);
     ctx.save();
@@ -352,6 +369,32 @@ export class ReducedCopies implements StackSource {
       if (tile) ctx.fillRect(x, y, side, side);
     });
   }
+}
+
+/** Pixels with each `step`² of them as one, their average. */
+function reducedPixels({ data, width, height }: ImageData, step: number): ImageData {
+  const image = new ImageData(Math.ceil(width / step), Math.ceil(height / step));
+  for (let y = 0, i = 0; y < height; y += step) {
+    for (let x = 0; x < width; x += step, i += 4) {
+      const right = Math.min(width, x + step), bottom = Math.min(height, y + step);
+      let red = 0, green = 0, blue = 0, alpha = 0;
+      for (let row = y; row < bottom; row++) {
+        for (let at = (row * width + x) * 4, end = (row * width + right) * 4; at < end; at += 4) {
+          const a = data[at + 3];
+          red += data[at] * a;
+          green += data[at + 1] * a;
+          blue += data[at + 2] * a;
+          alpha += a;
+        }
+      }
+      if (!alpha) continue;
+      image.data[i] = Math.round(red / alpha);
+      image.data[i + 1] = Math.round(green / alpha);
+      image.data[i + 2] = Math.round(blue / alpha);
+      image.data[i + 3] = Math.round(alpha / ((right - x) * (bottom - y)));
+    }
+  }
+  return image;
 }
 
 /**

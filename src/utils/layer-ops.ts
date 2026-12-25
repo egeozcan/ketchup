@@ -91,7 +91,7 @@ function compose(layers: readonly Layer[], { width, height }: Size, background: 
       ctx.drawImage(layer.canvas, 0, 0);
     }
   } else {
-    renderStack(ctx, stackTree(layers), { x: 0, y: 0, w: width, h: height }, liveSource(width, height, null));
+    renderStack(ctx, stackTree(layers), { x: 0, y: 0, w: width, h: height }, liveSource(width, height, null, layers));
   }
   return canvas;
 }
@@ -342,7 +342,7 @@ export const applyMask = (layers: readonly Layer[], id: string): StackChange | n
   const { canvas, mask } = layer, page = { x: 0, y: 0, w: canvas.width, h: canvas.height };
   const applied = allocateLayerCanvas(page.w, page.h), ctx = applied.getContext('2d')!;
   // What is drawn on nothing at its full opacity with its mask and no more.
-  renderStack(ctx, stackTree([{ ...layer, visible: true, opacity: 1, blendMode: 'normal', clipped: false, parent: undefined }]), page, liveSource(page.w, page.h, null));
+  renderStack(ctx, stackTree([{ ...layer, visible: true, opacity: 1, blendMode: 'normal', clipped: false, parent: undefined }]), page, liveSource(page.w, page.h, null, [layer]));
   const patch = changedPixelPatch(
     canvas.getContext('2d')!.getImageData(0, 0, page.w, page.h), ctx.getImageData(0, 0, page.w, page.h), 0, 0);
   const { layer: bare, entry } = maskChange({ ...layer, canvas: applied }, null);

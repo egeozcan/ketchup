@@ -31,7 +31,7 @@ const data = (canvas: HTMLCanvasElement) => canvas.getContext('2d')!.getImageDat
 /** What the display should show of these layers. (There is no checkerboard here.) */
 function madeAnew(layers: readonly Layer[]) {
   const stack = makeCanvas(W, H), canvas = makeCanvas(W, H), ctx = canvas.getContext('2d')!;
-  renderStack(stack.getContext('2d')!, stackTree(layers), { x: 0, y: 0, w: W, h: H }, liveSource(W, H, null));
+  renderStack(stack.getContext('2d')!, stackTree(layers), { x: 0, y: 0, w: W, h: H }, liveSource(W, H, null, layers));
   ctx.fillStyle = '#3a3a3a';
   ctx.fillRect(0, 0, W, H);
   ctx.drawImage(stack, 0, 0);
@@ -69,7 +69,7 @@ it.each([1, 2, 3, 4])('a session of any kind (%i)', async seed => {
     mask: () => command('add-mask', 'add-hiding-mask', 'toggle-mask', 'invert-mask', 'show-mask', 'switch-mask', 'link-mask'),
     maskGone: () => command('apply-mask', 'delete-mask'),
     layers: () => command('duplicate', 'group', 'merge', 'clip'),
-    flip: () => { void s.ctx().imageCommand(pick(['flip-h', 'flip-v'])); },
+    flip: () => { void s.ctx().imageCommand(pick(['flip-horizontal', 'flip-vertical'])); },
     undo: () => s.canvas.undo(),
     redo: () => s.canvas.redo(),
   };

@@ -95,6 +95,18 @@ function blendInto(mode: Mode, br: number, bg: number, bb: number, sr: number, s
   }
 }
 
+/** A byte as a share of 255. */
+const SHARE = Float64Array.from({ length: 256 }, (_, byte) => byte / 255);
+
+/** What a separable mode makes of every two bytes, `backdrop << 8 | source`: half a megabyte and a millisecond, once for each mode in use. */
+const tables = new Map<Mode, Float64Array>();
+function tableOf(mode: Mode): Float64Array {
+  let table = tables.get(mode);
+  if (!table) tables.set(mode, table = Float64Array.from({ length: 256 * 256 }, (_, i) => separable(mode, SHARE[i >> 8], SHARE[i & 255])));
+  return table;
+}
+const NON_SEPARABLE: ReadonlySet<Mode> = new Set<Mode>(['hue', 'saturation', 'color', 'luminosity']);
+
 /** The colour `mode` makes of source `s` over backdrop `b` (both straight RGB, 0..1). */
 export function blendColor(mode: Mode, b: Rgb, s: Rgb): Rgb {
   const out = new Float64Array(3);
@@ -112,14 +124,21 @@ export function blendColor(mode: Mode, b: Rgb, s: Rgb): Rgb {
 export function blendKeepingAlpha(dst: ImageData, src: ImageData, opacity: number, mode: Mode) {
   const d = dst.data;
   const s = src.data;
+  const table = NON_SEPARABLE.has(mode) ? null : tableOf(mode);
   const out = new Float64Array(3);
   for (let i = 0; i < d.length; i += 4) {
-    const cover = (s[i + 3] / 255) * opacity;
+    const cover = SHARE[s[i + 3]] * opacity;
     if (cover <= 0 || d[i + 3] === 0) continue;
-    const br = d[i] / 255, bg = d[i + 1] / 255, bb = d[i + 2] / 255;
-    blendInto(mode, br, bg, bb, s[i] / 255, s[i + 1] / 255, s[i + 2] / 255, out);
-    d[i] = Math.round(255 * (cover * out[0] + (1 - cover) * br));
-    d[i + 1] = Math.round(255 * (cover * out[1] + (1 - cover) * bg));
-    d[i + 2] = Math.round(255 * (cover * out[2] + (1 - cover) * bb));
+    const r = d[i], g = d[i + 1], b = d[i + 2], sr = s[i], sg = s[i + 1], sb = s[i + 2];
+    if (table) {
+      out[0] = table[r << 8 | sr];
+      out[1] = table[g << 8 | sg];
+      out[2] = table[b << 8 | sb];
+    } else {
+      blendInto(mode, SHARE[r], SHARE[g], SHARE[b], SHARE[sr], SHARE[sg], SHARE[sb], out);
+    }
+    d[i] = Math.round(255 * (cover * out[0] + (1 - cover) * SHARE[r]));
+    d[i + 1] = Math.round(255 * (cover * out[1] + (1 - cover) * SHARE[g]));
+    d[i + 2] = Math.round(255 * (cover * out[2] + (1 - cover) * SHARE[b]));
   }
 }

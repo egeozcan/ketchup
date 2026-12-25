@@ -32,6 +32,8 @@ export interface Picture {
   matrix?: Affine;
   /** All there is to see on the image, in its own pixels, where that is known: with `matrix` the edge of this is the picture's. */
   box?: PixelRect;
+  /** The image is a layer's own canvas, to be read rather than drawn (`partOfLayer`). */
+  read?: boolean;
   /** Lets go of the image, if it was made for this one use. */
   done?(): void;
 }
@@ -59,41 +61,49 @@ export interface Surface {
   ctx: CanvasRenderingContext2D;
 }
 
-/** One pixel more than a tile: Chromium rounds a canvas that is drawn whole otherwise than a part of one. */
-const SURFACE_SIDE = STACK_TILE + 1;
-/** How many of either kind are kept for next time, a megabyte each. */
+/**
+ * Sides of the scratch canvases, for a mask's tile (a dab, or a block of the
+ * kept picture) and for one of the picture's: whatever is drawn on one, a
+ * canvas is cleared and copied whole, which for a small rectangle on a large
+ * one takes longer than the drawing. One pixel more than what they are for:
+ * Chromium rounds a canvas that is drawn whole otherwise than a part of one.
+ */
+const SURFACE_SIDES = [MASK_TILE + 1, STACK_TILE + 1];
+/** How many of each kind and side are kept for next time: a megabyte each, or a quarter of one. */
 const KEPT_SURFACES = 6;
-const spare: Record<'drawn' | 'read', Surface[]> = { drawn: [], read: [] };
-const kindOf = new WeakMap<Surface, 'drawn' | 'read'>();
+const spare = { drawn: SURFACE_SIDES.map((): Surface[] => []), read: SURFACE_SIDES.map((): Surface[] => []) };
+/** Where one goes back to. */
+const poolOf = new WeakMap<Surface, Surface[]>();
 
 /**
- * A blank canvas for a tile, to be handed back with `giveSurface`. `read` is
- * for one whose pixels are read back: reading any other would have the browser
- * move it off the GPU.
+ * A blank canvas with room for a tile or part of one, to be handed back with
+ * `giveSurface`. `read` is for one whose pixels are read back: reading any
+ * other would have the browser move it off the GPU.
  */
-export function takeSurface(kind: 'drawn' | 'read' = 'drawn'): Surface {
-  const kept = spare[kind].pop();
+export function takeSurface({ w, h }: { w: number; h: number }, kind: 'drawn' | 'read' = 'drawn'): Surface {
+  const size = SURFACE_SIDES.findIndex(side => w < side && h < side), side = SURFACE_SIDES[size], pool = spare[kind][size];
+  const kept = pool.pop();
   if (kept) {
-    kept.ctx.clearRect(0, 0, SURFACE_SIDE, SURFACE_SIDE);
+    kept.ctx.clearRect(0, 0, side, side);
     return kept;
   }
   const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = SURFACE_SIDE;
+  canvas.width = canvas.height = side;
   const surface = { canvas, ctx: canvas.getContext('2d', { willReadFrequently: kind === 'read' })! };
-  kindOf.set(surface, kind);
+  poolOf.set(surface, pool);
   return surface;
 }
 
 export function giveSurface(surface: Surface) {
-  const kept = spare[kindOf.get(surface)!];
-  if (kept.length < KEPT_SURFACES) kept.push(surface);
+  const pool = poolOf.get(surface)!;
+  if (pool.length < KEPT_SURFACES) pool.push(surface);
   else surface.canvas.width = surface.canvas.height = 0;
 }
 
 /**
  * How wide the tiles of a picture are. A layer small enough to fit in one
  * would be drawn whole for all of the picture, and rounded otherwise than for
- * a part of it (`SURFACE_SIDE`).
+ * a part of it (`SURFACE_SIDES`).
  */
 const tileWidth = ({ width, height }: { width: number; height: number }) => (
   width <= STACK_TILE && height <= STACK_TILE ? Math.ceil(width / 2) : STACK_TILE);
@@ -123,9 +133,21 @@ export function inLoops<T>(pixels: number, run: () => T): T {
   }
 }
 
+/**
+ * `rect` of a layer's canvas, no larger than a tile, by its pixels. A canvas
+ * that is read, as a layer's is for history and for every save, isn't kept on
+ * the GPU, and to draw a part of it there the browser copies all of it, again
+ * for each part once the layers are more than it holds on to (`readsLayers`).
+ */
+function partOfLayer(canvas: HTMLCanvasElement, rect: PixelRect): Picture {
+  const { x, y, w, h } = rect, part = takeSurface(rect);
+  part.ctx.putImageData(canvas.getContext('2d')!.getImageData(x, y, w, h), 0, 0);
+  return { image: part.canvas, x, y, done: () => giveSurface(part) };
+}
+
 /** Draws what lies within `rect` of the picture on a tile whose corner is there. */
 export function drawPicture(
-  ctx: CanvasRenderingContext2D, { image, x, y, matrix, box }: Picture, rect: PixelRect,
+  ctx: CanvasRenderingContext2D, { image, x, y, matrix, box, read }: Picture, rect: PixelRect,
   op: GlobalCompositeOperation = 'source-over', alpha = 1,
 ) {
   ctx.save();
@@ -144,7 +166,11 @@ export function drawPicture(
     }
   } else if (Number.isInteger(x) && Number.isInteger(y)) {
     const part = intersectRect(rect, { x, y, w: image.width, h: image.height });
-    if (part) ctx.drawImage(image, part.x - x, part.y - y, part.w, part.h, part.x - rect.x, part.y - rect.y, part.w, part.h);
+    if (part) {
+      const { w, h } = part, at = { x: part.x - x, y: part.y - y, w, h }, from: Picture = read ? partOfLayer(image, at) : { image, x: 0, y: 0 };
+      ctx.drawImage(from.image, at.x - from.x, at.y - from.y, w, h, part.x - rect.x, part.y - rect.y, w, h);
+      from.done?.();
+    }
     // Nothing of it is here, and that is what this keeps.
     else if (op === 'destination-in') ctx.clearRect(0, 0, rect.w, rect.h);
   } else {
@@ -163,7 +189,7 @@ export function drawInTiles(ctx: CanvasRenderingContext2D, picture: Picture, rec
   const { width, height } = ctx.canvas;
   for (const tile of tilesOf({ x: 0, y: 0, w: width, h: height }, tileWidth(ctx.canvas))) {
     if (!intersectRect(tile, rect)) continue;
-    const { x, y, w, h } = tile, made = takeSurface();
+    const { x, y, w, h } = tile, made = takeSurface(tile);
     drawPicture(made.ctx, picture, tile);
     ctx.drawImage(made.canvas, 0, 0, w, h, x, y, w, h);
     giveSurface(made);
@@ -172,7 +198,7 @@ export function drawInTiles(ctx: CanvasRenderingContext2D, picture: Picture, rec
 
 /** The pixels of a picture within `rect`, by way of a canvas that is there to be read. */
 function readPixels(from: Picture, rect: PixelRect): ImageData {
-  const via = takeSurface('read');
+  const via = takeSurface(rect, 'read');
   drawPicture(via.ctx, from, rect);
   const pixels = via.ctx.getImageData(0, 0, rect.w, rect.h);
   giveSurface(via);
@@ -202,7 +228,7 @@ export function maskCoverage(mask: Mask, rect: PixelRect): 0 | 255 | Picture {
 /** Coverage of `rect`, row by row, as an image: white, so that laid on black it is the mask in grey. */
 export function coveragePicture(coverage: Uint8Array, { x, y, w, h }: PixelRect): Picture {
   return inLoops(w * h, () => {
-    const image = new ImageData(w, h), surface = takeSurface('read');
+    const image = new ImageData(w, h), surface = takeSurface({ w, h }, 'read');
     const pixels = new Uint32Array(image.data.buffer);
     // (Alpha is the highest byte, as everywhere this runs.)
     for (let i = 0; i < coverage.length; i++) pixels[i] = (coverage[i] << 24) | 0xffffff;
@@ -242,7 +268,7 @@ class Tile {
 
   private _passThrough({ layer, children }: StackItem, through: 255 | Picture, to: Surface) {
     if (layer.opacity === 1 && through === 255) return this.list(children, to);
-    const { w, h } = this._rect, inside = takeSurface();
+    const { w, h } = this._rect, inside = takeSurface(this._rect);
     inside.ctx.drawImage(to.canvas, 0, 0, w, h, 0, 0, w, h);
     this.list(children, inside);
     // What it takes away and what it puts there add up to the mix of both.
@@ -265,7 +291,7 @@ class Tile {
   private _own({ layer, children }: StackItem, through: 255 | Picture): Picture {
     let own: Picture;
     if (layer.kind === 'group') {
-      const inside = takeSurface();
+      const inside = takeSurface(this._rect);
       this.list(children, inside);
       own = this._picture(inside);
     } else {
@@ -334,7 +360,7 @@ class Tile {
 
   /** `from` on a canvas of its own that can be drawn on. */
   private _surface(from: Picture): Surface {
-    const surface = takeSurface();
+    const surface = takeSurface(this._rect);
     drawPicture(surface.ctx, from, this._rect);
     from.done?.();
     return surface;
@@ -352,7 +378,7 @@ export function renderStack(
   const page = intersectRect(rect, { x: 0, y: 0, w: source.width, h: source.height });
   if (!page) return;
   for (const at of tilesOf(page, tileWidth(source))) {
-    const made = takeSurface();
+    const made = takeSurface(at);
     if (base) made.ctx.drawImage(base, at.x, at.y, at.w, at.h, 0, 0, at.w, at.h);
     new Tile(source, at).list(items, made);
     target.drawImage(made.canvas, 0, 0, at.w, at.h, at.x, at.y, at.w, at.h);
@@ -365,6 +391,9 @@ export function renderStack(
 /** How much longer than the others a pixel takes that is made of four, in pixels. */
 const RESAMPLING = 4;
 
+/** And how much longer one of a layer's that is read first, and off the GPU. */
+const READING = 2;
+
 /** Millions of pixels: those drawn, and those that go through loops. */
 export interface StackCost {
   drawn: number;
@@ -375,9 +404,11 @@ export interface StackCost {
  * What `renderStack` would do for `rect` of the document at `scale`, without
  * doing it. Masks are bytes at full size only; reduced ones are images.
  * `resampled` says how many images of a layer (its pixels, its mask) are drawn
- * by a matrix, or not on whole pixels.
+ * by a matrix, or not on whole pixels, and `read` that the others are read.
  */
-export function stackCost(items: readonly StackItem[], rect: PixelRect, scale = 1, resampled?: (layer: Layer) => number): StackCost {
+export function stackCost(
+  items: readonly StackItem[], rect: PixelRect, scale = 1, resampled?: (layer: Layer) => number, read = false,
+): StackCost {
   const area = rect.w * rect.h * scale * scale / 1e6;
   const cost: StackCost = { drawn: area, looped: 0 };
   /** How much of the layer its mask lets through, after counting what the mask takes besides laying it. */
@@ -391,7 +422,8 @@ export function stackCost(items: readonly StackItem[], rect: PixelRect, scale = 
   const own = ({ layer, children }: StackItem, through: 'all' | 'part') => {
     if (layer.kind === 'group') list(children);
     if (through === 'part') cost.drawn += 2 * area;
-    if (resampled) cost.drawn += RESAMPLING * area * resampled(layer);
+    const images = resampled?.(layer) ?? 0;
+    cost.drawn += (images ? RESAMPLING * images : read && !layer.kind ? READING : 0) * area;
   };
   const list = (items: readonly StackItem[]) => {
     for (const item of items) {
