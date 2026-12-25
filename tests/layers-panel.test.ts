@@ -221,6 +221,7 @@ describe('LayersPanel menus and rows', () => {
         provider.setValue({ ...context });
         // A browser drops focus from a node that moves; jsdom doesn't.
         (panel.shadowRoot!.activeElement as HTMLElement | null)?.blur();
+        return true;
       },
     } as unknown as DrawingContextValue;
     provider = new ContextProvider(host, { context: drawingContext, initialValue: context });

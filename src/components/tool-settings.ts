@@ -23,7 +23,7 @@ import { usesSymmetry } from './symmetry-overlay.js';
 import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
 import { SELECTION_COMMANDS, type SelectionCommand } from './selection-commands.js';
 import { renderSelectionCommands, renderSelectionControls, renderSelectionHint, selectionStyles } from './selection-panel.js';
-import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
+import { focusEditor, keyIsForEditorOf, leaveByEnter } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import './image-menu.js';
 
@@ -1253,6 +1253,8 @@ export class ToolSettings extends LitElement {
       min-height: 0;
       background: transparent;
       touch-action: manipulation;
+      /* The saving indicator goes beside the popover's tools: there is no room for it beside the settings. */
+      position: static;
     }
 
     :host([mobile]) .section {
@@ -1584,18 +1586,6 @@ export class ToolSettings extends LitElement {
       document.addEventListener('click', this._onDocumentClick);
     }
   }
-
-  /**
-   * Enter applies a number field's value and hands the keyboard back to the
-   * app (whose shortcuts listen on it), so the next Enter or Escape commits
-   * or cancels the transform or stamp.
-   */
-  private _blurOnEnter = (e: KeyboardEvent) => {
-    if (e.key !== 'Enter') return;
-    const input = e.target as HTMLInputElement;
-    focusEditor(this);
-    if (this.shadowRoot?.activeElement === input) input.blur();
-  };
 
   /** The dropdowns close at the click this press ends in. */
   private _onDropdownOutsidePointer = (e: PointerEvent) => {
@@ -2111,7 +2101,6 @@ export class ToolSettings extends LitElement {
     const { x, y, width, height, rotation, skewX, skewY, flipH, flipV, boxOnly } = vals;
     const set = (key: string, value: number | boolean) => this._ctx.value?.setTransformValue(key, value);
 
-    const blurOnEnter = this._blurOnEnter;
     const onNumericInput = (key: string, suffix?: string) => (e: Event) => {
       const input = e.target as HTMLInputElement;
       const raw = input.value;
@@ -2141,11 +2130,11 @@ export class ToolSettings extends LitElement {
         <label>Position</label>
         <div class="transform-row">
           <span class="transform-suffix">X</span>
-          <input class="transform-input" @keydown=${blurOnEnter} type="number" step="0.1"
+          <input class="transform-input" @keydown=${leaveByEnter} type="number" step="0.1"
             .value=${String(Math.round(x * 10) / 10)}
             aria-label="X position" @change=${onNumericInput('x')} />
           <span class="transform-suffix">Y</span>
-          <input class="transform-input" @keydown=${blurOnEnter} type="number" step="0.1"
+          <input class="transform-input" @keydown=${leaveByEnter} type="number" step="0.1"
             .value=${String(Math.round(y * 10) / 10)}
             aria-label="Y position" @change=${onNumericInput('y')} />
         </div>
@@ -2155,7 +2144,7 @@ export class ToolSettings extends LitElement {
         <label>Size</label>
         <div class="transform-row">
           <span class="transform-suffix">W</span>
-          <input class="transform-input" @keydown=${blurOnEnter} type="number" step="0.1" min="1"
+          <input class="transform-input" @keydown=${leaveByEnter} type="number" step="0.1" min="1"
             .value=${String(Math.round(width * 10) / 10)}
             aria-label="Width" @change=${onNumericInput('width')} />
           <button
@@ -2170,7 +2159,7 @@ export class ToolSettings extends LitElement {
             </svg>
           </button>
           <span class="transform-suffix">H</span>
-          <input class="transform-input" @keydown=${blurOnEnter} type="number" step="0.1" min="1"
+          <input class="transform-input" @keydown=${leaveByEnter} type="number" step="0.1" min="1"
             .value=${String(Math.round(height * 10) / 10)}
             aria-label="Height" @change=${onNumericInput('height')} />
         </div>
@@ -2179,7 +2168,7 @@ export class ToolSettings extends LitElement {
       <div class="transform-section">
         <label>Rotation</label>
         <div class="transform-row">
-          <input class="transform-input" @keydown=${blurOnEnter} type="number" step="0.1"
+          <input class="transform-input" @keydown=${leaveByEnter} type="number" step="0.1"
             .value=${String(Math.round(rotation * 10) / 10)}
             aria-label="Rotation in degrees" @change=${onNumericInput('rotation', '°')} />
           <span class="transform-suffix">°</span>
@@ -2190,12 +2179,12 @@ export class ToolSettings extends LitElement {
         <label>Skew</label>
         <div class="transform-row">
           <span class="transform-suffix">X</span>
-          <input class="transform-input" @keydown=${blurOnEnter} type="number" step="0.1"
+          <input class="transform-input" @keydown=${leaveByEnter} type="number" step="0.1"
             .value=${String(Math.round(skewX * 10) / 10)}
             aria-label="Horizontal skew in degrees" @change=${onNumericInput('skewX', '°')} />
           <span class="transform-suffix">°</span>
           <span class="transform-suffix" style="margin-left:0.25rem;">Y</span>
-          <input class="transform-input" @keydown=${blurOnEnter} type="number" step="0.1"
+          <input class="transform-input" @keydown=${leaveByEnter} type="number" step="0.1"
             .value=${String(Math.round(skewY * 10) / 10)}
             aria-label="Vertical skew in degrees" @change=${onNumericInput('skewY', '°')} />
           <span class="transform-suffix">°</span>
@@ -2950,7 +2939,7 @@ export class ToolSettings extends LitElement {
                 title="Stamp size in pixels"
                 .value=${String(stampSize)}
                 @change=${this._onStampSize}
-                @keydown=${this._blurOnEnter}
+                @keydown=${leaveByEnter}
               />
             `
           : html`<span class="size-value">${brushSize}</span>`}
@@ -3097,7 +3086,7 @@ export class ToolSettings extends LitElement {
                 max="200"
                 .value=${String(this.ctx.state.fontSize)}
                 @change=${(e: Event) => this.ctx.setFontSize(Number((e.target as HTMLInputElement).value))}
-                @keydown=${this._blurOnEnter}
+                @keydown=${leaveByEnter}
               />
             </div>
             <div class="section">

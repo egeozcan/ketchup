@@ -80,8 +80,8 @@ export interface DrawingContextValue {
   takePaintPlace: (mayAdd: boolean) => boolean;
   /** Does something with these layers, or else with the active one; where it can't, the canvas says why. */
   layerCommand: (command: LayerCommand, ids?: readonly string[]) => void;
-  /** Moves layers, with what is in them and clipped to them, to another place in the list. */
-  moveLayers: (ids: readonly string[], place: Place) => void;
+  /** Moves layers, with what is in them and clipped to them, to another place in the list. Returns whether anything moved. */
+  moveLayers: (ids: readonly string[], place: Place) => boolean;
   /** Folds a group in the list, or opens it. No undo step. */
   setGroupClosed: (id: string, closed: boolean) => void;
   setActiveLayer: (id: string) => void;

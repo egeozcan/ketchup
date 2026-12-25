@@ -58,6 +58,8 @@ export interface SelectionHost {
   layer(): { id: string; hidden: string | null } | null;
   /** A layer's pixels, hidden or not, or with null those of all that is visible, as it looks together. Null if there is no such layer. */
   pixels(layerId: string | null): SelectionPixels | null;
+  /** What is edited, a layer or its mask: another text for each. */
+  edited(): string;
   /** Whether the selection's handles may show: nothing else is being worked on, and there is someone to press them. */
   editable(): boolean;
   /** Makes `mask` what is selected, as one step. */
@@ -143,6 +145,8 @@ export class SelectionController {
   /** While the "Move outline" command is under way: how far it has gone, in document pixels, but for the drag that is on. */
   private _moved: Point | null = null;
   private _message: string | null = null;
+  /** What was edited as it was said. */
+  private _messageAbout = '';
   private _messageTimer: ReturnType<typeof setTimeout> | undefined;
   /** What a screen reader is told: the last message, or change of what is selected. */
   status = '';
@@ -164,6 +168,7 @@ export class SelectionController {
   say(message: string) {
     clearTimeout(this._messageTimer);
     this._message = this.status = message;
+    this._messageAbout = this._host.edited();
     this._messageTimer = setTimeout(() => this.hush(), MESSAGE_MS);
     this._host.changed();
   }
@@ -176,6 +181,11 @@ export class SelectionController {
     if (this.status === this._message) this.status = '';
     this._message = null;
     this._host.changed();
+  }
+
+  /** Takes off one that was about something else than what is edited now. */
+  hushOld() {
+    if (this._message !== null && this._messageAbout !== this._host.edited()) this.hush();
   }
 
   /** Something else is selected now. */

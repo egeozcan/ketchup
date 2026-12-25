@@ -351,6 +351,14 @@ export class LayersPanel extends LitElement {
       min-height: 40px;
     }
 
+    /* The sidebar of a wide touch screen: a tablet, or a phone on its side. */
+    @media (pointer: coarse) {
+      .panel .action-btn,
+      .panel .menu button {
+        min-height: 36px;
+      }
+    }
+
     .refusal {
       flex-shrink: 0;
       padding: 8px 12px;
@@ -588,7 +596,8 @@ export class LayersPanel extends LitElement {
 
   private _move(ids: readonly string[], place: Place, button?: string) {
     this._moved = { ids, before: this.ctx.state.layers, button };
-    this.ctx.moveLayers(ids, place);
+    // Where nothing moves, a later change of the stack isn't this one.
+    if (!this.ctx.moveLayers(ids, place)) this._moved = null;
   }
 
   /** Moves a layer a row up or down, into open groups and out again. */
@@ -1302,8 +1311,7 @@ export class LayersPanel extends LitElement {
     const { layers, activeLayerId } = this.ctx.state, last = this._lastThumbLayers;
     const restacked = layers.length !== last?.length
       || layers.some((layer, i) => layer !== last[i] && !(layer.kind === 'adjustment' && layer.id === last[i].id));
-    if (restacked) this._updateThumbnails(true);
-    else if ([...this.shadowRoot!.querySelectorAll<HTMLCanvasElement>('.layer-thumb')].some(thumb => !this._thumbDrawn.has(thumb))) this._updateThumbnails();
+    if (restacked || [...this.shadowRoot!.querySelectorAll<HTMLCanvasElement>('.layer-thumb')].some(thumb => !this._thumbDrawn.has(thumb))) this._updateThumbnails();
     else this._updateMaskThumbnails();
     this._lastThumbLayers = layers;
 
@@ -1329,11 +1337,11 @@ export class LayersPanel extends LitElement {
 
   /**
    * Draws the layer thumbnails. Each is a downscale of a full-size layer, so
-   * unless `all` is set (the rows themselves changed) only new ones and those
-   * whose layer changed are redrawn: the ones active at a content change, and any whose
-   * canvas, size, opacity or pixel revision is not what was last drawn.
+   * only new ones and those whose layer changed are redrawn: the ones active
+   * at a content change, and any whose canvas, size, opacity or pixel revision
+   * is not what was last drawn.
    */
-  private _updateThumbnails(all = false) {
+  private _updateThumbnails() {
     this._updateMaskThumbnails();
     const layers = this._ctx.value?.state.layers ?? [];
     const thumbnails = this.shadowRoot?.querySelectorAll<HTMLCanvasElement>('.layer-thumb');
@@ -1347,7 +1355,7 @@ export class LayersPanel extends LitElement {
       if (!layer || !isPixelLayer(layer)) return;
       const key = `${layer.id}|${revisions?.getLayerRevision(layer.id) ?? ''}|${layer.opacity}|${layer.canvas.width}x${layer.canvas.height}|${thumb.width}x${thumb.height}`;
       const drawn = this._thumbDrawn.get(thumb);
-      if (!all && revisions && !touched.has(layer.id) && drawn && drawn.canvas === layer.canvas && drawn.key === key) return;
+      if (revisions && !touched.has(layer.id) && drawn && drawn.canvas === layer.canvas && drawn.key === key) return;
       this._thumbDrawn.set(thumb, { canvas: layer.canvas, key });
       const ctx = thumb.getContext('2d')!;
       ctx.clearRect(0, 0, thumb.width, thumb.height);

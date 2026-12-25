@@ -258,6 +258,14 @@ describe('with no memory', () => {
     expect(layers).toEqual(JSON.parse(stored)[0].layers);
   });
 
+  it('is not what is said where something else goes wrong', async () => {
+    const s = await stackEditor('a b', { active: 'b' }), log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const before = drawing(s), broken = new TypeError('not a number');
+    expect(s.app._changeStack(() => { throw broken; })).toBe(false);
+    expect([notice(s), drawing(s), steps(s)]).toEqual(['That didn\u2019t work. Nothing was changed.', before, '']);
+    expect(log.mock.calls.at(-1)).toContain(broken);
+  });
+
   it.each<[string, (s: StackEditor) => void]>([
     ['deleting a group', s => s.ctx().layerCommand('delete', ['g'])],
     ['deleting a layer', s => s.ctx().layerCommand('delete', ['a'])],

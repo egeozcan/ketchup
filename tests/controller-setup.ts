@@ -22,6 +22,7 @@ export function setup({ width = 400, height = 300, zoom = 1, view = { width: 800
     pixels: (id: string | null) => pixels.get(id ?? 'visible') ?? null,
     selection: () => selection,
     view: () => ({ ...at, ...view, docWidth: width, docHeight: height }),
+    edited: () => 'l1',
     editable: () => true,
     select: vi.fn((mask: Mask | null) => {
       selection = mask?.bounds ? mask : null;

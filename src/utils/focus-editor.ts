@@ -20,6 +20,30 @@ export function focusEditor(from: Node): boolean {
   return false;
 }
 
+/**
+ * For the `keydown` of a panel's number field: Enter ends typing, which
+ * applies the number, and hands the keyboard back to the app, whose shortcuts
+ * listen on it. So the next Enter or Escape is for the drawing: it commits or
+ * cancels a transform, say.
+ */
+export function leaveByEnter(e: KeyboardEvent) {
+  if (e.key !== 'Enter') return;
+  const field = e.currentTarget as HTMLInputElement;
+  focusEditor(field);
+  if ((field.getRootNode() as ShadowRoot | Document).activeElement === field) field.blur();
+}
+
+/**
+ * For the `pointerdown` of one: a field that wasn't being typed into comes up
+ * selected, as by Tab, so that what is typed replaces the number.
+ */
+export function selectWhenPressed(e: Event) {
+  const field = e.currentTarget as HTMLInputElement;
+  if ((field.getRootNode() as ShadowRoot | Document).activeElement === field) return;
+  // The press itself puts the caret where it is.
+  field.addEventListener('click', () => field.select(), { once: true });
+}
+
 /** The focused element, looking into shadow roots. */
 export function deepActiveElement(): HTMLElement | null {
   let el = document.activeElement;

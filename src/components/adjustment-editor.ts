@@ -11,6 +11,7 @@ import {
 import { histogramPath, type Histogram } from '../engine/histogram.js';
 import type { AdjustmentLayer } from '../types.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
+import { leaveByEnter, selectWhenPressed } from '../utils/focus-editor.js';
 import { adjustmentFieldStyles, CHANNEL_COLOURS } from './adjustment-styles.js';
 import type { CurveChange } from './curve-editor.js';
 import './curve-editor.js';
@@ -442,6 +443,7 @@ export class AdjustmentEditor extends LitElement {
   private _number(name: string, value: number, min: number, max: number, set: (value: number) => Settings, step = 1) {
     return html`
       <input class="number" type="number" min=${min} max=${max} step=${step} aria-label=${name} .value=${live(step < 1 ? value.toFixed(2) : String(value))}
+        @pointerdown=${selectWhenPressed} @keydown=${leaveByEnter}
         @change=${(e: Event) => {
           const typed = (e.target as HTMLInputElement).valueAsNumber;
           if (Number.isFinite(typed)) this._set(set(between(typed, min, max)), true);

@@ -240,6 +240,24 @@ describe('on a phone', () => {
 });
 
 describe('the fields', () => {
+  it('take a number in place of the one that is there after a press, and a caret after the next', async () => {
+    const s = await mounted(['brightness-contrast']), [, number] = s.field('Brightness'), select = vi.spyOn(number, 'select');
+    const press = async () => {
+      number.dispatchEvent(at('pointerdown', 0, 0));
+      number.focus();
+      await s.click(number);
+    };
+    await press();
+    expect(select).toHaveBeenCalledTimes(1);
+    await press();
+    expect(select).toHaveBeenCalledTimes(1);
+    // Enter is the end of it, and the shortcuts are heard again.
+    await s.key('Enter');
+    expect(s.focused()).toBe(s.app);
+    await press();
+    expect(select).toHaveBeenCalledTimes(2);
+  });
+
   it('make one step of a slider that is held, and of each number typed', async () => {
     const s = await mounted(['brightness-contrast']), [slider, number] = s.field('Brightness');
     for (const value of ['10', '25', '40']) await s.set(slider, value, false);

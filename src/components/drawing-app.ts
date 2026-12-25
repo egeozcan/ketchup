@@ -3404,15 +3404,14 @@ export class DrawingApp extends LitElement {
 
   /**
    * Does to the stack what `make` makes of it: all of it as one undo step, or
-   * where there is no memory for that nothing, and a notice says so.
+   * where that fails, for lack of memory as a rule, nothing, and a notice says so.
    */
   private _changeStack(make: (state: DrawingState) => StackChange | null): boolean {
     let change: StackChange | null;
     try {
       change = make(this._state);
     } catch (err) {
-      console.error('Could not change the layers:', err);
-      this._onOutOfMemory();
+      this._onChangeFailed(err);
       return false;
     }
     if (!change) return false;
@@ -3479,8 +3478,10 @@ export class DrawingApp extends LitElement {
     this._changeStack(({ layers }) => make(layers, id));
   }
 
-  private _onOutOfMemory() {
-    this._notice = 'There isn\u2019t enough memory for that. Nothing was changed.';
+  /** A change of the layers, or a step back or forward, failed before any of it was done. (A canvas that can't be had is a RangeError.) */
+  private _onChangeFailed(err: unknown) {
+    console.error('Could not change the drawing:', err);
+    this._notice = `${err instanceof RangeError ? 'There isn\u2019t enough memory for that' : 'That didn\u2019t work'}. Nothing was changed.`;
   }
 
   /** Adds an empty layer and makes it the active one: in Child Mode, which shows no layers, on top of all. Returns its id, or null. */
@@ -3717,9 +3718,9 @@ export class DrawingApp extends LitElement {
       layerCommand: (command: LayerCommand, ids?: readonly string[]) => this._layerCommand(command, ids),
       moveLayers: (ids: readonly string[], place: Place) => {
         // A row may still be dragged when the project can't be changed any more.
-        if (!this._imageEditable || this._state.childMode) return;
+        if (!this._imageEditable || this._state.childMode) return false;
         this._acceptPastedImage();
-        this._changeStack(({ layers, activeLayerId }) => moveLayers(layers, activeLayerId, ids, place));
+        return this._changeStack(({ layers, activeLayerId }) => moveLayers(layers, activeLayerId, ids, place));
       },
       setGroupClosed: (id: string, closed: boolean) => {
         const group = this._state.layers.find(l => l.id === id);
@@ -5252,7 +5253,7 @@ export class DrawingApp extends LitElement {
             @selection-change=${this._onSelectionChange}
             @selection-chip=${(e: CustomEvent<{ bottom: number }>) => { this._chipBottom = e.detail.bottom; }}
             @layer-undo=${this._onLayerUndo}
-            @out-of-memory=${this._onOutOfMemory}
+            @change-failed=${(e: CustomEvent<unknown>) => this._onChangeFailed(e.detail)}
             @crop-commit=${this._onCropCommit}
             @transform-change=${this._onTransformChange}
             @pending-text-change=${this._reportModified}

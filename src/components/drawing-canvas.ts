@@ -531,6 +531,7 @@ export class DrawingCanvas extends LitElement {
       return layer ? { id: layer.id, hidden: whatHidesLayer(this.ctx.state.layers, layer.id) } : null;
     },
     pixels: layerId => this._selectionPixels(layerId),
+    edited: () => `${this.ctx.state.activeLayerId} ${this.ctx.state.editMask}`,
     editable: () => !this._transformManager && this.ctx.imageEditable !== false,
     select: mask => this.setSelection(mask),
     lift: (kind, from, modifiers) => {
@@ -2590,6 +2591,7 @@ export class DrawingCanvas extends LitElement {
   /** Follows a change of whether a layer or its mask is edited. */
   private _syncMask() {
     if (!this._ctx.value) return;
+    this._selectionTool.hushOld();
     const edited = this._edited(), editing = this._editing, before = this._toldOf;
     if (this._maskSurface && (!edited?.mask || edited.layer.id !== this._surfaceOf)) this._freeSurface();
     if (editing === before) return;
@@ -3291,8 +3293,7 @@ export class DrawingCanvas extends LitElement {
       return { layers: remakeLayers(step, side, this._ctx.value?.state.layers ?? []), spare };
     } catch (err) {
       if (spare) spare.width = spare.height = 0;
-      console.error('Could not undo or redo:', err);
-      this.dispatchEvent(new CustomEvent('out-of-memory', { bubbles: true, composed: true }));
+      this.dispatchEvent(new CustomEvent('change-failed', { bubbles: true, composed: true, detail: err }));
       return null;
     }
   }

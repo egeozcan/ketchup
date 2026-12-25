@@ -163,12 +163,9 @@ describe('layer thumbnails are redrawn only for layers that changed', () => {
     expect(redraw).toHaveBeenCalledTimes(2);
   });
 
-  it('redraws everything when asked to, and on an opacity or canvas change', () => {
-    const { panel, layers, composited } = setupPanel();
+  it('redraws those with another opacity or canvas', () => {
+    const { layers, composited } = setupPanel();
     composited();
-    const spy = vi.spyOn(panel as any, '_drawMiniCheckerboard');
-    (panel as any)._updateThumbnails(true);
-    expect(spy).toHaveBeenCalledTimes(3);
     layers[0].opacity = 0.5;
     layers[2].canvas = document.createElement('canvas');
     expect(composited()).toEqual(['l0', 'l1', 'l2']);

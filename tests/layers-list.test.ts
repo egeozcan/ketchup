@@ -429,6 +429,23 @@ it('draws no picture of a layer anew with the steps of an adjustment\'s sliders'
   expect(draw).toHaveBeenCalledTimes(1);
 });
 
+it('draws only the picture of the layer whose opacity a slider changes, and none for one that moves', async () => {
+  const s = await list('a b c', { active: 'b' });
+  (s.panel as any)._onComposited({ target: s.canvas, detail: { contentChanged: true } });
+  (s.panel as any)._thumbnailScheduler.cancel();
+  (s.panel as any)._updateThumbnails();
+  const draw = vi.spyOn(s.panel as any, '_drawMiniCheckerboard');
+  for (const opacity of [0.9, 0.8, 0.7]) {
+    s.ctx().setLayerOpacity('b', opacity);
+    await s.shown();
+  }
+  expect(draw).toHaveBeenCalledTimes(3);
+  s.ctx().moveLayers(['a'], { parent: null, above: 'c' });
+  await s.shown();
+  expect(s.ids()).toEqual(['a', 'c', 'b']);
+  expect(draw).toHaveBeenCalledTimes(3);
+});
+
 describe('Escape', () => {
   it('ends a drag, a menu, the marks and the sheet, one at a time', async () => {
     const s = await list('a b c', { active: 'a', mobile: true });
@@ -551,6 +568,16 @@ describe('a drag that takes longer than the project can be changed', () => {
     s.app._readOnly = false;
     s.ctx().moveLayers(['a'], { parent: null, above: 'b' });
     expect(s.names()).toBe('b a (a)');
+  });
+
+  it('says nothing of where the layer is, nor with the next change of the list', async () => {
+    const s = await list('a b', { active: 'a' });
+    s.app._readOnly = true;
+    (s.panel as any)._move(['a'], { parent: null, above: 'b' });
+    s.app._readOnly = false;
+    s.ctx().setLayerOpacity('b', 0.5);
+    await s.shown();
+    expect([s.names(), s.said()]).toEqual(['a b (a)', '']);
   });
 });
 

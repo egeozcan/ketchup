@@ -3,6 +3,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import { curveThrough, MAX_CURVE_POINTS, type Channel, type Curve, type CurvePoint } from '../engine/adjustments.js';
 import { histogramPath } from '../engine/histogram.js';
+import { leaveByEnter, selectWhenPressed } from '../utils/focus-editor.js';
 import { adjustmentFieldStyles, CHANNEL_COLOURS } from './adjustment-styles.js';
 
 /** How near a point a press takes hold of it, in CSS pixels, by mouse or pen and by a finger. */
@@ -257,7 +258,7 @@ export class CurveEditor extends LitElement {
     const field = (label: string, name: string, which: 0 | 1) => html`
       <label>${label}
         <input class="number" type="number" min="0" max="255" step="1" aria-label=${name} ?disabled=${!point}
-          .value=${live(point ? String(point[which]) : '')} @change=${(e: Event) => this._onNumber(which, e)} /></label>`;
+          .value=${live(point ? String(point[which]) : '')} @pointerdown=${selectWhenPressed} @keydown=${leaveByEnter} @change=${(e: Event) => this._onNumber(which, e)} /></label>`;
     return html`
       <div class="graph" role="group" aria-label="Curve" aria-describedby="how"
         @mousedown=${(e: Event) => e.preventDefault()}

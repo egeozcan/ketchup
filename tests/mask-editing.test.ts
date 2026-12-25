@@ -668,6 +668,23 @@ describe('what is under way on a mask', () => {
   });
 });
 
+it('leaves nothing said that was about what was edited before', async () => {
+  const s = await stackEditor('a g[b]', { active: 'g', tool: 'pencil', change: { g: { mask: shows() } } });
+  s.select(0, 0, 10, 10);
+  s.canvas.nudgeSelection(1, 0);
+  s.c._syncMask();
+  expect(s.message()).toBe('Choose one layer to move its pixels');
+  s.ctx().editMask('g', true);
+  s.c._syncMask();
+  expect([s.message(), s.status()]).toEqual([null, 'Editing the mask of g']);
+  // What is said as another is chosen stays.
+  s.ctx().setActiveLayer('a');
+  s.canvas.say('Something of a');
+  s.c._syncMask();
+  s.c._syncMask();
+  expect(s.message()).toBe('Something of a');
+});
+
 it('undo of a mask that is edited goes back to the layer, and to the drawing', async () => {
   const s = await stackEditor('a', { tool: 'pencil' });
   s.ctx().layerCommand('add-mask');
