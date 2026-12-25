@@ -1,0 +1,72 @@
+import { NoInflateError } from '../utils/canvas-helpers.js';
+import { formatFileSize } from '../utils/export-image.js';
+import { StorageError, StorageQuotaError } from '../storage/errors.js';
+
+/** What can't be opened, saved or stored, in a sentence for people. */
+export class FileProblem extends Error {
+  override name = 'FileProblem';
+}
+
+export const UNKNOWN_KIND = "Ketchup can't open this kind of file";
+export const DAMAGED = "This file is damaged and can't be opened.";
+export const NEWER_VERSION = 'This file was made by a newer Ketchup. Reload Ketchup to update it, then open the file again.';
+export const NOT_READ = "The file couldn't be read to the end. Is it still there?";
+export const TOO_OLD_BROWSER = 'This browser is too old to open this file.';
+export const TOO_LARGE_HERE = 'This project is too large for this device';
+export const TOO_LARGE_FOR_A_FILE = 'This project is too large for a file.';
+export const NOT_WRITTEN = "This project couldn't be saved as a file.";
+export const NOT_STORED = "The project couldn't be stored in this browser.";
+export const NOT_OPENED = "This file couldn't be opened.";
+export const IS_A_BACKUP = 'This is a backup of several projects, not a single one.';
+
+/** `missing` in bytes, where the file says enough to know. */
+export function incomplete(missing: number | null): string {
+  return `This file is incomplete${missing === null ? '' : `: ${formatFileSize(missing)} of it are missing`}. Copy or download it again.`;
+}
+
+export function tooLarge(bytes: number): string {
+  return `This project is too large: its layers would take ${formatFileSize(bytes)}.`;
+}
+
+export function noRoom(bytes: number): string {
+  return `There isn't enough room in this browser for this project (${formatFileSize(bytes)}). `
+    + 'Delete a project you no longer need and try again.';
+}
+
+const MAX_SHOWN_NAME = 60;
+const MAX_LISTED = 20;
+
+/** A name as a sentence has it: in quotes, cut where it is long, and on one line. */
+export function quoted(name: string): string {
+  const line = name.replace(/\s+/g, ' ').trim();
+  const letters = [...line];
+  return `\u201c${letters.length > MAX_SHOWN_NAME ? `${letters.slice(0, MAX_SHOWN_NAME).join('')}\u2026` : line}\u201d`;
+}
+
+/** "a", "a and b", "a, b and c"; past `MAX_LISTED` it says how many more there are. */
+export function listed(parts: readonly string[]): string {
+  const shown = parts.length > MAX_LISTED ? [...parts.slice(0, MAX_LISTED), `${parts.length - MAX_LISTED} more`] : parts;
+  return shown.length < 2 ? shown.join('') : `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`;
+}
+
+/** Errors of a `Blob` that can no longer be read: its file changed, moved or went away with its disk. */
+const isReadError = (error: unknown) => (
+  error instanceof DOMException && (error.name === 'NotReadableError' || error.name === 'NotFoundError'));
+
+/**
+ * What to throw for whatever went wrong while a file was read, checked, stored
+ * or opened: a problem in words for people, with the error as its `cause`.
+ * Only once `signal` is aborted is it the error as it came, which nobody is
+ * told of. `size` is what was to be stored.
+ */
+export function asFileProblem(error: unknown, { signal, size = 0 }: { signal?: AbortSignal; size?: number } = {}): unknown {
+  if (error instanceof FileProblem || signal?.aborted) return error;
+  const message = error instanceof StorageQuotaError ? noRoom(size)
+    : error instanceof NoInflateError ? TOO_OLD_BROWSER
+    : isReadError(error) ? NOT_READ
+    : error instanceof RangeError ? TOO_LARGE_HERE
+    : error instanceof StorageError ? NOT_STORED
+    : NOT_OPENED;
+  if (message === NOT_OPENED || message === NOT_STORED) console.error(message, error);
+  return Object.assign(new FileProblem(message), { cause: error });
+}

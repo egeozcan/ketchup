@@ -4,7 +4,7 @@ import {
   MIN_BRUSH_SIZE, MIN_SPACING, MIN_TEXTURE_SCALE,
 } from '../brush-presets.js';
 import { getDefaultTipDescriptor } from '../brush-capabilities.js';
-import { MAX_PATTERN_ID_LENGTH } from '../brush-texture.js';
+import { MAX_PATTERN_ID_LENGTH, MAX_PATTERN_SIDE } from '../brush-texture.js';
 import type { BrushBlendMode, BrushDescriptor, OrientationMode, TextureMode } from '../types.js';
 import { getBool, getEnum, getNumber, getObject, getString, type DescObject } from './descriptor.js';
 import { parseAbrEvents } from './parse.js';
@@ -70,8 +70,6 @@ const DEFAULT_SPACING = 0.25;
 /** Decoded masks and pattern tiles a plan holds at once. */
 const MAX_PLAN_MASK_BYTES = 256 * 1024 * 1024;
 const MAX_PLAN_PATTERN_BYTES = 128 * 1024 * 1024;
-/** Longest side of a stored pattern tile. */
-const MAX_PATTERN_SIDE = 1024;
 const MAX_NAME_LENGTH = 80;
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));

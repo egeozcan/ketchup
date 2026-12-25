@@ -537,7 +537,7 @@ const MASK_BLOCK = 1024;
 const TILES_ALONG_BLOCK = MASK_BLOCK / MASK_TILE;
 
 /** The blocks of a mask, row by row: the size of each and which of the mask's tiles it holds. */
-function maskBlocks(width: number, height: number): { w: number; h: number; tiles: number[] }[] {
+export function maskBlocks(width: number, height: number): { w: number; h: number; tiles: number[] }[] {
   const cols = tilesAlong(width), rows = tilesAlong(height), blocks = [];
   for (let row = 0; row < rows; row += TILES_ALONG_BLOCK) {
     for (let col = 0; col < cols; col += TILES_ALONG_BLOCK) {
