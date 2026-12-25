@@ -370,6 +370,65 @@ describe('the way back', () => {
   });
 });
 
+describe('a project of which a part can\u2019t be read', () => {
+  const NOTICE = '\u201cP0\u201d couldn\u2019t be opened, as part of it can\u2019t be read. It is stored as it was.';
+  const notice = (s: Awaited<ReturnType<typeof start>>) => s.notice()?.querySelector('span')!.textContent;
+  const press = async (s: Awaited<ReturnType<typeof start>>, label: string) => {
+    const opening = vi.spyOn(s.app, 'openFiles');
+    [...s.notice()!.querySelectorAll('button')].find(b => b.textContent === label)!.click();
+    await vi.waitFor(() => expect(opening).toHaveBeenCalled());
+    return opening.mock.results[0].value as Promise<void>;
+  };
+  const damaged = async () => {
+    const backend = await backendOf(), made = await stored(backend, [3, 1]), [a] = made.projects;
+    const { layers } = (await backend.state.get(a.meta.id))!;
+    await backend.blobs.delete(layers[1].imageBlobRef!);
+    return { backend, layers, ...made };
+  };
+
+  it('leaves the open one open, however often it is tried, and says so', async () => {
+    const { backend, s, projects: [a, b] } = await damaged(), state = await backend.state.get(a.meta.id);
+    for (let i = 0; i < 2; i++) {
+      await s.open(a.meta);
+      expect([s.name(), s.looks(), s.app._readOnly]).toEqual(['P1', b.looks, false]);
+      expect(notice(s)).toBe(NOTICE);
+    }
+    expect(await s.names()).toEqual(['P0', 'P1']);
+    expect(await backend.state.get(a.meta.id)).toEqual(state);
+    s.draw(77);
+    const looks = s.looks();
+    await s.save();
+    await s.app._enterProject(b.meta, () => s.app._loadProject(b.meta.id), true);
+    expect(s.looks()).toBe(looks);
+  });
+
+  it('opens beside it without that part, if one wants', async () => {
+    const { s, layers, projects: [a] } = await damaged();
+    await s.open(a.meta);
+    const opening = press(s, 'Open what can be read'), dialog = s.app.shadowRoot.querySelector('open-file-dialog');
+    await vi.waitFor(() => expect(dialog.shadowRoot.textContent).toContain(`The layer \u201c${layers[1].name}\u201d will be empty.`));
+    [...dialog.shadowRoot.querySelectorAll('button')].find((b: HTMLButtonElement) => b.textContent!.trim() === 'Open anyway').click();
+    await opening;
+    expect(s.name()).toBe('P0 2');
+    expect(s.layers().map(({ name }) => name)).toEqual(layers.map(({ name }) => name));
+    const [lost, whole] = [s.looks().split('#')[0].split('|'), a.looks.split('#')[0].split('|')];
+    expect([lost[0], lost[2]]).toEqual([whole[0], whole[2]]);
+    expect(lost[1]).not.toMatch(/[1-9]/);
+    expect(await s.names()).toEqual(['P0', 'P0 2', 'P1']);
+  });
+
+  it('says so of the one that a start would open, in a new one with a name of its own', async () => {
+    const { backend, s, projects: [a, b] } = await damaged();
+    s.app.remove();
+    await settle();
+    await backend.projects.delete(b.meta.id);
+    await backend.projects.create({ name: 'Untitled', thumbnailRef: null });
+    sessionStorage.setItem('ketchup-tab-project', a.meta.id);
+    const next = await start(backend);
+    expect([next.name(), notice(next)]).toEqual(['Untitled 2', NOTICE]);
+  });
+});
+
 describe('a project there isn\u2019t enough memory for', () => {
   const tooLarge = async (counts: number[]) => {
     const backend = await backendOf(), canvases = room(1000, 1000), made = await stored(backend, counts);

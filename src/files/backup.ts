@@ -186,9 +186,11 @@ async function restoreProject(
   const contents = await project.read({ signal });
   const damaged = await checkContents(contents, { signal, onProgress: (done, total) => tell(CHECKING_SHARE * done / total) });
   const sound = damaged.length ? await withoutParts(contents, damaged) : contents;
-  const { id } = sound.meta, isHere = id !== undefined && await backend.projects.get(id) !== null;
+  const { id, updatedAt } = sound.meta, isHere = id !== undefined && await backend.projects.get(id) !== null;
   const name = isHere ? freeName(sound.meta.name, names) : sound.meta.name;
-  const added = await addProject(backend, { ...sound, meta: { ...sound.meta, name } }, signal);
+  // Without a part it isn't the one in the file any more, and that list tells them apart by when they were changed.
+  const meta = { ...sound.meta, name, updatedAt: damaged.length ? Date.now() : updatedAt };
+  const added = await addProject(backend, { ...sound, meta }, signal);
   names.push(name);
   return { id: added.id, thumbnail: project.thumbnail, name, damage: damaged.length ? whatIsLost(damaged, 'is') : null };
 }

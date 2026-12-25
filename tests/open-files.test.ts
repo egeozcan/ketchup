@@ -51,7 +51,7 @@ describe('what a file is, whatever its name and type say', () => {
     expect(s.layers()).toHaveLength(2);
     expect(await s.names()).toEqual(['Dragon', 'Untitled']);
     expect(s.app._projectList[0].name).toBe('Dragon');
-    expect(s.notice()).toBeNull();
+    expect(s.notice()!.querySelector('span')!.textContent).toBe('Opened \u201cDragon\u201d.');
     expect(s.app.canvas.getHistory()).toEqual([]);
   });
 
@@ -181,7 +181,7 @@ describe('opening a project', () => {
     expect(s.notice()!.textContent).toContain('Leaf');
     await files.pick(file);
     expect(s.name()).toBe('Dragon 2');
-    expect(s.notice()).toBeNull();
+    expect(s.notice()!.querySelector('span')!.textContent).toBe('Opened \u201cDragon 2\u201d.');
   });
 
   it('opens the first of several that can be, and says so', async () => {

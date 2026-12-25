@@ -227,7 +227,12 @@ describe('what of a backup is damaged', () => {
       const [a, b] = await Promise.all([cat, whole].map(({ state, blobs }) => readBlob(blobs.get(state.layers[n].imageBlobRef!)!)));
       expect(a).toEqual(b);
     }
-    expect(await to.names()).toEqual(['Fox', 'Cat']);
+    // Not to be taken for the one that is in the file, by which it could be made whole.
+    const dateOf = (name: string, list: { name: string; updatedAt?: number }[]) => list.find(project => project.name === name)!.updatedAt!;
+    const metas = backup.projects.map(({ meta }) => meta), restored = await to.list();
+    expect(dateOf('Fox', restored)).toBe(dateOf('Fox', metas));
+    expect(dateOf('Cat', restored)).toBeGreaterThan(dateOf('Cat', metas));
+    expect(await to.names()).toEqual(['Cat', 'Fox']);
   });
 
   it('shows one whose record makes no sense, and offers the rest', async () => {

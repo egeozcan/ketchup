@@ -1329,9 +1329,10 @@ export class DrawingApp extends LitElement {
     const request = ++this._switchRequest;
     const doSwitch = async () => {
       if (!(await this._beginSwitch(request))) return;
-      const meta = this._projectList.find(p => p.id === id);
+      const meta = this._projectList.find(p => p.id === id), open = this._currentProject;
       if (!meta) return;
-      await this._enterProject(meta, () => this._loadProject(id), true);
+      const previous = open && open.id !== id ? this._projectList.find(p => p.id === open.id) : undefined;
+      await this._enterProject(meta, () => this._loadProject(id, previous), true);
     };
     doSwitch()
       .catch(err => console.error('Switch project failed:', err))
@@ -3492,10 +3493,11 @@ export class DrawingApp extends LitElement {
 
   /**
    * Brings in what storage holds of the project that is being opened. Where
-   * that can't be read, which leaves it as it is, work carries on in a new
+   * that can't be read, which leaves it as it is, a notice says so and the
+   * `previous` one comes back, or without one work carries on in a new
    * project; only for want of memory, or if it is called off, this fails.
    */
-  private async _loadProject(projectId: string) {
+  private async _loadProject(projectId: string, previous?: StorageProjectMeta) {
     // Opened by `_enterProject`: a later opening replaces this one.
     const generation = this._enterGeneration, signal = this._enterAbort?.signal;
     const superseded = () => generation !== this._enterGeneration;
@@ -3505,11 +3507,16 @@ export class DrawingApp extends LitElement {
       if (superseded()) return;
       if (err instanceof RangeError || signal?.aborted) throw err;
       console.error('Failed to load project:', err);
+      this._sayUnreadable(projectId);
+      if (previous) {
+        await this._enterProject(previous, () => this._loadProject(previous.id), true);
+        return;
+      }
       // What is stored stays as it is: saving this blank document under its
       // id would replace it (and drop its images). Carry on in a new project,
       // or, if not even that can be made, without saving.
       try {
-        const meta = await this._backend!.projects.create({ name: 'Untitled', thumbnailRef: null });
+        const meta = await this._backend!.projects.create({ name: freeProjectName(this._projectList.map(p => p.name)), thumbnailRef: null });
         if (superseded()) {
           void this._projectService?.deleteProject(meta.id).catch(() => undefined);
           return;
@@ -3530,6 +3537,28 @@ export class DrawingApp extends LitElement {
       if (superseded()) return;
       await this._resetToFreshProject();
     }
+  }
+
+  /** Says that a stored project can't be opened, and offers what is left of it. */
+  private _sayUnreadable(id: string) {
+    const project = this._projectList.find(p => p.id === id) ?? this._currentProject;
+    if (project?.id !== id) return;
+    const notice = `${quoted(project.name)} couldn\u2019t be opened, as part of it can\u2019t be read. It is stored as it was.`;
+    if (!this.embedded) this._noticeButton = { of: notice, label: 'Open what can be read', press: () => { void this._openWhatIsLeft(project); } };
+    this._notice = notice;
+  }
+
+  /** Opens what can be read of a stored project beside it, as from a file saved of it. */
+  private async _openWhatIsLeft({ id, name }: StorageProjectMeta) {
+    let file: File;
+    try {
+      file = new File([await writeKetchupFile(await this._holdingSaveLock(id, () => storedContents(this._backend!, id, this._library)))], name);
+    } catch (err) {
+      console.error('Could not read what is left of a project:', err);
+      this._say(`Nothing of ${quoted(name)} can be read.`);
+      return;
+    }
+    await this.openFiles([file]);
   }
 
   /**
@@ -4786,8 +4815,8 @@ export class DrawingApp extends LitElement {
       }
       const notes = await open(read);
       dialog.finish();
-      const notice = [...(only ? [only] : []), ...notes].join(' ');
-      if (notice) this._notice = notice;
+      if (only || notes.length) this._notice = [...(only ? [only] : []), ...notes].join(' ');
+      else this._showPassingNotice(`Opened ${quoted(this._currentProject!.name)}.`);
     } catch (err) {
       if (signal.aborted) return;
       dialog.fail((asFileProblem(err, { signal, size }) as FileProblem).message, !(err instanceof NotLoaded) ? null
