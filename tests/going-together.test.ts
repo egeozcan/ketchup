@@ -431,6 +431,34 @@ describe('a layer with a mask', () => {
     runsShort(s, () => s.canvas.commitTransform(), { canvas: 0, read: 0, mask: 1 }, { ...commit, before: begin(() => s.canvas.nudgeSelection(20, 9)) });
   });
 
+  it.each<[string, [number, number], (s: StackEditor) => void, (s: StackEditor) => void]>([
+    ['the layer', [50, 40], () => {}, s => s.canvas.enterTransformMode()],
+    ['its mask', [40, 60], s => s.ctx().editMask('b', true), s => s.canvas.enterTransformMode()],
+    ['selected pixels, by keys', [20, 15], s => s.select(30, 20, 20, 15), s => s.canvas.nudgeSelection(3, 0)],
+    ['selected pixels, by a drag', [20, 15], s => s.select(30, 20, 20, 15), s => s.drag(40, 30, 20, 10)],
+  ])('keeps all it has if there is no memory to lift %s', async (_, [w, h], begin, lift) => {
+    const s = await open(), quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    begin(s);
+    const before = drawing(s), looked = looks(s), covered = maskOf(s, 'b'), done = s.steps();
+    // The copy to put back, and the float.
+    for (const size of [[W, H], [w, h]]) {
+      const failing = failCanvas(1, size[0], size[1]);
+      s.c._beforeDrawBuffer = null;
+      lift(s);
+      failing.restore();
+      expect([s.canvas.isTransformActive(), s.message(), s.steps(), s.c._beforeDrawCanvas]).toEqual([false, NO_MEMORY, done, null]);
+      expect(drawing(s)).toEqual(before);
+      expect(maskOf(s, 'b')).toBe(covered);
+      same(looked, looks(s));
+      s.c._selectionTool.hush();
+    }
+    expect(quiet).toHaveBeenCalledTimes(2);
+    lift(s);
+    expect([s.canvas.isTransformActive(), s.message()]).toEqual([true, null]);
+    s.canvas.cancelTransform();
+    expect(drawing(s)).toEqual(before);
+  });
+
   it('is called off by another layer if there is no memory to do it', async () => {
     const s = await open(), before = drawing(s);
     vi.spyOn(console, 'error').mockImplementation(() => {});

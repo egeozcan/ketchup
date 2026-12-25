@@ -88,7 +88,9 @@ export class TransformManager {
       this._sourceCanvas = document.createElement('canvas');
       this._sourceCanvas.width = source.width;
       this._sourceCanvas.height = source.height;
-      this._sourceCanvas.getContext('2d')!.putImageData(source, 0, 0);
+      const ctx = this._sourceCanvas.getContext('2d');
+      if (!ctx) throw new RangeError('This browser cannot make a canvas for what floats');
+      ctx.putImageData(source, 0, 0);
       this._warp = new Warp(source, this._warpReady);
     }
 

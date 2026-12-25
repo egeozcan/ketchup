@@ -3,7 +3,7 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue, type TransformValues } from '../contexts/drawing-context.js';
 import {
-  isPixelLayer, type GroupLayer, type HistoryEntry, type Layer, type LayerMask, type MaskChange, type PatchStep, type PixelLayer, type Point,
+  isPixelLayer, type GroupLayer, type HistoryEntry, type Layer, type LayerMask, type LayerSnapshot, type MaskChange, type PatchStep, type PixelLayer, type Point,
   type SelectionChange, type ShapeType,
 } from '../types.js';
 import { isShapeTool } from '../tools/shapes.js';
@@ -880,7 +880,7 @@ export class DrawingCanvas extends LitElement {
         return;
       }
       ({ image, rect } = content);
-      this._captureBeforeDraw();
+      if (!this._captureBeforeLift()) return;
       this._emptyMask(target, rect);
       this._takeDrawn(target, [rect]);
     } else {
@@ -890,11 +890,23 @@ export class DrawingCanvas extends LitElement {
         return;
       }
       rect = bounds;
-      this._captureBeforeDraw();
+      if (!this._captureBeforeLift()) return;
       image = ctx.getImageData(rect.x, rect.y, rect.w, rect.h);
       ctx.clearRect(0, 0, width, height);
     }
     this._startFloat(image, rect, 'lifted', after, this._takeMaskAlong(target));
+  }
+
+  /** Keeps the layer as it is before something floats over it; false, after saying so, where there is no memory for that. */
+  private _captureBeforeLift(): boolean {
+    try {
+      this._captureBeforeDraw();
+      return true;
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      this._noMemory(err);
+      return false;
+    }
   }
 
   /** For `_startFloat`: has the mask linked to a layer go along, if there is one. */
@@ -947,7 +959,8 @@ export class DrawingCanvas extends LitElement {
   /**
    * Makes `image` the float, its corner at `rect`'s: see
    * `_transformContentMode` and `_floatSelection` for the rest. `along` says
-   * what goes with it.
+   * what goes with it. Where there is no memory for one there is none: what
+   * was taken off the layer for it is put back, and it is said.
    */
   private _startFloat(
     image: ImageData | null, rect: TransformRect, mode: 'lifted' | 'inserted', selection: 'follow' | 'end' | 'stay',
@@ -957,11 +970,23 @@ export class DrawingCanvas extends LitElement {
     this._transformContentMode = mode;
     this._floatSelection = selection;
     this._floatCommitCache = null;
-    this._transformManager = new TransformManager(
-      image, rect, this.previewCanvas, this._zoom, { x: this._panX, y: this._panY },
-      { touch: this._selectionTool.touchHandles, handles: this._ctx.value?.state.activeTool !== 'move', underlay: this._drawFloatCutOff },
-    );
-    along?.(this._transformManager);
+    try {
+      this._transformManager = new TransformManager(
+        image, rect, this.previewCanvas, this._zoom, { x: this._panX, y: this._panY },
+        { touch: this._selectionTool.touchHandles, handles: this._ctx.value?.state.activeTool !== 'move', underlay: this._drawFloatCutOff },
+      );
+      along?.(this._transformManager);
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      const ctx = mode === 'lifted' && this._beforeDrawCanvas ? this._target()?.ctx : null;
+      if (ctx) this._restoreBeforeDraw(ctx);
+      if (this._floatIsExternalImage) this.cancelExternalFloat();
+      else this._endFloat();
+      this._beforeDrawCanvas = null;
+      this._clearPreview();
+      this._noMemory(err);
+      return;
+    }
     this.composite();
     this.requestUpdate();
     this._dispatchTransformChange();
@@ -1045,13 +1070,12 @@ export class DrawingCanvas extends LitElement {
     const selection = this._shownSelection, target = selection && this._targetToChange();
     if (!selection || !target) return false;
     const image = this._takeSelected(target.ctx, selection);
-    if (!image) return false;
-    this._captureBeforeDraw();
+    if (!image || !this._captureBeforeLift()) return false;
     removePixels(target.ctx, selection);
     this._takeDrawn(target, [selection.bounds!]);
     // With everything selected it is the layer that is lifted, and not a part of it.
     this._startFloat(image, selection.bounds!, 'lifted', 'follow', selection.everything ? this._takeMaskAlong(target) : undefined);
-    return true;
+    return this._transformManager !== null;
   }
 
   getTransformValues(): TransformValues | null {
@@ -2774,6 +2798,8 @@ export class DrawingCanvas extends LitElement {
     let buffer = this._beforeDrawBuffer;
     if (!buffer || buffer.width !== width || buffer.height !== height) {
       buffer = createLayerCanvas(width, height);
+      // Before anything is drawn or taken off that this should be able to put back.
+      if (!buffer.getContext('2d')) throw new RangeError(`This browser cannot make a canvas of ${width} by ${height} pixels`);
       this._beforeDrawBuffer = buffer;
     }
     const bufferCtx = buffer.getContext('2d')!;
@@ -3296,9 +3322,14 @@ export class DrawingCanvas extends LitElement {
       return { layers: remakeLayers(step, side, this._ctx.value?.state.layers ?? []), spare };
     } catch (err) {
       if (spare) spare.width = spare.height = 0;
-      this.dispatchEvent(new CustomEvent('change-failed', { bubbles: true, composed: true, detail: err }));
+      this._changeFailed(err);
       return null;
     }
+  }
+
+  /** Has the app say that a change failed before any of it was done. */
+  private _changeFailed(err: unknown) {
+    this.dispatchEvent(new CustomEvent('change-failed', { bubbles: true, composed: true, detail: err }));
   }
 
   /** Takes the document to one side of each of `entries` in turn, with what `_prepareStep` made for them. */
@@ -5755,7 +5786,11 @@ export class DrawingCanvas extends LitElement {
     this.whenSettled(() => this._applyCrop());
   }
 
-  /** Trim all layers, push history, dispatch dimension change. */
+  /**
+   * Trims all layers, pushes history and dispatches the change of size. All of
+   * it is made before the first layer is touched: where there is no memory for
+   * that nothing is cropped, the app says so, and the rectangle stays.
+   */
   private _applyCrop() {
     this.finishPendingFill();
     if (!this._cropRect) return;
@@ -5776,29 +5811,34 @@ export class DrawingCanvas extends LitElement {
     const change: DocumentTransform = {
       type: 'canvas', width: rect.w, height: rect.h, x: 0 - rect.x, y: 0 - rect.y, fill: 'transparent',
     };
-    const selection = { before: this._selection, after: transformSelection(this._selection, change) };
-    // Before anything is cut, as they may have changed with the float.
-    const layers = state.layers.filter(layer => isPixelLayer(layer) || layer.mask);
-    const masks = layers.map(({ mask }) => mask && transformLayerMask(mask, change));
-
-    // Snapshot before-state
     const beforeWidth = this._docWidth;
     const beforeHeight = this._docHeight;
-    const beforeLayers = layers.map(l => snapshotLayer(l));
-
-    // Crop each layer's canvas and mask
-    for (const [i, layer] of layers.entries()) {
-      if (masks[i]) layer.mask = masks[i];
-      if (!isPixelLayer(layer)) continue;
-      const ctx = layer.canvas.getContext('2d')!;
-      const cropped = ctx.getImageData(rect.x, rect.y, rect.w, rect.h);
-      const newCanvas = createLayerCanvas(rect.w, rect.h);
-      newCanvas.getContext('2d')!.putImageData(cropped, 0, 0);
-      layer.canvas = newCanvas;
+    const layers = state.layers.filter(layer => isPixelLayer(layer) || layer.mask), cropped: Layer[] = [];
+    let selection: SelectionChange, beforeLayers: LayerSnapshot[], afterLayers: LayerSnapshot[];
+    try {
+      selection = { before: this._selection, after: transformSelection(this._selection, change) };
+      beforeLayers = layers.map(l => snapshotLayer(l));
+      for (const layer of layers) {
+        const next: Layer = layer.mask ? { ...layer, mask: transformLayerMask(layer.mask, change) } : { ...layer };
+        if (isPixelLayer(next)) {
+          const image = next.canvas.getContext('2d')!.getImageData(rect.x, rect.y, rect.w, rect.h);
+          next.canvas = allocateLayerCanvas(rect.w, rect.h);
+          next.canvas.getContext('2d')!.putImageData(image, 0, 0);
+        }
+        cropped.push(next);
+      }
+      afterLayers = cropped.map(l => snapshotLayer(l));
+    } catch (err) {
+      for (const layer of cropped) if (isPixelLayer(layer)) layer.canvas.width = layer.canvas.height = 0;
+      this._changeFailed(err);
+      return;
     }
-
-    // Snapshot after-state BEFORE dispatching event (avoids coupling with drawing-app state updates)
-    const afterLayers = layers.map(l => snapshotLayer(l));
+    // (The array of layers is refreshed with the size, below.)
+    for (const [i, layer] of layers.entries()) {
+      const next = cropped[i];
+      if (next.mask) layer.mask = next.mask;
+      if (isPixelLayer(layer) && isPixelLayer(next)) layer.canvas = next.canvas;
+    }
 
     // Dispatch dimension change to drawing-app (also triggers layers array refresh)
     this.dispatchEvent(new CustomEvent('crop-commit', {
@@ -5975,6 +6015,19 @@ export class DrawingCanvas extends LitElement {
       }
     }
 
+    // Before there is a layer for it, as there may be no memory for it.
+    let imageData: ImageData;
+    try {
+      const src = createLayerCanvas(w, h).getContext('2d');
+      if (!src) throw new RangeError(`This browser cannot make a canvas of ${w} by ${h} pixels`);
+      src.drawImage(img, 0, 0, w, h);
+      imageData = src.getImageData(0, 0, w, h);
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      this._noMemory(err);
+      return;
+    }
+
     // Create new layer via context. A paste ends the selection, here in the
     // step that adds the layer, which cancelling the image takes back.
     if (this.ctx.addLayer(name, { endsSelection: this._shownSelection !== null }) === null) return;
@@ -5982,7 +6035,11 @@ export class DrawingCanvas extends LitElement {
 
     // Preserve the established undo barrier for deleting an uncommitted
     // external-image float. Committing it still stores only a bounded patch.
-    this._captureBeforeDraw();
+    this._floatIsExternalImage = true;
+    if (!this._captureBeforeLift()) {
+      this.cancelExternalFloat();
+      return;
+    }
 
     // Centred on the part of the document in view (all of it, when all is),
     // so it lands on screen when zoomed in on a corner.
@@ -5996,13 +6053,6 @@ export class DrawingCanvas extends LitElement {
     const x = within(Math.round(cx - w / 2), w, this._docWidth);
     const y = within(Math.round(cy - h / 2), h, this._docHeight);
 
-    const src = document.createElement('canvas');
-    src.width = w;
-    src.height = h;
-    src.getContext('2d')!.drawImage(img, 0, 0, w, h);
-    const imageData = src.getContext('2d')!.getImageData(0, 0, w, h);
-
-    this._floatIsExternalImage = true;
     this._startFloat(imageData, { x, y, w, h }, 'inserted', 'stay');
   }
 
@@ -6160,7 +6210,10 @@ export class DrawingCanvas extends LitElement {
     this._floatIsExternalImage = !layers.some(layer => layer.id === this.ctx.state.activeLayerId);
     // Keep the pre-paste snapshot until the float is either committed or
     // deleted. Deleting a pasted float is a deliberate, undoable action.
-    if (!this._beforeDrawCanvas) this._captureBeforeDraw();
+    if (!this._beforeDrawCanvas && !this._captureBeforeLift()) {
+      this.cancelExternalFloat();
+      return;
+    }
     const w = this._clipboard.width;
     const h = this._clipboard.height;
 
@@ -6612,7 +6665,7 @@ export class DrawingCanvas extends LitElement {
    * switches of tool, layer, project, etc.
    */
   public cancelExternalFloat() {
-    if (!this._floatIsExternalImage || !this._transformManager) return;
+    if (!this._floatIsExternalImage) return;
     const layerId = this.ctx.state.activeLayerId;
     let active: string | undefined;
     this._endFloat();

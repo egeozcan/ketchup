@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { layerCommandForKey, type LayerCommand } from '../src/components/layer-commands.ts';
+import { newLayerMask } from '../src/engine/layer-mask.ts';
 import { Mask } from '../src/engine/mask.ts';
 import type { HistoryEntry, Layer } from '../src/types.ts';
 import { installStreams } from './helpers.ts';
@@ -226,14 +227,14 @@ describe('layers that are duplicated', () => {
 
 describe('with no memory', () => {
   /** Has the nth read of a whole layer fail, until it is restored. */
-  function failRead(nth: number) {
+  function failRead(nth: number, sizes = [[W, H]]) {
     const context = HTMLCanvasElement.prototype.getContext;
     let reads = 0;
     HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: unknown[]) {
       const ctx = (context as (...args: unknown[]) => any).apply(this, args);
       return ctx && new Proxy(ctx, {
         get: (target, key) => (key !== 'getImageData' ? target[key] : (x: number, y: number, w: number, h: number) => {
-          if (w === W && h === H && ++reads === nth) throw new RangeError('no memory');
+          if (sizes.some(size => w === size[0] && h === size[1]) && ++reads === nth) throw new RangeError('no memory');
           return target.getImageData(x, y, w, h);
         }),
         set: (target, key, value) => { target[key] = value; return true; },
@@ -284,6 +285,57 @@ describe('with no memory', () => {
     await s.save();
     const { layers } = await s.state();
     expect(layers).toEqual(JSON.parse(stored)[0].layers);
+  });
+
+  it('to crop cuts none of the layers, says so and leaves the rectangle to try again', async () => {
+    const mask = newLayerMask(W, H, Mask.rect(W, H, { x: 20, y: 10, w: 50, h: 40 }), false);
+    const s = await stackEditor('a g[b c] d', { active: 'b', tool: 'crop', change: { g: { mask }, c: { mask } } });
+    // What is shown needs canvases of its own, which aren't meant here.
+    s.c.composite = vi.fn();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const before = drawing(s), rect = { x: 10, y: 10, w: 50, h: 40 }, failures: number[] = [];
+    for (const fail of [(n: number) => failCanvas(n, 50, 40), (n: number) => failRead(n, [[W, H], [50, 40]])]) {
+      s.c._cropRect = { ...rect };
+      for (let nth = 1; ; nth++) {
+        s.app._notice = '';
+        const failure = fail(nth);
+        s.canvas.commitCrop();
+        const missed = failure.count() >= nth;
+        failure.restore();
+        if (!missed) {
+          failures.push(nth - 1);
+          break;
+        }
+        expect([notice(s), steps(s), s.c._cropRect]).toEqual([NO_MEMORY, '', rect]);
+        expect(drawing(s)).toEqual(before);
+      }
+      expect([notice(s), steps(s), s.c._cropRect, drawing(s).size]).toEqual(['', 'crop', null, [50, 40]]);
+      s.canvas.undo();
+      expect(drawing(s)).toEqual(before);
+      s.c._history = [];
+      s.c._historyIndex = -1;
+    }
+    // A canvas for each layer with pixels; what is read is each layer before, the part that is kept, and that again from the new one.
+    expect(failures).toEqual([4, 12]);
+  });
+
+  it('to float an image from outside adds no layer for it', async () => {
+    const s = await stackEditor('a b', { active: 'b', live: false }), before = drawing(s);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const image = Object.assign(document.createElement('canvas'), { width: 30, height: 20, naturalWidth: 30, naturalHeight: 20 });
+    Object.defineProperty(s.canvas, 'updateComplete', { value: Promise.resolve(true) });
+    // The image in its size, the copy of the layer it comes on (after that layer), and the float.
+    for (const failure of [() => failCanvas(1, 30, 20), () => failCanvas(2, W, H), () => failCanvas(2, 30, 20)]) {
+      s.c._beforeDrawBuffer = null;
+      const failing = failure();
+      await s.c._handleExternalImage(image, 'Dropped');
+      failing.restore();
+      expect([s.canvas.isTransformActive(), s.message(), steps(s)]).toEqual([false, "There isn't enough memory for this", '']);
+      expect(drawing(s)).toEqual(before);
+      s.c._selectionTool.hush();
+    }
+    await s.c._handleExternalImage(image, 'Dropped');
+    expect([s.canvas.isTransformActive(), s.message(), steps(s)]).toEqual([true, null, 'add-layer']);
   });
 
   it('is not what is said where something else goes wrong', async () => {
