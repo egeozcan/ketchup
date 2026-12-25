@@ -116,11 +116,11 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
       s.ctx().moveLayers(some(), { parent, above: pick([null, ...beside]) });
     },
     opacity: () => {
-      // As a slider that is dragged and let go of.
-      const { id, opacity: before } = pick(layers()), after = pick([0.3, 0.5, 0.8, 1]);
-      s.ctx().setLayerOpacity(id, (before + after) / 2);
-      s.ctx().setLayerOpacity(id, after);
-      s.app._onCommitOpacity({ detail: { layerId: id, before, after } });
+      // As a slider that is dragged, with something done by key now and then while it is held, and let go of.
+      const { id, opacity } = pick(layers()), after = pick([0.3, 0.5, 0.8, 1]);
+      s.ctx().setLayerOpacity(id, (opacity + after) / 2, false);
+      if (!int(3)) does[pick(['command', 'make', 'undo'])]();
+      s.ctx().setLayerOpacity(id, after, true);
     },
     mode: () => { const { id, kind } = pick(layers()); s.ctx().setLayerBlendMode(id, pick(kind === 'group' ? [...MODES, 'pass-through'] : MODES)); },
     eye: () => { const { id, visible } = pick(layers()); s.ctx().setLayerVisibility(id, !visible); },

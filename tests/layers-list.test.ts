@@ -424,9 +424,32 @@ it('draws no picture of a layer anew with the steps of an adjustment\'s sliders'
     await s.shown();
   }
   expect(draw).not.toHaveBeenCalled();
-  s.ctx().setLayerOpacity('a', 0.5);
+  s.ctx().setLayerOpacity('a', 0.5, true);
   await s.shown();
   expect(draw).toHaveBeenCalledTimes(1);
+});
+
+it('makes one step of all that the opacity slider is dragged through, and one of each arrow key on it', async () => {
+  const s = await list('a b c', { active: 'b' }), slider = () => s.row('b').querySelector<HTMLInputElement>('input[type=range]')!;
+  const opacities = () => s.canvas.getHistory().map(e => (e.type === 'opacity' ? `${e.layerId} ${e.before} ${e.after}` : e.type));
+  const set = async (value: string, type = 'input') => {
+    slider().value = value;
+    slider().dispatchEvent(new Event(type, { bubbles: true }));
+    await s.shown();
+  };
+  await set('80');
+  await set('40');
+  expect([s.app._state.layers[1].opacity, opacities()]).toEqual([0.4, []]);
+  await set('40', 'change');
+  expect(opacities()).toEqual(['b 1 0.4']);
+  // By key both events come with each press.
+  for (const value of ['39', '38']) for (const type of ['input', 'change']) await set(value, type);
+  expect(opacities()).toEqual(['b 1 0.4', 'b 0.4 0.39', 'b 0.39 0.38']);
+  // Dragged back to where it was, it was nothing.
+  await set('70');
+  await set('38');
+  await set('38', 'change');
+  expect(opacities()).toHaveLength(3);
 });
 
 it('draws only the picture of the layer whose opacity a slider changes, and none for one that moves', async () => {
@@ -436,7 +459,7 @@ it('draws only the picture of the layer whose opacity a slider changes, and none
   (s.panel as any)._updateThumbnails();
   const draw = vi.spyOn(s.panel as any, '_drawMiniCheckerboard');
   for (const opacity of [0.9, 0.8, 0.7]) {
-    s.ctx().setLayerOpacity('b', opacity);
+    s.ctx().setLayerOpacity('b', opacity, true);
     await s.shown();
   }
   expect(draw).toHaveBeenCalledTimes(3);
@@ -575,7 +598,7 @@ describe('a drag that takes longer than the project can be changed', () => {
     s.app._readOnly = true;
     (s.panel as any)._move(['a'], { parent: null, above: 'b' });
     s.app._readOnly = false;
-    s.ctx().setLayerOpacity('b', 0.5);
+    s.ctx().setLayerOpacity('b', 0.5, true);
     await s.shown();
     expect([s.names(), s.said()]).toEqual(['a b (a)', '']);
   });

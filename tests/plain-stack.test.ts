@@ -110,8 +110,7 @@ async function session() {
   frame('shape');
   s.send('Up', 100, 40);
   frame('shape laid', true);
-  ctx().setLayerOpacity('l3', 0.5);
-  canvas.pushLayerOperation({ type: 'opacity', layerId: 'l3', before: 1, after: 0.5 });
+  ctx().setLayerOpacity('l3', 0.5, true);
   frame('see-through', true);
   press(s, [20, 60], [90, 70]);
   s.send('Up', 90, 70);

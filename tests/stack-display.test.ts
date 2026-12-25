@@ -76,7 +76,7 @@ describe('undo and redo', () => {
     ['a blend mode', s => s.ctx().setLayerBlendMode('l3', 'hue')],
     ['the only blend mode', s => s.ctx().setLayerBlendMode('l2', 'normal')],
     ['opacity', s => {
-      s.ctx().setLayerOpacity('l3', 0.4);
+      s.ctx().setLayerOpacity('l3', 0.4, true);
       s.canvas.pushLayerOperation({ type: 'opacity', layerId: 'l3', before: 1, after: 0.4 });
     }],
     ['a layer added', s => s.ctx().addLayer('new')],

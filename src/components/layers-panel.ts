@@ -549,9 +549,6 @@ export class LayersPanel extends LitElement {
   @state() private _refusal = '';
   private _refusalTimer = 0;
 
-  /** Track opacity value before drag for undo */
-  private _opacityBefore: number | null = null;
-
   // ── Inline rename ──────────────────────────
 
   /** Whether the name was a button with the keyboard's focus, which it gets back. */
@@ -783,36 +780,6 @@ export class LayersPanel extends LitElement {
     const distToHalf = Math.abs(this._sheetY - this._sheetSnapHalf);
     const distToFull = Math.abs(this._sheetY - this._sheetSnapFull);
     this._sheetY = distToHalf < distToFull ? this._sheetSnapHalf : this._sheetSnapFull;
-  }
-
-  // ── Opacity ────────────────────────────────
-
-  private _onOpacityPointerDown(layer: Layer) {
-    this._opacityBefore = layer.opacity;
-  }
-
-  private _onOpacityInput(layerId: string, e: Event) {
-    // Capture the "before" value on the first input event if pointerdown
-    // didn't fire (keyboard-driven slider changes skip pointerdown).
-    if (this._opacityBefore === null) {
-      const layer = this._getLayerById(layerId);
-      if (layer) this._opacityBefore = layer.opacity;
-    }
-    const value = Number((e.target as HTMLInputElement).value) / 100;
-    this.ctx.setLayerOpacity(layerId, value);
-  }
-
-  private _onOpacityChange(layerId: string, e: Event) {
-    const after = Number((e.target as HTMLInputElement).value) / 100;
-    const before = this._opacityBefore;
-    this._opacityBefore = null;
-    if (before !== null && before !== after) {
-      this.dispatchEvent(new CustomEvent('commit-opacity', {
-        bubbles: true,
-        composed: true,
-        detail: { layerId, before, after },
-      }));
-    }
   }
 
   // ── Menus ──────────────────────────────────
@@ -1116,9 +1083,6 @@ export class LayersPanel extends LitElement {
           @blur=${(e: FocusEvent) => this._onRenameBlur(layer.id, e)}
         />`,
       step: (id, up, e) => this._step(id, up, e),
-      onOpacityPointerDown: layer => this._onOpacityPointerDown(layer),
-      onOpacityInput: (id, e) => this._onOpacityInput(id, e),
-      onOpacityChange: (id, e) => this._onOpacityChange(id, e),
     };
   }
 

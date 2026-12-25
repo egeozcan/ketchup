@@ -141,6 +141,34 @@ describe('a command of the layers list', () => {
     s.canvas.undo();
     expect(s.text()).toBe('a b (a)');
   });
+
+  it.each<[LayerCommand, string]>([
+    ['duplicate', 'a'], ['merge', 'b'], ['delete', 'b'], ['delete', 'a'], ['group', 'b'], ['add-mask', 'b'],
+  ])('%s with an opacity slider held comes after what that has been set to, and Undo and Redo of both give the same', async (command, id) => {
+    // (Undo of a deleted layer has always made that the active one.)
+    const drawing = (editor: Parameters<typeof wholeDrawing>[0]) => ({ ...wholeDrawing(editor), activeLayerId: '' });
+    const s = await stackEditor('a b c', { active: 'b' }), before = drawing(s);
+    s.ctx().setLayerOpacity('b', 0.8, false);
+    s.ctx().setLayerOpacity('b', 0.4, false);
+    // It is stored with its step though that isn't one yet.
+    await s.save();
+    const next = await s.reload();
+    expect([steps(next as StackEditor), next.app._state.layers[1].opacity]).toEqual(['opacity', 0.4]);
+    next.canvas.undo();
+    expect(drawing(next)).toEqual(before);
+    s.ctx().layerCommand(command, [id]);
+    const after = drawing(s), last = s.canvas.getHistory().at(-1);
+    expect(steps(s)).toBe(`opacity,${last!.type}`);
+    // The hand is still on it: if the layer is there, that goes on from there.
+    s.ctx().setLayerOpacity('b', 0.4, true);
+    expect(s.canvas.getHistory()).toHaveLength(2);
+    s.canvas.undo();
+    s.canvas.undo();
+    expect(drawing(s)).toEqual(before);
+    s.canvas.redo();
+    s.canvas.redo();
+    expect(drawing(s)).toEqual(after);
+  });
 });
 
 describe('layers that are duplicated', () => {

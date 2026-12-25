@@ -772,6 +772,9 @@ export class DrawingCanvas extends LitElement {
     return this._transformManager !== null;
   }
 
+  /** Whether that is of a group with all in it, or of masks alone: nothing floats then. */
+  public get transformsGroup(): boolean { return this._together !== null; }
+
   /**
    * While text is being edited, puts the keyboard back in it (a click on a
    * font control took it away). Returns whether text is being edited.

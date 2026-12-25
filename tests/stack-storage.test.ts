@@ -75,7 +75,7 @@ describe('a stack with everything there is', () => {
       editor.app._renderThumbnail = async () => null;
       const before = await s.layers(), opacity = again ? 0.7 : 0.6;
       put.mockClear();
-      editor.app._buildContextValue().setLayerOpacity('g', opacity);
+      editor.app._buildContextValue().setLayerOpacity('g', opacity, true);
       await editor.save();
       expect(put).not.toHaveBeenCalled();
       expect(await s.layers()).toEqual(before.map(layer => (layer.id === 'g' ? { ...layer, opacity } : layer)));

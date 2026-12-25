@@ -65,7 +65,7 @@ describe('setLayerOpacity missing validation', () => {
     expect(initialOpacity).toBe(1.0);
 
     // Call setLayerOpacity with NaN
-    ctx.setLayerOpacity(layerId, NaN);
+    ctx.setLayerOpacity(layerId, NaN, true);
 
     // BUG: NaN is stored directly without validation.
     // Expected: opacity should be clamped to a valid value (e.g. 1.0 as default)
@@ -86,7 +86,7 @@ describe('setLayerOpacity missing validation', () => {
     const ctx = (app as any)._buildContextValue();
     const layerId = (app as any)._state.activeLayerId;
 
-    ctx.setLayerOpacity(layerId, Infinity);
+    ctx.setLayerOpacity(layerId, Infinity, true);
 
     const opacity = (app as any)._state.layers[0].opacity;
     expect(Number.isFinite(opacity)).toBe(true);
@@ -104,7 +104,7 @@ describe('setLayerOpacity missing validation', () => {
     const ctx = (app as any)._buildContextValue();
     const layerId = (app as any)._state.activeLayerId;
 
-    ctx.setLayerOpacity(layerId, -0.5);
+    ctx.setLayerOpacity(layerId, -0.5, true);
 
     const opacity = (app as any)._state.layers[0].opacity;
     expect(opacity).toBeGreaterThanOrEqual(0);
@@ -121,7 +121,7 @@ describe('setLayerOpacity missing validation', () => {
     const ctx = (app as any)._buildContextValue();
     const layerId = (app as any)._state.activeLayerId;
 
-    ctx.setLayerOpacity(layerId, 1.5);
+    ctx.setLayerOpacity(layerId, 1.5, true);
 
     const opacity = (app as any)._state.layers[0].opacity;
     expect(opacity).toBeLessThanOrEqual(1);
@@ -138,13 +138,13 @@ describe('setLayerOpacity missing validation', () => {
     const ctx = (app as any)._buildContextValue();
     const layerId = (app as any)._state.activeLayerId;
 
-    ctx.setLayerOpacity(layerId, 0.5);
+    ctx.setLayerOpacity(layerId, 0.5, true);
     expect((app as any)._state.layers[0].opacity).toBe(0.5);
 
-    ctx.setLayerOpacity(layerId, 0);
+    ctx.setLayerOpacity(layerId, 0, true);
     expect((app as any)._state.layers[0].opacity).toBe(0);
 
-    ctx.setLayerOpacity(layerId, 1);
+    ctx.setLayerOpacity(layerId, 1, true);
     expect((app as any)._state.layers[0].opacity).toBe(1);
   });
 });

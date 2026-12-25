@@ -2616,12 +2616,6 @@ export class DrawingApp extends LitElement {
     return false;
   }
 
-  private _onCommitOpacity(e: CustomEvent) {
-    const { layerId, before, after } = e.detail;
-    this.canvas?.pushLayerOperation({ type: 'opacity', layerId, before, after });
-    this._markDirty();
-  }
-
   private _onCropCommit(e: CustomEvent) {
     const { width, height, change } = e.detail;
     const { documentWidth, documentHeight } = this._state;
@@ -3554,17 +3548,34 @@ export class DrawingApp extends LitElement {
     });
   }
 
-  /** While a slider is held every change is seen but none recorded: the step it will be is kept by the canvas (`openStep`). */
+  /**
+   * The step under way of a slider that is held: while it is, every change is
+   * seen but none recorded, and the canvas keeps the step it will be. One of
+   * another slider, with another finger, is recorded first.
+   */
+  private _heldStep<T extends 'opacity' | 'props'>(type: T, layerId: string) {
+    const open = this.canvas?.openStep;
+    if (open?.type === type && open.layerId === layerId) return open as Extract<HistoryEntry, { type: T }>;
+    if (open) this.canvas.recordOpenStep();
+    return null;
+  }
+
+  private _setOpacity(id: string, opacity: number, done: boolean) {
+    const layer = this._state.layers.find(l => l.id === id);
+    if (!layer || !this._imageEditable) return;
+    const before = this._heldStep('opacity', id)?.before ?? layer.opacity, after = Math.max(0, Math.min(1, Number.isFinite(opacity) ? opacity : 1));
+    if (after !== layer.opacity) {
+      this._state = { ...this._state, layers: this._state.layers.map(l => (l === layer ? { ...layer, opacity: after } : l)) };
+      this._markDirty();
+    }
+    this.canvas?.holdStep(after === before ? null : { type: 'opacity', layerId: id, before, after });
+    if (done) this.canvas?.recordOpenStep();
+  }
+
   private _setAdjustment(id: string, settings: Adjustment['settings'], done: boolean) {
     const layer = this._state.layers.find(l => l.id === id);
     if (layer?.kind !== 'adjustment' || !this._imageEditable || this._state.childMode) return;
-    let open = this.canvas?.openStep;
-    if (open && (open.type !== 'props' || open.layerId !== id)) {
-      // Of another one, with another finger.
-      this.canvas.recordOpenStep();
-      open = null;
-    }
-    const before = open?.type === 'props' && open.before.adjustment ? open.before.adjustment : layer.adjustment;
+    const before = this._heldStep('props', id)?.before.adjustment ?? layer.adjustment;
     const set = { ...before, settings }, after = sameAdjustment(before, set) ? before : set;
     if (after !== layer.adjustment) {
       this._state = { ...this._state, layers: this._state.layers.map(l => (l === layer ? { ...layer, adjustment: after } : l)) };
@@ -3720,6 +3731,8 @@ export class DrawingApp extends LitElement {
         // A row may still be dragged when the project can't be changed any more.
         if (!this._imageEditable || this._state.childMode) return false;
         this._acceptPastedImage();
+        // What goes along with a group was settled as its transform began.
+        if (this.canvas?.transformsGroup) this.canvas.finishWork();
         return this._changeStack(({ layers, activeLayerId }) => moveLayers(layers, activeLayerId, ids, place));
       },
       setGroupClosed: (id: string, closed: boolean) => {
@@ -3755,18 +3768,7 @@ export class DrawingApp extends LitElement {
         this.canvas?.pushLayerOperation({ type: 'visibility', layerId: id, before, after: visible });
         this._markDirty();
       },
-      // Called continuously during slider drag — no history entry here to avoid spam.
-      // History is committed via the 'commit-opacity' event on pointerup. If the user
-      // switches projects mid-drag, the opacity is persisted but won't have an undo entry.
-      setLayerOpacity: (id: string, opacity: number) => {
-        const layer = this._state.layers.find(l => l.id === id);
-        if (!layer) return;
-        const safe = Number.isFinite(opacity) ? opacity : 1;
-        const clamped = Math.max(0, Math.min(1, safe));
-        const newLayers = this._state.layers.map(l => l.id === id ? { ...l, opacity: clamped } : l);
-        this._state = { ...this._state, layers: newLayers };
-        this._markDirty();
-      },
+      setLayerOpacity: (id: string, opacity: number, done: boolean) => this._setOpacity(id, opacity, done),
       renameLayer: (id: string, name: string) => {
         const layer = this._state.layers.find(l => l.id === id);
         if (!layer || layer.name === name) return;
@@ -5270,12 +5272,12 @@ export class DrawingApp extends LitElement {
               @navigator-pan=${this._onNavigatorPan}
               @navigator-zoom=${this._onNavigatorZoom}
             ></navigator-panel>
-            <layers-panel ?compact=${this._structured} @commit-opacity=${this._onCommitOpacity}></layers-panel>
+            <layers-panel ?compact=${this._structured}></layers-panel>
           </div>
         ` : ''}
       </div>
       ${this._isMobile && !this._state.childMode && !this._readOnly && !this._switching
-        ? html`<layers-panel @commit-opacity=${this._onCommitOpacity}></layers-panel>` : ''}
+        ? html`<layers-panel></layers-panel>` : ''}
       <confirm-dialog></confirm-dialog>
       <new-project-dialog></new-project-dialog>
       <resize-image-dialog></resize-image-dialog>

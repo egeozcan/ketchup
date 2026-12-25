@@ -539,6 +539,29 @@ describe('a group with masks, groups and adjustments in it', () => {
     await goesBack(s, before);
   });
 
+  it.each([
+    ['into it', ['e'], { parent: 'g', above: null }, 'a g[e b h[c d] adj] (g)'],
+    ['out of it', ['b'], { parent: null, above: 'e' }, 'a g[h[c d] adj] e b (g)'],
+  ])('is transformed before a layer goes %s, with what was in it as it was shown', async (_, ids, place, text) => {
+    for (const [, make] of CHANGES) {
+      const s = await open(), before = drawing(s), untouched = pixelsOf(s, 'e');
+      s.canvas.enterTransformMode();
+      make(s);
+      const waiting = looks(s);
+      // (As the layers are about to be changed.)
+      const changes = vi.spyOn(s.app, '_changeStack').mockImplementationOnce(() => { same(waiting, looks(s)); return false; });
+      s.ctx().moveLayers(ids, place);
+      expect([s.canvas.isTransformActive(), s.steps()]).toEqual([false, 1]);
+      changes.mockRestore();
+      expect(s.ctx().moveLayers(ids, place)).toBe(true);
+      expect([s.text(), s.steps()]).toEqual([text, 2]);
+      expect(pixelsOf(s, 'e')).toEqual(untouched);
+      s.canvas.undo();
+      s.canvas.undo();
+      expect(drawing(s)).toEqual(before);
+    }
+  });
+
   it('is dragged by the folder, also right after it got its mask, and the mask alone by that', async () => {
     const s = await cornered('a g[b c]', { active: 'g', tool: 'move' });
     s.select(20, 20, 40, 40);

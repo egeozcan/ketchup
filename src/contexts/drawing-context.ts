@@ -108,7 +108,8 @@ export interface DrawingContextValue {
   /** How much there is of each value in what an adjustment works on; null where there is nothing. */
   histogramBelow: (id: string) => Histogram | null;
   setLayerVisibility: (id: string, visible: boolean) => void;
-  setLayerOpacity: (id: string, opacity: number) => void;
+  /** Sets it again and again while the slider is held, and with `done` once it is let go of, as with `setAdjustment`. */
+  setLayerOpacity: (id: string, opacity: number, done: boolean) => void;
   renameLayer: (id: string, name: string) => void;
   toggleLayersPanel: () => void;
   setCropAspectRatio: (ratio: string) => void;

@@ -456,9 +456,6 @@ export interface LayerRowHost {
   renderRename(layer: Layer): TemplateResult;
   /** Moves the layer a row up or down. */
   step(id: string, up: boolean, e: Event): void;
-  onOpacityPointerDown(layer: Layer): void;
-  onOpacityInput(id: string, e: Event): void;
-  onOpacityChange(id: string, e: Event): void;
 }
 
 /** How the list is shown just now. */
@@ -564,6 +561,9 @@ function renderPicture(layer: Layer, host: LayerRowHost, withBadge: boolean) {
     ${withBadge && layer.alphaLocked ? html`<span class="lock-badge" title="Transparent pixels are locked">${lockClosed}</span>` : nothing}`;
 }
 
+/** What a slider in percent is at, 0 to 1. */
+const percentOf = (e: Event) => Number((e.target as HTMLInputElement).value) / 100;
+
 export function renderLayerRow(layer: Layer, layers: readonly Layer[], host: LayerRowHost, look: LayerListLook): TemplateResult {
   const { ctx } = host, { id, name } = layer, { compact, marks, moving } = look;
   const { activeLayerId } = ctx.state, isActive = id === activeLayerId, isMarked = marks?.has(id) ?? false;
@@ -629,9 +629,8 @@ export function renderLayerRow(layer: Layer, layers: readonly Layer[], host: Lay
         </div>
         <div class="opacity-row">
           <input type="range" min="0" max="100" aria-label=${`Opacity of ${name}`} .value=${String(Math.round(layer.opacity * 100))}
-            @pointerdown=${() => host.onOpacityPointerDown(layer)}
-            @input=${(e: Event) => host.onOpacityInput(id, e)}
-            @change=${(e: Event) => host.onOpacityChange(id, e)}
+            @input=${(e: Event) => ctx.setLayerOpacity(id, percentOf(e), false)}
+            @change=${(e: Event) => ctx.setLayerOpacity(id, percentOf(e), true)}
           />
           <span class="opacity-value">${Math.round(layer.opacity * 100)}%</span>
           ${compact ? steps() : nothing}
