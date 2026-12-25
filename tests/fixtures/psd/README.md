@@ -1,6 +1,9 @@
-# Files from Photoshop
+# PSDs
 
-What `tests/psd-fixtures.test.ts` opens. All of them are from the tests of
+What `tests/psd-fixtures.test.ts` opens. `everything.psd` is Ketchup's own: a
+drawing with everything there can be in one, exported in Chrome (December 2026).
+The block of its "Black and white", which Ketchup keeps as it comes, is that of
+`fill_adjustments.psd` of the project below. All others are from the tests of
 [psd-tools](https://github.com/psd-tools/psd-tools) (the folder
 `tests/psd_files`, December 2026), unchanged, and were published there under the
 MIT licence that is in `LICENSE`, "Copyright (c) 2019 Kota Yamaguchi". They were
@@ -24,3 +27,4 @@ those.
 | `north_america_newspaper.psd` | Adobe RGB |
 | `noise-gradient-cmyk.psd` | CMYK |
 | `artboard-duplicate.psd` | artboards, texts, shapes and smart objects |
+| `everything.psd` | all that Ketchup writes: groups, clipped ones of both kinds, masks, six adjustments, one of Photoshop's, names in several scripts |

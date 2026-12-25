@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fixture } from './fixture.ts';
 import { installStreams } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { opened, type Opened } from './psd-opened.ts';
@@ -7,12 +8,7 @@ import { opened, type Opened } from './psd-opened.ts';
 // the picture that it made of them. How they compare was found with all 648
 // that the plan counts; these are held to that.
 
-const FILES = import.meta.glob<string>('./fixtures/psd/*.{psd,psb}', { query: '?url&inline', import: 'default' });
-
-async function open(name: string): Promise<Opened> {
-  const url = await FILES[`./fixtures/psd/${name}`](), text = atob(url.slice(url.indexOf(',') + 1));
-  return opened(new Blob([Uint8Array.from(text, c => c.charCodeAt(0))]));
-}
+const open = async (name: string): Promise<Opened> => opened(await fixture(`psd/${name}`));
 
 /** How far the layers are from Photoshop's picture: by how many levels on average, and the share of pixels that are off by more than 12. */
 async function distance({ plan, result }: Opened): Promise<[mean: number, off: number]> {
@@ -125,4 +121,59 @@ describe('files from Photoshop', () => {
       }
     `);
   }, 20_000);
+});
+
+describe('a file that Ketchup wrote', () => {
+  // In a browser, where it was compared by what psd-tools and ImageMagick make of it, too.
+  it('opens as it was exported, but for what a PSD can\'t have', async () => {
+    const file = await open('everything.psd'), [mean, off] = await distance(file);
+    // In Chrome all of its pixels are within 2, and 99.7 % within 1; the canvas here rounds in another way.
+    expect(mean).toBeLessThanOrEqual(0.7);
+    expect([off, file.result.matches]).toEqual([0, true]);
+    expect(file.stack).toMatchInlineSnapshot(`"Paper Himmel über Köln Wiese Figure[Body+Light+Dark+Try+Hair] Kugel 球[Ball+Spot+Tint] Leaves[Leaf Leaf 2]+Veins Bright Curve Levels Warm Negative Σημείωση 😀 Leer Nothing[] Hidden Black and white"`);
+    expect([file.looks, file.becomes, file.also]).toMatchInlineSnapshot(`
+      [
+        [
+          "“Black and white” changes nothing: Ketchup has no “Black and white”",
+          "Colour balance in “Warm” may look different",
+        ],
+        [],
+        [],
+      ]
+    `);
+    expect(file.layers.map(layer => [
+      layer.name, layer.kind === 'adjustment' ? layer.adjustment.type : layer.blendMode, layer.opacity, ...(layer.visible ? [] : ['hidden']),
+      ...(layer.mask ? [`mask ${layer.mask.outside}${layer.mask.enabled ? '' : ' off'}${layer.mask.linked ? '' : ' unlinked'}`] : []),
+    ].join(' '))).toMatchInlineSnapshot(`
+      [
+        "Paper normal 1",
+        "Himmel über Köln normal 1 mask 255 unlinked",
+        "Wiese multiply 0.8",
+        "Body normal 1",
+        "Light normal 1",
+        "Dark normal 0.7",
+        "Try normal 1 hidden",
+        "Hair multiply 0.75 mask 0",
+        "Figure pass-through 1",
+        "Ball normal 1",
+        "Spot soft-light 1",
+        "Tint hue-saturation 0.5",
+        "Kugel 球 hard-light 0.9",
+        "Leaf normal 1",
+        "Leaf 2 overlay 1",
+        "Leaves normal 1",
+        "Veins normal 1",
+        "Bright brightness-contrast 1 mask 0",
+        "Curve curves 0.8",
+        "Levels levels 1",
+        "Warm color-balance 1",
+        "Negative invert 1 mask 0",
+        "Σημείωση 😀 normal 1",
+        "Leer normal 1",
+        "Nothing pass-through 1",
+        "Hidden normal 1 hidden",
+        "Black and white psd:blwh 1",
+      ]
+    `);
+  });
 });

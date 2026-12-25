@@ -69,31 +69,51 @@ export function pngBytes(width: number, height: number, rgba: number[] | Uint8Cl
 export const png = (width: number, height: number, rgba: number[] | null = [200, 40, 20, 255]) => (
   new Blob([pngBytes(width, height, rgba) as BlobPart], { type: 'image/png' }));
 
-/** What `pngBytes` made, decoded; null for whatever a browser wouldn't. */
-function decode(bytes: Uint8Array): ImageData | null {
+/** The rows of a PNG as they are, given what each was made of by what stands before it. */
+function unfiltered(rows: Uint8Array, stride: number, bytesPerPixel: number): Uint8Array {
+  const height = rows.length / (stride + 1), out = new Uint8Array(stride * height), at = (i: number, isThere: boolean) => (isThere ? out[i] : 0);
+  for (let y = 0; y < height; y++) {
+    const filter = rows[y * (stride + 1)], start = y * (stride + 1) + 1;
+    if (filter === 0) out.set(rows.subarray(start, start + stride), y * stride);
+    else for (let i = 0; i < stride; i++) {
+      const to = y * stride + i, left = at(to - bytesPerPixel, i >= bytesPerPixel), up = at(to - stride, y > 0), corner = at(to - stride - bytesPerPixel, y > 0 && i >= bytesPerPixel);
+      const by = left + up - corner, [a, b, c] = [left, up, corner].map(value => Math.abs(by - value));
+      const paeth = a <= b && a <= c ? left : b <= c ? up : corner;
+      out[to] = rows[start + i] + [0, left, up, (left + up) >> 1, paeth][filter];
+    }
+  }
+  return out;
+}
+
+/** A PNG of 8 bits in RGB, with alpha or without, decoded; null for whatever a browser wouldn't. */
+async function decode(bytes: Uint8Array): Promise<ImageData | null> {
   if (PNG_MAGIC.some((byte, i) => bytes[i] !== byte)) return null;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let at = 8, size: [number, number] | null = null, image: ImageData | null = null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), parts: Uint8Array[] = [];
+  let at = 8, size: [number, number, number] | null = null;
   while (at + 12 <= bytes.length) {
     const length = view.getUint32(at), end = at + 12 + length;
     if (end > bytes.length || view.getUint32(end - 4) !== crc32(bytes.subarray(at + 4, end - 4))) return null;
     const type = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
-    if (type === 'IHDR') size = [view.getUint32(at + 8), view.getUint32(at + 12)];
-    if (type === 'IDAT') {
-      const [width, height] = size!, rows = takeAll(bytes.subarray(at + 8, end - 4));
-      if (rows.length !== height * (1 + width * 4)) return null;
-      image = new ImageData(width, height);
-      for (let y = 0; y < height; y++) image.data.set(rows.subarray(y * (1 + width * 4) + 1, (y + 1) * (1 + width * 4)), y * width * 4);
-    }
+    if (type === 'IHDR') size = [view.getUint32(at + 8), view.getUint32(at + 12), bytes[at + 17] === 2 ? 3 : 4];
+    if (type === 'IDAT') parts.push(bytes.subarray(at + 8, end - 4));
     at = end;
   }
+  if (!size || !parts.length) return null;
+  const packed = joined(parts), [width, height, channels] = size, stride = width * channels;
+  // What was made here isn't compressed, and is there at once.
+  const rows = packed[2] <= 1 ? takeAll(packed)
+    : new Uint8Array(await readBlob(await new Response(new Blob([packed as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate')) as ReadableStream).blob()));
+  if (rows.length !== height * (1 + stride)) return null;
+  const image = new ImageData(width, height), pixels = unfiltered(rows, stride, channels);
+  if (channels === 4) image.data.set(pixels);
+  else for (let i = 0; i < width * height; i++) image.data.set([...pixels.subarray(i * 3, i * 3 + 3), 255], i * 4);
   return image;
 }
 
 /** `createImageBitmap` for PNGs of this file: a canvas, so that what draws canvases draws them. And a `toBlob` that makes such PNGs, whatever it is asked for. */
 export function installPictures() {
   const create = vi.fn(async (blob: Blob) => {
-    const image = decode(new Uint8Array(await readBlob(blob)));
+    const image = await decode(new Uint8Array(await readBlob(blob)));
     if (!image) throw new DOMException('The source image could not be decoded.', 'InvalidStateError');
     const canvas = document.createElement('canvas');
     // It isn't one of the page's own, for whoever counts those (`room`).
