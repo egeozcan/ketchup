@@ -5,13 +5,17 @@ A drawing app with stamps, and basic tools that run in the browser
 
 On browsers that support Progressive Web Apps, use the browser's install action to add Ketchup to your home screen or applications. Once the app has been loaded online, its interface is also available offline; drawings and projects remain in local browser storage.
 
-## Blend modes
+## Layers
+
+The panel on the right (on a phone, *Layers* at the bottom) lists the layers, the topmost first. A press on one makes it the one you paint on; the eye hides it, the padlock keeps what is see-through on it that way, and a double press on its name renames it. The buttons below the list add layers, group them, give them masks, add adjustments and delete; every command is in the menus, the **⋯** button or a right click on a layer.
+
+So a figure can be put together without ever spoiling a part of it: lines on a layer of their own; below them the colours, with the shadows on a *Multiply* layer clipped to them; all of it in a group, which moves as one; a photo behind it, cut out with a mask; and curves on top for the light of the whole. All of it can be undone, is stored with the project, and shows in an export as on the screen.
+
+### Blend modes
 
 In the layers panel, the list beside a layer's opacity says how it mixes with what is below it: sixteen modes, from Darken and Multiply to Hue and Luminosity. Over see-through areas a layer keeps its own colours, on screen as in an export.
 
-## Groups and clipping
-
-The buttons below the layers panel's list add, group and delete layers; all commands are in its menus: the **⋯** button, or a right click on a layer.
+### Groups and clipping
 
 - **Group** (Ctrl/Cmd+G) puts the active layer into a group, with what is clipped to it. A group can be hidden, faded or given a blend mode as one, and hold further groups; its triangle folds it. Grouping alone changes nothing in the picture: a new group lets its layers "Pass through". With Normal or another blend mode, they mix only among themselves first. **Ungroup** is Ctrl/Cmd+Shift+G.
 - **Clip to layer below** (Ctrl/Cmd+Alt+G) shows a layer only where the one below it has something, so you can shade a shape without going over its edge. Several in a row clip to the same layer, and stay with it when it changes places in the list, is grouped or duplicated. The same command releases it, as does the ↴ button beside the layer's blend mode.
@@ -28,7 +32,7 @@ The buttons below the layers panel's list add, group and delete layers; all comm
 
 To paint, or to move only what is selected, choose a layer: a group has no pixels of its own, though it may have a mask (below). In Child Mode, a layer that paint wouldn't show on is left alone, and what is painted goes on the topmost layer or on a new one above everything.
 
-## Masks
+### Masks
 
 A mask hides parts of a layer, or of a whole group, without deleting anything: paint on it to hide, and paint again to bring back.
 
@@ -41,7 +45,7 @@ A linked mask goes along when its layer, or the group around that, is moved or t
 
 If a stroke doesn't show because a mask, a group or the layer below hides it, the canvas tells you which.
 
-## Adjustment layers
+### Adjustment layers
 
 An adjustment changes the colours of everything below it without touching a pixel, so it can be altered or deleted at any time. The half-filled circle below the layers list adds one: *Brightness and contrast*, *Levels*, *Curves*, *Hue and saturation*, *Colour balance* or *Invert*.
 

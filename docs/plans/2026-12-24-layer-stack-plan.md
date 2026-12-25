@@ -209,9 +209,10 @@ picture = list(top level, see-through);  then laid on white, on the checkerboard
 `src/engine/stack-renderer.ts`: `renderStack(target, items, rect, source, base?)` puts the picture of `rect` on `target`, `items` being the tree's or a part of its top level, and `base` a picture of what lies below them. `rect` is in the pixels of `source`, which has a size of its own: that is all the renderer knows of scale. It works in tiles of 512², each made on scratch canvases from a small pool (one per open isolation; `mixed` needs 3), so its memory doesn't depend on the document.
 - `source` answers for each layer: its picture (its canvas, or a reduced copy), its mask's coverage of a rectangle, and what is live in either (§3.5). The two there are, at the document's size (`liveSource`) and reduced (`ReducedCopies`), are in `src/engine/stack-source.ts`.
 - A mask's tile is 0 (skip the layer in this tile), 255 (nothing to do) or bytes, which go through one small canvas. **No mask ever has a document-size canvas for showing it.**
-- Pixels are only read from a scratch canvas by way of one 512² `willReadFrequently` canvas, never from a layer or the picture. Reading a canvas makes a browser move all of it off the GPU; so a stack with adjustments costs one 1 MB readback per tile and adjustment, on a GPU too.
-- Scratch canvases are 513², and a document of at most 512² is made in two halves, because Chromium rounds a canvas drawn whole otherwise than a part of it. With that, 30 overlapping regions redone one by one gave exactly the full picture for twelve kinds of stack on documents of 64², 300², 512² and 1000², on an accelerated canvas too (1000²); without it, single levels were off with opacity and in groups.
-- `stackCost(items, rect, scale)` walks the same tree without drawing: how many megapixels `renderStack` would draw (every draw counts its area, three times if it resamples: 5 ms a megapixel against 1.6) and how many it would send through loops.
+- What goes through loops is read from a scratch canvas by way of another that is `willReadFrequently`, and the picture is never read: reading a canvas makes a browser move all of it off the GPU. So a stack with adjustments costs one 1 MB readback per tile and adjustment, on a GPU too.
+- **A layer is the other way round**: it has been read already, for history and by every save, so it isn't on the GPU, and to draw a tile of it there a browser copies all of it, 64 MB at 4096². Chrome holds on to such copies, but only up to 256 MB: ten layers of 2560² are quick, and of ten of 2816² all are copied again for every tile of every frame. So with more than 48 megapixels of layers (`readsLayers`) a tile takes its part of each by `getImageData` and draws that (`partOfLayer`), which gives the very same bytes. Without a GPU that takes 6 ms a megapixel instead of 2, and `stackCost` counts it so. And a small part of a layer that has changed is averaged for its reduced copy from what is read of it (`reducedPixels`), whatever there is of layers: undoing one long stroke names 65 of them. The numbers are in §3.10.
+- Scratch canvases are 513², or 257² for a rectangle of up to 256² (a dab, a block of a slice): a canvas is cleared whole, and copied whole before it is changed after something was drawn from it, which took longer than all the drawing in a small rectangle (§3.10). They are a pixel larger than what they are for, and a document of at most 512² is made in two halves, because Chromium rounds a canvas drawn whole otherwise than a part of it. With that, 30 overlapping regions redone one by one gave exactly the full picture for twelve kinds of stack on documents of 64², 300², 512² and 1000², on an accelerated canvas too (1000²); without it, single levels were off with opacity and in groups.
+- `stackCost(items, rect, scale)` walks the same tree without drawing: how many megapixels `renderStack` would draw (every draw counts its area, five times if it resamples and three times if it is of a layer that is read) and how many it would send through loops.
 
 `src/components/stack-view.ts` (a class with a host interface, like `SymmetryOverlay`) keeps **the picture**: a document-size canvas of the stack, see-through, and what of it is out of date: up to 64 regions, and what is larger by blocks of 256². `_composite` becomes: `_flat()` → today's code, on that array (an active layer that isn't in it counts as above all, so there is one flattened copy below it); else checkerboard, `stackView.draw(ctx)`, float outside the page, border. So pan and zoom are one `drawImage`. The first use frees `_layerStacks`, `_baseCache` and `_tintPreviewCanvas` (up to three document-size canvases) and makes one; going back to today's code frees the picture.
 - **`_flat()` is what everything in `drawing-canvas.ts` asks**: `flatLayers(layers)`, but null in two more cases, as today's code takes whatever is live for the active layer's own pixels:
@@ -219,10 +220,12 @@ picture = list(top level, see-through);  then laid on white, on the checkerboard
   - *with a group active, from the first frame that needs the picture until another item is made active*: a move or transform of it, a step of its opacity. No layer's canvas is touched before the release (§3.5), so today's code would show, sample and export a group being moved where it was. And going back flattens every layer anew (some 150 ms with eight of 4096²), after a release, Escape or Undo as well as whenever the slider touches 100%, for a path that is there for strokes, which a group never gets. Choosing another layer does that anyway, today too, and with it the picture goes. Only choosing a group makes no picture.
 - **What is out of date is found, not reported**: at each draw it compares a signature it kept of every layer (order, parent, kind, clipped, shown, mode, opacity, settings, canvas, revision, `Mask`; copied values, since undo changes layers in place). Same revision: nothing. Another: the regions `getEditsSince` knows, else all. Another `Mask`: the tiles that aren't the same object. Anything else: all. What a gesture has just committed is in the picture already (§3.5, *Release*).
 - **What a frame may cost.** Drawing is counted, loops are timed. On a GPU the time a draw takes in JavaScript says nothing, since it is only queued: on the emulated one 32 megapixels a frame took the script 0 ms and the frame 150. So a frame may hold **16 megapixels of drawing** (26 ms without a GPU; a sixth of what a step of the opacity slider draws today with six 4096² layers), or **24 ms of loops**, by the milliseconds per megapixel the last ones took, or shares of both that add up to one. The time of a loop includes the readback before it, which waits for all that is still queued, so it is true on a GPU too. Only loops over 60,000 pixels or more are learned from: that readback and the writing back take a moment however few there are, and going by a single dab a whole page would seem to take seconds and be shown soft.
-- If bringing the visible tiles up to date fits that, a draw does it, as always for a document of 1000² with ten layers and no loops. For a single change outside a drag (undo, a fill, an eye pressed) four times as much counts as fitting: a tenth of a second after a press disturbs less than a picture that goes soft and sharp again. Otherwise (a slider's or float's drag on a large document, the first draw) it shows **the reduced picture**: the same renderer at 1/2, 1/4, 1/8…, the finest that fits, never coarser than half the view's own resolution. For it, it keeps reduced copies of layers and masks, and the picture of everything below the lowest top-level item that changes, so a drag redoes only that item and what is above. (The first such frame also makes the copies: 5.5 ms for a 4096² layer. The same cap keeps them to some 64 MB together.)
+- If bringing the visible tiles up to date fits that, a draw does it, as always for a document of 1000² with ten layers and no loops. For a single change outside a drag (undo, a fill, an eye pressed), and for what the view still lacks when a drag ends, four times as much counts as fitting: a tenth of a second after a press or a release disturbs less than a picture that goes soft and sharp again, or that stays soft two or three times as long while slices make it. Otherwise (a slider's or float's drag on a large document, the first draw) it shows **the reduced picture**: the same renderer at 1/2, 1/4, 1/8…, the finest that fits, never coarser than half the view's own resolution. For it, it keeps reduced copies of layers and masks, and the picture of everything below the lowest top-level item that changes, so a drag redoes only that item and what is above. (The first such frame also makes the copies: 5.5 ms for a 4096² layer. The same cap keeps them to some 64 MB together.) What is reduced in parts, as a mask's tiles and a stroke's are, must not be drawn smaller part by part: the browser mixes the last pixels of a part with the nothing beyond it, and a mask that lets everything through let through 144 of 255 along the edges of its tiles, as lines in the picture during a drag. So a mask's bytes and what a commit or an undo changed of a layer are averaged, and a stroke's tiles are made with a margin that is left out.
 - **One picture per drag.** A drag (of a slider, a layer, a float or its handles) that has needed the reduced picture once keeps it until it is let go, so the display never goes back and forth; a float at rest is in the full one. A stroke is never the reason to leave the full one, whatever a frame of it costs: a brush is at most 150 px wide, so a frame's region is seldom over 400², and even a swipe of 1000 px within one frame takes 44 ms in `mixed`. (Many symmetric copies or wide scatter cost more, and nothing else changes.)
 - **The full picture follows in slices**, one an animation frame, none while a pointer is down: first the reduced picture once more at the view's resolution if it was coarser, then the full one, 256² at a time, visible blocks first. It takes over once what is visible is done; the reduced one and its copies go 2 s after. A slice starts at 4 megapixels, doubles to 8 while frames come within 20 ms of each other, halves down to 1 when one takes over 34, and holds at most 8 ms of loops. (With 16 it was a task of over 50 ms here.) (On the emulated GPU 160 megapixels queued by a clock that said "under 8 ms" went out in one go and held a frame up for 733 ms; in such slices the longest took 117, and all was done in 1300.)
 - So at rest the screen shows the document's own pixels at every zoom, those an export has; during such a drag, only the order of reducing and blending differs.
+
+Measured before it was built, at 100% (what it came to is in §3.10):
 
 | 4096², ms | plain, 10 layers | mixed |
 |---|---|---|
@@ -242,7 +245,7 @@ Loops, per megapixel: tables 9–14 ms, hue/saturation 31 on a painting (noise: 
 | | where `_flat()` is null |
 |---|---|
 | `renderFlattened`, `saveCanvas`, `exportImage` | the picture, brought up to date, on the background; with `leaveOut`, `renderStack` without those; with `maxSide`, the picture reduced (the canvas size dialog asks for its thumbnail that way too, of plain drawings as well) |
-| project thumbnail | as now, a small copy of the display (`_renderThumbnail`), whichever picture that shows. An autosave comes 500 ms after a change and mustn't bring the picture up to date in one go: 1500 ms for `mixed`. While a mask is shown alone it is `drawReduced`, or the project list would show the drawing as its mask |
+| project thumbnail | as now, a small copy of the display (`_renderThumbnail`), whichever picture that shows. An autosave comes 500 ms after a change and mustn't bring the picture up to date in one go: some two seconds for `mixed`. While a mask is shown alone it is `drawReduced`, or the project list would show the drawing as its mask |
 | the export dialog's `layers` | what is visible at the top level, by name; all but pixel layers with nothing clipped to them are marked `compound`, and never the "paper" that is left out |
 | eyedropper on all layers, loupe | `renderStack` of the 11 × 11 pixels under the pointer, on white, each time (under 1.5 ms). No sampling buffer, and nothing else is brought up to date |
 | wand on all layers (`flattenedPixels`), Child Mode's bucket | a `PixelSource` over `renderStack`, read in the slices they run in now |
@@ -374,6 +377,76 @@ Merge, flatten, apply, delete and clear keep all they replace in their entry. Wh
 
 The API doesn't change: `exportImage` renders the picture. The model maps to Photoshop's one to one: order and groups to section dividers (`pass`, open or closed), `clipped` to clipping, `mask` with `outside`, `enabled`, `linked` to the mask's default colour, disabled and position flags, the six kinds to `brit`/`CgEd`, `levl`, `curv`, `hue2`, `blnc`, `nvrt`. What those hold beyond ours (hue ranges, vibrance) is the next feature's to keep or bake.
 
+### 3.10 What it came to
+
+Measured on the production build with `docs/performance/profile.js` (groups `stack` and `stack-stored`, which make the drawings of the top of this page), against the build before this branch, in headless Chromium: medians in ms, 4096 × 4096, all of the page in view (15% zoom). The tables of §3.3 were measured before anything was built, at 100% and on a machine that was about 1.6 times as fast at the time.
+
+**Plain drawings are as quick as before.** Ten layers:
+
+| | before | now |
+|---|---|---|
+| a pan step / a press with a 120 px brush / a frame of the stroke / its release | 0.4 / 28 / 10.8 / 88 | 0.5 / 27 / 9.8 / 94 |
+| undo / redo of it | 11.8 / 11.9 | 12.4 / 12.2 |
+| a step of the active layer's opacity / of the top one's / an eye | 1.4 / 1.3 / 1.2 | 1.2 / 1.1 / 1.2 |
+| export as PNG | 727 | 638 |
+| storing everything / one dab / loading | 8560 / 27 / 1820 | 8340 / 27 / 1930 |
+
+A session of strokes, erasing, a fill, a move, opacity, eyes, undo and redo gave the same bytes on the display and in an export, the same layers, history entries and stored records in both builds. The other groups of that script (strokes, fills, merging, cropping, adding layers, viewing) came out the same too, but for one: *undoing* a merge takes longer, 27 against 17 ms with two layers of 2048² and 45 against 25 with eight. Every canvas that is brought back is tried out by reading one pixel of it (`allocateLayerCanvas`), without which Undo could stop half way for want of memory (§3.6).
+
+**What is new**, for eight of ten plain layers in a group, and for `mixed`:
+
+| | plain | mixed |
+|---|---|---|
+| a pan step / press / frame of a stroke / release | as above | 3.4 / 31 / 13.4 / 85 |
+| undo / redo of it | | 99 / 106 |
+| a frame of a stroke on a mask / its release / undo | | 14.5 / 108 / 41 |
+| a frame in which 120² / 200² / 400² of the document change | | 8.8 / 11.5 / 44 |
+| a step of the opacity / of a curve, reduced to 1/8 | | 6.3 / 6.0 |
+| the picture made anew: its first frame, reduced / the full one after that | | 158 / 4600 |
+| the group (all but the paper in `mixed`) moved: first frame / the next ones / release | 42 / 12 / 83 | 155 / 51 / 668 |
+| undo of it | 388 | 625 |
+| the group turned: Ctrl/Cmd+T / a frame / ✓ | 357 / 21 / 1830 | 611 / 71 / 2920 |
+| merging the group / undo of that | 420 / 403 | 2520 / 596 |
+| export as PNG | | 471 |
+| storing everything / one dab / loading | | 12700 / 38 / 2430 |
+
+- The full picture of `mixed` takes 4.6 s and not the 1.5 of §3.3: that is 2.4 s of work here, of which a frame gets 8 ms of loops, so one block of 256² at a time. The longest frame of all this was the first, which makes the reduced copies. Pointers, pan and zoom are as quick meanwhile, and what is in view comes first: at 100% it is there in 0.1 s.
+- Moving or turning twelve layers with masks, clipping and a curve at once can't be shown any coarser than half the view's resolution, and then takes 50 to 70 ms a frame, 15 to 20 frames a second, in a document of 2048² too. A group of plain layers is quick.
+
+**On a GPU, emulated** (the same drawings; read them as relative):
+
+| | before the branch, plain | now, plain | now, mixed |
+|---|---|---|---|
+| press / frame of a stroke / release | 117 / 27 / 245 | 119 / 26 / 152 | 175 / 56 / 226 |
+| undo / redo | 27 / 27 | 24 / 24 | 204 / 224 |
+| a step of the opacity | 744 | 627 | 14 |
+| a frame of a stroke on a mask | | | 59 |
+
+It was far worse for `mixed` at first: 824 ms a frame, on a mask as well, 3.9 s for the release and up to 10 for undo, because the browser copied all of every layer to the GPU for each tile, and for undo for each of the 65 rectangles a long stroke is kept as. Reading what is needed of the layers instead (§3.3) made it what the table says. Up to ten layers of 2048² or 2560² the browser keeps up by itself, with 40 ms a frame. (That a step of the opacity takes so long in a *plain* drawing there is the old path, which goes through all the layers at full size; it was so before.)
+
+**What was found on the way and mended**, besides that:
+- Lines showed in the reduced picture along the tiles of a mask that lets everything through, and round those of a stroke (§3.3).
+- A small region cost as much as a tile of 512², as scratch canvases are cleared and copied whole. With one of 257² for small ones a region of 120² takes 2.9 ms instead of 4.6, and the full picture of `mixed` 2.4 s of work instead of 4.5.
+- `blendKeepingAlpha`, for clipped layers, adjustments and brushes on a locked layer, looks separable modes up in a table of 256² and is 2.5 to 3.5 times as fast, to the same bytes.
+- When a slider was let go the picture stayed soft for 100 to 230 ms in a drawing of 800 × 600, though the full one takes 40: it had to fit in a single frame. Now it has four, as undo has.
+
+**Memory**, for six layers of 2048² (25.2 megapixels):
+
+| | megapixels of canvases in all |
+|---|---|
+| flat, with the copies it is drawn from | 30.2 |
+| a stack, with its picture instead of those | 29.7 |
+| a slider of it held (eight reduced copies of 512²) / 4.5 s after | 32.7 / 30.1 |
+| painting on a mask (its surface, and a stroke's buffers, which stay as they always did) / once that mask isn't edited | 46.9 / 42.7 |
+| the group turned three times, undone and redone | 43.0 |
+| flattened, with the merge to undo | 22.0 |
+| another project, of 400 × 300 | 5.4 |
+| the element out of the page / the editor given up for good | 30.4 / 1.0 |
+
+What is left at the end are three scratch canvases of 513², which all editors on the page share.
+
+**Whether it is right**: `tests/stack-session.test.ts` goes through 60 random steps of every kind and after each undoes all, redoes all and reloads; some 230 such sessions with other seeds, of 60 to 140 steps, found nothing that wasn't the test's own. In a browser, regions redone one by one equal the picture made whole byte for byte in seven sizes, read or drawn (on the emulated GPU up to 57 bytes are off by at most 4), and a drawing with everything in it came out the same after a reload, undoing and redoing all, Child Mode and back, an export, an embedding page and a second tab taking it over, at 1280 × 800, 1024 × 768, 820 × 1180, 844 × 390 and 390 × 844.
+
 ## 4. Left out, and why
 
 - **Fill and gradient layers, layer styles, vector masks, smart objects**: each a feature; gradients come later in the series.
@@ -428,6 +501,6 @@ Every package: British English in the texts, tests that fail without the change,
 *Browser*: every slider live at 4096² with six layers (frames under 40 ms); the editor for each kind whole and without scrolling at 1366 × 650, 1024 × 768, 844 × 390, 667 × 375 and 390 × 844, clear of the chip; on the phone the drawing stays visible while a slider moves; the editor by keyboard alone; export equals the screen.
 
 ### 7. The whole of it
-*Files*: `docs/performance/profile.js` (a `stack` group), `README.md` (a section "Layers"), `CLAUDE.md` (a section "The layer stack" in place of the flat list's), fixes wherever they fall.
+*Files*: `docs/performance/profile.js` (the groups `stack` and `stack-stored`), `README.md` (a section "Layers"), `CLAUDE.md` (a section "The layer stack" in place of the flat list's), fixes wherever they fall (`stack-renderer.ts`, `stack-source.ts`, `stack-view.ts`, `blend-math.ts`; §3.10).
 A drawing as people make them (paper, line art, clipped shades, a masked photo, groups, two adjustments), made from nothing on desktop, tablet and phone, saved, reloaded, exported, embedded, handed to a second tab. Entering and leaving Child Mode with it. The tables of §3.3 measured on the build, plain drawings against the build before the branch, and the results put into this document as §3.10. Memory of the picture, reduced copies and surfaces after closing, switching projects and leaving the page.
-*Tests*: one long scripted session with random operations of all kinds (seeded; `tests/mask-session.test.ts` is a short one for layers and masks. For the reload, note that the canvases of the tests keep no pixels in a PNG, which a tiny opaque patch is stored as, and clip only to a rectangle, so a float over the page's edge on a clipped layer shows more in them than in a browser), after each of which undoing all and redoing all gives the same picture, structure and masks, and a reload the same again.
+*Tests*: `tests/stack-session.test.ts`, one long scripted session with random operations of all kinds (seeded; `tests/mask-session.test.ts` is a short one for layers and masks. For the reload, note that the canvases of the tests keep no pixels in a PNG, which a tiny opaque patch is stored as, and clip only to a rectangle, so a float over the page's edge on a clipped layer shows more in them than in a browser), after each of which undoing all and redoing all gives the same picture, structure and masks, and a reload the same again.
