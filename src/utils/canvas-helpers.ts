@@ -192,10 +192,11 @@ function checkRawSize(width: number, height: number) {
  * of its own. A browser deflates or inflates a piece in one go, on this thread,
  * and a blob's own stream hands over 2 MB at once, which can take it 200 ms.
  */
-function inPieces(source: Blob, size: number): ReadableStream<Uint8Array<ArrayBuffer>> {
+function inPieces(source: Blob, size: number, onProgress?: (share: number) => void): ReadableStream<Uint8Array<ArrayBuffer>> {
   let at = 0;
   return new ReadableStream<Uint8Array<ArrayBuffer>>({
     async pull(controller) {
+      onProgress?.(Math.min(1, at / source.size));
       if (at >= source.size) {
         controller.close();
         return;
@@ -208,8 +209,8 @@ function inPieces(source: Blob, size: number): ReadableStream<Uint8Array<ArrayBu
 }
 
 /** Everything in `parts` as one deflate stream. Only for a browser that `canCompress()` trusts with it. */
-export function deflate(parts: BlobPart[]): Promise<Blob> {
-  return new Response(inPieces(new Blob(parts), PIECE_BYTES).pipeThrough(new CompressionStream('deflate'))).blob();
+export function deflate(parts: BlobPart[], onProgress?: (share: number) => void): Promise<Blob> {
+  return new Response(inPieces(new Blob(parts), PIECE_BYTES, onProgress).pipeThrough(new CompressionStream('deflate'))).blob();
 }
 
 /**
@@ -260,14 +261,14 @@ export async function inflateTo(
   }
 }
 
-async function encodeRaw(imageData: ImageData): Promise<Blob> {
+async function encodeRaw(imageData: ImageData, onProgress?: (share: number) => void): Promise<Blob> {
   const header = new ArrayBuffer(RAW_HEADER_BYTES);
   const view = new DataView(header);
   RAW_MAGIC.forEach((b, i) => view.setUint8(i, b));
   view.setUint32(4, RAW_VERSION);
   view.setUint32(8, imageData.width);
   view.setUint32(12, imageData.height);
-  const compressed = await deflate([imageData.data as unknown as BlobPart]);
+  const compressed = await deflate([imageData.data as unknown as BlobPart], onProgress);
   return new Blob([header, compressed], { type: 'application/octet-stream' });
 }
 
@@ -468,6 +469,8 @@ export async function blobToCanvas(
 // Raw deflate output above this share of the pixel bytes means photo-like
 // content, where PNG's per-row filters usually compress much better.
 const PNG_TRY_RATIO = 0.25;
+/** From how many bytes of pixels on it is worth a canvas to have an image encoded quickly: deflating 4 MB takes 0.1 s. */
+const QUICK_FROM_BYTES = 4 * 1024 * 1024;
 
 /** Every pixel fully opaque: then a canvas round trip (premultiplied) is exact. */
 function isOpaque(imageData: ImageData): boolean {
@@ -480,11 +483,17 @@ function isOpaque(imageData: ImageData): boolean {
  * Encode ImageData for storage: lossless raw+deflate where available, else PNG.
  * An opaque image that deflates poorly is stored as PNG when that is smaller;
  * PNG is lossless only without transparency, and loading reads both.
+ *
+ * With `quickly`, for what someone waits for, a large opaque one is a PNG at once,
+ * though that can be somewhat larger: browsers make one several times as fast
+ * as they deflate, a photo of 12 megapixels in 0.3 s instead of 1.5 s.
  */
-export async function imageDataToBlob(imageData: ImageData): Promise<Blob> {
+export async function imageDataToBlob(imageData: ImageData, { quickly = false, onProgress }: { quickly?: boolean; onProgress?: (share: number) => void } = {}): Promise<Blob> {
   if (await canCompress()) {
-    const raw = await encodeRaw(imageData);
-    if (raw.size > imageData.data.length * PNG_TRY_RATIO && isOpaque(imageData)) {
+    const png = quickly && imageData.data.length >= QUICK_FROM_BYTES && isOpaque(imageData) && await encodePng(imageData).catch(() => null);
+    if (png) return png;
+    const raw = await encodeRaw(imageData, onProgress);
+    if (!quickly && raw.size > imageData.data.length * PNG_TRY_RATIO && isOpaque(imageData)) {
       const png = await encodePng(imageData).catch(() => null);
       if (png && png.size < raw.size) return png;
     }

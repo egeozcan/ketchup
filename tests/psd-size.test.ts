@@ -129,6 +129,8 @@ describe('how much smaller', () => {
 
   it('is told of the picture by itself', async () => {
     onDevice(1);
+    // A PNG, which large ones are stored as, isn't one here that can be read again.
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, done) { done(this.width > 256 ? null : new Blob(['png'])); });
     const picture = [new Uint8Array(24_000_000).fill(99)], plan = await readPsd(await psdFile({ width: 6000, height: 4000, mode: 1, picture, layers: [{ name: 'A' }, { name: 'B' }] }));
     expect(plan).toMatchObject({ scale: 2, flatScale: 1, hasPicture: true });
     const large = await openedFlat({ width: 6000, height: 6000, mode: 1, picture: [new Uint8Array(36_000_000).fill(99)] });

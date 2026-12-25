@@ -94,7 +94,9 @@ export async function readPictureFile(file: File, { signal, onStep }: Omit<Readi
   } finally {
     close();
   }
-  const imageBlobRef = await blobs.put(await imageDataToBlob(pixels));
+  const onProgress = (share: number) => onStep?.('Reading the picture', (1 + share) / 2);
+  const imageBlobRef = await blobs.put(await imageDataToBlob(pixels, { quickly: true, onProgress }));
+  onProgress(1);
   signal?.throwIfAborted();
   const layer: SerializedPixelLayer = { id: generateUUID(), name, visible: true, opacity: 1, blendMode: 'normal', alphaLocked: false, imageBlobRef };
   return {

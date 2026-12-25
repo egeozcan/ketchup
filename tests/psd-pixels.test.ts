@@ -70,6 +70,8 @@ describe('channels', () => {
   });
 
   it('that are wider than what is read at a time come in several strips', async () => {
+    // A PNG, which large ones are stored as, isn't one here that can be read again.
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, done) { done(this.width > 256 ? null : new Blob(['png'])); });
     const at = (x: number, y: number) => [x % 251, y, (x + y) % 256, 255];
     // All four are of the same pixels, over a million, which are made only once.
     const layer = painted('', [0, 0, 9000, 130], at), { [-1]: alpha, 0: red, 1: green, 2: blue } = layer.channels!;

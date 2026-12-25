@@ -259,7 +259,7 @@ function* imageBatches<T extends { width: number; height: number }>(images: T[])
 export async function serializeImages(images: ImageData[], blobs: BlobStore): Promise<SerializedImageData[]> {
   const result: SerializedImageData[] = [];
   for (const batch of imageBatches(images)) {
-    const encoded = await Promise.all(batch.map(imageDataToBlob));
+    const encoded = await Promise.all(batch.map(data => imageDataToBlob(data)));
     const refs = blobs.putMany ? await blobs.putMany(encoded) : await Promise.all(encoded.map(b => blobs.put(b)));
     batch.forEach(({ width, height }, i) => result.push({ width, height, blobRef: refs[i] }));
   }

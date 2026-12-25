@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readPictureFile } from '../src/files/open-file.ts';
 import { StorageQuotaError } from '../src/storage/errors.ts';
+import type { SerializedPixelLayer } from '../src/utils/storage-serialization.ts';
 import * as canvasHelpers from '../src/utils/canvas-helpers.ts';
 import { HeldBlobs } from '../src/utils/project-contents.ts';
 import { freshTools, toolSettingsRecord } from '../src/utils/tool-settings-record.ts';
@@ -62,6 +64,16 @@ describe('what a file is, whatever its name and type say', () => {
     expect(s.name()).toBe('Untitled');
     expect(s.layers().map(l => l.name)).toEqual(['Layer 1', 'Cat']);
     expect(await s.names()).toEqual(['Untitled']);
+  });
+
+  it('a large picture is stored as a PNG, which takes a fraction of the time, and says how far it is', async () => {
+    const steps: number[] = [], file = new File([png(1100, 1000, [1, 2, 3, 255])], 'Cat.png');
+    const { contents: { state, blobs } } = await readPictureFile(file, { onStep: (_step, share) => { steps.push(share); } });
+    const [layer] = state.layers as SerializedPixelLayer[];
+    expect(blobs.get(layer.imageBlobRef)!.type).toBe('image/png');
+    expect(await canvasHelpers.blobToImageData(blobs.get(layer.imageBlobRef)!, 1100, 1000).then(({ data }) => [...data.slice(0, 4)])).toEqual([1, 2, 3, 255]);
+    expect(steps.at(-1)).toBe(1);
+    expect(steps).toEqual([...steps].sort((a, b) => a - b));
   });
 
   it.each<[string, () => File, string]>([

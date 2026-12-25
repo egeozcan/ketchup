@@ -79,7 +79,7 @@ export class MadeLayers {
     const { _page: page, blobs } = this, small = this._grid.image();
     const pixels = content && await pixelsOf(content, page, this._structure, this._colours, this._grid, small, slices);
     if (!pixels) return { record: { imageBlobRef: await this._blank() }, isWhole: true };
-    const { place: { x, y, w, h }, image, isWhole } = pixels, blobRef = await blobs.put(await imageDataToBlob(image));
+    const { place: { x, y, w, h }, image, isWhole } = pixels, blobRef = await blobs.put(await imageDataToBlob(image, { quickly: true }));
     const canvas = makeLayerCanvas(small.width, small.height);
     canvas.getContext('2d')!.putImageData(small, 0, 0);
     // One with little on it is a blank page and that.

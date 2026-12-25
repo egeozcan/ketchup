@@ -225,7 +225,7 @@ class Plan implements PsdPlan {
     if (!isWhole) notes.add(isCut ? 'cut' : 'pictureDamaged');
     const record: SerializedPixelLayer = {
       id: generateUUID(), name: this._name, visible: true, opacity: 1, blendMode: 'normal', alphaLocked: false,
-      imageBlobRef: await blobs.put(await imageDataToBlob(image)),
+      imageBlobRef: await blobs.put(await imageDataToBlob(image, { quickly: true })),
     };
     const picture = onWhite(small);
     return { contents: await this._contents([record], blobs, page, picture, signal), picture, matches: null, isUnexplained: false, notes: notes.sentences(), scale };
