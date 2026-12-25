@@ -20,7 +20,7 @@ export default defineConfig({
         start_url: '/ketchup/',
         // The installed app opens these on a double-click (Chromium on
         // computers), in the window that is there; see `launch-files.ts`.
-        file_handlers: [{ action: '/ketchup/', accept: { 'application/x-ketchup': ['.ketchup'] } }],
+        file_handlers: [{ action: '/ketchup/', accept: { 'application/x-ketchup': ['.ketchup'], 'image/vnd.adobe.photoshop': ['.psd', '.psb'] } }],
         launch_handler: { client_mode: ['focus-existing', 'auto'] },
         icons: [
           {

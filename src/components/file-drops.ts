@@ -5,13 +5,16 @@ export interface FileDropsHost {
   /**
    * What the frame round the drawing says while a file is over it, which may
    * be nothing (''); null if a drop would do nothing. All that is known of a
-   * file by then is whether the browser takes it for a picture.
+   * file by then is whether the browser takes it for a picture it can show.
    */
   offer(isPicture: boolean): string | null;
   drop(files: File[]): void;
   /** `offered` is another. */
   requestUpdate(): void;
 }
+
+/** A Photoshop file is one to some systems, but browsers can't show it. */
+const isPicture = (type: string) => /^image\/(?!.*(photoshop|psd))/.test(type);
 
 const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
 
@@ -72,7 +75,7 @@ export class FileDrops {
     }
     e.preventDefault();
     const files = [...e.dataTransfer!.items].filter(({ kind }) => kind === 'file');
-    const offered = this._host.offer(files.every(({ type }) => type.startsWith('image/')));
+    const offered = this._host.offer(files.every(({ type }) => isPicture(type)));
     e.dataTransfer!.dropEffect = offered === null ? 'none' : 'copy';
     this._show(offered);
   };

@@ -6,6 +6,7 @@ import { isBrushBlendMode, type BlendMode, type BrushDescriptor, type GroupBlend
 import { copyDescriptor, getPresetById, MAX_BRUSH_SIZE, MIN_BRUSH_SIZE } from '../engine/brush-presets.js';
 import { BrushLibrary, toBrushPreset } from '../engine/brush-library.js';
 import { AbrParseError } from '../engine/abr/errors.js';
+import type { PsdPlan } from '../engine/psd/index.js';
 import type { TipMask } from '../engine/tip-mask.js';
 import type { Mask } from '../engine/mask.js';
 import { transformSelection } from '../engine/mask-ops.js';
@@ -21,14 +22,15 @@ import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, Sto
 import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, ProjectStateRecord, SerializedLayer, SerializedLayerMask, SerializedMask } from '../storage/types.js';
 import { stateBlobRefs } from '../storage/types.js';
 import { createLayerCanvas, canvasToBlob, freeCanvas, hasPaper, imageDataToBlob, makeLayerCanvas } from '../utils/canvas-helpers.js';
-import { FIRST_PAGE, HeldBlobs, addProject, brushInUse, noBrushes, storedContents, withoutUnnamed, type ProjectContents, type StoredState } from '../utils/project-contents.js';
+import { FIRST_PAGE, HeldBlobs, addProject, brushInUse, noBrushes, storedContents, storedSize, withoutUnnamed, type ProjectContents, type StoredState } from '../utils/project-contents.js';
 import { makeBackup, restoreBackup, roomInStorage, summaryOf } from '../files/backup.js';
 import { readKetchupFile, writeKetchupFile, type KetchupBackup } from '../files/ketchup-file.js';
 import { checkContents, describeParts } from '../files/check-contents.js';
 import { BRUSH_NOT_ADDED, FileProblem, NOT_READ, UNKNOWN_KIND, asFileProblem, brushUnread, partsDamaged, quoted, withoutFeatures } from '../files/file-problem.js';
-import { readPictureFile, readProjectFile, type ReadProject } from '../files/open-file.js';
+import { nameOfFile, readPictureFile, readProjectFile, type ReadProject } from '../files/open-file.js';
+import { noticeOf, openPsd, openPsdUnasked, type PsdKind, type ReadPsd } from '../files/open-psd.js';
 import { fileKind, pictureSize, type FileKind } from '../files/sniff.js';
-import { loadPart } from '../utils/load-part.js';
+import { NotLoaded, loadPart } from '../utils/load-part.js';
 import {
   addAdjustment, addCopy, addLayer, addMask, applyMask, clearLayers, deleteLayers, deleteMask, duplicateLayers, flattenLayers, groupLayers,
   invertMask, mergeLayers, mergeVisible, moveLayers, toggleClipping, toggleMask, toggleMaskLink, ungroupLayers, type StackChange,
@@ -201,6 +203,9 @@ function historyRecordBlobRefs(record: ProjectHistoryRecord): BlobRef[] {
 /** Largest .abr file read (bigger libraries exist, but not for a browser to hold twice over). */
 const MAX_ABR_FILE_BYTES = 512 * 1024 * 1024;
 
+/** What can be opened as a project of its own. */
+type OpenedKind = Exclude<FileKind, 'brushes'>;
+
 /** What takes a while of opening a file, before anything of it is stored: the rest is its project being opened. */
 const READING_SHARE = 0.6;
 
@@ -368,6 +373,7 @@ export class DrawingApp extends LitElement {
       border-radius: 4px;
       background: #4a90d9;
       font-size: 13px;
+      white-space: nowrap;
     }
 
     .notice button {
@@ -1426,8 +1432,8 @@ export class DrawingApp extends LitElement {
   @state() private _projectGone = false;
   /** A short message about something that happened to the project list or the open project. */
   @state() private _notice = '';
-  /** A button in the notice that says `of`. */
-  private _noticeButton: { of: string; label: string; press: () => void } | null = null;
+  /** A button in the notice that says `of`, for as long as that shows, and with `stays` after a press too. */
+  private _noticeButton: { of: string; label: string; press: () => void; stays?: boolean } | null = null;
   /** Saving that work as a new project. */
   @state() private _keeping = false;
   /** Waiting to load a project another tab is still saving. */
@@ -4510,6 +4516,8 @@ export class DrawingApp extends LitElement {
     // Nothing edits again here after storage was upgraded elsewhere (a load
     // or hand-over under way may have made the tab editable since).
     if (this._updateRequired && !this._readOnly) this._readOnly = true;
+    // (It may hold on to pictures.)
+    if (this._noticeButton && this._noticeButton.of !== this._notice) this._noticeButton = null;
     this._syncTipImage();
     // In Child Mode the select tool is only there for a float (Ctrl/Cmd+T or a
     // paste), and nobody could tell why the canvas did nothing after that.
@@ -4656,7 +4664,7 @@ export class DrawingApp extends LitElement {
     const picker = this._filePicker;
     if (!picker || this._openFileDialog?.busy) return;
     // Touch devices don't know our type, and some of them grey out what isn't of those asked for.
-    picker.accept = window.matchMedia?.('(pointer: fine)').matches ? '.ketchup,image/*' : '';
+    picker.accept = window.matchMedia?.('(pointer: fine)').matches ? '.ketchup,.psd,.psb,image/*' : '';
     picker.value = '';
     picker.click();
   }
@@ -4716,7 +4724,7 @@ export class DrawingApp extends LitElement {
     }
     const only = candidates.length > 1 ? `Ketchup opens one file at a time: this is ${quoted(file.name)}.` : '';
     if (!isLayer) {
-      await this._openFile(file, kind as 'project' | 'picture', only);
+      await this._openFile(file, kind as OpenedKind, only);
       return;
     }
     await this.canvas.dropPicture(file);
@@ -4728,7 +4736,7 @@ export class DrawingApp extends LitElement {
     let first: { file: File; kind: FileKind | null } | null = null;
     for (const candidate of files) {
       const file = 'getFile' in candidate ? await candidate.getFile() : candidate, kind = await fileKind(file);
-      if (kind === 'project' || kind === 'picture') return { file, kind };
+      if (kind === 'project' || kind === 'psd' || kind === 'picture') return { file, kind };
       first ??= { file, kind };
     }
     return first;
@@ -4738,18 +4746,33 @@ export class DrawingApp extends LitElement {
     if (kind === 'brushes') return 'Import brushes from the brush menu';
     if (kind === null) return UNKNOWN_KIND;
     if (this.embedded && !isLayer) return 'This page opens and saves the drawing';
-    if (kind === 'psd') return UNKNOWN_KIND;
     if (this._stranded) return KEEP_FIRST;
     if (this._betweenProjects) return TRY_AGAIN;
     return isLayer && !this._imageEditable ? "This drawing can't be changed here just now" : null;
   }
 
-  private async _openFile(file: File, kind: 'project' | 'picture', only: string) {
+  private async _openFile(file: File, kind: OpenedKind, only: string) {
     const dialog = this._openFileDialog!, signal = dialog.start(file.name);
     this._noteWait(dialog);
     const options = { signal, onStep: (step: string, share: number) => dialog.progress(step, share * READING_SHARE), ask: dialog.ask.bind(dialog) };
     let size = 0;
+    const open = (read: ReadProject) => {
+      size = storedSize(read.contents);
+      return this._openContents(read, signal, (done, total) => (
+        dialog.progress(`Opening layer ${Math.min(done + 1, total)} of ${total}`, READING_SHARE + (1 - READING_SHARE) * done / total)));
+    };
     try {
+      if (kind === 'psd') {
+        const plan = await this._planPsd(file, nameOfFile(file), signal);
+        const done = await openPsd(plan, file.name, { ...options, ask: report => dialog.askPsd(report), tell: report => dialog.updatePsd(report) }, open);
+        if (!done) {
+          dialog.dismiss();
+          return;
+        }
+        dialog.finish();
+        this._sayOpened(done.read, [...(only ? [only] : []), ...done.opened]);
+        return;
+      }
       const read = kind === 'project' ? await readProjectFile(file, options) : await readPictureFile(file, options);
       if (!read) {
         dialog.dismiss();
@@ -4760,16 +4783,38 @@ export class DrawingApp extends LitElement {
         if (only) this._say(only);
         return;
       }
-      for (const blob of read.contents.blobs.values()) size += blob.size;
-      const notes = await this._openContents(read, signal, (done, total) => (
-        dialog.progress(`Opening layer ${Math.min(done + 1, total)} of ${total}`, READING_SHARE + (1 - READING_SHARE) * done / total)));
+      const notes = await open(read);
       dialog.finish();
       const notice = [...(only ? [only] : []), ...notes].join(' ');
       if (notice) this._notice = notice;
     } catch (err) {
       if (signal.aborted) return;
-      dialog.fail((asFileProblem(err, { signal, size }) as FileProblem).message);
+      dialog.fail((asFileProblem(err, { signal, size }) as FileProblem).message, !(err instanceof NotLoaded) ? null
+        : err.isUpdated ? { label: 'Reload', press: () => { void this._reloadForUpdate(); } } : { label: 'Try again', press: () => { void this.openFiles([file]); } });
     }
+  }
+
+  /** What is in a PSD. Few files are one, so what reads them is loaded for it. */
+  private async _planPsd(file: Blob, name: string, signal?: AbortSignal): Promise<PsdPlan> {
+    const { readPsd } = await loadPart(
+      () => import('../engine/psd/index.js'), { purpose: 'open Photoshop files', isUpdated: this._updateReady || this._updateRequired });
+    return readPsd(file, { name, signal });
+  }
+
+  /** Says that a PSD is open, and `notes`; until it is dismissed if something of it was lost, with the report for whoever wonders what. */
+  private _sayOpened(read: ReadPsd, notes: readonly string[]) {
+    const { report } = read, { text, stays, hasMore } = noticeOf(read), notice = [text, ...notes].join(' ');
+    if (stays || notes.length) this._notice = notice;
+    else this._showPassingNotice(notice, hasMore ? 10_000 : undefined);
+    if (!hasMore) return;
+    const press = () => { if (!this._openFileDialog?.busy) this._openFileDialog?.showPsd(report); };
+    this._noticeButton = { of: notice, label: 'What differs', press, stays: true };
+  }
+
+  private _pressNotice() {
+    const { press, stays } = this._noticeButton!;
+    if (!stays) this._notice = '';
+    press();
   }
 
   /** Restores what the person chooses of a backup, beside what is here, and says what came of it. */
@@ -4856,23 +4901,38 @@ export class DrawingApp extends LitElement {
   }
 
   /**
-   * Replace the document with the project in a Ketchup file, layers, masks and
-   * all, with empty history and the whole page in view. `notes` say what the
-   * person should know of it, such as features of a newer Ketchup that are
-   * missing. What can't be opened as it is rejects with an error whose `name` is
-   * `FileProblem` and whose `message` is for people, and leaves the document
-   * as it was; so does `signal`, with its reason.
+   * Replace the document with the project in a Ketchup file, or a PSD, layers,
+   * masks and all, with empty history and the whole page in view. `notes` say
+   * what the person should know of it, such as features of a newer Ketchup that
+   * are missing, or what a PSD has that is lost here. A PSD that is too large is
+   * made smaller, which they say too; `psd: 'flat'` opens the picture that is
+   * saved in it as a single layer. What can't be opened as it is rejects with
+   * an error whose `name` is `FileProblem` and whose `message` is for people,
+   * and leaves the document as it was; so does `signal`, with its reason.
    */
-  openProject(source: Blob, options: { name?: string; signal?: AbortSignal } = {}): Promise<{ notes: string[] }> {
-    const { signal } = options;
+  openProject(source: Blob, options: { name?: string; psd?: PsdKind; signal?: AbortSignal } = {}): Promise<{ notes: string[] }> {
+    const { name, psd = 'layers', signal } = options;
+    const open = (contents: ProjectContents) => this._replaceWith(async (previous, goBack) => (
+      this._storeAndEnter(await this._forHost(contents, name, previous), { signal, goBack })));
     return this._replaceDocumentInTurn(async () => {
       signal?.throwIfAborted();
+      if (await fileKind(source) === 'psd') {
+        let size = 0;
+        try {
+          const plan = await this._planPsd(source, name ?? (source instanceof File ? nameOfFile(source) : 'Untitled'), signal);
+          return { notes: await openPsdUnasked(plan, psd, signal, async contents => {
+            size = storedSize(contents);
+            return (await open(contents)).notes;
+          }) };
+        } catch (err) {
+          throw asFileProblem(err, { signal, size });
+        }
+      }
       const { contents, unknown, leftOut, bytes } = await readKetchupFile(source, { signal });
       const damaged = await checkContents(contents, { signal });
       if (damaged.length > 0) throw new FileProblem(partsDamaged(describeParts(damaged)));
       try {
-        const { notes } = await this._replaceWith(async (previous, goBack) => (
-          this._storeAndEnter(await this._forHost(contents, options.name, previous), { signal, goBack })));
+        const { notes } = await open(contents);
         return { notes: [...unknown.length ? [withoutFeatures(unknown)] : [], ...leftOut.length ? [brushUnread(leftOut)] : [], ...notes] };
       } catch (err) {
         throw asFileProblem(err, { signal, size: bytes });
@@ -5091,13 +5151,13 @@ export class DrawingApp extends LitElement {
   }
 
   /** A notice that needs no answer, gone by itself; it doesn't take the place of one that may matter more. */
-  private _showPassingNotice(text: string) {
+  private _showPassingNotice(text: string, forMs = 6000) {
     if (this._notice && this._notice !== this._passingNotice) return;
     clearTimeout(this._passingNoticeTimer);
     this._notice = this._passingNotice = text;
     this._passingNoticeTimer = window.setTimeout(() => {
       if (this._notice === text) this._notice = '';
-    }, 6000);
+    }, forMs);
   }
 
   private _passingNotice = '';
@@ -6013,7 +6073,7 @@ export class DrawingApp extends LitElement {
               <div class="notice" role="status">
                 <span>${this._notice}</span>
                 ${this._noticeButton?.of === this._notice ? html`
-                  <button class="notice-action" @click=${() => { this._notice = ''; this._noticeButton!.press(); }}>${this._noticeButton.label}</button>
+                  <button class="notice-action" @click=${() => this._pressNotice()}>${this._noticeButton.label}</button>
                 ` : ''}
                 <button aria-label="Dismiss" @click=${() => { this._notice = ''; }}>×</button>
               </div>

@@ -5,10 +5,14 @@ import { brushesAdded, countOf, sizeOfChoice, summaryOf, type RestoreChoice, typ
 import { brushesNotRestored, cannotBeRestored, mayNotFit, withoutFeatures } from '../files/file-problem.js';
 import type { BackupProject, KetchupBackup } from '../files/ketchup-file.js';
 import type { FileQuestion } from '../files/open-file.js';
+import type { PsdReport, PsdWay } from '../files/open-psd.js';
 import { dayAndMonth, timeOfDay } from '../utils/dates.js';
 import { formatFileSize } from '../utils/export-image.js';
 import { moveInMenu } from '../utils/menu-keys.js';
 import { EditorDialog } from './editor-dialog.js';
+import {
+  drawPsdPictures, psdFacts, psdNews, psdReportStyles, renderPsdReport, renderPsdWays, type PsdLook, type PsdReportHost,
+} from './psd-report.js';
 import { copyIcon, toolIcons } from './tool-icons.js';
 
 /** Nobody needs to be shown the work on a small file. */
@@ -27,6 +31,14 @@ export interface BackupOffer {
   free: number | null;
 }
 
+/** What there is to do about a file that couldn't be opened. */
+export interface FailureAction {
+  label: string;
+  press: () => void;
+}
+
+const FIRST_LOOK: PsdLook = { enlarged: null, unfolded: new Set(), way: null };
+
 /** Says that a project of a backup is here too, and how it is to the one there: of the same day, by the clock. */
 function changedHere(here: number, there: number): string {
   if (here === there) return 'Here too, unchanged';
@@ -36,8 +48,9 @@ function changedHere(here: number, there: number): string {
 
 /**
  * Shows how far a file is read, asks what has to be asked about it, and says
- * why it can't be opened. Of a backup it has the list to choose from, shows how
- * far that is restored, and what came of it.
+ * why it can't be opened. Of a PSD it shows what will differ, with the ways to
+ * open it to choose from, and once more when that is done. Of a backup it has
+ * the list to choose from, shows how far that is restored, and what came of it.
  */
 @customElement('open-file-dialog')
 export class OpenFileDialog extends EditorDialog {
@@ -196,11 +209,11 @@ export class OpenFileDialog extends EditorDialog {
       overflow: hidden;
       clip-path: inset(50%);
     }
-  `];
+  `, psdReportStyles];
 
   /** Mostly what calls it off. In a list one begins at its top; Enter restores from there too. */
   protected override get _firstField() {
-    return this._chosen ? '.stop' : '.cancel';
+    return this._chosen ? '.stop' : this._failure || this._report ? '.primary' : '.cancel';
   }
 
   @state() private _title = '';
@@ -217,6 +230,13 @@ export class OpenFileDialog extends EditorDialog {
   @state() private _row = 0;
   @state() private _isStopping = false;
   @state() private _restored: Restored | null = null;
+  /** Of a PSD: while it is asked about, or once it is open. */
+  @state() private _report: PsdReport | null = null;
+  @state() private _look = FIRST_LOOK;
+  /** The last one that was shown of this file. */
+  private _asked: PsdReport | null = null;
+  private _wayChosen: ((way: PsdWay | null) => void) | null = null;
+  @state() private _failureAction: FailureAction | null = null;
   /** Resolves what is asked with the list, while that is shown. */
   @state() private _chosen: ((choice: RestoreChoice | null) => void) | null = null;
   private _openRestored: (id: string) => void = () => {};
@@ -248,9 +268,10 @@ export class OpenFileDialog extends EditorDialog {
   progress(step: string, share: number) {
     if (!this._reading) return;
     this._step = step;
-    this._share = Math.max(this._share, Math.min(1, share));
+    // Below a report it may begin anew.
+    this._share = Math.max(this._report ? 0 : this._share, Math.min(1, share));
     const now = Date.now();
-    if (!this.open || now - this._spokenAt < SPOKEN_EVERY_MS) return;
+    if (!this.open || this._report || now - this._spokenAt < SPOKEN_EVERY_MS) return;
     this._spokenAt = now;
     this._spoken = step;
   }
@@ -267,6 +288,69 @@ export class OpenFileDialog extends EditorDialog {
         resolve(goOn);
       };
     });
+  }
+
+  /** Shows what a PSD has and what becomes of it, and asks how to open it; null if not at all. */
+  askPsd(report: PsdReport): Promise<PsdWay | null> {
+    if (!this._reading) return Promise.resolve(null);
+    this._title = report.fileName;
+    this._subtitle = psdFacts(report);
+    // The second time it is there for what is new.
+    this._spoken = psdNews(report, this._asked);
+    this._setReport(report);
+    this._showNow();
+    void this.updateComplete.then(() => { if (this._wayChosen) this._takeFocus(); });
+    return new Promise(resolve => {
+      this._wayChosen = way => {
+        this._wayChosen = null;
+        this._report = null;
+        this._title = `Opening ${this._fileName}`;
+        this._subtitle = null;
+        this._spoken = '';
+        // Its layers may be done in part; the picture isn't begun.
+        if (way?.as === 'flat') this._share = 0;
+        resolve(way);
+        void this.updateComplete.then(() => { if (this.open) this._takeFocus(); });
+      };
+    });
+  }
+
+  /** There is more to show or say while that is asked. */
+  updatePsd(report: PsdReport) {
+    if (!this._wayChosen) return;
+    this._spoken = psdNews(report, this._report) || this._spoken;
+    this._setReport(report);
+  }
+
+  /** The report on a file that is open. */
+  showPsd(report: PsdReport) {
+    this._close();
+    this._fileName = this._title = report.fileName;
+    this._subtitle = psdFacts(report);
+    this._spoken = '';
+    this._setReport(report);
+    this._show();
+  }
+
+  private _setReport(report: PsdReport) {
+    const chosen = this._look.way, same = report.ways.filter(({ as }) => as === chosen?.as);
+    this._report = this._asked = report;
+    this._look = { ...this._look, way: same.find(({ scale }) => scale === chosen?.scale) ?? same[0] ?? report.ways[0] ?? null };
+  }
+
+  private _reportHost: PsdReportHost = {
+    enlarge: enlarged => { this._look = { ...this._look, enlarged }; },
+    unfold: (list, isOn) => {
+      const unfolded = new Set(this._look.unfolded);
+      if (isOn) unfolded.add(list);
+      else unfolded.delete(list);
+      this._look = { ...this._look, unfolded };
+    },
+    choose: way => { this._look = { ...this._look, way }; },
+  };
+
+  protected override updated() {
+    if (this._report) drawPsdPictures(this.renderRoot, this._report);
   }
 
   /** Whether it is about a backup, which what becomes of the open project doesn't touch. */
@@ -326,11 +410,13 @@ export class OpenFileDialog extends EditorDialog {
     this._close();
   }
 
-  /** Says why it can't be opened. */
-  fail(why: string) {
+  /** Says why it can't be opened, and offers what may help. */
+  fail(why: string, action: FailureAction | null = null) {
     this._reading = null;
+    this._wayChosen?.(null);
     this._showNow();
     this._failure = why;
+    this._failureAction = action;
     // The button that had the focus is gone with the rest.
     void this.updateComplete.then(() => { if (this.open) this._takeFocus(); });
   }
@@ -347,8 +433,10 @@ export class OpenFileDialog extends EditorDialog {
     this._reading = null;
     this._answer?.(false);
     this._chosen?.(null);
+    this._wayChosen?.(null);
     super._close();
-    this._offer = this._restored = null;
+    this._offer = this._restored = this._report = this._asked = this._failureAction = null;
+    this._look = FIRST_LOOK;
     this._isStopping = false;
     this._pictures.forEach(url => URL.revokeObjectURL(url));
     this._pictures.clear();
@@ -367,9 +455,17 @@ export class OpenFileDialog extends EditorDialog {
   }
 
   protected override _apply() {
-    if (this._answer) this._answer(true);
-    else if (this._failure || this._restored) this._close();
+    if (this._failure) this._leaveFailure();
+    else if (this._answer) this._answer(true);
+    else if (this._wayChosen) this._wayChosen(this._look.way);
+    else if (this._restored || this._report) this._close();
     else if (this._chosen) this._restore();
+  }
+
+  private _leaveFailure() {
+    const action = this._failureAction;
+    this._close();
+    action?.press();
   }
 
   private _restore() {
@@ -408,8 +504,11 @@ export class OpenFileDialog extends EditorDialog {
     const close = (label: string) => html`<button type="button" class="cancel" @click=${() => this._cancel()}>${label}</button>`;
     const face = (body: TemplateResult, buttons: TemplateResult, title = this._title) => (
       this._renderDialog(title, this._subtitle, html`<span class="spoken" role="status">${this._spoken}</span>${body}`, buttons));
+    const closeAlone = html`<button type="button" class="primary cancel" @click=${() => this._close()}>Close</button>`;
     if (this._failure) {
-      return face(html``, html`<button type="button" class="primary cancel" @click=${() => this._close()}>Close</button>`, this._title.replace(/^Opening/, "Couldn't open"));
+      return face(html``, this._failureAction ? html`
+        ${close('Close')}
+        <button type="button" class="primary" @click=${() => this._leaveFailure()}>${this._failureAction.label}</button>` : closeAlone, this._title.replace(/^Opening/, "Couldn't open"));
     }
     if (this._question) {
       const { sentences, goOn } = this._question;
@@ -418,8 +517,13 @@ export class OpenFileDialog extends EditorDialog {
         <button type="button" class="primary" @click=${() => this._apply()}>${goOn}</button>`);
     }
     if (this._chosen) return face(this._renderList(this._offer!), html`${this._renderRoom(this._offer!)} ${close('Cancel')} ${this._renderRestore()}`);
-    if (this._restored) {
-      return face(this._renderRestored(this._restored), html`<button type="button" class="primary cancel" @click=${() => this._close()}>Close</button>`);
+    if (this._restored) return face(this._renderRestored(this._restored), closeAlone);
+    if (this._report) {
+      const report = renderPsdReport(this._report, this._look, this._reportHost);
+      return face(report, this._wayChosen ? html`
+        ${renderPsdWays(this._report, this._look, this._reportHost)}
+        ${close('Cancel')}
+        <button type="button" class="primary" @click=${() => this._apply()}>Open</button>` : closeAlone);
     }
     return face(html`
       <div class="bar" role="progressbar" aria-label=${this._title} aria-valuemin="0" aria-valuemax="100" aria-valuenow=${Math.round(this._share * 100)}>

@@ -106,7 +106,7 @@ export function listed(parts: readonly string[]): string {
 }
 
 /** Errors of a `Blob` that can no longer be read: its file changed, moved or went away with its disk. */
-const isReadError = (error: unknown) => (
+export const isReadError = (error: unknown): boolean => (
   error instanceof DOMException && (error.name === 'NotReadableError' || error.name === 'NotFoundError'));
 
 /**

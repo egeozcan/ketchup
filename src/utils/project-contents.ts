@@ -126,6 +126,9 @@ export function newBlobRef(): BlobRef {
   return createBlobRef(generateUUID());
 }
 
+/** The bytes there have to be room for to store it. */
+export const storedSize = ({ blobs }: ProjectContents): number => [...blobs.values()].reduce((sum, { size }) => sum + size, 0);
+
 /**
  * A blob store that only holds what is put in it, for making contents with
  * what else puts records into storage.

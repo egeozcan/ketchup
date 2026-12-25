@@ -41,7 +41,7 @@ export type FileKind = 'project' | 'psd' | 'brushes' | 'picture';
  * know is the type asked, or the name, and then only whether to try it as a
  * picture. Null for everything else.
  */
-export async function fileKind(file: File): Promise<FileKind | null> {
+export async function fileKind(file: Blob & { name?: string }): Promise<FileKind | null> {
   const head = await read(file, 0, KIND_BYTES), size = head.byteLength;
   if (size < 4) return null;
   // One of ours that something took for text on the way is still one, and damaged.
@@ -49,7 +49,7 @@ export async function fileKind(file: File): Promise<FileKind | null> {
   if (says(head, 0, '8BPS')) return size >= 6 && [1, 2].includes(head.getUint16(4)) ? 'psd' : null;
   if (isPicture(head)) return 'picture';
   if (isBrushes(head)) return 'brushes';
-  return file.type.startsWith('image/') || /\.svg$/i.test(file.name) ? 'picture' : null;
+  return file.type.startsWith('image/') || /\.svg$/i.test(file.name ?? '') ? 'picture' : null;
 }
 
 function isPicture(head: DataView): boolean {

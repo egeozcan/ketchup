@@ -42,7 +42,6 @@ const places: [string, (s: App) => EventTarget][] = [
 ];
 
 describe('what a file is, whatever its name and type say', () => {
-  const psd = (name: string, type = '') => new File([of(text('8BPS'), big(1, 2), Array(30).fill(0))], name, { type });
   const brushes = new File([of(big(6, 2), big(2, 2), text('8BIMsamp'))], 'Leaves.abr');
 
   it.each(places)('a project dropped on %s opens as one of its own', async (_where, on) => {
@@ -66,8 +65,6 @@ describe('what a file is, whatever its name and type say', () => {
   });
 
   it.each<[string, () => File, string]>([
-    ['a PSD', () => psd('poster.psd'), "Ketchup can't open this kind of file"],
-    ['a PSD called a PNG', () => psd('poster.png', 'image/png'), "Ketchup can't open this kind of file"],
     ['brushes', () => brushes, 'Import brushes from the brush menu'],
     ['text', () => new File(['hello there'], 'notes.txt'), "Ketchup can't open this kind of file"],
     ['nothing', () => new File([], 'empty.ketchup'), "Ketchup can't open this kind of file"],
@@ -476,6 +473,6 @@ describe('Ctrl/Cmd+O', () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: fine)', addEventListener() {}, removeEventListener() {} }));
     expect(press(s.app, 'O', { ctrlKey: false, metaKey: true })).toBe(true);
     expect(click).toHaveBeenCalledTimes(2);
-    expect(picker.accept).toBe('.ketchup,image/*');
+    expect(picker.accept).toBe('.ketchup,.psd,.psb,image/*');
   });
 });
