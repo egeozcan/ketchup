@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readPictureFile } from '../src/files/open-file.ts';
 import { StorageQuotaError } from '../src/storage/errors.ts';
+import type { PixelLayer } from '../src/types.ts';
 import type { SerializedPixelLayer } from '../src/utils/storage-serialization.ts';
 import * as canvasHelpers from '../src/utils/canvas-helpers.ts';
 import { HeldBlobs } from '../src/utils/project-contents.ts';
@@ -288,6 +289,39 @@ describe('the progress of an opening', () => {
     // Which was once too late: it is open.
     expect(s.name()).toBe('Dragon');
     expect(dialog.open).toBe(false);
+  });
+
+  it('called off late leaves the mask edited that was, and the frame of a crop where it was', async () => {
+    const { s, files } = await app(), { dialog } = dialogOf(s, 'open-file-dialog');
+    s.draw(3);
+    s.context().layerCommand('add-mask');
+    s.context().setMaskColor('#808080');
+    s.context().setTool('crop');
+    await s.app.updateComplete;
+    const frame = { x: 1, y: 2, w: 3, h: 4 }, canvases = new Set(s.layers().map(l => (l as PixelLayer).canvas));
+    s.app.canvas.setCropFrame(frame);
+    const work = () => ({ ring: s.app._state.editMask, colour: s.app._state.maskColor, frame: s.app.canvas.cropFrame, buttons: s.app.canvas._cropActionsVisible });
+    const before = work();
+    expect(before).toEqual({ ring: true, colour: '#808080', frame, buttons: true });
+    const progress = dialog.progress.bind(dialog);
+    dialog.progress = (step: string, share: number) => {
+      dialog._showNow();
+      progress(step, share);
+      if (step.startsWith('Opening layer')) dialog._close();
+    };
+    await files.pick(await fileOf(await project('Dragon', 3)));
+    await s.opened();
+    expect(s.name()).toBe('Untitled');
+    // It was read from storage again.
+    expect(s.layers().some(l => canvases.has((l as PixelLayer).canvas))).toBe(false);
+    expect(work()).toEqual(before);
+    expect(s.app._leftWork).toBeNull();
+    // Of one that opens nothing goes on.
+    delete dialog.progress;
+    await files.pick(await fileOf(await project('Dragon', 3)));
+    await s.opened();
+    expect(s.name()).toBe('Dragon');
+    expect(work()).toMatchObject({ ring: false, frame: null, buttons: false });
   });
 
   it('isn\u2019t shown for what is there at once, and a second file waits for no one', async () => {

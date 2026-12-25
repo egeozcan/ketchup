@@ -53,6 +53,7 @@ import {
   isCorruptRecord, MalformedRecordError, type LayersOptions, type LoadedMasks, type SavedLayerMask, type SerializedPixelLayer,
 } from '../utils/storage-serialization.js';
 import { selectionShapeForShortcut, toolForShortcut, CHILD_TOOL_SET } from './tool-icons.js';
+import type { CropRect } from '../tools/crop.js';
 import { normalizeStampSize } from '../tools/stamp-size.js';
 import { MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
 import { normalizeStabilizer } from '../engine/stabilizer.js';
@@ -1310,7 +1311,7 @@ export class DrawingApp extends LitElement {
         this.canvas?.cancelGesture();
         // As stored now, not as it is on screen: its lock was let go of for
         // the other's, and it may have had to make room.
-        await (goBack ? goBack() : this._enterProject(previous, () => this._loadProject(previous.id), true))
+        await (goBack ? goBack() : this._returnTo(previous))
           .catch(backErr => console.error('Could not return to the previous document:', backErr));
         if (this._currentProject?.id !== meta.id) await this._projectService!.deleteProject(meta.id).catch(() => {});
       }
@@ -1319,6 +1320,21 @@ export class DrawingApp extends LitElement {
       this._projectList = await this._backend!.projects.list().catch(() => this._projectList);
       throw err;
     }
+  }
+
+  /**
+   * Opens `previous` again, which another project was to take the place of,
+   * with what isn't stored of how it was being worked on: whether a mask is
+   * edited, or the next stroke would go to the layer, and the frame of a crop.
+   */
+  private async _returnTo(previous: StorageProjectMeta) {
+    const left = this._leftWork;
+    await this._enterProject(previous, () => this._loadProject(previous.id), true);
+    if (left?.project !== previous.id || this._currentProject?.id !== previous.id || this._readOnly || this._noCanvas) return;
+    const { activeLayerId, editMask, maskAlone, maskColor, cropFrame } = left;
+    this._state = { ...this._state, maskColor };
+    if (editMask && activeLayerId === this._state.activeLayerId) this._editMask(activeLayerId, true, maskAlone);
+    if (cropFrame) this.canvas?.setCropFrame(cropFrame);
   }
 
   /** Opens a project by the person's choice, once the open one is stored. */
@@ -1464,6 +1480,9 @@ export class DrawingApp extends LitElement {
     this._notice = '';
     // A press still down would otherwise leave half a stroke for the save.
     this.canvas?.cancelGesture();
+    // (Not all of the state, which has the layers.)
+    const { activeLayerId, editMask, maskAlone, maskColor } = this._state;
+    this._leftWork = this._currentProject && { project: this._currentProject.id, activeLayerId, editMask, maskAlone, maskColor, cropFrame: this.canvas?.cropFrame ?? null };
     // What was asked for before this still comes of a selection being worked out.
     if (!dropText && this._selectionSettled) await this._selectionSettled;
     // Commit any float so the save captures the layer with
@@ -1502,8 +1521,12 @@ export class DrawingApp extends LitElement {
 
   /** Ends the opening started by `_beginSwitch` that didn't reach a load (or whose load ended). */
   private _endSwitch(request: number) {
-    if (request === this._switchRequest) this._switching = false;
+    if (request !== this._switchRequest) return;
+    this._switching = false;
+    this._leftWork = null;
   }
+  /** How the project was being worked on that is being left, for the way back (`_returnTo`). */
+  private _leftWork: Pick<DrawingState, 'activeLayerId' | 'editMask' | 'maskAlone' | 'maskColor'> & { project: string; cropFrame: CropRect | null } | null = null;
   /** Counts project openings: one that a later opening replaced does nothing more. */
   private _enterGeneration = 0;
   /** Ends the latest opening's wait for another tab's save. */
@@ -3495,7 +3518,7 @@ export class DrawingApp extends LitElement {
       console.error('Failed to load project:', err);
       this._sayUnreadable(projectId);
       if (previous) {
-        await this._enterProject(previous, () => this._loadProject(previous.id), true);
+        await this._returnTo(previous);
         return;
       }
       // What is stored stays as it is: saving this blank document under its

@@ -6036,6 +6036,18 @@ export class DrawingCanvas extends LitElement {
     } as unknown as PointerEvent, x, y));
   }
 
+  /** The frame of the crop being set up; null without one. */
+  public get cropFrame(): CropRect | null {
+    return this._cropRect && { ...this._cropRect };
+  }
+
+  /** Goes on with a crop that an opening cut short which came to nothing. */
+  public setCropFrame(frame: CropRect) {
+    if (this._ctx.value?.state.activeTool !== 'crop') return;
+    this._cropRect = { ...frame };
+    this._drawCropPreview();
+  }
+
   /** Cancel the active crop, clearing the overlay. */
   public cancelCrop() {
     if (!this._cropRect) return;
