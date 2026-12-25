@@ -246,13 +246,13 @@ export class LayerPlanner {
     return found({ from: 'channels', record });
   }
 
-  /** Puts what is clipped into what can be here, where nothing can be clipped to an adjustment. */
+  /** Puts what is clipped into what can be here, where nothing can be clipped to an adjustment, and leaves out what couldn't be kept. */
   private _settled(layers: PlannedLayer[], depth: number): PlannedLayer[] {
     const settled: PlannedLayer[] = [];
     for (let i = 0; i < layers.length;) {
       const base = layers[i++], over: PlannedLayer[] = [];
       base.clipped = false;
-      while (layers[i]?.clipped) over.push(layers[i++]);
+      for (; layers[i]?.clipped; i++) if (!isMissing(layers[i])) over.push(layers[i]);
       if (over.length && base.record?.blocks.get('clbl')?.[0] === 0) this._notes.add('clippedApart', base.noted);
       if (base.kind === 'adjustment') {
         settled.push(...this._withoutBase(base, over, depth));
@@ -266,7 +266,7 @@ export class LayerPlanner {
 
   /** An adjustment and what was clipped to it, which Photoshop shows as far as that goes. */
   private _withoutBase(adjustment: PlannedLayer, over: PlannedLayer[], depth: number): PlannedLayer[] {
-    const { noted, opacity, visible, mask, blendMode } = adjustment, self = adjustment.adjustment ? [adjustment] : [];
+    const { noted, opacity, visible, mask, blendMode } = adjustment, self = isMissing(adjustment) ? [] : [adjustment];
     if (over.length === 0) return self;
     for (const layer of over) Object.assign(layer, { clipped: false, wasCut: true });
     if (blendMode !== 'normal' && over.some(({ visible }) => visible)) this._notes.add('unadjusted', noted, modeOf(adjustment.record!.mode).label);
@@ -300,6 +300,9 @@ export class LayerPlanner {
 type Say = (kind: NoteKind, detail?: string) => void;
 
 const ARTBOARDS = ['artb', 'artd', 'abdd'], SMART_OBJECTS = ['SoLd', 'SoLE', 'PlLd', 'plLd'];
+
+/** An adjustment that is damaged or can't be kept, which has been said. */
+const isMissing = ({ kind, adjustment }: PlannedLayer) => kind === 'adjustment' && !adjustment;
 
 const fillOpacityOf = (record: PsdRecord | null) => record?.blocks.get('iOpa')?.[0] ?? 255;
 

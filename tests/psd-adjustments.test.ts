@@ -4,7 +4,7 @@ import { Out, bool, long, obj, settings, text, type V } from './abr-writer.ts';
 import { installStreams } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { opened } from './psd-opened.ts';
-import { MODE, plain, type Bytes, type PsdSpec } from './psd-writer.ts';
+import { MODE, plain, type Bytes, type PsdSpec, type Rect } from './psd-writer.ts';
 import { adobeRgb, dotGain } from './psd-profiles.ts';
 
 // Photoshop's adjustments as those of Ketchup, by their numbers.
@@ -206,6 +206,32 @@ describe('those that Ketchup lacks', () => {
     const print = await read({ thrs: [0, 128] }, { mode: MODE.cmyk });
     expect(print.adjustment).toBeNull();
     expect(print.looks).toContain(said[0]);
+  });
+});
+
+describe("one that can't be kept", () => {
+  const thrs = new Uint8Array(65 * 1024), page: Rect = [0, 0, 4, 4];
+
+  it.each([
+    ['too large', {}, { thrs }],
+    ['for print', { mode: MODE.cmyk }, { thrs: [0, 128] }],
+    ['damaged', {}, { levl: [0] }],
+  ] as [string, Partial<PsdSpec>, Blocks][])('is left out where it is clipped, and costs no other layer (%s)', async (_, more, blocks) => {
+    const colour = more.mode === MODE.cmyk ? [255, 100, 100, 200] : [100, 120, 140];
+    for (const flags of [0, 2]) {
+      const file = await opened({ width: 4, height: 4, ...more, layers: [
+        plain('Paper', page, colour), plain('Base', [0, 0, 2, 4], colour), { name: 'Warm', clipped: true, flags, blocks }, { ...plain('Over', page, colour), clipped: true },
+        { name: 'Group', groupMode: 'norm', children: [plain('Inside', page, colour), { name: 'Warm', clipped: true, flags, blocks }] },
+      ] });
+      expect(file.layers.map(({ name, clipped }) => [name, !!clipped])).toEqual([['Paper', false], ['Base', false], ['Over', true], ['Inside', false], ['Group', false]]);
+      expect(file.looks.join()).toContain('“Warm”');
+    }
+  });
+
+  it("is left out where it is clipped to one that can't be kept either", async () => {
+    const file = await opened({ width: 4, height: 4, layers: [
+      plain('Paper', page, [100, 120, 140]), { name: 'Low', blocks: { thrs } }, { name: 'Warm', clipped: true, blocks: { thrs } }, { ...plain('Over', page, [1, 2, 3]), clipped: true }] });
+    expect(file.layers.map(({ name }) => name)).toEqual(['Paper', 'Over']);
   });
 });
 

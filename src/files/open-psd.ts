@@ -69,6 +69,9 @@ export interface PsdOptions extends Required<Pick<ReadingOptions, 'signal' | 'on
 const LEAST_SHARE = 4;
 
 const NO_PICTURE = 'This file was saved without its picture';
+/** For the console. */
+const NO_LAYERS = "Could not read a PSD's layers:";
+const LAYERS_UNREAD = "Its layers couldn't be read";
 const ONLY_FLAT = 'so it can only be opened as one picture.', ONLY_LAYERS = 'so it can only be opened with its layers.';
 
 const PARTS = ['a third', 'a quarter', 'a fifth', 'a sixth', 'a seventh', 'an eighth', 'a ninth', 'a tenth'];
@@ -88,9 +91,9 @@ function whySmaller(plan: PsdPlan, as: PsdKind): string {
 const noMemoryFor = (scale: number): string => `There wasn't enough memory to open it ${atSize(scale)}.`;
 
 /** How it was opened, where that isn't with all it has and at its own size. `tooLargeAt`: a size there wasn't the memory for. */
-function howOpened(plan: PsdPlan, as: PsdKind, scale: number, leavesLayers: boolean, tooLargeAt: number | null): string[] {
+function howOpened(plan: PsdPlan, as: PsdKind, scale: number, leavesLayers: boolean, tooLargeAt: number | null, whyFlat = plan.whyFlat): string[] {
   return [
-    ...(leavesLayers ? [plan.whyFlat ? `${plan.whyFlat}, so it was opened as one picture.` : 'It was opened as one picture.'] : []),
+    ...(leavesLayers ? [whyFlat ? `${whyFlat}, so it was opened as one picture.` : 'It was opened as one picture.'] : []),
     ...(scale > 1 ? [`It was opened ${atSize(scale)}, ${sizeText(plan.sizeAt(scale))}. ${tooLargeAt === null ? whySmaller(plan, as) : noMemoryFor(tooLargeAt)}`] : []),
   ];
 }
@@ -278,9 +281,9 @@ class PsdOpening {
       this._break(err);
       throw err;
     } else {
-      console.error("Could not read a PSD's layers:", err);
+      console.error(NO_LAYERS, err);
       this._reading = null;
-      this._giveUp('layers', "Its layers couldn't be read");
+      this._giveUp('layers', LAYERS_UNREAD);
     }
     if (this._isAsking) {
       if (!this._ways.length) this._break(new FileProblem(TOO_LARGE_HERE));
@@ -322,32 +325,38 @@ export async function openPsd<T>(
 
 /**
  * The same without asking, for a host: with its layers, if it has any and they
- * can be opened, at the largest size that `open` has the memory for. Gives
- * all there is to say of it, in sentences.
+ * can be read, at the largest size that `open` has the memory for. Gives all
+ * there is to say of it, in sentences.
  */
 export async function openPsdUnasked(
   plan: PsdPlan, kind: PsdKind, signal: AbortSignal | undefined, open: (contents: ProjectContents) => Promise<string[]>,
 ): Promise<string[]> {
-  const as = plan.layerCount ? kind : 'flat';
+  let as = plan.layerCount ? kind : 'flat', { whyFlat } = plan;
   if (as === 'flat' && !plan.hasPicture) throw new FileProblem(`${NO_PICTURE}.`);
   let usual = as === 'layers' ? plan.scale : plan.flatScale, tooLargeAt: number | null = null;
   for (let scale: number | undefined; ;) {
-    let at = scale ?? usual;
+    let at = scale ?? usual, isRead = false;
     try {
       const { contents, notes: { looks, becomes, also }, isUnexplained, scale: found } = await plan[as]({ signal, scale });
+      isRead = true;
       at = found;
       if (scale === undefined) usual = found;
       const notes = await open(contents);
       return [
         // One picture may be what was asked for.
-        ...howOpened(plan, as, at, kind === 'layers' && plan.whyFlat !== null, tooLargeAt),
+        ...howOpened(plan, as, at, kind === 'layers' && whyFlat !== null, tooLargeAt, whyFlat),
         ...[...looks, ...becomes, ...also, ...(isUnexplained ? ['It looks different from the picture saved in the file'] : [])].map(note => `${note}.`),
         ...notes,
       ];
     } catch (err) {
-      if (!(err instanceof RangeError) || signal?.aborted || at >= LEAST_SHARE * usual) throw err;
-      tooLargeAt = at;
-      scale = at + 1;
+      if (signal?.aborted) throw err;
+      if (err instanceof RangeError && at < LEAST_SHARE * usual) {
+        tooLargeAt = at;
+        scale = at + 1;
+      } else if (as === 'layers' && !isRead && plan.hasPicture && !(err instanceof RangeError) && !isReadError(err)) {
+        console.error(NO_LAYERS, err);
+        [as, whyFlat, usual, tooLargeAt, scale] = ['flat', LAYERS_UNREAD, plan.flatScale, null, undefined];
+      } else throw err;
     }
   }
 }

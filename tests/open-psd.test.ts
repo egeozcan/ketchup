@@ -390,6 +390,25 @@ describe('a PSD for a host', () => {
     expect(await one).toEqual([]);
   });
 
+  it('is one picture too where its layers turn out not to be readable, if it has one and the file is there', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { plan, runs } = file({ flatScale: 2, notes: said({ looks: [SHADOW] }), flatNotes: said({ looks: [PRINT] }) }), open = vi.fn(async () => []);
+    const result = openPsdUnasked(plan, 'layers', undefined, open);
+    await runs.layers[0].fail(new TypeError('undone'));
+    await runs.flat[0].done();
+    expect(await result).toEqual([
+      "Its layers couldn't be read, so it was opened as one picture.", 'It was opened at half size, 2000 \u00d7 1000. At full size there may not be enough memory for it on this device.', `${PRINT}.`]);
+    expect(open.mock.calls).toEqual([[contents.flat]]);
+
+    for (const [more, error] of [[{ hasPicture: false }, new TypeError('undone')], [{}, new DOMException('gone', 'NotReadableError')]] as const) {
+      const other = file(more), none = openPsdUnasked(other.plan, 'layers', undefined, open);
+      none.catch(() => {});
+      await other.runs.layers[0].fail(error);
+      await expect(none).rejects.toBe(error);
+      expect(other.runs.flat).toHaveLength(0);
+    }
+  });
+
   it('is refused as one picture without one of its own', async () => {
     const { plan } = file({ hasPicture: false });
     await expect(openPsdUnasked(plan, 'flat', undefined, async () => [])).rejects.toThrow(new FileProblem('This file was saved without its picture.'));
