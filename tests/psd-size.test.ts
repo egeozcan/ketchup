@@ -82,7 +82,7 @@ describe('a smaller page', () => {
     expect(file.mask('Soft').at(4, 5)).toBeGreaterThan(90);
     expect(file.mask('Soft').at(1, 5)).toBeGreaterThan(5);
     expect(file.result.matches).toBe(true);
-    expect([file.result.picture.width, file.result.picture.height]).toEqual([W, H]);
+    expect([file.result.picture!.width, file.result.picture!.height]).toEqual([W, H]);
   });
 
   // Hairs a pixel wide, say, are no reason to say that the drawing looks different.

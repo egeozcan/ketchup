@@ -5,7 +5,7 @@
 import { FileProblem, LAYERS_DAMAGED, NOTHING_IN_PSD, incomplete, noSuchColour, tooManyLayers } from '../../files/file-problem.js';
 import { MAX_LAYERS } from '../../files/normalize-state.js';
 import type { SerializedLayer } from '../../storage/types.js';
-import { freeCanvas, imageDataToBlob, makeLayerCanvas, smallPicture } from '../../utils/canvas-helpers.js';
+import { imageDataToBlob, smallPicture } from '../../utils/canvas-helpers.js';
 import { HeldBlobs, newProjectState, noBrushes, type ProjectContents } from '../../utils/project-contents.js';
 import { Slices, type SliceOptions } from '../../utils/slices.js';
 import type { SerializedPixelLayer } from '../../utils/storage-serialization.js';
@@ -30,8 +30,8 @@ export { writePsd, type PsdDrawing } from './write.js';
 export interface PsdResult {
   /** The project, named as `readPsd` was told. */
   contents: ProjectContents;
-  /** What it looks like on white, as large as `PsdPlan.saved`. */
-  picture: ImageData;
+  /** What it looks like on white, as large as `PsdPlan.saved`; null where not even the memory for that could be had. */
+  picture: ImageData | null;
   /** Whether that is what the file's own picture shows; null where there is nothing to compare. */
   matches: boolean | null;
   /** It isn't, and nothing in the notes says why. */
@@ -203,18 +203,31 @@ class Plan implements PsdPlan {
       const page = this._page(scale), notes = this._notes.copy(), made = new MadeLayers(this._structure, this._colours, page, this._grid, notes);
       // At the size that was asked for it may take all that any project may.
       const room = roomForMasks(canvasesOf(list), page, asked !== undefined);
-      try {
-        if (room < 0 || !await made.make(list, room, slices)) continue;
-        const picture = onWhite(await made.picture(slices)), saved = await this.saved({ signal });
-        for (const { layer: { id, noted, wasCut } } of list) if (wasCut && await made.paintsOnNothing(id, slices)) notes.add('uncut', noted);
-        const matches = saved && isSamePicture(picture, saved), isUnsaid = matches === false && !notes.explain, said = notes.sentences(isUnsaid);
-        return {
-          contents: await this._contents(made.records, made.blobs, page, picture, signal), picture, matches,
-          isUnexplained: isUnsaid && said.looks.length === notes.sentences().looks.length, notes: said, scale,
-        };
-      } finally {
-        made.free();
-      }
+      if (room < 0 || !await made.make(list, room, slices)) continue;
+      const picture = await this._lookAt(made, notes, slices), saved = await this.saved({ signal });
+      const matches = picture && saved && isSamePicture(picture, saved), isUnsaid = matches === false && !notes.explain, said = notes.sentences(isUnsaid);
+      return {
+        contents: await this._contents(made.records, made.blobs, page, picture, signal), picture, matches,
+        isUnexplained: isUnsaid && said.looks.length === notes.sentences().looks.length, notes: said, scale,
+      };
+    }
+  }
+
+  /**
+   * What the layers look like, and in the notes what only that tells. The
+   * large drawing that is still open may leave a page no room for even the
+   * few small canvases it takes. The layers can be had all the same, since
+   * that one is let go of first, so then it is done without.
+   */
+  private async _lookAt(made: MadeLayers, notes: Notes, slices: Slices): Promise<ImageData | null> {
+    try {
+      const picture = onWhite(await made.picture(slices));
+      for (const { layer: { id, noted, wasCut } } of this._list) if (wasCut && await made.paintsOnNothing(id, slices)) notes.add('uncut', noted);
+      return picture;
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      console.warn('Could not make a picture of the layers:', err);
+      return null;
     }
   }
 
@@ -231,10 +244,8 @@ class Plan implements PsdPlan {
     return { contents: await this._contents([record], blobs, page, picture, signal), picture, matches: null, isUnexplained: false, notes: notes.sentences(), scale };
   }
 
-  private async _contents(layers: SerializedLayer[], blobs: HeldBlobs, { width, height }: Page, picture: ImageData, signal?: AbortSignal): Promise<ProjectContents> {
-    const canvas = makeLayerCanvas(picture.width, picture.height);
-    canvas.getContext('2d')!.putImageData(picture, 0, 0);
-    const thumbnail = await smallPicture(canvas, picture.width, picture.height).finally(() => freeCanvas(canvas));
+  private async _contents(layers: SerializedLayer[], blobs: HeldBlobs, { width, height }: Page, picture: ImageData | null, signal?: AbortSignal): Promise<ProjectContents> {
+    const thumbnail = picture && await smallPicture(picture, picture.width, picture.height);
     const thumbnailRef = thumbnail && await blobs.put(thumbnail);
     signal?.throwIfAborted();
     return { meta: { name: this._name }, state: newProjectState(layers, width, height), stamps: [], thumbnailRef, brushes: noBrushes(), blobs: blobs.blobs };

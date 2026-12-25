@@ -12,7 +12,7 @@ const open = async (name: string): Promise<Opened> => opened(await fixture(`psd/
 
 /** How far the layers are from Photoshop's picture: by how many levels on average, and the share of pixels that are off by more than 12. */
 async function distance({ plan, result }: Opened): Promise<[mean: number, off: number]> {
-  const ours = result.picture.data, theirs = (await plan.saved())!.data;
+  const ours = result.picture!.data, theirs = (await plan.saved())!.data;
   expect(ours.length).toBe(theirs.length);
   let sum = 0, off = 0;
   for (let i = 0; i < ours.length; i += 4) {

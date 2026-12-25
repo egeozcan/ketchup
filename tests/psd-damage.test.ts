@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readPsd } from '../src/engine/psd/index.ts';
 import { Rng } from '../src/engine/rng.ts';
+import { giveSurface, takeSurface } from '../src/engine/stack-renderer.ts';
 import { FileProblem } from '../src/files/file-problem.ts';
+import { isPixelLayer, type PixelLayer } from '../src/types.ts';
 import { deflate } from '../src/utils/canvas-helpers.ts';
 import { Out, bool, doub, obj, settings } from './abr-writer.ts';
 import { installStreams, readBlob } from './helpers.ts';
-import { installPixelCanvas } from './pixel-canvas.ts';
+import { installPixelCanvas, limitCanvases } from './pixel-canvas.ts';
 import { layersOf, opened, openedFlat, planOf } from './psd-opened.ts';
 import { box, channelsOf, joined, outline, painted, plain, psdFile, rgbc, writePsd, type LayerSpec, type PsdSpec, type Rect } from './psd-writer.ts';
 
@@ -35,6 +37,8 @@ const everything = (more: Partial<PsdSpec> = {}): PsdSpec => ({
     { ...plain('Shadow', [0, 0, 4, 4], [1, 2, 3], 9), blocks: { lfx2: [0, 0, 0, 0, ...settings('null', { DrSh: obj('DrSh', { enab: bool(true), Opct: doub(75) }) })] } },
   ], ...more,
 });
+
+const pixelsOf = ({ canvas }: PixelLayer) => canvas.getContext('2d')!.getImageData(0, 0, W, H).data;
 
 /** Opens it in both ways, as far as that goes. */
 async function tried(file: Blob) {
@@ -219,17 +223,33 @@ describe('what goes wrong besides', () => {
     await expect(readPsd(file)).rejects.toBe(gone);
   });
 
-  it('leaves no canvases behind', async () => {
-    const plan = await planOf(everything()), made: HTMLCanvasElement[] = [], create = document.createElement.bind(document);
-    vi.spyOn(document, 'createElement').mockImplementation(((name: string) => {
-      const element = create(name);
-      if (element instanceof HTMLCanvasElement) made.push(element);
-      return element;
-    }) as typeof document.createElement);
-    await plan.layers();
-    expect(made.length).toBeGreaterThan(5);
-    // (Those by which a stack is drawn are kept for the next, and small.)
-    expect(made.filter(({ width, height }) => width * height > 0 && width !== height)).toEqual([]);
+  // The drawing that is open meanwhile may have taken nearly all that a page is given.
+  it('takes no canvas for a layer, and leaves none behind', async () => {
+    const plan = await planOf(everything());
+    // (Those by which a stack is drawn are square, and kept for the next.)
+    const canvases = limitCanvases(Infinity, ({ width, height }) => width !== height), { picture, matches } = await plan.layers();
+    expect(picture!.data).toHaveLength(W * H * 4);
+    expect(matches).not.toBeNull();
+    // The small picture in lists is all, with what that is made of.
+    expect(canvases.most).toBe(2 * W * H * 4);
+    expect(canvases.live()).toEqual([]);
+  });
+
+  it('nor does it fail without the room for a single one, but gives no pictures', async () => {
+    const plan = await planOf(everything()), usual = await plan.layers(), canvases = limitCanvases(0), taken: ReturnType<typeof takeSurface>[] = [];
+    // Those that were kept from other pictures would do.
+    for (const kind of ['drawn', 'read'] as const) expect(() => { for (let i = 0; i < 99; i++) taken.push(takeSurface({ w: 1, h: 1 }, kind)); }).toThrow(RangeError);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { contents, picture, matches, isUnexplained, notes, scale } = await plan.layers();
+    expect(canvases.refused).toBeGreaterThan(2);
+    expect({ picture, matches, isUnexplained, scale, thumbnailRef: contents.thumbnailRef }).toEqual({ picture: null, matches: null, isUnexplained: false, scale: 1, thumbnailRef: null });
+    expect(notes).toEqual(usual.notes);
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockRestore();
+    installPixelCanvas();
+    taken.forEach(giveSurface);
+    const [layers, before] = [await layersOf(contents), await layersOf(usual.contents)];
+    expect(layers.map(({ name }) => name)).toEqual(before.map(({ name }) => name));
+    expect(layers.filter(isPixelLayer).map(pixelsOf)).toEqual(before.filter(isPixelLayer).map(pixelsOf));
   });
 
   it('is called off when that is asked for, and can be begun again', async () => {

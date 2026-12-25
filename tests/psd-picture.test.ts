@@ -61,7 +61,7 @@ describe("the file's own picture", () => {
     const saved = (await file.plan.saved())!;
     expect([saved.width, saved.height]).toEqual([W, H]);
     for (let i = 0; i < W * H; i++) expectNear([...saved.data.slice(i * 4, i * 4 + 3)], [0, 1, 2].map(c => stored[c][i]), 1);
-    expect(file.result.picture.data).toEqual(saved.data);
+    expect(file.result.picture!.data).toEqual(saved.data);
     // And so the layers are what the file shows.
     expect((await file.plan.layers()).matches).toBe(true);
   });
@@ -72,7 +72,7 @@ describe("the file's own picture", () => {
     expect((await file.plan.layers()).matches).toBe(true);
     // Without a look at it before too.
     const plan = await readPsd(await psdFile(spec));
-    expect((await plan.flat()).picture.data).toEqual((await plan.saved())!.data);
+    expect((await plan.flat()).picture!.data).toEqual((await plan.saved())!.data);
   });
 
   const extra: At = (x, y) => [...opaque(x, y), 128], ids = (...all: number[]) => all.reduce((o, id) => o.u32(id), new Out()).parts;
@@ -125,9 +125,9 @@ describe('the picture of the layers', () => {
 
   it('is on white, and small for a large page', async () => {
     const { result } = await opened({ ...page, layers: [layer(shadow)] }), stored = picture(overWhite(shadow));
-    for (let i = 0; i < W * H; i++) expectNear(result.picture.data.slice(i * 4, i * 4 + 3), [0, 1, 2].map(c => stored[c][i]), 1);
+    for (let i = 0; i < W * H; i++) expectNear(result.picture!.data.slice(i * 4, i * 4 + 3), [0, 1, 2].map(c => stored[c][i]), 1);
     const large = await opened({ width: 2000, height: 1000, layers: [plain('All', [0, 0, 2000, 1000], [1, 2, 3])], picture: [1, 2, 3].map(v => new Uint8Array(2_000_000).fill(v)) });
-    expect([large.result.picture.width, large.result.picture.height]).toEqual([640, 320]);
+    expect([large.result.picture!.width, large.result.picture!.height]).toEqual([640, 320]);
     expect(large.result.matches).toBe(true);
   });
 

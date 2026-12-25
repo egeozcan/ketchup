@@ -3,13 +3,13 @@
 
 import type { BlobRef, SerializedLayer } from '../../storage/types.js';
 import type { Layer } from '../../types.js';
-import { freeCanvas, imageDataToBlob, makeLayerCanvas } from '../../utils/canvas-helpers.js';
+import { imageDataToBlob } from '../../utils/canvas-helpers.js';
 import { HeldBlobs } from '../../utils/project-contents.js';
 import type { Slices } from '../../utils/slices.js';
 import { serializeLayerMask, serializeLayerMeta } from '../../utils/storage-serialization.js';
 import type { BlendMode } from '../types.js';
 import type { FileColours } from './colour.js';
-import { paintsOnNothing, pictureOf } from './compare.js';
+import { paintsOnNothing, pictureOf, type SmallLayers } from './compare.js';
 import type { PlannedLayer } from './layers.js';
 import { bytesOf, makeMask } from './masks.js';
 import type { Notes } from './notes.js';
@@ -37,17 +37,21 @@ export function layerOf({ layer: planned, parent }: ListedLayer, canvas: HTMLCan
   return kind === 'adjustment' ? { ...own, kind, adjustment: adjustment! } : { ...own, alphaLocked, canvas };
 }
 
-/** What has been made of the layers; `free` its canvases. */
+/** What has been made of the layers. */
 export class MadeLayers {
   readonly records: SerializedLayer[] = [];
   readonly blobs = new HeldBlobs();
   /** The same, of only the pixels of the grid. */
-  private _small: Layer[] = [];
-  private _empty: HTMLCanvasElement;
+  private _layers: Layer[] = [];
+  private _images = new Map<string, ImageData>();
+  private _small: SmallLayers;
+  /** A layer has one, but the pixels of these are in `_images`. */
+  private _noCanvas = document.createElement('canvas');
   private _blankPage: Promise<BlobRef> | null = null;
 
   constructor(private _structure: PsdStructure, private _colours: FileColours, private _page: Page, private _grid: Grid, private _notes: Notes) {
-    this._empty = makeLayerCanvas(_grid.width, _grid.height);
+    this._noCanvas.width = this._noCanvas.height = 0;
+    this._small = { layers: this._layers, images: this._images, width: _grid.width, height: _grid.height };
   }
 
   /** Makes all, or says that their masks take more than `room`, which only shows as they are made. */
@@ -56,7 +60,7 @@ export class MadeLayers {
     for (const [i, listed] of list.entries()) {
       const { layer: { kind, content, mask, noted } } = listed;
       const pixels = kind === 'pixels' ? await this._pixels(content, slices) : null;
-      const small = layerOf(listed, pixels?.canvas ?? this._empty), record = { ...serializeLayerMeta(small), ...pixels?.record } as SerializedLayer;
+      const small = layerOf(listed, this._noCanvas), record = { ...serializeLayerMeta(small), ...pixels?.record } as SerializedLayer;
       let isWhole = pixels?.isWhole !== false;
       if (mask) {
         const made = await makeMask(mask, this._page, this._grid, this._structure, slices);
@@ -68,24 +72,23 @@ export class MadeLayers {
       }
       if (!isWhole) this._notes.add('damaged', noted);
       this.records.push(record);
-      this._small.push(small);
+      this._layers.push(small);
+      if (pixels?.small) this._images.set(small.id, pixels.small);
       slices.progress(i + 1, list.length);
       await slices.pause();
     }
     return true;
   }
 
-  private async _pixels(content: PlannedLayer['content'], slices: Slices): Promise<{ record: Pick<SerializedLayer, 'imageBlobRef' | 'patches'>; canvas?: HTMLCanvasElement; isWhole: boolean }> {
+  private async _pixels(content: PlannedLayer['content'], slices: Slices): Promise<{ record: Pick<SerializedLayer, 'imageBlobRef' | 'patches'>; small?: ImageData; isWhole: boolean }> {
     const { _page: page, blobs } = this, small = this._grid.image();
     const pixels = content && await pixelsOf(content, page, this._structure, this._colours, this._grid, small, slices);
     if (!pixels) return { record: { imageBlobRef: await this._blank() }, isWhole: true };
     const { place: { x, y, w, h }, image, isWhole } = pixels, blobRef = await blobs.put(await imageDataToBlob(image, { quickly: true }));
-    const canvas = makeLayerCanvas(small.width, small.height);
-    canvas.getContext('2d')!.putImageData(small, 0, 0);
     // One with little on it is a blank page and that.
     const record = w === page.width && h === page.height ? { imageBlobRef: blobRef }
       : { imageBlobRef: await this._blank(), patches: [{ x, y, width: w, height: h, blobRef }] };
-    return { record, canvas, isWhole };
+    return { record, small, isWhole };
   }
 
   /** A page with nothing on it, which all layers share. */
@@ -96,15 +99,11 @@ export class MadeLayers {
 
   /** What they make, by the pixels of the grid. */
   picture(slices: Slices): Promise<ImageData> {
-    return pictureOf(this._small, this._grid.width, this._grid.height, slices);
+    return pictureOf(this._small, slices);
   }
 
   /** Whether one paints where nothing is below it. */
   paintsOnNothing(id: string, slices: Slices): Promise<boolean> {
-    return paintsOnNothing(this._small, id, this._grid.width, this._grid.height, slices);
-  }
-
-  free() {
-    for (const canvas of new Set([this._empty, ...this._small.flatMap(layer => (layer.kind ? [] : [layer.canvas]))])) freeCanvas(canvas);
+    return paintsOnNothing(this._small, id, slices);
   }
 }

@@ -42,8 +42,8 @@ async function cornered(...args: Parameters<typeof stackEditor>) {
 /** What the drawing looks like on white is what the file shows as a whole. */
 async function looksIt(s: StackEditor, file: Blob) {
   const { result: { picture } } = await openedFlat(file), shown = s.canvas.renderFlattened('#ffffff').getContext('2d')!.getImageData(0, 0, W, H).data;
-  expect([picture.width, picture.height]).toEqual([W, H]);
-  expect(picture.data.every((value, i) => value === shown[i])).toBe(true);
+  expect([picture!.width, picture!.height]).toEqual([W, H]);
+  expect(picture!.data.every((value, i) => value === shown[i])).toBe(true);
 }
 
 /** While `begin` has begun something, the file is what it is after `finish`, and nothing of the drawing has changed for it. */

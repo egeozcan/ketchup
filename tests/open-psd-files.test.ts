@@ -215,6 +215,24 @@ describe('what differs, once it is open', () => {
 });
 
 describe('a PSD there isn\u2019t the memory for', () => {
+  it('isn\u2019t one whose small pictures alone find no room beside the open drawing, which makes way once this is opened', async () => {
+    const { s, files, dialog, text, button } = await app(), warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let isFull = true;
+    const canvases = limitCanvases(0, () => isFull);
+    files.choose(await called(lossy));
+    await vi.waitFor(() => expect(button('Open')).toBeTruthy());
+    await readToTheEnd({ text } as Opening);
+    expect([dialog.shadowRoot.querySelectorAll('canvas[data-picture=saved]').length, canvases.refused > 1]).toEqual([1, true]);
+    expect(text()).toContain('The text \u201cTitle\u201d');
+    expect(text()).not.toContain('memory');
+    isFull = false;
+    button('Open').click();
+    await files.done();
+    expect([s.name(), names(s), s.app._state.documentWidth]).toEqual(['poster', ['Paper', 'Title'], SIDE]);
+    expect(pixel(s.layers()[1], 10, 10)).toEqual([200, 30, 20, 255]);
+    warn.mockRestore();
+  });
+
   it('leaves the open project as it was, and is offered smaller', async () => {
     const { s, files, text, button } = await app();
     await s.create('Mine');

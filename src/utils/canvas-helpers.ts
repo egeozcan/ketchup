@@ -375,19 +375,26 @@ export function makeLayerCanvas(width: number, height: number): HTMLCanvasElemen
 const THUMBNAIL_SIDE = 256;
 
 /** On white, as a list shows it; null where there can't be one, as it can be done without. */
-export async function smallPicture(image: CanvasImageSource, width: number, height: number): Promise<Blob | null> {
+export async function smallPicture(image: CanvasImageSource | ImageData, width: number, height: number): Promise<Blob | null> {
   const scale = Math.min(1, THUMBNAIL_SIDE / Math.max(width, height));
+  let own: HTMLCanvasElement | null = null;
   try {
+    if (image instanceof ImageData) {
+      own = makeLayerCanvas(width, height);
+      contextOf(own).putImageData(image, 0, 0);
+    }
     const canvas = makeLayerCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
     const ctx = canvas.getContext('2d')!;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(own ?? image as CanvasImageSource, 0, 0, canvas.width, canvas.height);
     return await canvasToBlob(canvas).finally(() => freeCanvas(canvas));
   } catch (err) {
     console.warn('Could not make a small picture:', err);
     return null;
+  } finally {
+    if (own) freeCanvas(own);
   }
 }
 

@@ -285,7 +285,10 @@ export function drawPsdPictures(root: ParentNode, report: PsdReport) {
     if (!image || drawn.get(canvas) === image) continue;
     canvas.width = image.width;
     canvas.height = image.height;
-    canvas.getContext('2d')!.putImageData(image, 0, 0);
+    // Beside a large drawing there may be no room for one: its place stays empty, and what differs is in words anyway.
+    const ctx = canvas.getContext('2d');
+    if (!ctx) continue;
+    ctx.putImageData(image, 0, 0);
     drawn.set(canvas, image);
   }
 }

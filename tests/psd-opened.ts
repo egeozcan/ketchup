@@ -47,7 +47,7 @@ export class Opened {
 
   /** A pixel of the picture that the layers make on white. */
   shown(x: number, y: number): number[] {
-    const { data, width } = this.result.picture;
+    const { data, width } = this.result.picture!;
     return [...data.slice((y * width + x) * 4, (y * width + x) * 4 + 3)];
   }
 }

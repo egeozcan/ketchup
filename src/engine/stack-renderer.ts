@@ -77,7 +77,7 @@ const poolOf = new WeakMap<Surface, Surface[]>();
 
 /**
  * A blank canvas with room for a tile or part of one, to be handed back with
- * `giveSurface`. `read` is for one whose pixels are read back: reading any
+ * `giveSurface`; a RangeError without memory for one. `read` is for one whose pixels are read back: reading any
  * other would have the browser move it off the GPU.
  */
 export function takeSurface({ w, h }: { w: number; h: number }, kind: 'drawn' | 'read' = 'drawn'): Surface {
@@ -89,7 +89,9 @@ export function takeSurface({ w, h }: { w: number; h: number }, kind: 'drawn' | 
   }
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = side;
-  const surface = { canvas, ctx: canvas.getContext('2d', { willReadFrequently: kind === 'read' })! };
+  const ctx = canvas.getContext('2d', { willReadFrequently: kind === 'read' });
+  if (!ctx) throw new RangeError('There is no room for a scratch canvas');
+  const surface = { canvas, ctx };
   poolOf.set(surface, pool);
   return surface;
 }
