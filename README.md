@@ -3,7 +3,7 @@ A drawing app with stamps, and basic tools that run in the browser
 
 ## Install
 
-On browsers that support Progressive Web Apps, use the browser's install action to add Ketchup to your home screen or applications. Once the app has been loaded online, its interface is also available offline; drawings and projects remain in local browser storage.
+On browsers that support Progressive Web Apps, use the browser's install action to add Ketchup to your home screen or applications. Once the app has been loaded online, its interface is also available offline; drawings and projects remain in local browser storage. Installed from Chrome or Edge on a computer, it also opens `.ketchup` files by a double-click.
 
 ## Layers
 
@@ -99,6 +99,14 @@ Click **Image** (the picture and the size) in the top bar (on a phone: More, the
 A new project can be any size, too: "This screen", which is where a phone starts, makes one that fills the space you have to draw in. Its background is white or transparent.
 
 Opening a project makes room for it: what the one before took in memory is freed. If there still isn't enough for it, Ketchup says so and offers to try again; the project stays stored as it was. If the browser ends the page while a project opens, as phones do that run out of memory, the next start leaves that one closed, opens another and offers to try it again.
+
+## Projects as files
+
+Projects are stored in the browser, on the device they are made on. To take one elsewhere, or to have a copy that outlasts the browser's storage, choose **Save a copy to a file…** in the project menu at the top left (on a phone: More, "Save a copy…"; `Ctrl/Cmd+Shift+S`). The `.ketchup` file holds the whole project: every layer with its groups, masks and adjustments, the selection, the tools, the recent stamps, and the brush in use if it is one of your own. The dialog names those, since they go to whoever gets the file. The undo steps stay behind. It is a copy: the project itself stays in the list and goes on saving itself. The button in a project's row does the same without opening it.
+
+**Open a file…** (`Ctrl/Cmd+O`), or dropping it anywhere on the window, opens such a file as a new project and never replaces one. A file that is damaged is opened as far as it can be read, once you agree to what would be missing. A picture opens as a project of its own size, too; dropped on the window it becomes a layer of the open drawing instead.
+
+If the browser's storage is full or a project can't be stored for another reason, the message that says so offers a copy in a file, with what is on screen in it.
 
 ## Exporting
 

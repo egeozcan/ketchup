@@ -1,7 +1,7 @@
 import { vi } from 'vitest';
 import { readBlob } from './helpers.ts';
 
-// Real pictures, and a `createImageBitmap` that reads them, which jsdom has not.
+// Real pictures, and what reads and makes them in a browser, which jsdom has not.
 
 const CRC = Uint32Array.from({ length: 256 }, (_, n) => {
   for (let bit = 0; bit < 8; bit++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
@@ -47,8 +47,8 @@ function joined(parts: readonly Uint8Array[]): Uint8Array {
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
-/** A PNG of a colour, or one that only says it is of this size where nothing is to be decoded. */
-export function pngBytes(width: number, height: number, rgba: number[] | null): Uint8Array {
+/** A PNG of a colour or of pixels, or one that only says it is of this size where nothing is to be decoded. */
+export function pngBytes(width: number, height: number, rgba: number[] | Uint8ClampedArray | null): Uint8Array {
   const chunk = (type: string, data: Uint8Array) => {
     const out = new Uint8Array(12 + data.length), view = new DataView(out.buffer);
     view.setUint32(0, data.length);
@@ -62,7 +62,7 @@ export function pngBytes(width: number, height: number, rgba: number[] | null): 
   view.setUint32(4, height);
   head.set([8, 6, 0, 0, 0], 8);
   const rows = new Uint8Array(rgba ? height * (1 + width * 4) : 0);
-  for (let y = 0; rgba && y < height; y++) for (let i = 0; i < width * 4; i++) rows[y * (1 + width * 4) + 1 + i] = rgba[i % 4];
+  for (let y = 0; rgba && y < height; y++) for (let i = 0; i < width * 4; i++) rows[y * (1 + width * 4) + 1 + i] = rgba[(y * width * 4 + i) % rgba.length];
   return joined([Uint8Array.from(PNG_MAGIC), chunk('IHDR', head), chunk('IDAT', storeAll(rows)), chunk('IEND', new Uint8Array(0))]);
 }
 
@@ -90,7 +90,7 @@ function decode(bytes: Uint8Array): ImageData | null {
   return image;
 }
 
-/** `createImageBitmap` for PNGs of this file: a canvas, so that what draws canvases draws them. */
+/** `createImageBitmap` for PNGs of this file: a canvas, so that what draws canvases draws them. And a `toBlob` that makes such PNGs, whatever it is asked for. */
 export function installPictures() {
   const create = vi.fn(async (blob: Blob) => {
     const image = decode(new Uint8Array(await readBlob(blob)));
@@ -104,5 +104,9 @@ export function installPictures() {
     return Object.assign(canvas, { close() {} });
   });
   vi.stubGlobal('createImageBitmap', create);
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, done) {
+    const { width, height, data } = this.getContext('2d')!.getImageData(0, 0, this.width, this.height);
+    done(new Blob([pngBytes(width, height, data) as BlobPart], { type: 'image/png' }));
+  });
   return create;
 }

@@ -97,6 +97,10 @@ export abstract class EditorDialog extends LitElement {
     footer button.primary:hover {
       background: #4a7be6;
     }
+    footer button[aria-disabled='true'] {
+      opacity: 0.5;
+      cursor: default;
+    }
     button:focus-visible,
     input:focus-visible,
     .choice:has(:focus-visible) {
@@ -329,7 +333,7 @@ export abstract class EditorDialog extends LitElement {
     this._close();
   }
 
-  /** What the first field to take focus matches. */
+  /** What the first field (or button) to take focus matches. */
   protected abstract readonly _firstField: string;
   /** Does what the form says and closes it, or says why it can't. */
   protected abstract _apply(): void;
@@ -344,17 +348,22 @@ export abstract class EditorDialog extends LitElement {
       if (!dialog.open) dialog.showModal();
       this._fitAboveKeyboard();
       window.visualViewport?.addEventListener('resize', this._fitAboveKeyboard);
-      this.renderRoot.querySelector('.body')?.scrollTo?.(0, 0);
-      // On touch, a focused field brings up the keyboard, over the choices
-      // that may be all that is wanted: the dialog itself takes focus.
-      const first = this.renderRoot.querySelector<HTMLInputElement>(this._firstField);
-      if (first && !window.matchMedia?.('(pointer: coarse)')?.matches) {
-        first.focus();
-        first.select?.();
-      } else {
-        dialog.focus();
-      }
+      this._takeFocus();
     });
+  }
+
+  /** Begins at the top, as it opens or shows something else. */
+  protected _takeFocus() {
+    this.renderRoot.querySelector('.body')?.scrollTo?.(0, 0);
+    // On touch, a focused field brings up the keyboard, over the choices
+    // that may be all that is wanted: the dialog itself takes focus.
+    const first = this.renderRoot.querySelector<HTMLInputElement>(this._firstField);
+    if (first && !window.matchMedia?.('(pointer: coarse)')?.matches) {
+      first.focus();
+      first.select?.();
+    } else {
+      this._dialog?.focus();
+    }
   }
 
   protected _close() {
@@ -426,15 +435,15 @@ export abstract class EditorDialog extends LitElement {
     </button>`;
   }
 
-  /** The dialog around `body`; `apply` labels the button that goes ahead. */
-  protected _renderDialog(title: string, subtitle: string | null, body: TemplateResult, apply: string) {
+  /** The dialog around `body`; `apply` labels the button that goes ahead, or is all the buttons there are. */
+  protected _renderDialog(title: string, subtitle: string | null, body: TemplateResult, apply: string | TemplateResult) {
     return html`
       <dialog
         tabindex="-1"
         aria-labelledby="title"
         aria-describedby=${subtitle ? 'subtitle' : 'title'}
         @cancel=${(e: Event) => { e.preventDefault(); this._close(); }}
-        @close=${(e: Event) => { if (!(e.target as HTMLDialogElement).open) this._close(); }}
+        @close=${(e: Event) => { if (this._open && !(e.target as HTMLDialogElement).open) this._close(); }}
         @keydown=${this._onKeydown}
       >
         ${this._open ? html`
@@ -447,8 +456,10 @@ export abstract class EditorDialog extends LitElement {
             ${this._failure ? html`<p class="error" role="alert" style="margin:0">${this._failure}</p>` : ''}
           </div>
           <footer>
-            <button type="button" class="cancel" @click=${() => this._close()}>Cancel</button>
-            <button type="button" class="primary" @click=${() => this._apply()}>${apply}</button>
+            ${typeof apply === 'string' ? html`
+              <button type="button" class="cancel" @click=${() => this._close()}>Cancel</button>
+              <button type="button" class="primary" @click=${() => this._apply()}>${apply}</button>
+            ` : apply}
           </footer>
         ` : ''}
       </dialog>

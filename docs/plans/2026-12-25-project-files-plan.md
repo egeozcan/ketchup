@@ -8,7 +8,7 @@ Numbers were measured with small Playwright scripts in headless Chromium without
 
 ### 1.1 Save a copy to a file
 
-- **Save a copy to a file…** (`Ctrl/Cmd+Shift+S`; the project menu; the phone's More menu) makes a file of the open project. Every other project in the desktop list has a button for the same in its row, and needn't be opened for it.
+- **Save a copy to a file…** (`Ctrl/Cmd+Shift+S`; the project menu; the phone's More menu) makes a file of the open project. Every other project in the desktop list has a button for the same in its row, and needn't be opened for it. (One that was made and never drawn on isn't stored but for its place in the list; its copy is the white page that opening it shows, `storedContents`.)
 - A small dialog (§2.2) shows the picture, a name to change and the size, says what goes along, and has *Download*, and *Share…* on touch devices that can share such a file. The size is there at once, since nothing has to be encoded: the file is made of the very pieces storage holds (§3.2).
 - **What goes along**: all layers, hidden ones too, with groups, clipping, masks, adjustments (also of kinds this build doesn't know), opacity, modes and locks; the selection; symmetry; the brush, colours and tool settings; the view; whether it is in Child Mode; the thumbnail; the recent stamps; and, where the brush in use has a tip or texture of the user's own, that brush. It and the stamps are named in the dialog, since they may be pictures the person doesn't expect to send.
 - **What doesn't: the undo history**, and the dialog says so ("Undo steps stay on this device"). Reasons: it would send what was painted over or deleted to whoever gets the file; it can be many times larger than the drawing (its budget is 512 MB of pixels and more); it is by far the largest part of the stored format, so also the largest surface for damaged files and the hardest to keep readable; and Photoshop, Procreate and Krita leave it out too.
@@ -29,12 +29,13 @@ Numbers were measured with small Playwright scripts in headless Chromium without
 | `.abr` | notice: "Import brushes from the brush menu" | same |
 | anything else | notice: "Ketchup can't open this kind of file" | same |
 
-- **Opening always makes a new project**, even if one with that name, or the very one it was saved from, is in the list: nothing is ever replaced. It is called as in the file, or "Dragon 2" if there is a "Dragon". It opens with the view, tool and mode it was saved with, no undo steps, and becomes the open project, at the top of the list; the one before is saved first, as on any switch. A picture or PSD, which has none of these, opens like a new project: its tools and colours, the whole of the page in view, and the topmost layer that shows and can be painted on active.
+- **Opening always makes a new project**, even if one with that name, or the very one it was saved from, is in the list: nothing is ever replaced. It is called as in the file, or "Dragon 2" if there is a "Dragon", and "Dragon 3" if that was "Dragon 2" and both are there (`freeName`, which counts on only where what stands before the number is a project here: "Level 3" alone becomes "Level 3 2"). It opens with the view, tool and mode it was saved with, no undo steps, and becomes the open project, at the top of the list; the one before is saved first, as on any switch. A picture or PSD, which has none of these, opens like a new project: its tools and colours, the whole of the page in view, and the topmost layer that shows and can be painted on active.
 - **Everything in a file is read and decoded once before anything is stored**, so what is damaged is known, and asked about, while the open project is still untouched. If anything fails then or later, or the person cancels, that project is open as it was, no half-made one is left in the list, and a message says why (§3.8).
 - What takes longer than 400 ms shows a dialog with progress and *Cancel* until the new project is on the canvas; Escape cancels too.
 - A brush that comes with a project and isn't among one's own is added to them, and a notice that stays until it is dismissed says so: "Opened 'Dragon'. Its brush 'Dry ink' was added to your brushes." It is a custom brush like any other and is deleted like one.
 - **A project that ended the tab isn't opened by itself again.** Without enough memory a browser may kill the page in the middle of opening one, on phones as a rule. The next start then opens another project (or a new one) and says: "'Dragon' didn't finish opening last time, so it was left closed. *Try again*". It stays in the list, to be opened or deleted. This holds for every project, not only for those from files.
-- Several files at once: the first is opened, and a notice says so. For several projects there is the backup.
+- Several files at once: the first that can be opened is, and a notice says so ("Ketchup opens one file at a time: this is 'dragon.ketchup'."). For several projects there is the backup.
+- A picture dropped where the drawing can't be changed (a read-only tab, for one) isn't opened as a project instead: "This drawing can't be changed here just now".
 - **Child Mode**: the menus aren't there, and `Ctrl/Cmd+O`, `Ctrl/Cmd+Shift+S` and dropped projects and PSDs do nothing (nor does the browser with them). A double-click in the file manager does open, as nobody does that by accident from inside the app. While a project is being switched, replaced or handed over (§2.1 says what counts) a file is refused with "Try again in a moment". In a tab that is read-only because another tab has the project, opening a file works, as choosing another project does (on a phone from the screen that says so, §2.1); on the screen that keeps stranded work it doesn't ("First keep or discard the changes on screen").
 
 ### 1.3 Back up all projects, and restore
@@ -61,7 +62,7 @@ It opens as a project with its layers: names, order, groups (open or closed, pas
 
 ### 1.6 When saving fails
 
-"Couldn't save" (the banner) and the screen that keeps work of a project taken over by another tab or deleted get *Save a copy to a file*, and so does the screen "Ketchup was updated in another window", if changes couldn't be stored before storage closed. This is where a file matters most: full storage no longer means that work is stuck in a tab. It writes what is on screen, not what is stored (§3.1), and needs nothing that isn't loaded yet, so it also works in a window that still runs the build before an update (§3.10).
+"Couldn't save" (the banner) and the screen that keeps work of a project taken over by another tab or deleted get *Save a copy to a file*, and so does the screen "Ketchup was updated in another window", if changes couldn't be stored before storage closed. On the desktop the banner stands at the bottom with the other notices, where the phone has them at the top: it used to lie over the tool bar, and with a button in it took the presses meant for the brush for as long as saving failed. This is where a file matters most: full storage no longer means that work is stuck in a tab. It writes what is on screen, not what is stored (§3.1), and needs nothing that isn't loaded yet, so it also works in a window that still runs the build before an update (§3.10).
 
 ### 1.7 For hosts of the embedded editor
 
@@ -78,7 +79,7 @@ It opens as a project with its layers: names, order, groups (open or closed, pas
 - *Save a copy to a file…* `Ctrl+Shift+S` (sheet with an arrow down)
 - *Back up all projects…* (box)
 
-Each project's row gets the sheet button before rename and delete ("Save a copy of Dragon to a file"); the menu grows from 14 to 17 rem so that names keep their room. On a tablet with the desktop layout it is the same menu.
+Each project's row gets the sheet button before rename and delete ("Save a copy of Dragon to a file"); the menu grows from 14 to 17 rem so that names keep their room. The arrow keys go from name to name and on to the commands (`moveInMenu`), past the buttons of the rows, which Tab is for. On a tablet with the desktop layout it is the same menu.
 
 **Phone**, More menu, "Projects": below the list, in two columns as the "Whole image" group has them, *New project*, *Open a file…*, *Save a copy…*, *Back up all…*. That adds one row (46 px) to a menu that is 578 px high with one project; as now it scrolls where it doesn't fit. Each project's row gets a trash button (40 px, "Delete Dragon"), which asks as the desktop's does: a phone can't delete a project at all today, and opening files only ever adds some. Copies of projects that aren't open are for the desktop list and the backup.
 
@@ -90,7 +91,7 @@ Icons are 24-unit line icons in `tool-icons.ts` like the others. Shortcut names 
 
 ### 2.2 The save dialog
 
-`save-file-dialog`, an `EditorDialog` (bottom sheet on upright phones): heading "Save a copy to a file" or "Back up all projects"; thumbnail; "File name" with `.ketchup` behind it, made and checked like the export dialog's (`exportFileBaseName`); size (`formatFileSize`); one line of what is in it ("8 layers, 3 recent stamps, brush 'Dry ink'"; "7 projects, 24 brushes"); "Undo steps stay on this device."; *Cancel*, *Share…* (coarse pointer and `navigator.canShare` for that very file), *Download* (the first focus; Enter). States: "Saving the project…" while the open one is flushed (a spinner after 400 ms, buttons `aria-disabled`); "Part of this project can't be read: the layer 'Ink'" with *Save what can be read* in place of Download; "Couldn't make the file" with the reason. After a download it closes and a passing notice says "Dragon.ketchup downloaded". Share that comes too late for the browser asks for a second press, as in the export dialog.
+`save-file-dialog`, an `EditorDialog` (bottom sheet on upright phones): heading "Save a copy to a file" or "Back up all projects"; thumbnail; "File name" with `.ketchup` behind it, made and checked like the export dialog's (`exportFileBaseName`); size (`formatFileSize`); one line of what is in it ("8 layers, 3 recent stamps, brush 'Dry ink'"; "7 projects, 24 brushes"); "Undo steps stay on this device."; *Cancel*, *Share…* (coarse pointer and `navigator.canShare` for that very file), *Download* (the first focus; Enter). States: "Saving the project…" while the open one is flushed (a spinner after 400 ms, buttons `aria-disabled`); "Part of this project can't be read: the layer 'Ink'" with *Save what can be read* in place of Download; why there is no file, with *Try again* in place of Download where another try may help. After a download it closes and a passing notice says "Saved 'Dragon.ketchup'. Look in your downloads.", as after an export. Share that comes too late for the browser asks for a second press, as in the export dialog.
 
 ### 2.3 The open dialog
 
@@ -116,9 +117,9 @@ Then the choice as two radio cards, "With its layers" (chosen; "at half size, 17
 
 ### 2.5 Dropping, picking, double-click
 
-- **Drop**: `drawing-app` listens on the window (embedded: on itself, so that the host's page keeps its own drops). Files dragged over it show the frame the canvas shows today around the main area, with "Drop to open" once `dataTransfer.items` shows a file that isn't a picture (types are all a browser tells before the drop). `preventDefault` for every file drag, so that no drop makes the browser leave the page, as one on a panel does today (`_ignoreDrop` goes). Drops into text fields, of text, and of layers in the panel aren't files and are left alone.
-- **Pick**: a hidden file input. `accept=".ketchup,.psd,.psb,image/*"` only with a fine pointer; on touch devices none, since iOS greys out files whose type it doesn't know.
-- **Double-click**: the manifest's `file_handlers` for `.ketchup`, `.psd` and `.psb`, with `launch_handler: { client_mode: ['focus-existing', 'auto'] }`, so that a file opens in the window that is there without a reload. Chromium on computers only; elsewhere the entries are ignored.
+- **Drop**: `drawing-app` listens on the window (embedded: on itself, so that the host's page keeps its own drops). Files dragged over it show the frame the canvas shows today around the main area, with "Drop to open" once `dataTransfer.items` shows a file that isn't a picture (types are all a browser tells before the drop). `preventDefault` for every file drag, so that no drop makes the browser leave the page, as one on a panel does today (`_ignoreDrop` goes). Text dropped into a text field and layers dragged in the panel aren't files and are left alone; a link or a picture of another page let go of anywhere else would be followed just so, and is refused. While one of the app's dialogs is up a dropped file does nothing.
+- **Pick**: a hidden file input. `accept=".ketchup,image/*"`, with `.psd` and `.psb` from package 6 on, only with a fine pointer; on touch devices none, since iOS greys out files whose type it doesn't know.
+- **Double-click**: the manifest's `file_handlers` for `.ketchup` (`.psd` and `.psb` come with package 6, as the system would offer Ketchup for them before it can open any), with `launch_handler: { client_mode: ['focus-existing', 'auto'] }`, so that a file opens in the window that is there without a reload. Chromium on computers only; elsewhere the entries are ignored.
 
 ### 2.6 Shortcuts
 
@@ -127,7 +128,7 @@ Then the choice as two radio cards, "With its layers" (chosen; "at half size, 17
 | `Ctrl/Cmd+O` | Open a file… | the browser's own "Open file", which would replace the app |
 | `Ctrl/Cmd+Shift+S` | Save a copy to a file… | nothing in the app (`isSaveKey` wants no Shift); some browsers take a screenshot |
 
-Neither is used in `SELECTION_COMMANDS`, `LAYER_COMMANDS`, `IMAGE_COMMANDS` or `_onKeyDown`. `isFileKey(e)`, by the letter or the key as `isSaveKey` goes, stands beside that wherever it keeps `Ctrl/Cmd+S` from the browser (`_onKeyDownCapture`, `_onKeyDown`, `_onStrayKeyDown`), so standalone the browser never gets these two either, also where nothing comes of them: in Child Mode, in a dialog, while a project is switched or replaced. In a read-only tab they work as the menu does. A held key opens one dialog. Both work from a text field (its value applies first, as for Export). Embedded neither is touched: `Ctrl/Cmd+Shift+S` goes on being ignored and gives no `save-request`.
+Neither is used in `SELECTION_COMMANDS`, `LAYER_COMMANDS`, `IMAGE_COMMANDS` or `_onKeyDown`. `projectCommandForKey(e)`, by the letter or the key as `isSaveKey` goes, stands beside that wherever it keeps `Ctrl/Cmd+S` from the browser (`_isKeptFromBrowser`, for `_onKeyDownCapture`, `_onKeyDown` and `_onStrayKeyDown`), so standalone the browser never gets these two either, also where nothing comes of them: in Child Mode, in a dialog, while a project is switched or replaced. In a read-only tab they work as the menu does. A held key opens one dialog. Both work from a text field (its value applies first, as for Export). Embedded neither is touched: `Ctrl/Cmd+Shift+S` goes on being ignored and gives no `save-request`.
 
 ## 3. Design
 
@@ -411,7 +412,7 @@ Every failure is a `FileProblem` with a sentence for people and leaves the open 
 | the page goes away otherwise in the middle | before the transaction ends: nothing. After: a whole project in the list |
 | the brush can't be added to the library | the project is open; the notice says that its brush couldn't be added and paints round |
 | another tab deletes or takes the open project while a file is read | the dialog is dismissed as others are, reading ends |
-| download fails (full disk) | the browser's own message; the project is unchanged, the dialog's name is remembered as the export dialog's is |
+| download fails (full disk) | the browser's own message; the project is unchanged, the dialog's name is remembered as the export dialog's is (`ExportChoices.copyName`) |
 
 Cancelling is an `AbortSignal` that every `pause()` and every slice read checks; blobs made so far are garbage, since nothing is in storage before `addProject`. During that it aborts the transaction, and while the project loads it lets go of what is made and takes the way back of a failure, without a message.
 
@@ -435,20 +436,21 @@ exportImage({ type: 'image/vnd.adobe.photoshop' })
 | new `src/files/` | `ketchup-file.ts` (read, write), `normalize-state.ts`, `check-contents.ts`, `sniff.ts` (what a file is, and a picture's size, below), `open-file.ts` (from a `File` to contents or a `FileProblem`), `file-problem.ts` |
 | new `src/utils/` | `project-contents.ts`, `tool-settings-record.ts`, `slices.ts`, `load-part.ts`, `download.ts` (out of `export-dialog.ts`: anchor, share, "press again") |
 | new `src/engine/` | `psd/`, `adobe/` (moved from `abr/`) |
-| new `src/components/` | `save-file-dialog.ts`, `open-file-dialog.ts` |
+| new `src/components/` | `save-file-dialog.ts`, `open-file-dialog.ts`, `project-commands.ts` (the table for menus, keys and the phone's screen), `file-drops.ts` (what is dragged over the window) |
+| new `src/launch-files.ts` | the launch queue, for `main.ts` |
 | `engine/brush-library.ts`, `engine/brush-presets.ts`, `engine/mask.ts` | `addMissing`; a range for every field; `greyMask` |
 | `engine/mask-ops.ts` | `multiply`; the sweep of `rasterise` for several lines, by either rule, over their box and in slices |
 | `utils/mask-codec.ts`, `utils/canvas-helpers.ts`, `utils/history-size.ts` | the limit on tiles; `inflate` in pieces, and one that only checks, a `RangeError` for a canvas without context; `openingBudget` |
-| `drawing-app.ts` | `openFile(file)` (public: `main.ts` and drops use it), `_openContents`, `_storeAndEnter`, `_enterOrReturn`, `_freeLayers`, `_letGoOfDocument`, `_retryOpen`, `_betweenProjects`, `_liveContents`, `_stateRecord`, `_replaceWith`, strict load with signal and progress, the mark of an opening, a button in notices, keys, drop, banner, the read-only screens, host API |
+| `drawing-app.ts` | `openFiles(files, { dropped })` (public: the launch queue, drops and the file input use it; it takes file handles too, of which only the one that is opened is read), `_openContents`, `_storeAndEnter`, `_enterOrReturn`, `_freeLayers`, `_letGoOfDocument`, `_retryOpen`, `_betweenProjects`, `_liveContents`, `_stateRecord`, `_replaceWith`, strict load with signal and progress, the mark of an opening, a button in notices, keys, drop, banner, the read-only screens, host API |
 | `drawing-canvas.ts` | `committedLayers()`, `whenShown()`; `_onDrop` becomes `dropPicture(file)`, called by the app |
 | `types.ts` | `TOOLS`, the list that `ToolType` is made of, for whoever reads a tool's name |
-| `drawing-context.ts` | `openFile()`, `saveProjectFile(id?)`, `backUpProjects()` |
+| `drawing-context.ts` | `projectCommand(command, id?)` for all of `PROJECT_COMMANDS` (in place of `openNewProject`; the backup's are to join them), `betweenProjects` |
 | `tool-settings.ts`, `app-toolbar.ts`, `tool-icons.ts`, `export-dialog.ts`, `utils/export-image.ts` | menus, the format card |
 | `layers-panel.ts`, `layer-row.ts` | `maxlength` of a name, the label of `psd:` kinds |
 | `storage/types.ts`, `indexeddb-backend.ts`, `memory/index.ts` | `addProject` |
 | `storage-serialization.ts` | bounded and strict decoding, an image shared by several layers |
 | `engine/adjustments.ts` | `lightnessFirst`, names of `psd:` kinds |
-| `vite.config.ts`, `main.ts` | `file_handlers`, `launch_handler`, `launchQueue` |
+| `vite.config.ts`, `main.ts` | `file_handlers`, `launch_handler`; `openLaunchedFiles` |
 
 **Only `engine/psd/` loads on demand**, as `abr/` does, both by `loadPart(() => import(…))`, which makes a failure the `FileProblem` of §3.8. The dialogs and the Ketchup format are in the main bundle, since a window that is open while Ketchup is updated can load nothing more: the new service worker takes it over and drops the old build's files, the server hasn't got them either, and every chunk has another name in every build. Tried with two builds and a window kept open by a failing save: importing brushes, the one chunk there is today, ended in "Failed to fetch dynamically imported module". The windows that stay on an old build longest are those whose work can't be stored, where a file is the way out (§1.6), and a double-clicked project lands in one too. Loading these parts later, when idle or when a save fails, would leave a gap in the first seconds, which is when a new build is found.
 
@@ -456,7 +458,7 @@ exportImage({ type: 'image/vnd.adobe.photoshop' })
 
 ### 3.11 What it costs
 
-- **Unused**: 12 to 15 KB gzipped more in the main bundle of 268 (estimated from the export dialog's 9 and the mask codec's 1.3), which run only when used and which the service worker would fetch ahead as a chunk too. PSD is one. No new work per frame, stroke or save. A drag over the window calls one listener; opening a project writes one entry to localStorage and takes it away.
+- **Unused**: 12 to 15 KB gzipped more in the main bundle of 268 (estimated from the export dialog's 9 and the mask codec's 1.3), which run only when used and which the service worker would fetch ahead as a chunk too. PSD is one. No new work per frame, stroke or save. A drag over the window calls one listener; opening a project writes one entry to localStorage and takes it away. (After package 3 the bundle is 293 KB: 16 from packages 1 and 2, which took in the host API and the ways back, and 9 from the dialogs, menus and drops.)
 - **IndexedDB version stays 11**: no new stores, and `addProject` writes records like those of a save. Projects of the live app need no change; projects made here can be opened by the build that is live now. An unknown `lightnessFirst` is dropped by an older build's normaliser when it saves, which then shows the old order; harmless, as only a stale tab could.
 - Times for the eight layers (98 MB as PSD): saving a copy, instantly after the autosave; opening it, about 1.5 s to check it, 0.1 s to store it, and then the 1.5 s that opening that project takes anyway; reading a PSD 0.19 s a layer and 0.45 s to compress it, behind the report where there is one; writing 0.3 s a layer. The check and all PSD work go in slices, longest gap 24 ms.
 

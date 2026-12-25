@@ -36,14 +36,14 @@ export function installWholeApp() {
 
 export const settle = async (n = 10) => { for (let i = 0; i < n; i++) await new Promise(resolve => setTimeout(resolve, 0)); };
 
-/** The whole app, with what its tests ask of it; without a backend it is embedded, and in memory. */
-export async function start(backend?: MockBackend) {
+/** The whole app, with what its tests ask of it; without a backend it is embedded, and in memory. It has a document, unless something is to be done before it is `ready`. */
+export async function start(backend?: MockBackend, { ready = true } = {}) {
   const app = new DrawingApp() as any;
   if (backend) app.storageBackend = backend;
   else app.embedded = true;
   apps.push(app);
   document.body.append(app);
-  await app.whenReady();
+  if (ready) await app.whenReady();
   const opened = async () => {
     await vi.waitFor(() => expect(app._switching).toBe(false));
     await app.updateComplete;

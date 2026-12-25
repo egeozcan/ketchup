@@ -13,6 +13,7 @@ import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import { moveInMenu } from '../utils/menu-keys.js';
 import { IS_MAC } from '../utils/platform.js';
+import { MAX_NAME_LENGTH } from '../utils/project-contents.js';
 import { modeForKeys } from '../tools/selection-options.js';
 import {
   LAYER_COMMANDS, layerCommandForKey, layerCommandLabel, layerCommandRefusal, layerCommandTitle, layerMenu, maskCommandFor, type LayerCommand,
@@ -1088,6 +1089,7 @@ export class LayersPanel extends LitElement {
       renderRename: layer => html`
         <input
           class="layer-name-input"
+          maxlength=${MAX_NAME_LENGTH}
           aria-label="Layer name"
           .value=${layer.name}
           @keydown=${(e: KeyboardEvent) => this._onRenameKeyDown(layer.id, e)}

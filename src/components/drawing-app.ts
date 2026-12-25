@@ -21,11 +21,13 @@ import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, Sto
 import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, ProjectStateRecord, SerializedLayer, SerializedLayerMask, SerializedMask } from '../storage/types.js';
 import { stateBlobRefs } from '../storage/types.js';
 import { createLayerCanvas, canvasToBlob, freeCanvas, hasPaper, imageDataToBlob, makeLayerCanvas } from '../utils/canvas-helpers.js';
-import { HeldBlobs, addProject, brushInUse, noBrushes, withoutUnnamed, type ProjectContents, type StoredState } from '../utils/project-contents.js';
+import { FIRST_PAGE, HeldBlobs, addProject, brushInUse, noBrushes, storedContents, withoutUnnamed, type ProjectContents, type StoredState } from '../utils/project-contents.js';
 import { readKetchupFile, writeKetchupFile } from '../files/ketchup-file.js';
 import { checkContents, describeParts } from '../files/check-contents.js';
-import { BRUSH_NOT_ADDED, FileProblem, asFileProblem, brushUnread, partsDamaged, withoutFeatures } from '../files/file-problem.js';
-import { pictureSize } from '../files/sniff.js';
+import { BRUSH_NOT_ADDED, FileProblem, NOT_READ, UNKNOWN_KIND, asFileProblem, brushUnread, partsDamaged, quoted, withoutFeatures } from '../files/file-problem.js';
+import { readPictureFile, readProjectFile, type ReadProject } from '../files/open-file.js';
+import { fileKind, pictureSize, type FileKind } from '../files/sniff.js';
+import { loadPart } from '../utils/load-part.js';
 import {
   addAdjustment, addCopy, addLayer, addMask, applyMask, clearLayers, deleteLayers, deleteMask, duplicateLayers, flattenLayers, groupLayers,
   invertMask, mergeLayers, mergeVisible, moveLayers, toggleClipping, toggleMask, toggleMaskLink, ungroupLayers, type StackChange,
@@ -67,7 +69,7 @@ import './new-project-dialog.js';
 import './resize-image-dialog.js';
 import './resize-canvas-dialog.js';
 import type { NewProjectDialog } from './new-project-dialog.js';
-import { freeProjectName, screenSize } from './document-presets.js';
+import { freeName, freeProjectName, screenSize } from './document-presets.js';
 import type { ResizeImageDialog } from './resize-image-dialog.js';
 import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
 import { IMMEDIATE_TRANSFORMS, imageCommandForKey, type ImageCommand } from './image-commands.js';
@@ -82,6 +84,13 @@ import {
 import type { ConfirmDialog, ConfirmOptions } from './confirm-dialog.js';
 import './export-dialog.js';
 import type { ExportDialog } from './export-dialog.js';
+import './save-file-dialog.js';
+import type { CopyContents, SaveFileDialog } from './save-file-dialog.js';
+import './open-file-dialog.js';
+import type { OpenFileDialog } from './open-file-dialog.js';
+import type { EditorDialog } from './editor-dialog.js';
+import { FileDrops } from './file-drops.js';
+import { PROJECT_COMMANDS, letterOf, projectCommandForKey, type ProjectCommand } from './project-commands.js';
 
 /** A document state as the undo stack describes it; see `DrawingApp._savedDocument`. */
 interface DocumentMark {
@@ -104,8 +113,7 @@ interface SavedLayerBlob {
 type StoredImage = Pick<SerializedPixelLayer, 'imageBlobRef' | 'patches'>;
 
 /** The open project taken out of the app, and the document as it was then. */
-interface LiveContents {
-  contents: ProjectContents;
+interface LiveContents extends CopyContents {
   mark: DocumentMark;
 }
 
@@ -153,11 +161,8 @@ function hasOpaqueCorner(image: HTMLCanvasElement): boolean {
   return [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]].some(([x, y]) => ctx.getImageData(x, y, 1, 1).data[3] > 250);
 }
 
-/** Ctrl/Cmd+S, by the letter, or by the key where the layout types no Latin letters. */
-function isSaveKey(e: KeyboardEvent): boolean {
-  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return false;
-  return /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() === 's' : e.code === 'KeyS';
-}
+/** Ctrl/Cmd+S. */
+const isSaveKey = (e: KeyboardEvent): boolean => (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && letterOf(e) === 'S';
 
 /**
  * The compact layout is chosen by width alone, with hysteresis around the
@@ -192,6 +197,12 @@ function historyRecordBlobRefs(record: ProjectHistoryRecord): BlobRef[] {
 
 /** Largest .abr file read (bigger libraries exist, but not for a browser to hold twice over). */
 const MAX_ABR_FILE_BYTES = 512 * 1024 * 1024;
+
+/** What takes a while of opening a file, before anything of it is stored: the rest is its project being opened. */
+const READING_SHARE = 0.6;
+
+const TRY_AGAIN = 'Try again in a moment';
+const KEEP_FIRST = 'First keep or discard the changes on screen';
 
 /** What is said where a new document couldn't be made. */
 const noDocumentNotice = (err: unknown) => (
@@ -247,12 +258,9 @@ export class DrawingApp extends LitElement {
 
     /* Inside the editor, so an embedded one doesn't cover its host page. */
     .save-banner {
-      position: absolute;
-      top: 8px;
-      left: 50%;
-      transform: translateX(-50%);
-      z-index: 60;
-      max-width: calc(100% - 32px);
+      box-sizing: border-box;
+      /* Between the tools and the panel. */
+      max-width: 30rem;
       padding: 6px 12px;
       border-radius: 6px;
       background: #8b2c2c;
@@ -264,12 +272,17 @@ export class DrawingApp extends LitElement {
     .save-banner.actionable {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px 10px;
       pointer-events: auto;
     }
 
-    .save-banner button {
+    .save-actions {
+      display: flex;
       flex: none;
+      gap: 8px;
+    }
+
+    .save-banner button {
       padding: 4px 10px;
       border: none;
       border-radius: 4px;
@@ -300,6 +313,26 @@ export class DrawingApp extends LitElement {
       color: #eee;
       font-size: 14px;
       text-align: center;
+    }
+
+    /* Round all that takes a file, while one is dragged over it. */
+    .drop-frame {
+      position: absolute;
+      inset: 0;
+      z-index: 70;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 3px dashed #4a90d9;
+      pointer-events: none;
+    }
+
+    .drop-frame span {
+      padding: 10px 18px;
+      border-radius: 8px;
+      background: #4a90d9;
+      color: #fff;
+      font-size: 16px;
     }
 
     .notices {
@@ -409,23 +442,30 @@ export class DrawingApp extends LitElement {
       flex-direction: column;
     }
 
-
     /* The tools are along the bottom there, and a notice must not keep them from being pressed. */
     :host([mobile]) .notices {
       top: 12px;
       bottom: auto;
     }
 
-    :host([mobile]) .notices .save-banner {
-      position: static;
-      transform: none;
+    :host([mobile]) .save-banner {
       max-width: none;
+      /* Its buttons below the text, where that would be squeezed beside them. */
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    :host([mobile]) .save-banner span {
+      flex: 1 1 11rem;
+    }
+
+    :host([mobile]) .save-banner button {
+      min-height: 36px;
     }
 
     :host([mobile]) .main-area {
       flex-direction: column;
     }
-
 
     :host([mobile]) .main-area app-toolbar {
       order: 1;
@@ -520,6 +560,9 @@ export class DrawingApp extends LitElement {
     this._resolveReady = resolve;
     this._rejectReady = reject;
   });
+  private _resolveUsable!: () => void;
+  /** Settles once a file can be opened: when `_ready` does, or as the first project waits for another tab's save. */
+  private _usable = new Promise<void>(resolve => { this._resolveUsable = resolve; });
   /**
    * The document the host last saved, as the undo stack described it: the
    * entry on top (null: nothing applied) and how many entries the stack had
@@ -647,9 +690,14 @@ export class DrawingApp extends LitElement {
   @query('resize-image-dialog') private _resizeImageDialog!: ResizeImageDialog | null;
   @query('resize-canvas-dialog') private _resizeCanvasDialog!: ResizeCanvasDialog | null;
   @query('export-dialog') private _exportDialog!: ExportDialog | null;
+  @query('save-file-dialog') private _saveFileDialog!: SaveFileDialog | null;
+  @query('open-file-dialog') private _openFileDialog!: OpenFileDialog | null;
+  @query('input[type=file]') private _filePicker!: HTMLInputElement | null;
 
   /** Asks the user in the editor's own dialog; false if it can't be shown (storage not ready). */
   private _confirm(options: ConfirmOptions): Promise<boolean> {
+    // The question stands over that dialog, not one that comes up later over the question.
+    this._openFileDialog?.showIfBusy();
     return this._confirmDialog?.show(options) ?? Promise.resolve(false);
   }
 
@@ -661,11 +709,29 @@ export class DrawingApp extends LitElement {
     this._dismissForms();
   }
 
-  /** Closes the size and new-project dialogs: what they were filled in for is going away. */
-  private _dismissForms() {
-    this._newProjectDialog?.dismiss();
-    this._resizeImageDialog?.dismiss();
-    this._resizeCanvasDialog?.dismiss();
+  private get _forms(): (EditorDialog | null)[] {
+    return [this._newProjectDialog, this._resizeImageDialog, this._resizeCanvasDialog, this._saveFileDialog, this._openFileDialog];
+  }
+
+  /**
+   * Closes the editor's forms: what they were filled in for is going away. Not
+   * the one that shows a file being opened by that very opening, nor, where a
+   * project came `in`, those that were opened while it was waited for.
+   */
+  private _dismissForms(isIn = false) {
+    for (const form of this._forms) {
+      if (!form || (this._openingFile !== null && form === this._openFileDialog) || (isIn && this._waitedDuring.get(form) === this._enterGeneration)) continue;
+      form.dismiss();
+    }
+  }
+
+  /** For forms that were opened while another tab's save was waited for: which opening (`_enterGeneration`) that was. */
+  private _waitedDuring = new WeakMap<EditorDialog, number>();
+
+  /** To be told as one is opened. */
+  private _noteWait(form: EditorDialog) {
+    if (this._opening) this._waitedDuring.set(form, this._enterGeneration);
+    else this._waitedDuring.delete(form);
   }
 
   private _provider!: ContextProvider<typeof drawingContext>;
@@ -674,7 +740,7 @@ export class DrawingApp extends LitElement {
     super();
     // whenReady() callers see the failure; nobody awaiting it is not an error.
     this._ready.catch(() => {});
-    const layer = this._createLayer(800, 600, createLayerCanvas(800, 600));
+    const { width, height } = FIRST_PAGE, layer = this._createLayer(width, height, createLayerCanvas(width, height));
     this._state = {
       ...freshTools(),
       stampImage: null,
@@ -684,8 +750,8 @@ export class DrawingApp extends LitElement {
       activeLayerId: layer.id,
       ...NO_MASK_EDITED,
       layersPanelOpen: true,
-      documentWidth: 800,
-      documentHeight: 600,
+      documentWidth: width,
+      documentHeight: height,
     };
     this._provider = new ContextProvider(this, {
       context: drawingContext,
@@ -946,7 +1012,8 @@ export class DrawingApp extends LitElement {
     if (file.size > MAX_ABR_FILE_BYTES) return { ok: false, message: 'That file is too large to import.' };
     try {
       // Only an import needs the .abr reader, so it is loaded then, not with the app.
-      const { planAbrImport, logUnmapped } = await import('../engine/abr/to-brushes.js');
+      const { planAbrImport, logUnmapped } = await loadPart(
+        () => import('../engine/abr/to-brushes.js'), { purpose: 'import brushes', isUpdated: this._updateReady || this._updateRequired });
       const plan = await planAbrImport(await file.arrayBuffer(), { onProgress: onProgress && (f => onProgress(0.9 * f)) });
       const group = file.name.replace(/\.[^.]*$/, '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Imported brushes';
       await library.importBrushes({ group, tips: plan.tips, brushes: plan.brushes, patterns: plan.patterns });
@@ -958,7 +1025,7 @@ export class DrawingApp extends LitElement {
         message: `Imported ${n} brush${n === 1 ? '' : 'es'}${plan.skipped > 0 ? `, ${plan.skipped} skipped` : ''}`,
       };
     } catch (err) {
-      if (err instanceof AbrParseError) return { ok: false, message: err.message };
+      if (err instanceof AbrParseError || err instanceof FileProblem) return { ok: false, message: err.message };
       if (err instanceof StorageQuotaError) return { ok: false, message: this._brushStorageMessage(err) };
       console.error('Could not import the brushes:', err);
       return { ok: false, message: err instanceof DOMException && err.name === 'NotReadableError' ? 'That file could not be read.' : 'Could not import the brushes.' };
@@ -1219,10 +1286,16 @@ export class DrawingApp extends LitElement {
     { stored = false, signal, goBack }: { stored?: boolean; signal?: AbortSignal; goBack?: () => Promise<void> } = {},
   ) {
     const previous = this._currentProject;
+    const entering = this._enterProject(meta, load, stored, { signal, hasWayBack: previous !== null });
+    const generation = this._enterGeneration;
     try {
-      await this._enterProject(meta, load, stored, { signal, hasWayBack: previous !== null });
+      await entering;
+      // Called off because another opening took its place, which ends this one without an error.
+      if (generation !== this._enterGeneration) signal?.throwIfAborted();
     } catch (err) {
-      if (previous) {
+      if (previous && generation !== this._enterGeneration) {
+        await this._projectService!.deleteProject(meta.id).catch(() => {});
+      } else if (previous) {
         // Input was blocked, but a press may have begun before the block applied.
         this.canvas?.cancelGesture();
         // As stored now, not as it is on screen: its lock was let go of for
@@ -1373,6 +1446,8 @@ export class DrawingApp extends LitElement {
    * being deleted.
    */
   private async _beginSwitch(request: number, dropText = false): Promise<boolean> {
+    // A file being read or opened was for another moment, unless this is for it.
+    if (request !== this._openingFile) this._openFileDialog?.dismiss();
     this._switching = true;
     // What happened to the last project isn't news about the next.
     this._notice = '';
@@ -1550,6 +1625,8 @@ export class DrawingApp extends LitElement {
     if (signal.aborted) return;
     this._readOnly = true;
     this._opening = true;
+    // Which is long enough for something else to be done.
+    this._resolveUsable();
     // Ended early by opening another project.
     await locks.request(name, { signal }, () => undefined).catch(() => undefined);
   }
@@ -1686,6 +1763,8 @@ export class DrawingApp extends LitElement {
   private async _openAfterGone(deletedName?: string) {
     const backend = this._backend;
     if (!backend) return;
+    // What they are for goes with it (`_enterProject` spares some).
+    this._dismissDialogs();
     const gone = deletedName ?? this._currentProject?.name ?? 'The project';
     const list = await backend.projects.list();
     this._projectList = list;
@@ -2128,13 +2207,14 @@ export class DrawingApp extends LitElement {
       const mask = layer.mask && await serializeLayerMask(layer.mask, held);
       records.push({ ...serializeLayerMeta(layer), ...images.get(layer.id)?.image, ...(mask ? { mask } : {}) });
     }
-    const thumbnail = await picture;
+    const thumbnail = await picture, { stamps, isWhole } = await this._stampsOf(id, held);
     return {
       mark,
+      lacksStamps: !isWhole,
       contents: withoutUnnamed({
         meta: { id, name, createdAt, updatedAt: Date.now() },
         state: { ...state, layers: records, ...(selection ? { selection: await serializeMask(selection, held) } : {}) },
-        stamps: await this._stampsOf(id, held),
+        stamps,
         thumbnailRef: thumbnail && await held.put(thumbnail),
         brushes: this._library ? await brushInUse({ brush, activePreset }, this._library, held) : noBrushes(),
         blobs: held.blobs,
@@ -2167,14 +2247,18 @@ export class DrawingApp extends LitElement {
     }
   }
 
-  /** The recent stamps of a project, put in `into`, but for any that can't be read: such a one is only one to pick again. */
-  private async _stampsOf(projectId: string, into: HeldBlobs): Promise<ProjectContents['stamps']> {
+  /** The recent stamps of a project, put in `into`, but for any that can't be read, and whether those are all: such a one is only one to pick again. */
+  private async _stampsOf(projectId: string, into: HeldBlobs): Promise<{ stamps: ProjectContents['stamps']; isWhole: boolean }> {
     const { stamps, blobs } = this._backend!, found: ProjectContents['stamps'] = [];
-    const unread = (err: unknown) => console.warn('Could not take a recent stamp along:', err);
+    let isWhole = true;
+    const unread = (err: unknown) => {
+      isWhole = false;
+      console.warn('Could not take a recent stamp along:', err);
+    };
     for (const { blobRef, createdAt } of await stamps.list(projectId).catch(err => { unread(err); return []; })) {
       await blobs.get(blobRef).then(async blob => found.push({ blobRef: await into.put(blob), createdAt }), unread);
     }
-    return found;
+    return { stamps: found, isWhole };
   }
 
   /** A small picture of the whole page, with what is in the works, whatever the view shows; null where there can't be one. */
@@ -2970,10 +3054,31 @@ export class DrawingApp extends LitElement {
     this.canvas?.frameDocument();
   }
 
-  /** Keeps Ctrl/Cmd+S from the browser wherever in the editor it is pressed, dialogs and fields that keep their keys too. */
+  /** Whether a key press is one that a browser has a use of its own for, which it never gets to here, whether or not anything comes of it. */
+  private _isKeptFromBrowser(e: KeyboardEvent): boolean {
+    return isSaveKey(e) || (!this.embedded && projectCommandForKey(e) !== undefined);
+  }
+
+  /** Keeps such keys from the browser wherever in the editor they are pressed, dialogs and fields that keep their keys too. */
   private _onKeyDownCapture = (e: KeyboardEvent) => {
-    if (isSaveKey(e)) e.preventDefault();
+    if (this._isKeptFromBrowser(e)) e.preventDefault();
   };
+
+  /** Whether a key was pressed in an open dialog of the editor's own. */
+  private _isInOwnDialog(e: KeyboardEvent): boolean {
+    const path = e.composedPath();
+    return path.slice(0, Math.max(0, path.indexOf(this))).some(node => node instanceof HTMLDialogElement && node.open);
+  }
+
+  /** Runs what a key asks for, from a text field once the value typed there applies: the canvas knows it once both have updated. */
+  private _commandFromKey(e: KeyboardEvent, run: () => void) {
+    if (!(e.composedPath()[0] instanceof HTMLInputElement) || !this._isTextEntryTarget(e)) {
+      run();
+      return;
+    }
+    this.focus({ preventScroll: true });
+    void this._onceUpdated(run);
+  }
 
   private _onKeyDown = (e: KeyboardEvent) => {
     // Ctrl/Cmd+S saves (standalone, it exports: the drawing saves itself)
@@ -2981,26 +3086,23 @@ export class DrawingApp extends LitElement {
     // browser's "Save page as" (which it never does, even while the key is
     // otherwise ignored below).
     const saveKey = isSaveKey(e);
-    if (saveKey) e.preventDefault();
+    if (this._isKeptFromBrowser(e)) e.preventDefault();
+    const projectCommand = this.embedded ? undefined : projectCommandForKey(e);
+    if (projectCommand) {
+      // These need no document that can be edited. A held key is one press.
+      if (!e.repeat && !this._state.childMode && !this._isInOwnDialog(e)) this._commandFromKey(e, () => this._projectCommand(projectCommand));
+      return;
+    }
     // Shown here while another tab edits it: no edits by key either.
     if (this._readOnly || this._switching || this._replacing) return;
     if (saveKey) {
       // A held key repeats; one press is one save.
       if (e.repeat) return;
-      if (!this.embedded) {
-        const path = e.composedPath();
-        const own = path.slice(0, Math.max(0, path.indexOf(this)));
-        // Not from a dialog of the editor's, nor as a child's one-key download.
-        if (this._state.childMode || own.some(node => node instanceof HTMLDialogElement && node.open)) return;
-        // A value typed in a panel applies first, so that the image has it;
-        // the canvas knows it once both have updated.
-        if (own[0] instanceof HTMLInputElement && this._isTextEntryTarget(e)) {
-          this.focus({ preventScroll: true });
-          void this._requestSaveOnceUpdated();
-          return;
-        }
-      }
-      this._requestSave();
+      if (this.embedded) this._requestSave();
+      // Not from a dialog of the editor's, nor as a child's one-key download.
+      else if (!this._state.childMode && !this._isInOwnDialog(e)) this._commandFromKey(e, () => {
+        if (!this._readOnly && !this._switching && !this._replacing) this._requestSave();
+      });
       return;
     }
     if (this._isTextEntryTarget(e)) {
@@ -3322,7 +3424,7 @@ export class DrawingApp extends LitElement {
   }
 
   /** Opens a blank document in the project that is being opened; a RangeError where the browser can't have one of this size. */
-  private async _resetToFreshProject(width = 800, height = 600, background: string | null = '#ffffff') {
+  private async _resetToFreshProject(width = FIRST_PAGE.width, height = FIRST_PAGE.height, background: string | null = '#ffffff') {
     // A later opening replaces this one.
     const signal = this._enterAbort?.signal;
     this.canvas?.finishWork();
@@ -4283,13 +4385,8 @@ export class DrawingApp extends LitElement {
           .catch(err => console.error('Create project failed:', err))
           .finally(() => this._endSwitch(request));
       },
-      openNewProject: () => {
-        this._newProjectDialog?.show({
-          name: freeProjectName(this._projectList.map(p => p.name)),
-          screen: screenSize(this.canvas?.getViewportSize()),
-          startWithScreen: this._isMobile,
-        }, (...project) => this._buildContextValue().createProject(...project));
-      },
+      projectCommand: (command: ProjectCommand, projectId?: string) => this._projectCommand(command, projectId),
+      betweenProjects: this._betweenProjects,
       deleteProject: (id: string) => {
         const deletingCurrent = id === this._currentProject?.id;
         const request = deletingCurrent ? ++this._switchRequest : this._switchRequest;
@@ -4386,18 +4483,16 @@ export class DrawingApp extends LitElement {
     // A hand-over may yet keep the project here (its save fails, or no one
     // is waiting): `_handOver` dismisses it once it is over, if read-only.
     // (A question asked while switching is the switch's own: see `_beginSwitch`.)
-    if ((changed.has('_readOnly') || changed.has('_switching'))
-      && ((this._readOnly && !this._handingOver) || this._switching)) {
-      if (this._readOnly && !this._handingOver) this._dismissDialogs();
-      else {
-        this.canvas?.dismissResizeDialog();
-        this._dismissForms();
-      }
+    // What was opened while another tab's save was waited for goes on as that ends.
+    const came = (flag: '_readOnly' | '_switching' | '_handingOver' | '_replacing') => changed.has(flag) && this[flag];
+    if (came('_readOnly') && !this._handingOver) this._dismissDialogs();
+    else if (came('_switching')) {
+      this.canvas?.dismissResizeDialog();
+      this._dismissForms();
     }
     // A yes/no question is never left answerable over a read-only editor,
     // a hand-over or a document being replaced (its answer would land after).
-    if ((changed.has('_readOnly') || changed.has('_handingOver') || changed.has('_replacing'))
-      && (this._readOnly || this._handingOver || this._replacing)) {
+    if (came('_readOnly') || came('_handingOver') || came('_replacing')) {
       this._confirmDialog?.dismiss();
       this._dismissForms();
     }
@@ -4449,6 +4544,202 @@ export class DrawingApp extends LitElement {
   private _onSelectionChange() {
     const mask = this.canvas?.selection;
     this._selection = mask ? { bounds: mask.bounds!, everything: mask.everything } : null;
+  }
+
+  // ── Files ─────────────────────────────────────────────────
+
+  /** The project is being switched, replaced or handed over: no other is made, opened or copied. (While another tab's save is waited for they can be.) */
+  private get _betweenProjects(): boolean {
+    return this._replacing || this._handingOver || (this._switching && !this._opening);
+  }
+
+  private _projectCommand(command: ProjectCommand, projectId?: string) {
+    if (this.embedded || this._betweenProjects || (this._updateRequired && !this._storageClosed)) return;
+    if (command === 'save-copy') this._saveCopy(projectId);
+    // The rest leaves the open project, which this tab may only show.
+    else if (this._storageClosed) return;
+    else if (this._stranded) this._say(KEEP_FIRST);
+    else if (command === 'new') this._askForNewProject();
+    else this._pickFile();
+  }
+
+  private _askForNewProject() {
+    const dialog = this._newProjectDialog;
+    if (!dialog || dialog.open) return;
+    this._noteWait(dialog);
+    dialog.show({
+      name: freeProjectName(this._projectList.map(p => p.name)),
+      screen: screenSize(this.canvas?.getViewportSize()),
+      startWithScreen: this._isMobile,
+    }, (...project) => this._buildContextValue().createProject(...project));
+  }
+
+  /** Whether the open project is what is on the canvas here, stored or not, and not what this tab only shows, or shows nothing of. */
+  private get _hasContent(): boolean {
+    return !this._noCanvas && this._projectLoads === 0
+      && (!this._readOnly || this._stranded || (this._storageClosed && this._hasUnsavedWork()));
+  }
+
+  /** Offers a project as a file: the open one as it is on screen, any other as it is stored. */
+  private _saveCopy(id = this._currentProject?.id) {
+    const dialog = this._saveFileDialog, isOpen = id === this._currentProject?.id;
+    const project = isOpen ? this._currentProject : this._projectList.find(p => p.id === id);
+    if (!dialog || !project || dialog.open) return;
+    const isLive = isOpen && this._hasContent;
+    if (!isLive && this._storageClosed) return;
+    if (isLive) {
+      // Text being typed is on screen, and so is a stroke another finger or the pen still draws.
+      this.canvas.finishStroke();
+      this.canvas.commitPendingText();
+    }
+    this._noteWait(dialog);
+    dialog.show({
+      project: { id: project.id, name: project.name },
+      waitingFor: isLive ? 'Saving the project\u2026' : 'Reading the project\u2026',
+      contents: async signal => {
+        if (!isLive) return this._holdingSaveLock(project.id, async () => ({ contents: await storedContents(this._backend!, project.id, this._library) }));
+        // What is stored needn't be encoded again. (Not tried where that fails: nothing of it would be there for the copy.)
+        if (!this._saveError && this._ownsProject(project.id)) await this._flushPendingSaveAndWait();
+        signal.throwIfAborted();
+        return this._liveContents();
+      },
+      downloaded: name => this._sayDownloaded('Saved', name),
+    });
+  }
+
+  private _pickFile() {
+    const picker = this._filePicker;
+    if (!picker || this._openFileDialog?.busy) return;
+    // Touch devices don't know our type, and some of them grey out what isn't of those asked for.
+    picker.accept = window.matchMedia?.('(pointer: fine)').matches ? '.ketchup,image/*' : '';
+    picker.value = '';
+    picker.click();
+  }
+
+  private _onFilePicked(e: Event) {
+    void this.openFiles((e.target as HTMLInputElement).files!);
+  }
+
+  private _drops = new FileDrops({
+    offer: isPicture => {
+      if (this._isAsking || this._storageState !== 'ready' || this._updateRequired || (this._state.childMode && !isPicture)) return null;
+      return isPicture || this.embedded ? '' : 'Drop to open';
+    },
+    drop: files => {
+      if (!this._isAsking) void this.openFiles(files, { dropped: true });
+    },
+    requestUpdate: () => this.requestUpdate(),
+  });
+
+  /** Whether one of the editor's dialogs is up, which is about something else than what is dropped beside it. */
+  private get _isAsking(): boolean {
+    return this._forms.some(form => form?.open) || !!this._confirmDialog?.open || !!this._exportDialog?.open || !!this.canvas?.isAsking;
+  }
+
+  /** The switch that a file's project comes in by (`_switchRequest`), for as long as that takes. */
+  private _openingFile: number | null = null;
+
+  /**
+   * Opens a file that the person has chosen, `dropped` on the app or opened
+   * with it from the system, as a project of its own; what a file is, its bytes
+   * say. A picture that is dropped becomes a layer of the open drawing. Of
+   * several only the first that can be opened is. Whatever goes wrong is said
+   * on screen, with everything as it was.
+   */
+  async openFiles(files: Iterable<File | { getFile(): Promise<File> }>, { dropped = false } = {}): Promise<void> {
+    if (this._openFileDialog?.busy) return;
+    const candidates = [...files];
+    await this._usable;
+    const dialog = this._openFileDialog;
+    // Storage couldn't be opened, or is closed: the screen says so.
+    if (!dialog || dialog.busy || this._updateRequired) return;
+    let found: { file: File; kind: FileKind | null } | null;
+    try {
+      found = await this._firstToRead(candidates);
+    } catch (err) {
+      console.error('Could not read a file:', err);
+      this._say(NOT_READ);
+      return;
+    }
+    if (!found || dialog.busy) return;
+    const { file, kind } = found, isLayer = dropped && kind === 'picture';
+    if (this._state.childMode && dropped && !isLayer) return;
+    const refusal = this._whyNotOpened(kind, isLayer);
+    if (refusal) {
+      this._say(refusal);
+      return;
+    }
+    const only = candidates.length > 1 ? `Ketchup opens one file at a time: this is ${quoted(file.name)}.` : '';
+    if (!isLayer) {
+      await this._openFile(file, kind as 'project' | 'picture', only);
+      return;
+    }
+    await this.canvas.dropPicture(file);
+    if (only) this._say(only);
+  }
+
+  /** The first of the files that can be opened, or else the first of all, and what it is. */
+  private async _firstToRead(files: readonly (File | { getFile(): Promise<File> })[]): Promise<{ file: File; kind: FileKind | null } | null> {
+    let first: { file: File; kind: FileKind | null } | null = null;
+    for (const candidate of files) {
+      const file = 'getFile' in candidate ? await candidate.getFile() : candidate, kind = await fileKind(file);
+      if (kind === 'project' || kind === 'picture') return { file, kind };
+      first ??= { file, kind };
+    }
+    return first;
+  }
+
+  private _whyNotOpened(kind: FileKind | null, isLayer: boolean): string | null {
+    if (kind === 'brushes') return 'Import brushes from the brush menu';
+    if (kind === null) return UNKNOWN_KIND;
+    if (this.embedded && !isLayer) return 'This page opens and saves the drawing';
+    if (kind === 'psd') return UNKNOWN_KIND;
+    if (this._stranded) return KEEP_FIRST;
+    if (this._betweenProjects) return TRY_AGAIN;
+    return isLayer && !this._imageEditable ? "This drawing can't be changed here just now" : null;
+  }
+
+  private async _openFile(file: File, kind: 'project' | 'picture', only: string) {
+    const dialog = this._openFileDialog!, signal = dialog.start(file.name);
+    this._noteWait(dialog);
+    const options = { signal, onStep: (step: string, share: number) => dialog.progress(step, share * READING_SHARE), ask: dialog.ask.bind(dialog) };
+    let size = 0;
+    try {
+      const read = kind === 'project' ? await readProjectFile(file, options) : await readPictureFile(file, options);
+      if (!read) {
+        dialog.dismiss();
+        return;
+      }
+      for (const blob of read.contents.blobs.values()) size += blob.size;
+      const notes = await this._openContents(read, signal, (done, total) => (
+        dialog.progress(`Opening layer ${Math.min(done + 1, total)} of ${total}`, READING_SHARE + (1 - READING_SHARE) * done / total)));
+      dialog.finish();
+      const notice = [...(only ? [only] : []), ...notes].join(' ');
+      if (notice) this._notice = notice;
+    } catch (err) {
+      if (signal.aborted) return;
+      dialog.fail((asFileProblem(err, { signal, size }) as FileProblem).message);
+    }
+  }
+
+  /** Opens the project of a file once the open one is stored. Gives what the person should know of it. */
+  private async _openContents({ contents, leftOut }: ReadProject, signal: AbortSignal, onProgress: LayersOptions['onProgress']): Promise<string[]> {
+    const request = ++this._switchRequest;
+    this._openingFile = request;
+    try {
+      if (!(await this._beginSwitch(request))) this._openFileDialog!.dismiss();
+      signal.throwIfAborted();
+      const name = freeName(contents.meta.name, this._projectList.map(p => p.name));
+      const { notes, added } = await this._storeAndEnter({ ...contents, meta: { ...contents.meta, name } }, { signal, onProgress });
+      this._projectList = await this._backend!.projects.list();
+      return [
+        ...(added ? [`Opened ${quoted(name)}. Its brush ${quoted(added)} was added to your brushes.`] : []),
+        ...(leftOut.length ? [brushUnread(leftOut)] : []), ...notes,
+      ];
+    } finally {
+      if (this._openingFile === request) this._openingFile = null;
+      this._endSwitch(request);
+    }
   }
 
   // ── Host API ──────────────────────────────────────────────
@@ -4509,7 +4800,7 @@ export class DrawingApp extends LitElement {
       const damaged = await checkContents(contents, { signal });
       if (damaged.length > 0) throw new FileProblem(partsDamaged(describeParts(damaged)));
       try {
-        const notes = await this._replaceWith(async (previous, goBack) => (
+        const { notes } = await this._replaceWith(async (previous, goBack) => (
           this._storeAndEnter(await this._forHost(contents, options.name, previous), { signal, goBack })));
         return { notes: [...unknown.length ? [withoutFeatures(unknown)] : [], ...leftOut.length ? [brushUnread(leftOut)] : [], ...notes] };
       } catch (err) {
@@ -4526,7 +4817,7 @@ export class DrawingApp extends LitElement {
   private async _forHost({ meta, state, ...contents }: ProjectContents, name = meta.name, previous: StorageProjectMeta | null): Promise<ProjectContents> {
     const { zoom: _zoom, panX: _x, panY: _y, viewportWidth: _width, viewportHeight: _height, activeBeforeChild, ...rest } = state;
     const held = new HeldBlobs(), carries = this.embedded && previous !== null && contents.stamps.length === 0;
-    const stamps = carries ? await this._stampsOf(previous.id, held) : contents.stamps;
+    const stamps = carries ? (await this._stampsOf(previous.id, held)).stamps : contents.stamps;
     return {
       ...contents,
       meta: { ...meta, name },
@@ -4660,7 +4951,7 @@ export class DrawingApp extends LitElement {
     // A question about the document that was open no longer applies.
     this._confirmDialog?.dismiss();
     this._exportDialog?.dismiss();
-    this._dismissForms();
+    this._dismissForms(true);
     this._documentGeneration++;
     this._structured = false;
     this._adjusting = !this._isMobile;
@@ -4696,10 +4987,10 @@ export class DrawingApp extends LitElement {
     }));
   }
 
-  private async _requestSaveOnceUpdated() {
+  private async _onceUpdated(run: () => void) {
     await this.updateComplete;
     await this.canvas?.updateComplete;
-    if (this.isConnected && !this._readOnly && !this._switching && !this._replacing) this._requestSave();
+    if (this.isConnected) run();
   }
 
   /** Save, as the host sees it: embedded, the host is asked; standalone, the export dialog opens (in Child Mode, a PNG downloads). */
@@ -4716,6 +5007,16 @@ export class DrawingApp extends LitElement {
     // Commit a floating selection so the host exports what the reader sees.
     this.canvas?.finishWork({ keepCrop: true });
     this.dispatchEvent(new CustomEvent('save-request', { bubbles: true, composed: true }));
+  }
+
+  private _sayDownloaded(what: 'Exported' | 'Saved', fileName: string) {
+    this._showPassingNotice(`${what} \u201c${fileName}\u201d. Look in your downloads.`);
+  }
+
+  /** Says why nothing came of what was just done, in place of whatever is still said. */
+  private _say(text: string) {
+    this._notice = '';
+    this._showPassingNotice(text);
   }
 
   /** A notice that needs no answer, gone by itself; it doesn't take the place of one that may matter more. */
@@ -4741,7 +5042,7 @@ export class DrawingApp extends LitElement {
         id: layer.id, name: layer.name, compound: !isPixelLayer(layer) || clipped.some(over => over.layer.visible),
       })),
       render: (background, leaveOut, maxSide) => this.canvas.renderFlattened(background, leaveOut, maxSide),
-      downloaded: name => this._showPassingNotice(`Exported \u201c${name}\u201d. Look in your downloads.`),
+      downloaded: name => this._sayDownloaded('Exported', name),
     });
   }
 
@@ -4921,33 +5222,34 @@ export class DrawingApp extends LitElement {
    * Stores contents that were checked, or made just now, as a project of their
    * own and opens it, or fails with everything as it was: none in the list,
    * the document of before open again (`goBack`, as `_enterOrReturn` has it),
-   * and no brush added. Gives what the person should know of it all the same.
+   * and no brush added. Gives what the person should know of it all the same,
+   * and the name of the brush that came with it, if the library hadn't got it.
    */
   private async _storeAndEnter(
     contents: ProjectContents,
     { signal, onProgress, goBack }: { signal?: AbortSignal; onProgress?: LayersOptions['onProgress']; goBack?: () => Promise<void> } = {},
-  ): Promise<string[]> {
+  ): Promise<{ notes: string[]; added: string | null }> {
     // One of its own, whatever it is a copy of, and first in the list, and in a new tab, as the one opened last.
     const { name, createdAt } = contents.meta;
     const meta = await addProject(this._backend!, { ...contents, meta: { name, createdAt } }, signal);
     await this._enterOrReturn(meta, loading => this._loadStored(meta.id, { strict: true, signal: loading, onProgress }), { stored: true, signal, goBack });
     this._announceProjects();
     const { brushes, blobs } = contents;
-    if (brushes.presets.length === 0) return [];
+    if (brushes.presets.length === 0) return { notes: [], added: null };
     try {
       if (!this._library) throw new Error('There is no brush library');
-      await this._trackBrushOp(this._library.addMissing(brushes, blobs));
-      return [];
+      const [added] = await this._trackBrushOp(this._library.addMissing(brushes, blobs));
+      return { notes: [], added: added?.name ?? null };
     } catch (err) {
       console.error('Could not add the brush of the project:', err);
-      return [BRUSH_NOT_ADDED];
+      return { notes: [BRUSH_NOT_ADDED], added: null };
     }
   }
 
   /** Best effort: a stamp that cannot be copied is only a stamp to pick again. */
   private async _carryStamps(fromId: string, toId: string) {
     const held = new HeldBlobs();
-    for (const { blobRef, createdAt } of await this._stampsOf(fromId, held)) {
+    for (const { blobRef, createdAt } of (await this._stampsOf(fromId, held)).stamps) {
       await this._backend!.stamps.add(toId, held.blobs.get(blobRef)!, createdAt)
         .catch(err => console.warn('Could not keep a recent stamp:', err));
     }
@@ -5158,6 +5460,8 @@ export class DrawingApp extends LitElement {
     window.addEventListener('online', this._onOnline);
     window.addEventListener('pagehide', this._onPageHide);
     document.addEventListener('visibilitychange', this._onVisibilityChange);
+    // A host's page keeps what is dropped beside the editor.
+    this._drops.listen(this.embedded ? this : window);
   }
 
   /**
@@ -5186,7 +5490,7 @@ export class DrawingApp extends LitElement {
     // or a host component whose shadow tree it is in).
     if (!(e.target instanceof Node) || !containsAcrossShadows(e.target, this)) return;
     // Standalone, not the browser's either while a dialog has the editor inert.
-    if (!this.embedded && isSaveKey(e)) e.preventDefault();
+    if (!this.embedded && this._isKeptFromBrowser(e)) e.preventDefault();
     // Take the keyboard back, so later keys come straight here; an editor
     // that can't take it (hidden, inert, no tabindex) leaves keys alone.
     this.focus({ preventScroll: true });
@@ -5242,6 +5546,8 @@ export class DrawingApp extends LitElement {
       this._storageError = e instanceof StorageClosedError && e.versionChange
         ? 'A newer version of Ketchup has updated local storage. Reload to use it.'
         : 'Could not open local storage. Try reloading or checking browser storage settings.';
+    } finally {
+      this._resolveUsable();
     }
   }
 
@@ -5296,6 +5602,7 @@ export class DrawingApp extends LitElement {
     document.removeEventListener('pointerdown', this._onDocumentPointerDown, true);
     window.removeEventListener('beforeunload', this._onBeforeUnload);
     window.removeEventListener('online', this._onOnline);
+    this._drops.stop();
     this._cancelSaveRetry();
     window.removeEventListener('pagehide', this._onPageHide);
     document.removeEventListener('visibilitychange', this._onVisibilityChange);
@@ -5479,7 +5786,7 @@ export class DrawingApp extends LitElement {
     if (!this._updateReady && !this._storageClosed) return;
     if (this._hasUnsavedWork() || this._savePromise || this._stranded || this._claiming || this._keeping
       || this._handingOver || this._projectLoads > 0 || (this._dirty && !this._storageClosed) || this._brushOps.size > 0
-      || this._newProjectDialog?.open || this._resizeImageDialog?.open || this._resizeCanvasDialog?.open
+      || this._forms.some(form => form?.open) || this._openFileDialog?.busy
       // A crop being set up, a selection being dragged, a dropped image's resize dialog.
       || this.canvas?.hasInteractionInProgress?.() || this._exportDialog?.open) return;
     this._reload();
@@ -5496,9 +5803,6 @@ export class DrawingApp extends LitElement {
     this._reload();
   }
 
-  /** A file dropped on the read-only overlay isn't opened by the browser in place of the app. */
-  private _ignoreDrop = (e: DragEvent) => e.preventDefault();
-
   /** The read-only overlay's ways to another project (phone layout, whose menu is out of reach under it). */
   private _renderOverlayProjects() {
     const others = this._projectList.filter(p => p.id !== this._currentProject?.id);
@@ -5514,9 +5818,16 @@ export class DrawingApp extends LitElement {
         ` : ''}
       ` : ''}
       ${this.embedded || this._state.childMode ? '' : html`
-        <button class="other-way" @click=${() => this._buildContextValue().openNewProject()}>New project</button>
+        <div class="read-only-actions">
+          ${PROJECT_COMMANDS.map(({ id, short }) => html`<button class="other-way" @click=${() => this._projectCommand(id)}>${short}</button>`)}
+        </div>
       `}
     `;
+  }
+
+  /** The way out for work that storage doesn't take. */
+  private _renderSaveCopy() {
+    return this.embedded ? '' : html`<button @click=${() => this._saveCopy()}>Save a copy to a file</button>`;
   }
 
   /** The read-only overlay's "Use here" (as `label`), and what follows a press. */
@@ -5531,14 +5842,23 @@ export class DrawingApp extends LitElement {
     return html`<button @click=${() => this._editHere(true)}>${label}</button>`;
   }
 
-  /** On a phone it heads the notices, which are at the top there too. */
+  /** It heads the notices, which cover none of the controls: it can be there for long. */
   private _renderSaveBanner() {
-    return this._saveError ? this._lastSaveError instanceof StorageQuotaError ? html`
-      <div class="save-banner actionable" role="alert">
-        <span>Couldn't save your work: storage is full.${this.embedded ? '' : ' Delete projects you no longer need to make room.'}</span>
-        <button @click=${() => this._retrySaveNow()}>Try again</button>
+    if (!this._saveError) return '';
+    const isFull = this._lastSaveError instanceof StorageQuotaError;
+    const saveCopy = this._state.childMode ? '' : this._renderSaveCopy();
+    return html`
+      <div class="save-banner ${isFull || saveCopy ? 'actionable' : ''}" role="alert">
+        <span>${isFull ? `Couldn't save your work: storage is full.${this.embedded ? '' : ' Delete projects you no longer need to make room.'}`
+          : "Couldn't save your work. Trying again\u2026"}</span>
+        ${isFull || saveCopy ? html`
+          <div class="save-actions">
+            ${isFull ? html`<button @click=${() => this._retrySaveNow()}>Try again</button>` : ''}
+            ${saveCopy}
+          </div>
+        ` : ''}
       </div>
-    ` : html`<div class="save-banner" role="alert">Couldn't save your work. Trying again…</div>` : '';
+    `;
   }
 
   override render() {
@@ -5553,16 +5873,16 @@ export class DrawingApp extends LitElement {
     }
     const adjusted = this._adjusted, isSheet = this._isMobile && !this._isLow;
     return html`<div class="app">
-      ${this._isMobile ? '' : this._renderSaveBanner()}
       ${!this._isMobile ? html`<tool-settings ?inert=${this._stranded || this._updateRequired || (this._switching && !this._opening)}></tool-settings>` : ''}
       <div class="main-area">
         ${this._readOnly || this._switching ? html`
-          <div class="read-only" role="alert" @dragover=${this._ignoreDrop} @drop=${this._ignoreDrop}>
+          <div class="read-only" role="alert">
             ${this._updateRequired ? html`
               ${this._storageClosed ? html`
                 <p>Ketchup was updated in another window. Reload this one to keep editing.</p>
                 ${this._hasUnsavedWork() ? html`<p class="save-error">Changes made here since the last save couldn't be stored.</p>` : ''}
                 <div class="read-only-actions">
+                  ${this._hasUnsavedWork() ? this._renderSaveCopy() : ''}
                   <button @click=${() => { void this._reloadForUpdate(); }}>Reload</button>
                 </div>
               ` : html`<p>Ketchup was updated in another window. Saving your changes…</p>`}
@@ -5573,7 +5893,7 @@ export class DrawingApp extends LitElement {
               <p>This project was deleted in another tab.${this._stranded ? ' Changes made here since the last save are still here.' : ''}</p>
               ${this._keepError ? html`<p class="save-error">${this._keepError}</p>` : ''}
               <div class="read-only-actions">
-                ${this._stranded ? html`<button ?disabled=${this._keeping} @click=${() => this._keepAsNewProject()}>Keep them as a new project</button>` : ''}
+                ${this._stranded ? html`<button ?disabled=${this._keeping} @click=${() => this._keepAsNewProject()}>Keep them as a new project</button>${this._renderSaveCopy()}` : ''}
                 <button ?disabled=${this._keeping} @click=${() => { this._stranded = false; void this._openAfterGone().catch(err => console.error('Could not open another project:', err)); }}>${this._stranded ? 'Discard and open another project' : 'Open another project'}</button>
               </div>
             ` : this._stranded ? html`
@@ -5583,10 +5903,12 @@ export class DrawingApp extends LitElement {
                 ${this._renderClaim('')}
                 <div class="read-only-actions">
                   <button @click=${() => this._keepAsNewProject()}>Keep them as a new project</button>
+                  ${this._renderSaveCopy()}
                 </div>
               ` : this._claiming ? this._renderClaim('') : html`
                 <div class="read-only-actions">
                   <button @click=${() => this._keepAsNewProject()}>Keep them as a new project</button>
+                  ${this._renderSaveCopy()}
                   ${this._renderClaim('Use here without them')}
                 </div>
               `}
@@ -5606,9 +5928,9 @@ export class DrawingApp extends LitElement {
             `}
           </div>
         ` : ''}
-        ${this._notice || this._showUpdateNotice || (this._isMobile && this._saveError) ? html`
+        ${this._notice || this._showUpdateNotice || this._saveError ? html`
           <div class="notices" style=${this._isMobile && this._chipBottom ? `top: ${this._chipBottom + 8}px` : ''}>
-            ${this._isMobile ? this._renderSaveBanner() : ''}
+            ${this._renderSaveBanner()}
             ${this._showUpdateNotice ? html`
               <div class="notice" role="status">
                 <span>A new version of Ketchup is ready.</span>
@@ -5627,6 +5949,7 @@ export class DrawingApp extends LitElement {
             ` : ''}
           </div>
         ` : ''}
+        ${this._drops.offered !== null ? html`<div class="drop-frame">${this._drops.offered ? html`<span>${this._drops.offered}</span>` : ''}</div>` : ''}
         <app-toolbar ?inert=${this._readOnly || this._switching || this._replacing}></app-toolbar>
         <div class="canvas-area">
           <drawing-canvas
@@ -5644,8 +5967,7 @@ export class DrawingApp extends LitElement {
             @viewport-change=${this._onViewportChange}
           ></drawing-canvas>
           ${adjusted ? html`
-            <adjustment-editor .layerId=${adjusted} ?sheet=${isSheet} ?inert=${this._replacing} @dragover=${this._ignoreDrop} @drop=${this._ignoreDrop}
-            ></adjustment-editor>` : ''}
+            <adjustment-editor .layerId=${adjusted} ?sheet=${isSheet} ?inert=${this._replacing}></adjustment-editor>` : ''}
         </div>
         ${!this._isMobile ? html`
           <div class="right-sidebar ${this._structured ? 'structured' : ''} ${this._state.layersPanelOpen ? '' : 'collapsed'}" ?inert=${this._readOnly || this._switching}>
@@ -5664,6 +5986,9 @@ export class DrawingApp extends LitElement {
       <resize-image-dialog></resize-image-dialog>
       <resize-canvas-dialog></resize-canvas-dialog>
       <export-dialog></export-dialog>
+      <save-file-dialog></save-file-dialog>
+      <open-file-dialog></open-file-dialog>
+      <input type="file" hidden tabindex="-1" aria-hidden="true" @change=${this._onFilePicked} />
     </div>`;
   }
 }

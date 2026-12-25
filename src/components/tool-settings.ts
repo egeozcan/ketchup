@@ -20,25 +20,24 @@ import { MAX_STAMP_SIZE, MIN_STAMP_SIZE } from '../tools/stamp-size.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { CROP_RATIOS } from '../tools/crop.js';
 import { FONT_FAMILIES, MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
-import { toolIcons, toolLabels, toolShortcuts } from './tool-icons.js';
+import { copyIcon, toolIcons, toolLabels, toolShortcuts, trashIcon } from './tool-icons.js';
+import { PROJECT_COMMANDS, askToDelete, shortcutOf, type ProjectCommand } from './project-commands.js';
 import { usesSymmetry } from './symmetry-overlay.js';
 import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
 import { SELECTION_COMMANDS, type SelectionCommand } from './selection-commands.js';
 import { renderSelectionCommands, renderSelectionControls, renderSelectionHint, selectionStyles } from './selection-panel.js';
 import { MAX_STAMP_BYTES, MAX_STAMP_SIDE } from '../files/check-contents.js';
 import { pictureSize } from '../files/sniff.js';
+import { MAX_NAME_LENGTH } from '../utils/project-contents.js';
 import { focusEditor, keyIsForEditorOf, leaveByEnter } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
+import { moveInMenu } from '../utils/menu-keys.js';
 import './image-menu.js';
 
 /** How the brush preview's imagined pen leans: toward the viewer, across the mostly level stroke, so tilt shows. */
 const PREVIEW_TILT = { tiltX: 0, tiltY: 50 };
 
-/** Icons for the project dropdown's per-row actions. */
-const projectActionIcons = {
-  rename: svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`,
-  delete: svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`,
-};
+const renameIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
 
 /** Icon for the desktop "Brush settings" panel trigger. */
 const slidersIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`;
@@ -400,12 +399,20 @@ export class ToolSettings extends LitElement {
       background: #3a3a3a;
       border: 1px solid #555;
       border-radius: 0.375rem;
-      min-width: 14rem;
-      max-height: 20rem;
-      overflow-y: auto;
+      width: 17rem;
+      /* What is below the list stays in view, however many projects there are and however low the window is. */
+      max-height: min(28rem, calc(100vh - 4rem));
+      display: flex;
+      flex-direction: column;
       z-index: 100;
       box-shadow: 0 4px 12px rgba(0,0,0,0.4);
       padding: 0.25rem 0;
+    }
+
+    .project-items {
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
     }
 
     .project-item {
@@ -421,11 +428,17 @@ export class ToolSettings extends LitElement {
 
     .project-item-name {
       flex: 1;
+      min-width: 0;
       cursor: pointer;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      padding: 0.125rem 0;
+      padding: 0.25rem 0;
+      border: none;
+      background: none;
+      color: inherit;
+      font: inherit;
+      text-align: left;
     }
 
     .project-item-name:hover {
@@ -477,23 +490,48 @@ export class ToolSettings extends LitElement {
       margin: 0.25rem 0;
     }
 
-    .project-new-btn {
-      display: block;
+    .project-command {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 0.5rem;
       width: 100%;
-      text-align: left;
-      background: none;
-      border: none;
-      color: #5b8cf7;
-      cursor: pointer;
-      padding: 0.375rem 0.5rem;
-      font-size: 0.8125rem;
       height: auto;
+      padding: 0.4375rem 0.625rem;
+      border: none;
       border-radius: 0;
+      background: none;
+      color: #ddd;
+      font: inherit;
+      font-size: 0.8125rem;
+      text-align: left;
+      cursor: pointer;
     }
 
-    .project-new-btn:hover {
+    .project-command svg {
+      flex: none;
+      color: #8bb0ff;
+    }
+
+    .project-command span {
+      flex: 1;
+    }
+
+    .project-command kbd {
+      color: #999;
+      font: inherit;
+      font-size: 0.75rem;
+    }
+
+    .project-command:hover {
       background: #4a4a4a;
-      color: #7aa8ff;
+      color: #fff;
+    }
+
+    .project-command[aria-disabled='true'],
+    .project-item-action[aria-disabled='true'] {
+      opacity: 0.45;
+      cursor: default;
     }
 
     .saving-indicator {
@@ -1617,22 +1655,23 @@ export class ToolSettings extends LitElement {
     this.ctx.switchProject(id);
   }
 
-  private _onNewProject() {
+  private _onProjectCommand(command: ProjectCommand, id?: string) {
+    if (this.ctx.betweenProjects) return;
     this._closeDropdown();
-    this.ctx.openNewProject();
+    this.ctx.projectCommand(command, id);
+  }
+
+  /** Arrow keys go from name to name and on to the commands, past the buttons of each row, which Tab is for. */
+  private _onProjectKeydown(e: KeyboardEvent) {
+    const root = this.shadowRoot!, focused = root.activeElement as HTMLElement | null;
+    const rows = [...root.querySelectorAll('.project-item')].map(row => (
+      row.contains(focused) ? focused! : row.querySelector<HTMLElement>('.project-item-name')!));
+    moveInMenu(e, [...rows, ...root.querySelectorAll<HTMLElement>('.project-command')]);
   }
 
   private async _onDeleteProject(e: Event, id: string) {
     e.stopPropagation();
-    const name = this.ctx.projectList.find(p => p.id === id)?.name ?? 'this project';
-    if (await this.ctx.confirm({
-      message: `Delete \u201c${name}\u201d? This cannot be undone.`,
-      confirmLabel: 'Delete',
-      danger: true,
-    })) {
-      this._closeDropdown();
-      this.ctx.deleteProject(id);
-    }
+    if (await askToDelete(this.ctx, id)) this._closeDropdown();
   }
 
   private _startRename(e: Event, id: string) {
@@ -2809,43 +2848,55 @@ export class ToolSettings extends LitElement {
         ${!this.ctx.embedded ? html`
         <div class="section project-section">
           <div class="project-dropdown-wrap">
-            <button class="project-name-btn" title=${this.ctx.currentProject?.name ?? 'Untitled'} @click=${this._toggleProjectDropdown}>
+            <button class="project-name-btn" aria-expanded=${this._projectDropdownOpen} title=${this.ctx.currentProject?.name ?? 'Untitled'} @click=${this._toggleProjectDropdown}>
               <span class="project-name">${this.ctx.currentProject?.name ?? 'Untitled'}</span>
               <span class="dropdown-arrow">&#9662;</span>
             </button>
             ${this._projectDropdownOpen ? html`
-              <div class="project-dropdown">
-                ${repeat(this.ctx.projectList, p => p.id, p => html`
-                  <div class="project-item ${p.id === this.ctx.currentProject?.id ? 'active' : ''}">
-                    ${this._renamingProjectId === p.id ? html`
-                      <input
-                        class="project-rename-input"
-                        aria-label="Project name"
-                        .value=${p.name}
-                        @keydown=${(e: KeyboardEvent) => this._onRenameKeydown(e, p.id)}
-                        @blur=${(e: FocusEvent) => this._commitRename(e, p.id)}
-                      />
-                    ` : html`
-                      <span class="project-item-name" @click=${() => this._onSelectProject(p.id)}>
-                        ${p.name}
-                      </span>
-                      <button
-                        class="project-item-action"
-                        title="Rename project"
-                        aria-label=${`Rename ${p.name}`}
-                        @click=${(e: Event) => this._startRename(e, p.id)}
-                      >${projectActionIcons.rename}</button>
-                      <button
-                        class="project-item-action delete"
-                        title="Delete project"
-                        aria-label=${`Delete ${p.name}`}
-                        @click=${(e: Event) => this._onDeleteProject(e, p.id)}
-                      >${projectActionIcons.delete}</button>
-                    `}
-                  </div>
-                `)}
+              <div class="project-dropdown" @keydown=${this._onProjectKeydown}>
+                <div class="project-items">
+                  ${repeat(this.ctx.projectList, p => p.id, p => html`
+                    <div class="project-item ${p.id === this.ctx.currentProject?.id ? 'active' : ''}">
+                      ${this._renamingProjectId === p.id ? html`
+                        <input
+                          class="project-rename-input"
+                          aria-label="Project name"
+                          maxlength=${MAX_NAME_LENGTH}
+                          .value=${p.name}
+                          @keydown=${(e: KeyboardEvent) => this._onRenameKeydown(e, p.id)}
+                          @blur=${(e: FocusEvent) => this._commitRename(e, p.id)}
+                        />
+                      ` : html`
+                        <button class="project-item-name" title=${p.name} aria-current=${p.id === this.ctx.currentProject?.id} @click=${() => this._onSelectProject(p.id)}>${p.name}</button>
+                        <button
+                          class="project-item-action"
+                          title="Save a copy to a file"
+                          aria-label=${`Save a copy of ${p.name} to a file`}
+                          aria-disabled=${this.ctx.betweenProjects}
+                          @click=${() => this._onProjectCommand('save-copy', p.id)}
+                        >${copyIcon(16)}</button>
+                        <button
+                          class="project-item-action"
+                          title="Rename project"
+                          aria-label=${`Rename ${p.name}`}
+                          @click=${(e: Event) => this._startRename(e, p.id)}
+                        >${renameIcon}</button>
+                        <button
+                          class="project-item-action delete"
+                          title="Delete project"
+                          aria-label=${`Delete ${p.name}`}
+                          @click=${(e: Event) => this._onDeleteProject(e, p.id)}
+                        >${trashIcon}</button>
+                      `}
+                    </div>
+                  `)}
+                </div>
                 <div class="project-dropdown-divider"></div>
-                <button class="project-new-btn" @click=${this._onNewProject}>+ New Project</button>
+                ${PROJECT_COMMANDS.map(command => html`
+                  <button class="project-command" aria-disabled=${this.ctx.betweenProjects} @click=${() => this._onProjectCommand(command.id)}>
+                    ${command.icon}<span>${command.label}</span><kbd>${shortcutOf(command)}</kbd>
+                  </button>
+                `)}
               </div>
             ` : ''}
           </div>

@@ -810,9 +810,9 @@ describe('the app and the export dialog', () => {
       const { el, dialog } = listening();
       expect(press(el, { key: '\u044b', code: 'KeyS' })).toBe(true);
       expect(dialog.show).toHaveBeenCalledTimes(1);
-      // Dvorak's O, and other shortcuts.
-      expect(press(el, { key: 'o', code: 'KeyS' })).toBe(false);
-      expect(press(el, { shiftKey: true, key: 'S' })).toBe(false);
+      // Another letter there, and other shortcuts.
+      expect(press(el, { key: 'p', code: 'KeyS' })).toBe(false);
+      expect(press(el, { altKey: true })).toBe(false);
       expect(dialog.show).toHaveBeenCalledTimes(1);
     });
 

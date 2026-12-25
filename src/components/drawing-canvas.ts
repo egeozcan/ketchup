@@ -46,7 +46,7 @@ import { MaskCompanion, Together } from '../transform/companions.js';
 import { HANDLE_CONFIG_TOUCH, clickSlop, keepsFloat, type TransformModifiers, type TransformRect } from '../transform/transform-types.js';
 import { detectContentBounds } from '../transform/transform-math.js';
 import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
-import { createLayerCanvas, freeCanvas } from '../utils/canvas-helpers.js';
+import { createLayerCanvas, freeCanvas, loadImage } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
 import { historyByteBudget, historyCost, historyThatFits } from '../utils/history-size.js';
 import { isUnseenStep } from '../utils/unseen-step.js';
@@ -56,6 +56,8 @@ import { takeDismissingPress } from '../utils/dismissing-press.js';
 import { allocateLayerCanvas, transformPoint, untransformPoint, type DocumentTransform } from '../utils/document-transform.js';
 import { symmetryChange, transformSymmetry } from '../utils/document-symmetry.js';
 import { exportFileBaseName } from '../utils/export-image.js';
+import { UNREADABLE_PICTURE } from '../files/file-problem.js';
+import { nameOfFile } from '../files/open-file.js';
 import { OPAQUE_VIEW, sizeViewCanvas, viewBackingSize, viewCanvasSize } from '../utils/view-canvas.js';
 import { MAX_ZOOM, fitZoom, minZoom } from '../utils/zoom.js';
 import './resize-dialog.js';
@@ -244,11 +246,6 @@ export class DrawingCanvas extends LitElement {
     #main {
       background: transparent;
       cursor: crosshair;
-    }
-
-    :host(.drop-target) #main {
-      outline: 3px dashed #4a90d9;
-      outline-offset: -3px;
     }
 
     /* A bitmap pixel for each CSS pixel, so that the dashes are that wide on any screen. */
@@ -6060,9 +6057,14 @@ export class DrawingCanvas extends LitElement {
    * a dropped image, or a group that has been transformed.
    */
   public hasInteractionInProgress(): boolean {
-    return this._cropRect !== null || this._selectionTool.pressed || this._selectionTool.unfinished || this.hasUnplacedText() || !!this._resizeDialog?.asking
+    return this._cropRect !== null || this._selectionTool.pressed || this._selectionTool.unfinished || this.hasUnplacedText() || this.isAsking
       // (What was done to a float is stored with it.)
       || (this._together !== null && this._floatHoldsWork());
+  }
+
+  /** Whether a dropped or pasted image is too large, and how it is to come in is being asked. */
+  public get isAsking(): boolean {
+    return !!this._resizeDialog?.asking;
   }
 
   /** Closes a resize dialog still asking about a dropped image (the editor went inert). */
@@ -6348,20 +6350,8 @@ export class DrawingCanvas extends LitElement {
         const blob = await item.getType(imageType);
 
         // Decode the blob to check dimensions
-        const url = URL.createObjectURL(blob);
-        let img: HTMLImageElement;
-        try {
-          img = await new Promise<HTMLImageElement>((resolve, reject) => {
-            const el = new Image();
-            el.onload = () => resolve(el);
-            el.onerror = () => reject(new Error('Image load failed'));
-            el.src = url;
-          });
-          URL.revokeObjectURL(url);
-        } catch {
-          URL.revokeObjectURL(url);
-          continue;
-        }
+        const img = await loadImage(blob).catch(() => null);
+        if (!img) continue;
 
         // If we have an internal clipboard with matching dimensions,
         // use it to preserve selection state (rotation, position).
@@ -6832,45 +6822,18 @@ export class DrawingCanvas extends LitElement {
     return edited && { layerId: edited.layer.id, key: this._floatStateKey(), onMask: edited.mask !== null };
   }
 
-  private _onDragOver = (e: DragEvent) => {
-    e.preventDefault();
-  };
-
-  private _onDragEnter = (e: DragEvent) => {
-    e.preventDefault();
-    this.classList.add('drop-target');
-  };
-
-  private _onDragLeave = (e: DragEvent) => {
-    // Only remove if leaving the host element (not entering a child)
-    if (e.relatedTarget && this.contains(e.relatedTarget as Node)) return;
-    this.classList.remove('drop-target');
-  };
-
-  private _onDrop = async (e: DragEvent) => {
-    e.preventDefault();
-    this.classList.remove('drop-target');
-    if (!e.dataTransfer?.files.length) return;
-
-    for (const file of Array.from(e.dataTransfer.files)) {
-      if (!file.type.startsWith('image/')) continue;
-      const url = URL.createObjectURL(file);
-      const name = file.name.replace(/\.[^.]+$/, '') || 'Dropped Image';
-      try {
-        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const el = new Image();
-          el.onload = () => resolve(el);
-          el.onerror = () => reject(new Error('Image load failed'));
-          el.src = url;
-        });
-        URL.revokeObjectURL(url);
-        await this._handleExternalImage(img, name);
-      } catch {
-        URL.revokeObjectURL(url);
-      }
-      return; // Use first image file
+  /** Adds a picture from outside as a layer of its own, still to be moved into place. */
+  public async dropPicture(file: File): Promise<void> {
+    let image: HTMLImageElement;
+    try {
+      image = await loadImage(file);
+    } catch (err) {
+      console.warn('Could not read a dropped picture:', err);
+      this.say(UNREADABLE_PICTURE);
+      return;
     }
-  };
+    await this._handleExternalImage(image, nameOfFile(file));
+  }
 
   override connectedCallback() {
     super.connectedCallback();
@@ -6906,10 +6869,6 @@ export class DrawingCanvas extends LitElement {
     this._textAreaEl = ta;
 
     this.addEventListener('wheel', this._onWheel, { passive: false });
-    this.addEventListener('dragover', this._onDragOver);
-    this.addEventListener('dragenter', this._onDragEnter);
-    this.addEventListener('dragleave', this._onDragLeave);
-    this.addEventListener('drop', this._onDrop);
     window.addEventListener('blur', this._onWindowBlur);
     this._heldPointers.connect();
     window.addEventListener('keydown', this._onModifierKey, true);
@@ -6983,10 +6942,6 @@ export class DrawingCanvas extends LitElement {
     this._panning = false;
     this._panPointerId = -1;
     this.removeEventListener('wheel', this._onWheel);
-    this.removeEventListener('dragover', this._onDragOver);
-    this.removeEventListener('dragenter', this._onDragEnter);
-    this.removeEventListener('dragleave', this._onDragLeave);
-    this.removeEventListener('drop', this._onDrop);
     window.removeEventListener('blur', this._onWindowBlur);
     this._heldPointers.disconnect();
     window.removeEventListener('keydown', this._onModifierKey, true);

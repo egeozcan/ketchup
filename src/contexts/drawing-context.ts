@@ -5,6 +5,7 @@ import type { SymmetrySettings } from '../engine/symmetry.js';
 import type { ConfirmOptions } from '../components/confirm-dialog.js';
 import type { ImageCommand } from '../components/image-commands.js';
 import type { LayerCommand } from '../components/layer-commands.js';
+import type { ProjectCommand } from '../components/project-commands.js';
 import type { SelectionCommand } from '../components/selection-commands.js';
 import type { Adjustment } from '../engine/adjustments.js';
 import type { Histogram } from '../engine/histogram.js';
@@ -173,8 +174,10 @@ export interface DrawingContextValue {
   isMobile: boolean;
   switchProject: (id: string) => void;
   createProject: (name: string, width: number, height: number, background?: 'white' | 'transparent') => void;
-  /** Asks for a new project's name and size, then creates it. */
-  openNewProject: () => void;
+  /** Opens the dialog for a new project, for a file to open, or for a copy in a file, of the open project or of `projectId`. */
+  projectCommand: (command: ProjectCommand, projectId?: string) => void;
+  /** The project is being switched, replaced or handed over: nothing comes of a project command. */
+  betweenProjects: boolean;
   deleteProject: (id: string) => void;
   renameProject: (id: string, name: string) => void;
   /** What is selected: the box round it in document pixels, and whether that is the whole document in full. Null when nothing is. */

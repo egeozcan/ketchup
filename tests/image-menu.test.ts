@@ -24,7 +24,7 @@ async function inContext<T extends HTMLElement & { updateComplete: Promise<boole
     context: drawingContext,
     initialValue: {
       state: makeState({ activeTool: 'pencil', documentWidth: 800, documentHeight: 600, layersPanelOpen: false }),
-      isMobile: false, projectList: [], imageCommand: vi.fn(), openNewProject: vi.fn(), ...overrides,
+      isMobile: false, projectList: [], imageCommand: vi.fn(), projectCommand: vi.fn(), ...overrides,
     } as DrawingContextValue,
   });
   host.append(el);
@@ -139,9 +139,9 @@ describe('image menu', () => {
     expect(phone.shadowRoot!.querySelector('image-menu')).toBeNull();
   });
 
-  it('has its commands, and New Project asking for name and size, in the phone\'s More menu', async () => {
-    const imageCommand = vi.fn(), openNewProject = vi.fn();
-    const toolbar = await inContext(new AppToolbar(), { isMobile: true, imageCommand, openNewProject });
+  it('has its commands, and those for projects, in the phone\'s More menu', async () => {
+    const imageCommand = vi.fn(), projectCommand = vi.fn();
+    const toolbar = await inContext(new AppToolbar(), { isMobile: true, imageCommand, projectCommand });
     const more = async (label: string) => {
       toolbar.shadowRoot!.querySelector<HTMLButtonElement>('button[title="More"]')!.click();
       await toolbar.updateComplete;
@@ -154,8 +154,8 @@ describe('image menu', () => {
     await more('Resize canvas\u2026');
     await more('Flip vertically');
     expect(imageCommand.mock.calls).toEqual([['resize-canvas'], ['flip-vertical']]);
-    await more('New Project');
-    expect(openNewProject).toHaveBeenCalledTimes(1);
+    await more('New project');
+    expect(projectCommand).toHaveBeenCalledExactlyOnceWith('new');
   });
 });
 

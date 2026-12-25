@@ -5,9 +5,12 @@
 import './index.ts';
 import { registerSW } from 'virtual:pwa-register';
 import type { DrawingApp } from './components/drawing-app.ts';
+import { openLaunchedFiles } from './launch-files.ts';
 
 /** How often an open window asks whether a newer build was published. */
 const UPDATE_CHECK_INTERVAL = 60 * 60 * 1000;
+
+openLaunchedFiles(document.querySelector<DrawingApp>('drawing-app'));
 
 // With registerType 'autoUpdate', a newer service worker takes over at once
 // (skipWaiting/clientsClaim), whether this window or another found it; this
