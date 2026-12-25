@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import { StorageQuotaError } from '../src/storage/errors.ts';
-import { makeAppCanvasStub, makeCanvas, makeLayer, makeState } from './helpers.ts';
+import { makeAppCanvasStub, makeLayer, makeState } from './helpers.ts';
 
 /** A standalone app editing a stored project, whose saves really write (to a MockBackend). */
 async function makeSavingApp() {
@@ -10,7 +10,7 @@ async function makeSavingApp() {
   const app = new DrawingApp();
   app.storageBackend = backend;
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-  Object.defineProperty(app, 'canvas', { configurable: true, value: makeAppCanvasStub({ mainCanvas: makeCanvas(40, 30) }) });
+  Object.defineProperty(app, 'canvas', { configurable: true, value: makeAppCanvasStub({ drawSmall: () => {} }) });
   vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (cb) {
     cb(new Blob(['png'], { type: 'image/png' }));
   });

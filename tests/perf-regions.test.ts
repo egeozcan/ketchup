@@ -326,7 +326,7 @@ describe('saves that reuse stored layers', () => {
     (app as any)._backend = backend;
     Object.defineProperty(app, 'canvas', {
       configurable: true,
-      value: makeAppCanvasStub({ mainCanvas: makeCanvas(40, 30), ...canvasOverrides }),
+      value: makeAppCanvasStub({ drawSmall: () => {}, ...canvasOverrides }),
     });
     vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (cb) {
       cb(new Blob(['png'], { type: 'image/png' }));
@@ -508,10 +508,10 @@ describe('saves that reuse stored layers', () => {
   });
 
   it('writes the drawing while the thumbnail is still encoding', async () => {
-    const { backend, project, save } = await setupSave();
-    let finish!: BlobCallback;
+    let thumbnail: HTMLCanvasElement | undefined, finish!: BlobCallback;
+    const { backend, project, save } = await setupSave({ drawSmall: ({ canvas }: CanvasRenderingContext2D) => { thumbnail = canvas; } });
     vi.mocked(HTMLCanvasElement.prototype.toBlob).mockImplementation(function (this: HTMLCanvasElement, cb) {
-      if (this.width === 40) finish = cb;
+      if (this === thumbnail) finish = cb;
       else cb(new Blob(['layer']));
     });
     const pending = save('work');
@@ -537,15 +537,18 @@ describe('saves that reuse stored layers', () => {
     expect(update.mock.calls.at(-1)![1]).toEqual({});
   });
 
-  it('renders a new thumbnail when the view moved, since it shows the view', async () => {
+  it('keeps the thumbnail when only the view moved, since it shows the whole page', async () => {
     let viewport = { zoom: 1, panX: 0, panY: 0 };
-    const { backend, save } = await setupSave({ getViewport: () => viewport });
+    const drawSmall = vi.fn(), { backend, save } = await setupSave({ getViewport: () => viewport, drawSmall });
     const update = vi.spyOn(backend.projects, 'update');
     await save('work');
+    expect(drawSmall).toHaveBeenCalledTimes(1);
+    expect(drawSmall.mock.calls[0].slice(1)).toEqual([20, 20]);
     viewport = { zoom: 4, panX: -300, panY: -200 };
     update.mockClear();
     await save('setting');
-    expect(update.mock.calls.at(-1)![1]).toHaveProperty('thumbnailRef');
+    expect(update.mock.calls.at(-1)![1]).toEqual({});
+    expect(drawSmall).toHaveBeenCalledTimes(1);
   });
 });
 

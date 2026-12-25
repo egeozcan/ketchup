@@ -4,7 +4,7 @@ import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import { IndexedDBBackend } from '../src/storage/indexeddb/indexeddb-backend.ts';
 import { StorageQuotaError } from '../src/storage/errors.ts';
 import { storedContents } from '../src/utils/project-contents.ts';
-import { makeAppCanvasStub, makeCanvas, makeLayer, makeState } from './helpers.ts';
+import { makeAppCanvasStub, makeLayer, makeState } from './helpers.ts';
 import { FakeChannel, fakeLocks } from './tabs.ts';
 
 function makeApp() {
@@ -24,7 +24,7 @@ async function makeSavingApp(name = 'P') {
   const { app } = makeApp();
   const layer = makeLayer(20, 20, { id: 'l1' });
   (app as any)._state = makeState({ layers: [layer], activeLayerId: 'l1', documentWidth: 20, documentHeight: 20 });
-  const canvas = makeAppCanvasStub({ mainCanvas: makeCanvas(40, 30) });
+  const canvas = makeAppCanvasStub({ drawSmall: () => {} });
   Object.defineProperty(app, 'canvas', { configurable: true, value: canvas });
   (app as any)._backend = backend;
   await (app as any)._enterProject(project, async () => { (app as any)._trackLoadedProject(project.id, [], []); });
@@ -297,7 +297,7 @@ describe('one tab edits a project at a time', () => {
     const { app } = makeApp();
     const layer = makeLayer(20, 20, { id: 'l1' });
     (app as any)._state = makeState({ layers: [layer], activeLayerId: 'l1', documentWidth: 20, documentHeight: 20 });
-    Object.defineProperty(app, 'canvas', { configurable: true, value: makeAppCanvasStub({ mainCanvas: makeCanvas(40, 30) }) });
+    Object.defineProperty(app, 'canvas', { configurable: true, value: makeAppCanvasStub({ drawSmall: () => {} }) });
     (app as any)._backend = backend;
     await (app as any)._enterProject(project, async () => { (app as any)._trackLoadedProject(project.id, [], []); });
     vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (cb) {
@@ -1240,7 +1240,7 @@ describe('one tab edits a project at a time', () => {
       let history: unknown[] = [];
       let index = -1;
       const canvas = makeAppCanvasStub({
-        mainCanvas: makeCanvas(40, 30),
+        drawSmall: () => {},
         getHistory: vi.fn(() => [...history]),
         getHistoryIndex: vi.fn(() => index),
         setHistory: vi.fn((h: unknown[], i: number) => { history = [...h]; index = i; }),

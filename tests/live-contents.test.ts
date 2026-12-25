@@ -211,18 +211,46 @@ describe('the open project taken out of the app', () => {
     const bytesOf = async ({ thumbnailRef, blobs }: ProjectContents) => (
       thumbnailRef && new Uint8ClampedArray(await readBlob(blobs.get(thumbnailRef)!)));
 
+    /** Pictures of pixels as they are; how often there was one made is what is counted. */
+    const uncompressed = () => vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, done) {
+      done(new Blob([this.getContext('2d')!.getImageData(0, 0, this.width, this.height).data], { type: 'image/png' }));
+    });
+    const hashOf = (bytes: Uint8ClampedArray | null) => hashImageData(new ImageData(bytes as never, W, H));
+    const page = (s: StackEditor) => hashOf(s.canvas.renderFlattened('#ffffff').getContext('2d')!.getImageData(0, 0, W, H).data);
+
     it('shows the whole page with what floats over it, whatever the view', async () => {
       const s = await stackEditor('a b', { tool: 'select' });
       Object.assign(s.canvas, { _zoom: 7, _panX: -300, _panY: 90 });
       s.select(10, 10, 30, 20);
       s.drag(20, 20, 13, 9);
-      vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, done) {
-        done(new Blob([this.getContext('2d')!.getImageData(0, 0, this.width, this.height).data], { type: 'image/png' }));
-      });
+      uncompressed();
       const picture = await bytesOf(await contentsOf(s));
       s.canvas.finishWork();
-      const flat = s.canvas.renderFlattened('#ffffff');
-      expect(hashImageData(new ImageData(picture!, W, H))).toBe(hashImageData(flat.getContext('2d')!.getImageData(0, 0, W, H)));
+      expect(hashOf(picture)).toBe(page(s));
+    });
+
+    it('is the same in what a save stores, and made anew only for another drawing', async () => {
+      const s = await stackEditor('a b', { tool: 'select' }), made = uncompressed();
+      const stored = async () => {
+        await s.save();
+        return hashOf(await bytesOf(await storedContents(s.backend, s.project.id)));
+      };
+      dot(s, 'a', 20);
+      Object.assign(s.canvas, { _zoom: 7, _panX: -300, _panY: 90 });
+      expect(await stored()).toBe(page(s));
+      const { length } = made.mock.calls;
+      Object.assign(s.canvas, { _zoom: 0.3, _panX: 5, _panY: 9 });
+      s.app._markDirty('viewport');
+      expect(await stored()).toBe(page(s));
+      expect(made).toHaveBeenCalledTimes(length);
+      s.select(10, 10, 30, 20);
+      s.drag(20, 20, 13, 9);
+      expect(s.canvas.isTransformActive()).toBe(true);
+      s.app._markDirty();
+      const withFloat = await stored();
+      expect(made.mock.calls.length).toBeGreaterThan(length);
+      s.canvas.finishWork();
+      expect(withFloat).toBe(page(s));
     });
 
     it.each([

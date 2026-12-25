@@ -630,11 +630,8 @@ export class DrawingApp extends LitElement {
   private _storedContentVersion = 0;
   /** The undo stack's current entry as last stored (null for none), by identity. */
   private _storedHistoryTop: HistoryEntry | null = null;
-  /**
-   * Content version and viewport the stored project thumbnail was rendered at
-   * (it is a downscale of the on-screen view); null forces a new one.
-   */
-  private _savedThumbKey: string | null = null;
+  /** `_contentVersion` that the stored project thumbnail shows; null forces a new one. */
+  private _savedThumbVersion: number | null = null;
   /** A drawing change is waiting to be saved, so the next save shows the saving indicator. */
   private _unsavedWork = false;
   /**
@@ -1153,7 +1150,7 @@ export class DrawingApp extends LitElement {
     // The entry at the stored index (as a save records it), not the stack's
     // last: with redo entries stored, the top is below them.
     this._storedHistoryTop = historyIndex >= 0 ? history[historyIndex] ?? null : null;
-    this._savedThumbKey = null;
+    this._savedThumbVersion = null;
     // Restoring history during the load isn't a new edit to show as saving.
     this._unsavedWork = false;
   }
@@ -2115,7 +2112,7 @@ export class DrawingApp extends LitElement {
       this._savedLayerMasks = new Map();
       this._savedSelection = null;
       this._savedContentVersion = -1;
-      this._savedThumbKey = null;
+      this._savedThumbVersion = null;
       this._projectGone = false;
       this._saveFailed = false;
       this._keepError = '';
@@ -2285,26 +2282,24 @@ export class DrawingApp extends LitElement {
     }
   }
 
-  /** Downscale the display canvas, or the drawing where that shows something else, to a project thumbnail; encoding the full viewport each save is wasted work. */
-  private async _renderThumbnail(): Promise<Blob | null> {
-    const source = this.canvas?.mainCanvas;
-    if (!source) return null;
-    // That isn't the drawing while it shows a mask alone, or all but one layer.
-    const drawn = !this.canvas.showsMaskAlone && !this.canvas.isComparing, { documentWidth, documentHeight } = this._state;
-    const { width, height } = drawn ? source : { width: documentWidth, height: documentHeight };
-    const scale = Math.min(1, DrawingApp.THUMBNAIL_SIZE / Math.max(width, height, 1));
+  /**
+   * The same for the lists of projects, made with each save: as quickly as the
+   * navigator's. What floats is on no layer yet, so with `hasFloat` that is
+   * merged first.
+   */
+  private async _renderThumbnail(hasFloat: boolean): Promise<Blob | null> {
+    if (!this.canvas) return null;
+    if (hasFloat) return this._wholePicture();
+    const { documentWidth, documentHeight } = this._state;
+    const scale = Math.min(1, DrawingApp.THUMBNAIL_SIZE / Math.max(documentWidth, documentHeight));
     const thumb = document.createElement('canvas');
-    thumb.width = Math.max(1, Math.round(width * scale));
-    thumb.height = Math.max(1, Math.round(height * scale));
-    const ctx = thumb.getContext('2d')!;
-    if (drawn) {
-      ctx.drawImage(source, 0, 0, thumb.width, thumb.height);
-    } else {
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, thumb.width, thumb.height);
-      this.canvas.drawSmall(ctx, thumb.width, thumb.height);
-    }
-    return canvasToBlob(thumb);
+    const width = thumb.width = Math.max(1, Math.round(documentWidth * scale));
+    const height = thumb.height = Math.max(1, Math.round(documentHeight * scale));
+    const ctx = thumb.getContext('2d', { willReadFrequently: true })!;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    this.canvas.drawSmall(ctx, width, height);
+    return canvasToBlob(thumb).finally(() => freeCanvas(thumb));
   }
 
   /** What is recorded of the project beside its layers, what is selected and history. */
@@ -2479,8 +2474,6 @@ export class DrawingApp extends LitElement {
           for (const job of layerHashJobs) if (typeof job !== 'string') job.catch(() => {});
           const savedSelection = this._trackedProjectId === projectId ? this._savedSelection : null;
           const savedMasks = this._trackedProjectId === projectId ? this._savedLayerMasks : new Map<string, SavedLayerMask>();
-          const viewport = this.canvas?.getViewport() ?? { zoom: 1, panX: 0, panY: 0 };
-          const viewportSize = this.canvas?.getViewportSize() ?? null;
           // With a float, as its commit would leave the stack (redo entries
           // gone, its entry on top) and the selection; the next save after it
           // is committed, moved or dropped replaces that entry like any other
@@ -2520,10 +2513,8 @@ export class DrawingApp extends LitElement {
           // Capture the preview at snapshot time and encode it in parallel
           // with storage. Only metadata needs it, so a slow thumbnail cannot
           // delay writing the drawing and undo.
-          const thumbKey = `${contentVersionAtSnapshot}|${viewport.zoom},${viewport.panX},${viewport.panY}`
-            + `|${viewportSize?.width}x${viewportSize?.height}`;
-          let thumbnailPromise = float || thumbKey !== this._savedThumbKey
-            ? this._renderThumbnail().catch(() => null) : null;
+          const renderThumbnail = () => this._renderThumbnail(float !== null).catch(() => null);
+          let thumbnailPromise = float || contentVersionAtSnapshot !== this._savedThumbVersion ? renderThumbnail() : null;
 
           // Capture old blob refs before serializing new ones, so we can reclaim them after save.
           const blobs = this._backend!.blobs;
@@ -2553,7 +2544,7 @@ export class DrawingApp extends LitElement {
           }
           const oldThumbRef = oldProject.thumbnailRef ?? null;
 
-          if (!oldThumbRef && !thumbnailPromise) thumbnailPromise = this._renderThumbnail().catch(() => null);
+          if (!oldThumbRef && !thumbnailPromise) thumbnailPromise = renderThumbnail();
 
           // Track blob refs as they're created during serialization so partial
           // failures (e.g. quota hit on the Nth blob) can still be rolled back.
@@ -2697,12 +2688,7 @@ export class DrawingApp extends LitElement {
                 newThumbRef = await blobs.put(thumbnail);
                 await this._backend!.projects.update(projectId, { thumbnailRef: newThumbRef });
                 if (this._currentProject?.id === projectId && this._trackingGeneration === trackingGeneration) {
-                  // A missing stored preview may have been regenerated after
-                  // the snapshot. Trust it only if the view still matches.
-                  const vpNow = this.canvas?.getViewport();
-                  const viewUnchanged = vpNow?.zoom === viewport.zoom
-                    && vpNow.panX === viewport.panX && vpNow.panY === viewport.panY;
-                  this._savedThumbKey = snapshotTrusted && viewUnchanged ? thumbKey : null;
+                  this._savedThumbVersion = snapshotTrusted ? contentVersionAtSnapshot : null;
                 }
               } else {
                 await this._backend!.projects.update(projectId, {});
