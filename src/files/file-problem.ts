@@ -29,6 +29,14 @@ export const STORAGE_FULL = 'Storage is full.';
 export const PROJECT_DAMAGED = 'It is damaged: none of its layers can be read.';
 export const IS_A_BACKUP = 'This is a backup of several projects, not a single one.';
 
+export const NOTHING_IN_PSD = 'There is nothing in this file that Ketchup can read.';
+/** Why a PSD with layers can only be opened as one picture, as is `tooManyLayers`. */
+export const LAYERS_DAMAGED = 'The list of its layers is damaged';
+
+/** Of a PSD in a kind of colour that isn't read: "Lab colour". */
+export const noSuchColour = (kind: string): string => `Ketchup can't open pictures in ${kind}.`;
+export const tooManyLayers = (count: number, most: number): string => `It has ${count} layers, and Ketchup keeps at most ${most}`;
+
 /** Of a project that opened all the same: it paints round, or without its texture. */
 export const BRUSH_NOT_ADDED = "This project's brush couldn't be added, so a plain one takes its place.";
 

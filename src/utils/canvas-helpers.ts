@@ -224,10 +224,8 @@ export async function inflate(source: Blob | Uint8Array<ArrayBuffer>, length: nu
   return out;
 }
 
-/** As `inflate`, but hands `take` the bytes piece by piece, each with its place, and keeps none. */
-export async function inflateTo(
-  source: Blob | Uint8Array<ArrayBuffer>, length: number, take: (piece: Uint8Array<ArrayBuffer>, at: number) => void,
-): Promise<void> {
+/** What was deflated into `source`, as it comes out, which should be `length` bytes in all. */
+export function inflated(source: Blob | Uint8Array<ArrayBuffer>, length: number): ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>> {
   if (!canDecompress()) throw new NoInflateError('DecompressionStream is unavailable');
   const stream = source instanceof Uint8Array ? new ReadableStream<Uint8Array<ArrayBuffer>>({
     start(controller) {
@@ -235,7 +233,14 @@ export async function inflateTo(
       controller.close();
     },
   }) : inPieces(source, Math.min(PIECE_BYTES, Math.ceil(source.size / Math.ceil(length / INFLATED_PIECE_BYTES))));
-  const reader = stream.pipeThrough(new DecompressionStream('deflate')).getReader();
+  return stream.pipeThrough(new DecompressionStream('deflate')).getReader();
+}
+
+/** As `inflate`, but hands `take` the bytes piece by piece, each with its place, and keeps none. */
+export async function inflateTo(
+  source: Blob | Uint8Array<ArrayBuffer>, length: number, take: (piece: Uint8Array<ArrayBuffer>, at: number) => void,
+): Promise<void> {
+  const reader = inflated(source, length);
   let off = 0;
   try {
     for (;;) {
@@ -363,6 +368,26 @@ export function makeLayerCanvas(width: number, height: number): HTMLCanvasElemen
   const canvas = createLayerCanvas(width, height);
   contextOf(canvas);
   return canvas;
+}
+
+/** Longest side of the small picture that a project has in lists. */
+const THUMBNAIL_SIDE = 256;
+
+/** On white, as a list shows it; null where there can't be one, as it can be done without. */
+export async function smallPicture(image: CanvasImageSource, width: number, height: number): Promise<Blob | null> {
+  const scale = Math.min(1, THUMBNAIL_SIDE / Math.max(width, height));
+  try {
+    const canvas = makeLayerCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return await canvasToBlob(canvas).finally(() => freeCanvas(canvas));
+  } catch (err) {
+    console.warn('Could not make a small picture:', err);
+    return null;
+  }
 }
 
 /** Whether a bottom layer is paper to draw on: most of its edge is painted, though some may be erased. */

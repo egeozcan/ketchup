@@ -20,7 +20,7 @@ export class Out {
   pascal(s: string) { return this.u8(s.length).raw(s); }
   unicode(s: string, nul = false) {
     this.u32(s.length + (nul ? 1 : 0));
-    for (const c of s) this.u16(c.charCodeAt(0));
+    for (let i = 0; i < s.length; i++) this.u16(s.charCodeAt(i));
     if (nul) this.u16(0);
     return this;
   }
@@ -110,11 +110,14 @@ function body(o: Out, classId: string, items: Record<string, V>) {
 }
 export const dyn = (control: number, jitter = 0, steps = 0): V => obj('brVr', { bVTy: long(control), fStp: long(steps), jitter: pct(jitter), 'Mnm ': pct(0) });
 
-export function descriptorSection(presets: V[]): number[] {
+/** Settings as a block has them, behind their version. */
+export function settings(classId: string, items: Record<string, V>): number[] {
   const o = new Out().u32(16);
-  body(o, 'null', { Brsh: list(presets) });
+  body(o, classId, items);
   return o.parts;
 }
+
+export const descriptorSection = (presets: V[]): number[] => settings('null', { Brsh: list(presets) });
 
 export interface V6Sample { id: string; width: number; height: number; px: number[]; depth?: 8 | 16; rle?: boolean }
 export interface V6Pattern { id: string; name: string; width: number; height: number; mode: 1 | 3; channels: number[][]; rle?: boolean }

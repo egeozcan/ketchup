@@ -48,6 +48,16 @@ export class Slices {
     this._until = performance.now() + SLICE_MS;
   }
 
+  /** Runs a job that yields every few milliseconds to its end. */
+  async run<T>(job: Generator<void, T>): Promise<T> {
+    let step = job.next();
+    while (!step.done) {
+      await this.pause();
+      step = job.next();
+    }
+    return step.value;
+  }
+
   progress(done: number, total: number) {
     this._options.onProgress?.(done, total);
   }

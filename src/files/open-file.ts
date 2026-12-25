@@ -3,7 +3,7 @@
 // was, before anything is stored or the open project is left.
 
 import type { SerializedPixelLayer } from '../utils/storage-serialization.js';
-import { canvasToBlob, freeCanvas, imageDataToBlob, loadImage, makeLayerCanvas } from '../utils/canvas-helpers.js';
+import { freeCanvas, imageDataToBlob, loadImage, makeLayerCanvas, smallPicture } from '../utils/canvas-helpers.js';
 import { MAX_DOCUMENT_SIDE } from '../utils/document-transform.js';
 import { HeldBlobs, MAX_NAME_LENGTH, newProjectState, noBrushes, type ProjectContents } from '../utils/project-contents.js';
 import { Slices } from '../utils/slices.js';
@@ -55,8 +55,6 @@ export async function readProjectFile(file: Blob, { signal, onStep, ask }: Readi
   return { contents: await withoutParts(contents, damaged), leftOut };
 }
 
-/** Longest side of the small picture that a project has in lists. */
-const THUMBNAIL_SIDE = 256;
 /** How many rows of a picture are drawn at a time: a canvas for all of it may be refused beside those of the open drawing. */
 const ROWS_AT_ONCE = 512;
 
@@ -129,22 +127,5 @@ async function decoded(file: Blob): Promise<DecodedPicture> {
     const image = await loadImage(file).catch(() => null);
     if (!image?.naturalWidth || !image.naturalHeight) throw Object.assign(new FileProblem(UNREADABLE_PICTURE), { cause });
     return { image, width: image.naturalWidth, height: image.naturalHeight, close: () => {} };
-  }
-}
-
-/** On white, as a list shows it; null where there can't be one, as it can be done without. */
-async function smallPicture(image: CanvasImageSource, width: number, height: number): Promise<Blob | null> {
-  const scale = Math.min(1, THUMBNAIL_SIDE / Math.max(width, height));
-  try {
-    const canvas = makeLayerCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
-    const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-    return await canvasToBlob(canvas).finally(() => freeCanvas(canvas));
-  } catch (err) {
-    console.warn('Could not make a small picture:', err);
-    return null;
   }
 }

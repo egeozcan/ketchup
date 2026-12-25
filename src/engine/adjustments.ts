@@ -45,7 +45,7 @@ export type Curve = readonly CurvePoint[];
 export type Curves = Readonly<Record<Channel, Curve>>;
 export const MAX_CURVE_POINTS = 16;
 
-type Hsl = Readonly<{ hue: number; saturation: number; lightness: number }>;
+export type Hsl = Readonly<{ hue: number; saturation: number; lightness: number }>;
 /**
  * With `colorize` everything takes the one colour that `tint` says, instead of
  * what the others do to each. Photoshop changes the lightness before the rest,
