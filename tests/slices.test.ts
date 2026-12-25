@@ -1,0 +1,60 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Slices, inNextTask } from '../src/utils/slices.ts';
+import { TimedMessageChannel } from './timed-message-channel.ts';
+
+let clock = 0;
+
+beforeEach(() => {
+  vi.stubGlobal('MessageChannel', TimedMessageChannel);
+  clock = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => clock);
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('Slices', () => {
+  it('lets the page have its turn once 8 ms are used up, and begins to count anew after it', async () => {
+    const slices = new Slices(), turns: number[] = [];
+    let turn = 0, done = false;
+    const page = (async () => { for (; !done; turn++) await new Promise(resolve => setTimeout(resolve, 0)); })();
+    for (let i = 0; i < 9; i++) {
+      clock += 3;
+      await slices.pause();
+      turns.push(turn);
+    }
+    done = true;
+    await page;
+    const changes = turns.map((n, i) => n - (turns[i - 1] ?? 0) > 0);
+    expect(changes).toEqual([false, false, true, false, false, true, false, false, true]);
+  });
+
+  it('ends by the signal, before the next slice or in the middle of a pause', async () => {
+    const stop = new AbortController(), slices = new Slices({ signal: stop.signal });
+    await slices.pause();
+    clock += 10;
+    const paused = slices.pause();
+    stop.abort();
+    await expect(paused).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(slices.pause()).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('tells how far it is, if anyone asks', () => {
+    const onProgress = vi.fn();
+    new Slices({ onProgress }).progress(2, 5);
+    new Slices().progress(2, 5);
+    expect(onProgress.mock.calls).toEqual([[2, 5]]);
+  });
+});
+
+describe('inNextTask', () => {
+  it('runs it once, later, unless it is called off', async () => {
+    const run = vi.fn(), not = vi.fn();
+    inNextTask(run);
+    inNextTask(not)();
+    expect(run).not.toHaveBeenCalled();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect([run.mock.calls.length, not.mock.calls.length]).toEqual([1, 0]);
+  });
+});

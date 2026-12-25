@@ -18,6 +18,8 @@ import { StampStrokeEngine, tiltStretch } from '../engine/stamp-stroke.js';
 import { getStampThumbnailUrl, removeStampThumbnail } from '../utils/stamp-thumbnail-cache.js';
 import { MAX_STAMP_SIZE, MIN_STAMP_SIZE } from '../tools/stamp-size.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
+import { CROP_RATIOS } from '../tools/crop.js';
+import { FONT_FAMILIES, MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
 import { toolIcons, toolLabels, toolShortcuts } from './tool-icons.js';
 import { usesSymmetry } from './symmetry-overlay.js';
 import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
@@ -3043,14 +3045,7 @@ export class ToolSettings extends LitElement {
                 @change=${(e: Event) => this.ctx.setCropAspectRatio((e.target as HTMLSelectElement).value)}
                 style="background:#444;color:#ddd;border:1px solid #555;border-radius:0.25rem;padding:0.25rem 0.375rem;font-size:0.8125rem;cursor:pointer;"
               >
-                <option value="free">Free</option>
-                <option value="1:1">1:1</option>
-                <option value="4:3">4:3</option>
-                <option value="3:2">3:2</option>
-                <option value="16:9">16:9</option>
-                <option value="3:4">3:4</option>
-                <option value="2:3">2:3</option>
-                <option value="9:16">9:16</option>
+                ${CROP_RATIOS.map(ratio => html`<option value=${ratio} ?selected=${this.ctx.state.cropAspectRatio === ratio}>${ratio === 'free' ? 'Free' : ratio}</option>`)}
               </select>
             </div>
           `
@@ -3067,14 +3062,7 @@ export class ToolSettings extends LitElement {
                 .value=${this.ctx.state.fontFamily}
                 @change=${(e: Event) => this.ctx.setFontFamily((e.target as HTMLSelectElement).value)}
               >
-                <option value="sans-serif">Sans-serif</option>
-                <option value="serif">Serif</option>
-                <option value="monospace">Monospace</option>
-                <option value="Arial">Arial</option>
-                <option value="Georgia">Georgia</option>
-                <option value="Courier New">Courier New</option>
-                <option value="Verdana">Verdana</option>
-                <option value="Times New Roman">Times New Roman</option>
+                ${Object.entries(FONT_FAMILIES).map(([family, label]) => html`<option value=${family} ?selected=${this.ctx.state.fontFamily === family}>${label}</option>`)}
               </select>
             </div>
             <div class="section">
@@ -3082,8 +3070,8 @@ export class ToolSettings extends LitElement {
               <input
                 class="font-size-input"
                 type="number"
-                min="8"
-                max="200"
+                min=${MIN_FONT_SIZE}
+                max=${MAX_FONT_SIZE}
                 .value=${String(this.ctx.state.fontSize)}
                 @change=${(e: Event) => this.ctx.setFontSize(Number((e.target as HTMLInputElement).value))}
                 @keydown=${leaveByEnter}

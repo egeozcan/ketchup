@@ -3,7 +3,7 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import { ContextProvider } from '@lit/context';
 import { drawingContext, viewportContext, type AddLayerOptions, type DrawingContextValue, type ViewportValue } from '../contexts/drawing-context.js';
 import { isBrushBlendMode, type BlendMode, type BrushDescriptor, type GroupBlendMode, type TipDescriptor, type InkDescriptor, type BrushDynamics, type BrushJitter, type BrushScatter, type BrushColorDynamics, type BrushFade, type BrushTexture } from '../engine/types.js';
-import { copyDescriptor, getDefaultDescriptor, getPresetById, MAX_BRUSH_SIZE, MIN_BRUSH_SIZE, normalizeBrushDescriptor } from '../engine/brush-presets.js';
+import { copyDescriptor, getPresetById, MAX_BRUSH_SIZE, MIN_BRUSH_SIZE } from '../engine/brush-presets.js';
 import { BrushLibrary, toBrushPreset } from '../engine/brush-library.js';
 import { AbrParseError } from '../engine/abr/errors.js';
 import type { TipMask } from '../engine/tip-mask.js';
@@ -26,6 +26,7 @@ import {
   invertMask, mergeLayers, mergeVisible, moveLayers, toggleClipping, toggleMask, toggleMaskLink, ungroupLayers, type StackChange,
 } from '../utils/layer-ops.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
+import { freshTools, toolSettingsRecord, toolsFromRecord } from '../utils/tool-settings-record.js';
 import { ADJUSTMENTS, sameAdjustment, type Adjustment } from '../engine/adjustments.js';
 import { descendants, imagePlace, paintPlace, repairStack, stackTree, whiteAround, type Place } from '../engine/layer-tree.js';
 import { planLayerPatches } from '../utils/layer-patches.js';
@@ -39,10 +40,11 @@ import {
   isCorruptRecord, MalformedRecordError, type LayersOptions, type LoadedMasks, type SavedLayerMask, type SerializedPixelLayer,
 } from '../utils/storage-serialization.js';
 import { selectionShapeForShortcut, toolForShortcut, CHILD_TOOL_SET } from './tool-icons.js';
-import { DEFAULT_STAMP_SIZE, normalizeStampSize } from '../tools/stamp-size.js';
+import { normalizeStampSize } from '../tools/stamp-size.js';
+import { MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
 import { normalizeStabilizer } from '../engine/stabilizer.js';
-import { DEFAULT_FILL_TOLERANCE, normalizeFillTolerance } from '../tools/fill.js';
-import { DEFAULT_SELECT_OPTIONS, normalizeSelectOptions, type SelectMode, type SelectOptions } from '../tools/selection-options.js';
+import { normalizeFillTolerance } from '../tools/fill.js';
+import { normalizeSelectOptions, type SelectMode, type SelectOptions } from '../tools/selection-options.js';
 import { NO_SYMMETRY, normalizeSymmetry, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
 import { restoreSymmetry, symmetryChange, transformSymmetry, turnedMode } from '../utils/document-symmetry.js';
 import { SYMMETRY_SHORTCUT, usesSymmetry } from './symmetry-overlay.js';
@@ -634,18 +636,9 @@ export class DrawingApp extends LitElement {
     this._ready.catch(() => {});
     const layer = this._createLayer(800, 600, createLayerCanvas(800, 600));
     this._state = {
-      activeTool: 'pencil',
-      strokeColor: '#000000',
-      fillColor: '#ff0000',
-      useFill: false,
-      brush: getDefaultDescriptor(),
-      activePreset: 'round',
-      isPresetModified: false,
+      ...freshTools(),
       stampImage: null,
       activeStampId: null,
-      stampSize: DEFAULT_STAMP_SIZE,
-      fillTolerance: DEFAULT_FILL_TOLERANCE,
-      selectOptions: { ...DEFAULT_SELECT_OPTIONS },
       selectMode: 'new',
       layers: [layer],
       activeLayerId: layer.id,
@@ -653,15 +646,6 @@ export class DrawingApp extends LitElement {
       layersPanelOpen: true,
       documentWidth: 800,
       documentHeight: 600,
-      cropAspectRatio: 'free',
-      fontFamily: 'sans-serif',
-      fontSize: 24,
-      fontBold: false,
-      fontItalic: false,
-      eyedropperSampleAll: true,
-      stabilizer: 0,
-      symmetry: { ...NO_SYMMETRY },
-      childMode: false,
     };
     this._provider = new ContextProvider(this, {
       context: drawingContext,
@@ -2140,45 +2124,7 @@ export class DrawingApp extends LitElement {
           // Synchronously snapshot all mutable data before any awaits.
           // Tool settings and dimensions must be captured here so they stay
           // consistent with the layer snapshots if the user edits mid-save.
-          const snapshotToolSettings = {
-            activeTool: this._state.activeTool,
-            strokeColor: this._state.strokeColor,
-            fillColor: this._state.fillColor,
-            useFill: this._state.useFill,
-            brushSize: this._state.brush.size,
-            stampSize: this._state.stampSize,
-            fillTolerance: this._state.fillTolerance,
-            selectOptions: { ...this._state.selectOptions },
-            opacity: this._state.brush.opacity,
-            flow: this._state.brush.flow,
-            hardness: this._state.brush.hardness,
-            spacing: this._state.brush.spacing,
-            pressureSize: this._state.brush.pressureSize,
-            pressureOpacity: this._state.brush.pressureOpacity,
-            pressureCurve: this._state.brush.pressureCurve,
-            tip: { ...this._state.brush.tip },
-            ink: { ...this._state.brush.ink },
-            dynamics: { ...this._state.brush.dynamics },
-            jitter: { ...this._state.brush.jitter },
-            scatter: { ...this._state.brush.scatter },
-            color: { ...this._state.brush.color },
-            fade: { ...this._state.brush.fade },
-            texture: { ...this._state.brush.texture },
-            blendMode: this._state.brush.blendMode,
-            airbrush: this._state.brush.airbrush,
-            airbrushRate: this._state.brush.airbrushRate,
-            activePreset: this._state.activePreset,
-            isPresetModified: this._state.isPresetModified,
-            cropAspectRatio: this._state.cropAspectRatio,
-            fontFamily: this._state.fontFamily,
-            fontSize: this._state.fontSize,
-            fontBold: this._state.fontBold,
-            fontItalic: this._state.fontItalic,
-            eyedropperSampleAll: this._state.eyedropperSampleAll,
-            stabilizer: this._state.stabilizer,
-            symmetry: { ...this._state.symmetry },
-            childMode: this._state.childMode,
-          };
+          const snapshotToolSettings = toolSettingsRecord(this._state);
           // Groups and adjustments are only what their records say, and a
           // mask never changes: another one takes its place.
           const layerMetas = this._state.layers.map(serializeLayerMeta);
@@ -3225,18 +3171,9 @@ export class DrawingApp extends LitElement {
   private async _showFreshDocument(layer: PixelLayer, background: string | null, signal?: AbortSignal) {
     const { width, height } = layer.canvas;
     this._state = {
-      activeTool: 'pencil',
-      strokeColor: '#000000',
-      fillColor: '#ff0000',
-      useFill: false,
-      brush: getDefaultDescriptor(),
-      activePreset: 'round',
-      isPresetModified: false,
+      ...freshTools(),
       stampImage: null,
       activeStampId: null,
-      stampSize: DEFAULT_STAMP_SIZE,
-      fillTolerance: DEFAULT_FILL_TOLERANCE,
-      selectOptions: { ...DEFAULT_SELECT_OPTIONS },
       selectMode: this._state.selectMode,
       layers: [layer],
       activeLayerId: layer.id,
@@ -3245,15 +3182,6 @@ export class DrawingApp extends LitElement {
       layersPanelOpen: !this._isMobile,
       documentWidth: width,
       documentHeight: height,
-      cropAspectRatio: 'free',
-      fontFamily: 'sans-serif',
-      fontSize: 24,
-      fontBold: false,
-      fontItalic: false,
-      eyedropperSampleAll: true,
-      stabilizer: 0,
-      symmetry: { ...NO_SYMMETRY },
-      childMode: false,
     };
     this._lastSymmetryMode = this._symmetryBeforeChild = this._activeBeforeChild = null;
     // Child mode, which kept the compact layout at any width, is off now.
@@ -3457,42 +3385,10 @@ export class DrawingApp extends LitElement {
     const validActiveId = layers.some(l => l.id === record.activeLayerId)
       ? record.activeLayerId
       : layers.find(isPixelLayer)!.id;
-    // Restore brush descriptor from flat saved fields (backward compat)
-    const ts = record.toolSettings;
-    const restoredBrush: BrushDescriptor = normalizeBrushDescriptor({
-      size: ts.brushSize,
-      opacity: ts.opacity,
-      flow: ts.flow,
-      hardness: ts.hardness,
-      spacing: ts.spacing,
-      pressureSize: ts.pressureSize,
-      pressureOpacity: ts.pressureOpacity,
-      pressureCurve: ts.pressureCurve,
-      tip: ts.tip,
-      ink: ts.ink,
-      dynamics: ts.dynamics as BrushDynamics | undefined,
-      jitter: ts.jitter as BrushJitter | undefined,
-      scatter: ts.scatter as BrushScatter | undefined,
-      color: ts.color as BrushColorDynamics | undefined,
-      fade: ts.fade as BrushFade | undefined,
-      texture: ts.texture as BrushTexture | undefined,
-      blendMode: ts.blendMode as BrushDescriptor['blendMode'] | undefined,
-      airbrush: ts.airbrush,
-      airbrushRate: ts.airbrushRate,
-    });
     this._state = {
-      activeTool: ts.activeTool === 'marker' as string ? 'pencil' : ts.activeTool,
-      strokeColor: ts.strokeColor,
-      fillColor: ts.fillColor,
-      useFill: ts.useFill,
-      brush: restoredBrush,
-      activePreset: ts.activePreset ?? 'round',
-      isPresetModified: ts.isPresetModified ?? false,
+      ...toolsFromRecord(record.toolSettings, record.canvasWidth, record.canvasHeight),
       stampImage: null,
       activeStampId: null,
-      stampSize: normalizeStampSize(ts.stampSize),
-      fillTolerance: normalizeFillTolerance(ts.fillTolerance),
-      selectOptions: normalizeSelectOptions(ts.selectOptions),
       selectMode: this._state.selectMode,
       layers,
       activeLayerId: validActiveId,
@@ -3500,15 +3396,6 @@ export class DrawingApp extends LitElement {
       layersPanelOpen: record.layersPanelOpen && !this._isMobile,
       documentWidth: record.canvasWidth,
       documentHeight: record.canvasHeight,
-      cropAspectRatio: ts.cropAspectRatio ?? 'free',
-      fontFamily: ts.fontFamily ?? 'sans-serif',
-      fontSize: ts.fontSize ?? 24,
-      fontBold: ts.fontBold ?? false,
-      fontItalic: ts.fontItalic ?? false,
-      eyedropperSampleAll: ts.eyedropperSampleAll ?? true,
-      stabilizer: normalizeStabilizer(ts.stabilizer),
-      symmetry: normalizeSymmetry(ts.symmetry, record.canvasWidth, record.canvasHeight),
-      childMode: ts.childMode ?? false,
     };
     this._lastSymmetryMode = this._symmetryBeforeChild = null;
     this._activeBeforeChild = record.activeBeforeChild ?? null;
@@ -4037,8 +3924,8 @@ export class DrawingApp extends LitElement {
         this._markDirty('setting');
       },
       setFontSize: (size: number) => {
-        const safe = Number.isFinite(size) ? size : 8;
-        this._state = { ...this._state, fontSize: Math.max(8, Math.min(200, safe)) };
+        const safe = Number.isFinite(size) ? size : MIN_FONT_SIZE;
+        this._state = { ...this._state, fontSize: Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, safe)) };
         this._markDirty('setting');
       },
       setFontBold: (bold: boolean) => {

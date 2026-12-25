@@ -132,12 +132,12 @@ export function saveExportChoices({ id, name }: ExportProject, { fileName, ...ot
   } catch { /* blocked or full storage: next time starts from the defaults */ }
 }
 
-/** e.g. "840 KB": what a file manager would show. */
+/** e.g. "840 KB" or "2.1 GB": what a file manager would show. */
 export function formatFileSize(bytes: number): string {
   if (bytes < 1000) return `${bytes} bytes`;
   if (bytes < 999_500) return `${Math.round(bytes / 1000)} KB`;
-  const mb = bytes / 1e6;
-  return `${mb < 9.95 ? mb.toFixed(1) : Math.round(mb)} MB`;
+  const [n, unit] = bytes < 999_500_000 ? [bytes / 1e6, 'MB'] : [bytes / 1e9, 'GB'];
+  return `${n < 9.95 ? n.toFixed(1) : Math.round(n)} ${unit}`;
 }
 
 /**

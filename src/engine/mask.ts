@@ -284,3 +284,18 @@ export class Mask {
     return false;
   }
 }
+
+/** The mask of these greys, one byte a pixel, row by row; `read(0, 0, width, height)` gives them back. */
+export function greyMask(bytes: Uint8Array, width: number, height: number): Mask {
+  if (bytes.length !== width * height) throw new RangeError(`${bytes.length} bytes for a ${width}\u00d7${height} mask`);
+  const cols = tilesAlong(width);
+  return Mask.tiles(width, height, Array.from({ length: cols * tilesAlong(height) }, (_, i) => {
+    const left = (i % cols) * MASK_TILE, top = Math.floor(i / cols) * MASK_TILE;
+    const tile = new Uint8Array(MASK_TILE_BYTES), w = Math.min(MASK_TILE, width - left), h = Math.min(MASK_TILE, height - top);
+    for (let y = 0; y < h; y++) {
+      const start = (top + y) * width + left;
+      tile.set(bytes.subarray(start, start + w), y * MASK_TILE);
+    }
+    return tile;
+  }));
+}

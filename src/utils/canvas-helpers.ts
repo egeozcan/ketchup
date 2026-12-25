@@ -25,7 +25,7 @@ export async function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
 
 const RAW_MAGIC = [0x4b, 0x54, 0x43, 0x48]; // "KTCH"
 const RAW_VERSION = 1;
-const RAW_HEADER_BYTES = 16;
+export const RAW_HEADER_BYTES = 16;
 
 const MAX_RAW_DIMENSION = 16384; // the app's largest canvas side
 
@@ -42,6 +42,11 @@ export class PixelDecodeError extends Error {
   constructor(message: string, public readonly cause?: unknown) {
     super(message);
   }
+}
+
+/** This browser can't inflate what is stored deflated (Safari before 16.4). */
+export class NoInflateError extends Error {
+  override name = 'NoInflateError';
 }
 
 /** A blob that can no longer be read from storage (DOMException NotFoundError / NotReadableError). */
@@ -213,8 +218,17 @@ export function deflate(parts: BlobPart[]): Promise<Blob> {
  * read from storage fails with the browser's own error.
  */
 export async function inflate(source: Blob | Uint8Array<ArrayBuffer>, length: number): Promise<Uint8Array<ArrayBuffer>> {
-  if (!canDecompress()) throw new Error('DecompressionStream is unavailable');
+  if (!canDecompress()) throw new NoInflateError('DecompressionStream is unavailable');
   const out = new Uint8Array(length);
+  await inflateTo(source, length, (piece, at) => out.set(piece, at));
+  return out;
+}
+
+/** As `inflate`, but hands `take` the bytes piece by piece, each with its place, and keeps none. */
+export async function inflateTo(
+  source: Blob | Uint8Array<ArrayBuffer>, length: number, take: (piece: Uint8Array<ArrayBuffer>, at: number) => void,
+): Promise<void> {
+  if (!canDecompress()) throw new NoInflateError('DecompressionStream is unavailable');
   const stream = source instanceof Uint8Array ? new ReadableStream<Uint8Array<ArrayBuffer>>({
     start(controller) {
       controller.enqueue(source);
@@ -227,11 +241,11 @@ export async function inflate(source: Blob | Uint8Array<ArrayBuffer>, length: nu
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (off + value.length > out.length) throw new PixelDecodeError('Stored pixel data is larger than expected');
-      out.set(value, off);
+      if (off + value.length > length) throw new PixelDecodeError('Stored pixel data is larger than expected');
+      take(value, off);
       off += value.length;
     }
-    if (off !== out.length) throw new PixelDecodeError('Stored pixel data is truncated');
+    if (off !== length) throw new PixelDecodeError('Stored pixel data is truncated');
   } catch (err) {
     await reader.cancel().catch(() => undefined);
     // A blob read failure (missing or unreadable storage) isn't a decode error, nor is want of memory.
@@ -239,7 +253,6 @@ export async function inflate(source: Blob | Uint8Array<ArrayBuffer>, length: nu
     // Otherwise the stream rejecting (a TypeError) means the deflate data is invalid.
     throw new PixelDecodeError('Stored pixel data is not valid deflate', err);
   }
-  return out;
 }
 
 async function encodeRaw(imageData: ImageData): Promise<Blob> {
@@ -276,7 +289,8 @@ async function decodeRaw(blob: Blob, raw: { width: number; height: number; body?
   return new ImageData(new Uint8ClampedArray(pixels.buffer), width, height);
 }
 
-async function decodePng(blob: Blob): Promise<ImageBitmap> {
+/** Any picture that the browser can read; a PixelDecodeError for what it can't make sense of. */
+export async function decodePicture(blob: Blob): Promise<ImageBitmap> {
   try {
     return await createImageBitmap(blob);
   } catch (err) {
@@ -285,6 +299,24 @@ async function decodePng(blob: Blob): Promise<ImageBitmap> {
     if ((err as { name?: string } | null)?.name !== 'InvalidStateError') throw err;
     throw new PixelDecodeError('Stored image could not be decoded', err);
   }
+}
+
+/** The size in the header of an image stored raw, from the first bytes of its blob; null if those aren't of one, or not of a size and version there are. */
+export function rawImageSize(head: DataView): { width: number; height: number } | null {
+  if (head.byteLength < RAW_HEADER_BYTES || RAW_MAGIC.some((b, i) => head.getUint8(i) !== b) || head.getUint32(4) !== RAW_VERSION) return null;
+  const width = head.getUint32(8), height = head.getUint32(12);
+  return width > 0 && height > 0 && width <= MAX_RAW_DIMENSION && height <= MAX_RAW_DIMENSION ? { width, height } : null;
+}
+
+/** Decodes a stored image and keeps nothing of it: throws what loading it would. */
+export async function checkImage(blob: Blob): Promise<void> {
+  const raw = await readRawHeader(blob);
+  if (!raw) {
+    (await decodePicture(blob)).close();
+    return;
+  }
+  checkRawSize(raw.width, raw.height);
+  await inflateTo(raw.body ?? blob.slice(RAW_HEADER_BYTES), raw.width * raw.height * 4, () => {});
 }
 
 /** Editable layers and their undo snapshots are read on every stroke.
@@ -339,7 +371,7 @@ export async function blobToImageData(
   const raw = await readRawHeader(blob);
   if (raw?.width === width && raw.height === height) return decodeRaw(blob, raw);
   // A PNG, or of another size than the record says (shouldn't happen): clipped or padded on a canvas.
-  const image = raw ? await decodeRaw(blob, raw) : await decodePng(blob);
+  const image = raw ? await decodeRaw(blob, raw) : await decodePicture(blob);
   const canvas = document.createElement('canvas');
   try {
     canvas.width = width;
@@ -381,7 +413,7 @@ export async function blobToCanvas(
   let image: ImageData | ImageBitmap | undefined;
   try {
     const raw = await readRawHeader(blob);
-    image = raw ? await decodeRaw(blob, raw) : await decodePng(blob);
+    image = raw ? await decodeRaw(blob, raw) : await decodePicture(blob);
     if (image instanceof ImageData && isBlank(image)) return canvas;
     for (const each of [canvas, ...others]) layImage(contextOf(each), image);
     return canvas;

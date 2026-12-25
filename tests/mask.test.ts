@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MASK_TILE, MASK_TILE_BYTES, Mask, tilesAlong } from '../src/engine/mask.ts';
+import { MASK_TILE, MASK_TILE_BYTES, Mask, greyMask, tilesAlong } from '../src/engine/mask.ts';
 import {
   combine, ellipsePoints, fromAlpha, fromImageAt, grow, growKernel, invert, mapNeighbourhood, matching, rasterise,
   runToEnd, shrink, smoothOutward, soften, softenKernel, transformMask, translate, type PixelSource,
@@ -147,6 +147,15 @@ describe('Mask', () => {
     expect(touches(700, 700, 50, 50)).toBe(false);
     expect(Mask.rect(700, 700, { x: 5, y: 5, w: 2, h: 2 }).touches({ x: 6, y: 6, w: 9, h: 9 })).toBe(true);
     expect(maskOf(20, 20, () => 0).touches({ x: 0, y: 0, w: 20, h: 20 })).toBe(false);
+  });
+});
+
+describe('greyMask', () => {
+  it.each([[300, 520], [257, 1], [40, 30], [256, 256]])('holds the greys of %i × %i pixels as coverage', (w, h) => {
+    const greys = Uint8Array.from({ length: w * h }, (_, i) => (i * 31 + (i >> 8)) % 256);
+    const mask = greyMask(greys, w, h);
+    expect([mask.width, mask.height]).toEqual([w, h]);
+    expect(mask.read(0, 0, w, h)).toEqual(greys);
   });
 });
 

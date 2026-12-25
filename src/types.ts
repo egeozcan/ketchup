@@ -21,18 +21,21 @@ export const SHAPE_TOOLS = [
 
 export type ShapeType = typeof SHAPE_TOOLS[number];
 
-export type ToolType =
-  | ShapeType
-  | 'select'
-  | 'move'
-  | 'pencil'
-  | 'eraser'
-  | 'fill'
-  | 'stamp'
-  | 'text'
-  | 'hand'
-  | 'crop'
-  | 'eyedropper';
+export const TOOLS = [
+  ...SHAPE_TOOLS,
+  'select',
+  'move',
+  'pencil',
+  'eraser',
+  'fill',
+  'stamp',
+  'text',
+  'hand',
+  'crop',
+  'eyedropper',
+] as const;
+
+export type ToolType = typeof TOOLS[number];
 
 export interface Point {
   x: number;
