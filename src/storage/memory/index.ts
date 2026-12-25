@@ -23,6 +23,7 @@ import type {
   StoredPattern,
 } from '../types.js';
 import type { TipMask } from '../../engine/tip-mask.js';
+import { recordsOf, type ProjectContents } from '../../utils/project-contents.js';
 import { createBlobRef } from '../types.js';
 import { StorageNotFoundError } from '../errors.js';
 
@@ -34,6 +35,11 @@ class MemoryBlobStore implements BlobStore {
     const ref = createBlobRef(this._newId());
     this._blobs.set(ref, data instanceof Blob ? data : new Blob([data]));
     return ref;
+  }
+
+  /** Takes a blob in under a name that it has already. */
+  add(ref: BlobRef, blob: Blob) {
+    this._blobs.set(ref, blob);
   }
 
   async get(ref: BlobRef): Promise<Blob> {
@@ -87,8 +93,12 @@ class MemoryProjectStore implements ProjectStore {
       updatedAt: now,
       thumbnailRef: meta.thumbnailRef ?? null,
     };
-    this._projects.set(record.id, record);
+    this.add(record);
     return record;
+  }
+
+  add(record: ProjectMeta) {
+    this._projects.set(record.id, record);
   }
 
   async update(id: string, changes: Partial<Pick<ProjectMeta, 'name' | 'thumbnailRef'>>): Promise<ProjectMeta> {
@@ -154,8 +164,11 @@ class MemoryStampStore implements StampStore {
   async add(projectId: string, data: Blob | ArrayBuffer, createdAt = Date.now()): Promise<StampEntry> {
     const blobRef = await this._blobs.put(data);
     const entry: StampEntry = { id: this._newId(), projectId, blobRef, createdAt };
-    this._stamps.set(entry.id, entry);
+    this.addEntry(entry);
     return entry;
+  }
+  addEntry(entry: StampEntry) {
+    this._stamps.set(entry.id, entry);
   }
   async delete(id: string): Promise<void> {
     const entry = this._stamps.get(id);
@@ -236,16 +249,33 @@ export class MemoryBackend implements StorageBackend {
   readonly history: ProjectHistoryStore;
   readonly stamps: StampStore;
   readonly brushes: BrushLibraryStore = new MemoryBrushStore();
+  /** The same three, for what goes in with the names and dates it has. */
+  private _stores: { blobs: MemoryBlobStore; projects: MemoryProjectStore; stamps: MemoryStampStore };
 
   /** `newId` generates project, blob and stamp ids; defaults to random UUIDs. */
-  constructor(newId: () => string = generateUUID) {
-    this.blobs = new MemoryBlobStore(newId);
-    this.projects = new MemoryProjectStore(newId);
+  constructor(private _newId: () => string = generateUUID) {
+    const blobs = new MemoryBlobStore(_newId), projects = new MemoryProjectStore(_newId), stamps = new MemoryStampStore(blobs, _newId);
+    this._stores = { blobs, projects, stamps };
+    this.blobs = blobs;
+    this.projects = projects;
     this.state = new MemoryStateStore();
     this.history = new MemoryHistoryStore();
-    this.stamps = new MemoryStampStore(this.blobs, newId);
+    this.stamps = stamps;
   }
 
   async init(): Promise<void> {}
   async dispose(): Promise<void> {}
+
+  async addProject(contents: ProjectContents, signal?: AbortSignal): Promise<ProjectMeta> {
+    const { blobs, projects, stamps } = this._stores;
+    const { id = this._newId() } = contents.meta;
+    const taken = await projects.get(id);
+    signal?.throwIfAborted();
+    const records = recordsOf(contents, taken ? this._newId() : id, this._newId);
+    await this.state.save(records.state);
+    for (const [ref, blob] of records.blobs) blobs.add(ref, blob);
+    for (const stamp of records.stamps) stamps.addEntry(stamp);
+    projects.add(records.project);
+    return records.project;
+  }
 }

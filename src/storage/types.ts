@@ -5,6 +5,7 @@ import type { DocumentTransform } from '../utils/document-transform.js';
 import type { SymmetryChange } from '../utils/document-symmetry.js';
 import type { TipMask } from '../engine/tip-mask.js';
 import type { PixelRect } from '../utils/image-diff.js';
+import type { ProjectContents } from '../utils/project-contents.js';
 import type { PressureCurveName, BrushDescriptor, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture } from '../engine/types.js';
 
 // ---------------------------------------------------------------------------
@@ -430,6 +431,14 @@ export interface StorageBackend {
   readonly brushes?: BrushLibraryStore;
   init(): Promise<void>;
   dispose(): Promise<void>;
+  /**
+   * Optional: stores `contents` as a new project, its brush aside, in one
+   * step: whole, or if anything fails or `signal` is aborted before the end,
+   * not at all. The names of its blobs are new and stay as they are. It keeps
+   * the id it has, if no project here has that, and its dates. Without this,
+   * the app does it in several steps (`addProjectInSteps`).
+   */
+  addProject?(contents: ProjectContents, signal?: AbortSignal): Promise<ProjectMeta>;
   /**
    * Optional: runs writes that belong together (a project's state and its
    * history) so that the backend doesn't close storage between them (for

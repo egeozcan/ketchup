@@ -1,5 +1,6 @@
 // src/storage/project-service.ts
 import { stateBlobRefs } from './types.js';
+import { MAX_STAMPS } from '../utils/project-contents.js';
 import type {
   BlobRef,
   StorageBackend,
@@ -9,8 +10,6 @@ import type {
   ProjectServiceOptions,
 } from './types.js';
 
-const DEFAULT_MAX_STAMPS = 20;
-
 export class ProjectService {
   private _maxStamps: number;
 
@@ -18,7 +17,7 @@ export class ProjectService {
     private _storage: StorageBackend,
     opts?: ProjectServiceOptions,
   ) {
-    this._maxStamps = opts?.maxStampsPerProject ?? DEFAULT_MAX_STAMPS;
+    this._maxStamps = opts?.maxStampsPerProject ?? MAX_STAMPS;
   }
 
   get storage(): StorageBackend {

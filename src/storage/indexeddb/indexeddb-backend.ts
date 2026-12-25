@@ -1,5 +1,6 @@
 // src/storage/indexeddb/indexeddb-backend.ts
-import type { StorageBackend, BlobStore, ProjectStore, ProjectStateStore, ProjectHistoryStore, StampStore, BrushLibraryStore } from '../types.js';
+import type { StorageBackend, BlobStore, ProjectMeta, ProjectStore, ProjectStateStore, ProjectHistoryStore, StampStore, BrushLibraryStore } from '../types.js';
+import type { ProjectContents } from '../../utils/project-contents.js';
 import { StorageError, StorageClosedError } from '../errors.js';
 import { IndexedDBBlobStore } from './indexeddb-blobs.js';
 import { IndexedDBProjectStore } from './indexeddb-projects.js';
@@ -7,6 +8,7 @@ import { IndexedDBStateStore } from './indexeddb-state.js';
 import { IndexedDBHistoryStore } from './indexeddb-history.js';
 import { IndexedDBStampStore } from './indexeddb-stamps.js';
 import { IndexedDBBrushStore } from './indexeddb-brushes.js';
+import { addProject } from './indexeddb-add-project.js';
 import { migrateV3toV4 } from './migration.js';
 
 export interface IndexedDBBackendOptions {
@@ -52,6 +54,11 @@ const DEFAULT_DB_NAME = 'ketchup-projects';
 // v11 gates groups, clipping, layer masks and adjustments, without a schema
 // change: a v10 build fails on a layer without an image, shows the others in
 // the wrong places, and drops the history entries it doesn't know.
+//
+// A Ketchup file has a gate of its own, as it goes to builds that never see
+// this number: whoever raises it for something in a project's state adds the
+// line to `needs` that such a file is written with (`files/ketchup-file.ts`),
+// or says here why older builds may open one without a word.
 const DEFAULT_VERSION = 11;
 
 export class IndexedDBBackend implements StorageBackend {
@@ -130,6 +137,10 @@ export class IndexedDBBackend implements StorageBackend {
     } finally {
       this._writes.delete(settled);
     }
+  }
+
+  addProject(contents: ProjectContents, signal?: AbortSignal): Promise<ProjectMeta> {
+    return this.writeTogether(() => addProject(this._connection, contents, signal));
   }
 
   /** Resolves once the writes under way now have settled, or after `WRITE_SETTLE_WAIT`. */
