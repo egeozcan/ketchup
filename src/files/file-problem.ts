@@ -19,6 +19,19 @@ export const NOT_STORED = "The project couldn't be stored in this browser.";
 export const NOT_OPENED = "This file couldn't be opened.";
 export const IS_A_BACKUP = 'This is a backup of several projects, not a single one.';
 
+/** Of a project that opened all the same: it paints round, or without its texture. */
+export const BRUSH_NOT_ADDED = "This project's brush couldn't be added, so a plain one takes its place.";
+
+export const brushUnread = (names: readonly string[]): string => (
+  `The brush ${listed(names.map(quoted))} in this file couldn't be read, so a plain one takes its place.`);
+
+/** `parts` as `describeParts` lists them. */
+export const partsDamaged = (parts: string): string => `Part of this file is damaged: ${parts}.`;
+
+/** `features` in the words of the newer Ketchup that has them. */
+export const withoutFeatures = (features: readonly string[]): string => (
+  `This file was made by a newer Ketchup. Without the update these are missing: ${listed(features)}.`);
+
 /** `missing` in bytes, where the file says enough to know. */
 export function incomplete(missing: number | null): string {
   return `This file is incomplete${missing === null ? '' : `: ${formatFileSize(missing)} of it are missing`}. Copy or download it again.`;

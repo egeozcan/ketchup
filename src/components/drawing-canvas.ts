@@ -85,6 +85,20 @@ function replayPatch(layers: readonly Layer[], entry: PatchStep, side: 'before' 
   }
 }
 
+/** A layer as committing the work in progress would leave it (`committedLayers`). */
+export interface CommittedLayer {
+  /** With the mask it would have; its canvas is the live one. */
+  layer: Layer;
+  pixels: CommittedPixels | null;
+}
+
+export interface CommittedPixels {
+  /** Whether they are still what they were when this was asked for, and so what `read` gives. */
+  isCurrent(): boolean;
+  /** Reads them back whole. */
+  read(): ImageData;
+}
+
 /** What a step of undo or redo needs, made before anything is done. */
 interface PreparedStep {
   /** The layers each entry brings back. */
@@ -3150,6 +3164,44 @@ export class DrawingCanvas extends LitElement {
   public previewFloatMask(): { layerId: string; mask: LayerMask } | null {
     const edited = this._float && this._edited(), mask = edited?.mask ? this.previewFloatCommit()!.mask : this._maskAlong?.committed();
     return edited && mask ? { layerId: edited.layer.id, mask } : null;
+  }
+
+  /**
+   * The drawing's layers as committing what is in the works would leave them,
+   * for whoever takes the drawing away as a whole: a float is on its layer or
+   * mask, and a layer that is being dragged is where it was. The masks are
+   * there at once, the pixels when they are asked for, so that only one
+   * layer's need be in memory at a time.
+   */
+  public committedLayers(): CommittedLayer[] {
+    const floatMask = this.previewFloatMask(), revisionOf = (id: string) => {
+      const float = this.getFloatKey();
+      return `${this.getLayerRevision(id)}|${float?.layerId === id && !float.onMask ? float.key : ''}`;
+    };
+    return this.ctx.state.layers.map((layer): CommittedLayer => {
+      const { id } = layer, mask = floatMask?.layerId === id ? floatMask.mask : layer.mask;
+      const committed = { ...layer, mask };
+      if (!isPixelLayer(layer)) return { layer: committed, pixels: null };
+      const { canvas } = layer, revision = revisionOf(id);
+      return {
+        layer: committed,
+        pixels: {
+          isCurrent: () => revisionOf(id) === revision && this.ctx.state.layers.some(l => isPixelLayer(l) && l.id === id && l.canvas === canvas),
+          read: () => this._readCommitted(id, canvas),
+        },
+      };
+    });
+  }
+
+  private _readCommitted(id: string, canvas: HTMLCanvasElement): ImageData {
+    const edited = this._edited();
+    if (edited?.layer.id === id && !edited.mask) {
+      const float = this.previewFloatCommit();
+      if (float?.imageData) return float.imageData;
+      // A drag may show it moved already, on its own canvas.
+      if (this._beforeDrawCanvas) canvas = this._beforeDrawCanvas;
+    }
+    return canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
   }
 
   /**

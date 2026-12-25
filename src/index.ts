@@ -14,3 +14,5 @@ export {
   StorageNotFoundError,
   StorageQuotaError,
 } from './storage/index.js';
+// What `openProject` and `exportProject` reject with where it is the file or the project: its `message` is for people.
+export { FileProblem } from './files/file-problem.js';

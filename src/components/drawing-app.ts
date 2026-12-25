@@ -16,11 +16,16 @@ import {
   isPixelLayer, NO_MASK_EDITED, type DrawingState, type HistoryEntry, type Layer, type LayerMask, type LayerSnapshot, type PixelLayer,
   type PixelLayerSnapshot, type ToolType,
 } from '../types.js';
-import type { DrawingCanvas } from './drawing-canvas.js';
+import type { CommittedPixels, DrawingCanvas } from './drawing-canvas.js';
 import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
-import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, ProjectStateRecord, SerializedLayer, SerializedLayerMask, SerializedMask, StampEntry } from '../storage/types.js';
+import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, ProjectStateRecord, SerializedLayer, SerializedLayerMask, SerializedMask } from '../storage/types.js';
 import { stateBlobRefs } from '../storage/types.js';
-import { createLayerCanvas, canvasToBlob, freeCanvas, hasPaper, makeLayerCanvas } from '../utils/canvas-helpers.js';
+import { createLayerCanvas, canvasToBlob, freeCanvas, hasPaper, imageDataToBlob, makeLayerCanvas } from '../utils/canvas-helpers.js';
+import { HeldBlobs, addProject, brushInUse, noBrushes, withoutUnnamed, type ProjectContents, type StoredState } from '../utils/project-contents.js';
+import { readKetchupFile, writeKetchupFile } from '../files/ketchup-file.js';
+import { checkContents, describeParts } from '../files/check-contents.js';
+import { BRUSH_NOT_ADDED, FileProblem, asFileProblem, brushUnread, partsDamaged, withoutFeatures } from '../files/file-problem.js';
+import { pictureSize } from '../files/sniff.js';
 import {
   addAdjustment, addCopy, addLayer, addMask, applyMask, clearLayers, deleteLayers, deleteMask, duplicateLayers, flattenLayers, groupLayers,
   invertMask, mergeLayers, mergeVisible, moveLayers, toggleClipping, toggleMask, toggleMaskLink, ungroupLayers, type StackChange,
@@ -93,6 +98,41 @@ interface SavedLayerBlob {
   blobRef: BlobRef;
   rev?: string | null;
   canvas?: HTMLCanvasElement;
+}
+
+/** Where a layer's pixels are stored. */
+type StoredImage = Pick<SerializedPixelLayer, 'imageBlobRef' | 'patches'>;
+
+/** The open project taken out of the app, and the document as it was then. */
+interface LiveContents {
+  contents: ProjectContents;
+  mark: DocumentMark;
+}
+
+/** What a layer's pixels were encoded to, by the layer's id. */
+type CommittedImages = Map<string, { image: StoredImage; pixels: CommittedPixels }>;
+
+/** A document that nothing stores, kept while another is to take its place, to go back to where that fails. */
+interface KeptDocument {
+  project: StorageProjectMeta;
+  state: DrawingState;
+  /** Its layers' pixels, once it was let go of to make room: their canvases are gone then. */
+  images: { blobs: HeldBlobs; records: SerializedLayer[] } | null;
+  history: HistoryEntry[];
+  index: number;
+  selection: Mask | null;
+  counter: number;
+  modified: boolean;
+  saved: DocumentMark;
+  generation: number;
+  exported: DocumentMark | null;
+  /** Typed text that isn't in the drawing yet. */
+  text: ReturnType<DrawingCanvas['unplacedText']>;
+  /** The layout and view it was shown in. */
+  isMobile: boolean;
+  desktopLayersPanelOpen: boolean | null;
+  viewport: { zoom: number; panX: number; panY: number };
+  viewportSize: { width: number; height: number } | null;
 }
 
 const MOBILE_ENTER_WIDTH = 768;
@@ -1049,11 +1089,13 @@ export class DrawingApp extends LitElement {
    * that fails the project is never saved over, and for want of memory it
    * stays the open one, with a way to try again. A fresh document's failure is
    * rethrown, with a blank one open in its place, unless `hasWayBack`: then
-   * nothing is done about either, as `_enterOrReturn` will.
+   * nothing is done about either, as `_enterOrReturn` will. With `retry` it is
+   * a document that only this tab has: whatever it fails for, it stays the
+   * open one, and that is the way to try again.
    */
   private async _enterProject(
     meta: StorageProjectMeta, load: (signal: AbortSignal) => Promise<void>, stored = false,
-    { signal, hasWayBack = false }: { signal?: AbortSignal; hasWayBack?: boolean } = {},
+    { signal, hasWayBack = false, retry }: { signal?: AbortSignal; hasWayBack?: boolean; retry?: () => void } = {},
   ) {
     const generation = ++this._enterGeneration;
     // Another project was opened meanwhile: this one's load must not land,
@@ -1106,12 +1148,12 @@ export class DrawingApp extends LitElement {
       } catch (err) {
         if (superseded()) return;
         if (hasWayBack) throw err;
-        if (stored && err instanceof RangeError && this._currentProject?.id === meta.id) {
-          // It is all in storage, only too much for this device just now:
-          // nothing takes its place, and nothing is saved over it.
+        if (retry || (stored && err instanceof RangeError && this._currentProject?.id === meta.id)) {
+          // It is all in storage (or kept here), only too much for this device
+          // just now: nothing takes its place, and nothing is saved over it.
           console.error('No memory to open the project:', err);
           this._unsavableProjectId = meta.id;
-          this._retryOpen = () => this._switchTo(meta.id);
+          this._retryOpen = retry ?? (() => this._switchTo(meta.id));
           this._dirty = false;
           noCanvas = true;
         } else {
@@ -2041,6 +2083,110 @@ export class DrawingApp extends LitElement {
     return locks ? locks.request(`ketchup-save:${id}`, {}, write) as Promise<T> : write();
   }
 
+  /**
+   * The open project as it is now, with what is in the works as committing it
+   * would leave it, for where storage can't have it: embedded, where nothing
+   * is stored. `mark` is the document as it was then.
+   *
+   * One layer is read and encoded after another, so that one page of pixels
+   * is in memory beside the drawing, and those that storage has as they are
+   * aren't read at all. If someone changes one that is still to be read, all
+   * begins again, and those that are left then are read in one go.
+   */
+  private async _liveContents(): Promise<LiveContents> {
+    const opening = this._enterGeneration, held = new HeldBlobs(), images: CommittedImages = new Map();
+    const contents = await this._contentsNow(held, images, false);
+    if (contents) return contents;
+    if (opening !== this._enterGeneration) throw new Error('Another document was opened meanwhile');
+    return (await this._contentsNow(held, images, true))!;
+  }
+
+  /** `images` has what was encoded so far. Null if a layer changed before it was read, which `inOneGo` none can. */
+  private async _contentsNow(held: HeldBlobs, images: CommittedImages, inOneGo: boolean): Promise<LiveContents | null> {
+    // All of this belongs together, so nothing is waited for in between.
+    const picture = this._wholePicture();
+    const { id, name, createdAt } = this._currentProject!, { brush, activePreset } = this._state;
+    const layers = this.canvas.committedLayers(), state = this._stateRecord();
+    const { selection } = this.canvas.getHistoryAsCommitted(), mark = this._markDocument();
+    const left = layers.flatMap(({ layer, pixels }) => (
+      isPixelLayer(layer) && pixels && !images.get(layer.id)?.pixels.isCurrent() ? [{ layer, pixels, rev: this._pixelRevision(layer.id) }] : []));
+    const read = inOneGo ? left.map(({ pixels }) => pixels.read()) : [];
+
+    if (!inOneGo) {
+      await Promise.all(left.map(async ({ layer, pixels }) => {
+        const image = await this._knownImage(layer, held);
+        if (image) images.set(layer.id, { image, pixels });
+      }));
+    }
+    for (const { layer: { id, canvas }, pixels, rev } of left) {
+      if (images.get(id)?.pixels === pixels) continue;
+      if (!inOneGo && !pixels.isCurrent()) return null;
+      images.set(id, { pixels, image: await this._encodedImage(canvas, rev, read.shift() ?? pixels.read(), held) });
+    }
+    const records: SerializedLayer[] = [];
+    for (const { layer } of layers) {
+      const mask = layer.mask && await serializeLayerMask(layer.mask, held);
+      records.push({ ...serializeLayerMeta(layer), ...images.get(layer.id)?.image, ...(mask ? { mask } : {}) });
+    }
+    const thumbnail = await picture;
+    return {
+      mark,
+      contents: withoutUnnamed({
+        meta: { id, name, createdAt, updatedAt: Date.now() },
+        state: { ...state, layers: records, ...(selection ? { selection: await serializeMask(selection, held) } : {}) },
+        stamps: await this._stampsOf(id, held),
+        thumbnailRef: thumbnail && await held.put(thumbnail),
+        brushes: this._library ? await brushInUse({ brush, activePreset }, this._library, held) : noBrushes(),
+        blobs: held.blobs,
+      }),
+    };
+  }
+
+  /** What the pixels of layers were encoded to here, by their canvas, and at which revision: a host exports again and again, and what goes to make room is often just exported. */
+  private _encoded = new WeakMap<HTMLCanvasElement, { rev: string | null; blob: Blob }>();
+
+  private async _encodedImage(canvas: HTMLCanvasElement, rev: string | null, pixels: ImageData, into: HeldBlobs): Promise<StoredImage> {
+    const blob = await imageDataToBlob(pixels);
+    this._encoded.set(canvas, { rev, blob });
+    return { imageBlobRef: await into.put(blob) };
+  }
+
+  /** What there is of a layer's pixels as they are now, from the last time or in storage, put in `into`; null if it is of others or can't be read any more. */
+  private async _knownImage({ id, canvas }: PixelLayer, into: HeldBlobs): Promise<StoredImage | null> {
+    const rev = this._pixelRevision(id), encoded = this._encoded.get(canvas), saved = this._savedLayerBlobs.get(id);
+    if (rev === null) return null;
+    if (encoded?.rev === rev) return { imageBlobRef: await into.put(encoded.blob) };
+    if (saved?.canvas !== canvas || saved.rev !== rev) return null;
+    const { blobRef, patches = [] } = saved;
+    try {
+      const [image, ...rest] = await Promise.all([blobRef, ...patches.map(patch => patch.blobRef)]
+        .map(async ref => into.put(await this._backend!.blobs.get(ref))));
+      return { imageBlobRef: image, ...(patches.length ? { patches: patches.map((patch, i) => ({ ...patch, blobRef: rest[i] })) } : {}) };
+    } catch {
+      return null;
+    }
+  }
+
+  /** The recent stamps of a project, put in `into`, but for any that can't be read: such a one is only one to pick again. */
+  private async _stampsOf(projectId: string, into: HeldBlobs): Promise<ProjectContents['stamps']> {
+    const { stamps, blobs } = this._backend!, found: ProjectContents['stamps'] = [];
+    const unread = (err: unknown) => console.warn('Could not take a recent stamp along:', err);
+    for (const { blobRef, createdAt } of await stamps.list(projectId).catch(err => { unread(err); return []; })) {
+      await blobs.get(blobRef).then(async blob => found.push({ blobRef: await into.put(blob), createdAt }), unread);
+    }
+    return found;
+  }
+
+  /** A small picture of the whole page, with what is in the works, whatever the view shows; null where there can't be one. */
+  private _wholePicture(): Promise<Blob | null> {
+    try {
+      return canvasToBlob(this.canvas.renderFlattened('#ffffff', undefined, DrawingApp.THUMBNAIL_SIZE)).catch(() => null);
+    } catch (err) {
+      console.warn('Could not make a small picture of the drawing:', err);
+      return Promise.resolve(null);
+    }
+  }
+
   /** Downscale the display canvas, or the drawing where that shows something else, to a project thumbnail; encoding the full viewport each save is wasted work. */
   private async _renderThumbnail(): Promise<Blob | null> {
     const source = this.canvas?.mainCanvas;
@@ -2061,6 +2207,35 @@ export class DrawingApp extends LitElement {
       this.canvas.drawSmall(ctx, thumb.width, thumb.height);
     }
     return canvasToBlob(thumb);
+  }
+
+  /** What is recorded of the project beside its layers, what is selected and history. */
+  private _stateRecord(): Omit<StoredState, 'layers' | 'selection'> {
+    const { documentWidth, documentHeight, activeLayerId, layersPanelOpen } = this._state;
+    const { zoom, panX, panY } = this.canvas?.getViewport() ?? { zoom: 1, panX: 0, panY: 0 };
+    const size = this.canvas?.getViewportSize() ?? null;
+    return {
+      toolSettings: toolSettingsRecord(this._state),
+      canvasWidth: documentWidth,
+      canvasHeight: documentHeight,
+      activeLayerId,
+      ...(this._activeBeforeChild !== null ? { activeBeforeChild: this._activeBeforeChild } : {}),
+      layersPanelOpen: this._desktopLayersPanelOpen ?? layersPanelOpen,
+      zoom, panX, panY,
+      viewportWidth: size?.width,
+      viewportHeight: size?.height,
+    };
+  }
+
+  /**
+   * The revision that a layer's pixels have now. The float's layer, whose
+   * lift leaves a hole history doesn't know of, adds the float's key: the same
+   * layer revision under the same float is the same stored pixels, so an
+   * autosave of an unmoved huge float reads nothing back.
+   */
+  private _pixelRevision(id: string, float = this.canvas?.getFloatKey() ?? null): string | null {
+    const rev = this.canvas?.getLayerRevision(id) ?? null;
+    return float && !float.onMask && id === float.layerId && rev !== null ? `${rev}|float:${float.key}` : rev;
   }
 
   private async _save(flushing = false) {
@@ -2124,15 +2299,11 @@ export class DrawingApp extends LitElement {
           // Synchronously snapshot all mutable data before any awaits.
           // Tool settings and dimensions must be captured here so they stay
           // consistent with the layer snapshots if the user edits mid-save.
-          const snapshotToolSettings = toolSettingsRecord(this._state);
+          const snapshot = this._stateRecord();
           // Groups and adjustments are only what their records say, and a
           // mask never changes: another one takes its place.
           const layerMetas = this._state.layers.map(serializeLayerMeta);
           const pixelLayers = this._state.layers.filter(isPixelLayer);
-          const snapshotWidth = this._state.documentWidth;
-          const snapshotHeight = this._state.documentHeight;
-          const snapshotActiveLayerId = this._state.activeLayerId, snapshotActiveBeforeChild = this._activeBeforeChild;
-          const snapshotLayersPanelOpen = this._desktopLayersPanelOpen ?? this._state.layersPanelOpen;
 
           // A float is stored as committing it would leave things: merged into
           // its layer, and history with the entry that commit would push
@@ -2150,15 +2321,7 @@ export class DrawingApp extends LitElement {
             && contentVersionAtSnapshot === this._savedContentVersion
             && this._trackedProjectId === projectId
             && pixelLayers.every(l => this._savedLayerBlobs.has(l.id));
-          // Per layer, the revision its pixels have now. The float's layer, whose
-          // lift leaves a hole history doesn't know of, adds the float's key: the
-          // same layer revision under the same float is the same stored pixels,
-          // so an autosave of an unmoved huge float reads nothing back.
-          const currentLayerRev = (id: string, float = this.canvas?.getFloatKey() ?? null) => {
-            const rev = this.canvas?.getLayerRevision(id) ?? null;
-            return float && !float.onMask && id === float.layerId && rev !== null ? `${rev}|float:${float.key}` : rev;
-          };
-          const layerRevs = pixelLayers.map(l => currentLayerRev(l.id, floatKey));
+          const layerRevs = pixelLayers.map(l => this._pixelRevision(l.id, floatKey));
           // A layer whose revision is the one it was stored under, on the same
           // canvas, still holds the stored pixels: it needn't be read back, so
           // only the layers an edit touched are read and hashed.
@@ -2362,7 +2525,7 @@ export class DrawingApp extends LitElement {
                   if (!live) throw new Error(`Layer ${snap.id} disappeared during save`);
                   const floatNow = this.canvas?.getFloatKey() ?? null;
                   const same = live === layerCanvases[i] && (layerRevs[i] !== null
-                    ? currentLayerRev(snap.id, floatNow) === layerRevs[i]
+                    ? this._pixelRevision(snap.id, floatNow) === layerRevs[i]
                     : this._contentVersion === contentVersionAtSnapshot && (floatNow?.onMask || floatNow?.layerId !== snap.id));
                   if (!same) {
                     restart = true;
@@ -2417,22 +2580,12 @@ export class DrawingApp extends LitElement {
           });
 
           const stateRecord: ProjectStateRecord = {
+            ...snapshot,
             projectId,
-            toolSettings: snapshotToolSettings,
-            canvasWidth: snapshotWidth,
-            canvasHeight: snapshotHeight,
             layers,
-            activeLayerId: snapshotActiveLayerId,
-            ...(snapshotActiveBeforeChild !== null ? { activeBeforeChild: snapshotActiveBeforeChild } : {}),
             ...(selection ? { selection } : {}),
-            layersPanelOpen: snapshotLayersPanelOpen,
             historyIndex,
             historyKeys: [...retainedKeys, ...serializedEntries.map(r => r.entryKey!)],
-            zoom: viewport.zoom,
-            panX: viewport.panX,
-            panY: viewport.panY,
-            viewportWidth: viewportSize?.width,
-            viewportHeight: viewportSize?.height,
           };
 
           // Thumbnail and blob cleanup run holding the save lock too, so a tab
@@ -3097,24 +3250,29 @@ export class DrawingApp extends LitElement {
     });
   }
 
-  /** The layers of a drawing that is kept while another takes its place, to go back to where that fails. */
-  private _keptLayers: readonly Layer[] | null = null;
+  /** Embedded, the document to go back to while another is to take its place, and after that if there wasn't even the memory for it. */
+  private _kept: KeptDocument | null = null;
   /** Those that stand in for a drawing that was let go of: a page of one pixel. */
   private _noLayers: readonly Layer[] | null = null;
 
   /** Frees the canvases of layers that aren't there any more: whoever needs their pixels again has them from history or storage. */
   private _freeLayers(layers: readonly Layer[]) {
-    const used = new Set([...this._state.layers, ...this._keptLayers ?? []].filter(isPixelLayer).map(({ canvas }) => canvas));
+    const kept = this._kept && !this._kept.images ? this._kept.state.layers : [];
+    const used = new Set([...this._state.layers, ...kept].filter(isPixelLayer).map(({ canvas }) => canvas));
     for (const layer of layers) if (isPixelLayer(layer) && !used.has(layer.canvas)) freeCanvas(layer.canvas);
   }
 
   /**
    * Lets go of all that the open drawing takes, for another to be opened in
-   * its place; false if there is none to let go of (any more).
+   * its place; false if there is none to let go of (any more). One that nothing
+   * stores is kept as blobs. `signal` calls it off.
    */
-  private async _letGoOfDocument(): Promise<boolean> {
-    const { layers } = this._state;
-    if (layers === this._noLayers || layers === this._keptLayers) return false;
+  private async _letGoOfDocument(signal?: AbortSignal): Promise<boolean> {
+    const { layers } = this._state, kept = this._kept;
+    if (layers === this._noLayers) return false;
+    if (kept && layers === kept.state.layers) {
+      kept.images = await this._imagesOf(layers, signal);
+    }
     // (Even this may get no context as long as the others are there.)
     const page = this._createLayer(1, 1, createLayerCanvas(1, 1)), noLayers = this._noLayers = [page];
     this._state = {
@@ -3129,6 +3287,20 @@ export class DrawingApp extends LitElement {
     return true;
   }
 
+  /** The pixels of these layers as blobs, read and encoded one after another; a `signal` that is aborted before they all are fails it. */
+  private async _imagesOf(layers: readonly Layer[], signal?: AbortSignal): Promise<NonNullable<KeptDocument['images']>> {
+    const blobs = new HeldBlobs(), records: SerializedLayer[] = [];
+    for (const layer of layers) {
+      if (!isPixelLayer(layer)) continue;
+      const { canvas, id, name } = layer;
+      const image = await this._knownImage(layer, blobs) ?? await this._encodedImage(
+        canvas, this._pixelRevision(id), canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height), blobs);
+      signal?.throwIfAborted();
+      records.push({ id, name, visible: true, opacity: 1, ...image });
+    }
+    return { blobs, records };
+  }
+
   /**
    * Gives what `make` does, which takes a canvas of this size for each of
    * `count` layers. Where they are too much for this device beside those of
@@ -3140,11 +3312,11 @@ export class DrawingApp extends LitElement {
     width: number, height: number, count: number, signal: AbortSignal | undefined, make: () => Promise<T>,
   ): Promise<T> {
     const open = this._state.layers.filter(isPixelLayer).reduce((bytes, { canvas }) => bytes + canvas.width * canvas.height * 4, 0);
-    if (open + width * height * 4 * count > openingBudget(width, height)) await this._letGoOfDocument();
+    if (open + width * height * 4 * count > openingBudget(width, height)) await this._letGoOfDocument(signal);
     try {
       return await make();
     } catch (err) {
-      if (!(err instanceof RangeError) || signal?.aborted || !(await this._letGoOfDocument())) throw err;
+      if (!(err instanceof RangeError) || signal?.aborted || !(await this._letGoOfDocument(signal))) throw err;
       return make();
     }
   }
@@ -4291,19 +4463,17 @@ export class DrawingApp extends LitElement {
   /**
    * Replace the document with `source`, at the image's own size, on a single
    * layer, with empty history. The image is not composited over white, so its
-   * transparency survives `exportImage({ background: null })`. Calls to this
-   * and `newDocument` run one at a time, in the order they were made.
+   * transparency survives `exportImage({ background: null })`. Calls to this,
+   * `newDocument` and `openProject` run one at a time, in the order they were made.
    */
   openImage(source: Blob, options: { name?: string } = {}): Promise<void> {
     return this._replaceDocumentInTurn(async () => {
+      // Refused before it is decoded, where its header says how large it is:
+      // a small file can hold an image of gigabytes.
+      const size = await pictureSize(source);
+      if (size) checkDocumentSize(size.width, size.height);
       const bitmap = await createImageBitmap(source);
       try {
-        // Refuse before anything changes when this browser says it cannot
-        // hold a canvas this large (Safari caps the area), rather than leaving
-        // a blank document named after the image on screen. Other browsers
-        // may only fail later, at the paint.
-        checkDocumentSize(bitmap.width, bitmap.height);
-        // (_replaceDocument runs the canvas probe, with this wording.)
         await this._replaceDocument(bitmap.width, bitmap.height, null, options.name ?? 'Untitled',
           (layer) => layer.canvas.getContext('2d')!.drawImage(bitmap, 0, 0),
           `This browser cannot open a ${bitmap.width}\u00d7${bitmap.height} image`);
@@ -4324,50 +4494,116 @@ export class DrawingApp extends LitElement {
   }
 
   /**
+   * Replace the document with the project in a Ketchup file, layers, masks and
+   * all, with empty history and the whole page in view. `notes` say what the
+   * person should know of it, such as features of a newer Ketchup that are
+   * missing. What can't be opened as it is rejects with an error whose `name` is
+   * `FileProblem` and whose `message` is for people, and leaves the document
+   * as it was; so does `signal`, with its reason.
+   */
+  openProject(source: Blob, options: { name?: string; signal?: AbortSignal } = {}): Promise<{ notes: string[] }> {
+    const { signal } = options;
+    return this._replaceDocumentInTurn(async () => {
+      signal?.throwIfAborted();
+      const { contents, unknown, leftOut, bytes } = await readKetchupFile(source, { signal });
+      const damaged = await checkContents(contents, { signal });
+      if (damaged.length > 0) throw new FileProblem(partsDamaged(describeParts(damaged)));
+      try {
+        const notes = await this._replaceWith(async (previous, goBack) => (
+          this._storeAndEnter(await this._forHost(contents, options.name, previous), { signal, goBack })));
+        return { notes: [...unknown.length ? [withoutFeatures(unknown)] : [], ...leftOut.length ? [brushUnread(leftOut)] : [], ...notes] };
+      } catch (err) {
+        throw asFileProblem(err, { signal, size: bytes });
+      }
+    });
+  }
+
+  /**
+   * A project from a file as a host gets it: whether a child paints is for the
+   * host to say, the view of where it was saved doesn't matter, and a file
+   * without recent stamps leaves the person those there are.
+   */
+  private async _forHost({ meta, state, ...contents }: ProjectContents, name = meta.name, previous: StorageProjectMeta | null): Promise<ProjectContents> {
+    const { zoom: _zoom, panX: _x, panY: _y, viewportWidth: _width, viewportHeight: _height, activeBeforeChild, ...rest } = state;
+    const held = new HeldBlobs(), carries = this.embedded && previous !== null && contents.stamps.length === 0;
+    const stamps = carries ? await this._stampsOf(previous.id, held) : contents.stamps;
+    return {
+      ...contents,
+      meta: { ...meta, name },
+      state: { ...rest, toolSettings: { ...rest.toolSettings, childMode: false }, activeLayerId: activeBeforeChild ?? rest.activeLayerId },
+      stamps,
+      blobs: new Map([...contents.blobs, ...held.blobs]),
+    };
+  }
+
+  /**
    * Flatten the visible layers into an encoded image. `background` defaults
    * to none (transparent), except for JPEG, which has no alpha and gets white.
    * Work in progress (a transform, a floating selection, text being typed) is
    * committed first, so the image is what the reader sees. It renders in call
-   * order with `openImage`/`newDocument`: after the ones called before it, and
-   * never the document of one called after. The rendered state is what a
-   * later `markSaved()` records.
+   * order with `openImage`, `newDocument` and `openProject`: after the ones
+   * called before it, and never the document of one called after. The rendered
+   * state is what a later `markSaved()` records.
    */
   async exportImage(options: { type?: string; quality?: number; background?: string | null } = {}): Promise<Blob> {
     const type = options.type ?? 'image/png';
     const background = options.background !== undefined
       ? options.background
       : (type === 'image/jpeg' ? '#ffffff' : null);
-    // Rendered in its turn among openImage/newDocument, before this first
-    // await: an export renders the document that was open when it was asked
-    // for, whatever the host opens next.
-    const rendered = this._documentReplacement.then(async () => {
-      await this._ready;
-      // Not the empty page that stands in for it.
-      if (this._noCanvas) throw new RangeError("There isn't enough memory to open the document");
-      // A crop being set up isn't work to commit; it stays for the user.
-      this.canvas.finishWork({ keepCrop: true });
-      const canvas = this.canvas.renderFlattened(background);
-      return { canvas, mark: this._markDocument() };
-    });
-    this._documentReplacement = rendered.catch(() => {});
-    const { canvas, mark } = await rendered;
+    // Rendered in its turn, before this first await: an export renders the
+    // document that was open when it was asked for, whatever the host opens next.
+    const { canvas, mark } = await this._exportInTurn(async () => (
+      { canvas: this.canvas.renderFlattened(background), mark: this._markDocument() }));
     return new Promise((resolve, reject) => {
       canvas.toBlob((blob) => {
         if (!blob) {
           reject(new Error(`Could not encode the image as ${type}`));
           return;
         }
-        // Only an export the host received is one markSaved() may record.
-        this._exportedDocument = mark;
-        this._exportMarks.set(blob, mark);
+        this._markExported(blob, mark);
         resolve(blob);
       }, type, options.quality);
     });
   }
 
+  /**
+   * The document as a Ketchup file (`application/x-ketchup`), with its layers,
+   * masks, adjustments, selection, recent stamps and brush, but not its
+   * history, for `openProject` or the app to open again. Work in progress is
+   * committed first and `markSaved()` records it, as with `exportImage`.
+   */
+  async exportProject(): Promise<Blob> {
+    const { contents, mark } = await this._exportInTurn(() => this._liveContents());
+    const file = await writeKetchupFile(contents);
+    this._markExported(file, mark);
+    return file;
+  }
+
+  /** Runs an export among the host's calls that replace the document, with what was in the works on it. */
+  private _exportInTurn<T>(run: () => Promise<T>): Promise<T> {
+    const turn = this._documentReplacement.then(async () => {
+      await this._ready;
+      // Not the empty page that stands in for it.
+      if (this._noCanvas) throw new RangeError("There isn't enough memory to open the document");
+      // A crop being set up isn't work to commit; it stays for the user.
+      this.canvas.finishWork({ keepCrop: true });
+      return run();
+    });
+    this._documentReplacement = turn.then(() => {}, () => {});
+    return turn;
+  }
+
+  /** Only an export the host received is one `markSaved()` may record. */
+  private _markExported(file: Blob, mark: DocumentMark) {
+    this._exportedDocument = mark;
+    this._exportMarks.set(file, mark);
+  }
+
   /** True when the document differs from the one opened or last saved (see `markSaved`). */
   get modified(): boolean {
     if (!this.canvas) return false;
+    // What is on the canvas isn't the document meanwhile.
+    if (this._kept) return this._kept.modified;
     if (this.canvas.fillPending) return true;
     if (this.canvas.isTransformActive() || this.canvas.hasUnplacedText()) return true;
     const top = this._historyTop();
@@ -4376,13 +4612,13 @@ export class DrawingApp extends LitElement {
   }
 
   /**
-   * Record the host's copy as current. Given the Blob `exportImage()` returned,
-   * the document as that export rendered it, so changes made while the host
-   * was storing it, and later exports that have not landed, still read as
-   * modified. Without one, the last export's document, or the document as it
-   * is now if nothing was exported since it was opened. An export of a
-   * document that has since been replaced is ignored: it says nothing about
-   * the one open now.
+   * Record the host's copy as current. Given the Blob that `exportImage()` or
+   * `exportProject()` returned, the document as that export has it, so changes
+   * made while the host was storing it, and later exports that have not
+   * landed, still read as modified. Without one, the last export's document,
+   * or the document as it is now if nothing was exported since it was opened.
+   * An export of a document that has since been replaced is ignored: it says
+   * nothing about the one open now.
    */
   markSaved(exported?: Blob): void {
     const fromExport = exported ? this._exportMarks.get(exported) : undefined;
@@ -4434,16 +4670,17 @@ export class DrawingApp extends LitElement {
     this._reportModified();
   }
 
-  private _replaceDocumentInTurn(replace: () => Promise<void>): Promise<void> {
+  private _replaceDocumentInTurn<T>(replace: () => Promise<T>): Promise<T> {
     const turn = this._documentReplacement.then(async () => {
       await this._ready;
-      await replace();
+      const result = await replace();
       await this._showWholeDocument();
       this._markDirty();
       this._markSaved();
+      return result;
     });
     // A failed replacement must not stop the ones queued behind it.
-    this._documentReplacement = turn.catch(() => {});
+    this._documentReplacement = turn.then(() => {}, () => {});
     return turn;
   }
 
@@ -4508,11 +4745,7 @@ export class DrawingApp extends LitElement {
     });
   }
 
-  /**
-   * Start a new project holding a fresh document and make it current.
-   * Embedded, the previous project is deleted: the host keeps the document,
-   * so keeping old ones here would only hold their memory.
-   */
+  /** Start a new project holding a fresh document and make it current. */
   private async _replaceDocument(
     width: number,
     height: number,
@@ -4524,157 +4757,199 @@ export class DrawingApp extends LitElement {
     width = Math.round(width);
     height = Math.round(height);
     checkDocumentSize(width, height);
-    const cannotFit = cannotFitMessage ?? `This browser cannot make a ${width}\u00d7${height} canvas`;
-    // Refuse before anything is touched when the browser can't back a canvas
-    // this size, so the current document and project stay as they are. A
-    // stored one makes room for it, and is opened again if that isn't enough.
-    if (!this._autosave) {
-      const probe = createLayerCanvas(width, height);
-      const fits = !!probe.getContext('2d');
-      freeCanvas(probe);
-      if (!fits) throw new RangeError(cannotFit);
+    try {
+      await this._replaceWith(async (previous, goBack) => {
+        // Announced once this tab has it open (see createProject).
+        const meta = await this._backend!.projects.create({ name, thumbnailRef: null });
+        // Recent stamps are the user's, not the document's; they follow along
+        // before the previous project, and its stamps, are discarded.
+        if (this.embedded && previous) await this._carryStamps(previous.id, meta.id);
+        await this._enterOrReturn(meta, async () => {
+          await this._resetToFreshProject(width, height, background);
+          // Painted while the load holds autosave off, so no save sees the blank layer.
+          if (paint) {
+            paint(this._state.layers.find(isPixelLayer)!);
+            this.canvas?.composite();
+          }
+        }, { goBack });
+      });
+    } catch (err) {
+      const cannotFit = cannotFitMessage ?? `This browser cannot make a ${width}\u00d7${height} canvas`;
+      throw err instanceof RangeError ? new RangeError(cannotFit, { cause: err }) : err;
     }
+  }
+
+  /**
+   * Replaces the open document, asking nothing, by what `enter` opens in a
+   * project of its own, given the way back for where that fails. Embedded, the
+   * previous project is deleted: the host keeps the document, so keeping old
+   * ones here would only hold their memory.
+   */
+  private async _replaceWith<T>(
+    enter: (previous: StorageProjectMeta | null, goBack: (() => Promise<void>) | undefined) => Promise<T>,
+  ): Promise<T> {
     // No input until the replacement (or the way back) is in: a stroke begun
     // on one document must not end on another's layer.
     this._replacing = true;
     // A question about the document being replaced is answered no.
     this._confirmDialog?.dismiss();
     try {
-      await this._replaceDocumentBlocked(width, height, background, name, paint);
-    } catch (err) {
-      throw err instanceof RangeError ? new RangeError(cannotFit, { cause: err }) : err;
+      // A press still down would otherwise leave half a stroke for the save.
+      this.canvas?.cancelGesture();
+      if (this._selectionSettled) await this._selectionSettled;
+      this.canvas?.cancelCrop();
+      this.canvas?.finishWork();
+      if (this._savePromise || this._dirty) {
+        await this._flushPendingSaveAndWait();
+      }
+      const previous = this._currentProject;
+      // Nothing stores the previous document without autosave (embedded, in
+      // memory), so a failed replacement puts this very state back. (There is
+      // one kept already if there wasn't even the memory for that last time.)
+      const kept = this._kept ??= this._autosave || !previous || !this.canvas ? null : this._keepDocument(previous);
+      // Typed text that isn't in the drawing yet is stored nowhere.
+      const text = kept ? null : this.canvas?.unplacedText?.();
+      const goBack = previous ? async () => {
+        if (kept) return this._bringBack(kept);
+        const back = this._enterProject(previous, () => this._loadProject(previous.id), true);
+        // Counted as it starts: a later opening (switch, reload) bumps it.
+        const generation = this._enterGeneration;
+        await back;
+        if (text && this._enterGeneration === generation && this._currentProject?.id === previous.id) this.canvas?.restoreText(text);
+      } : undefined;
+      const result = await enter(previous, goBack);
+      this._kept = null;
+      if (kept) this._freeLayers(kept.state.layers);
+      this._announceProjects();
+      if (this.embedded && previous) {
+        // The new document is already on screen; failing to free the old one
+        // only costs memory, and must not fail the replacement.
+        try {
+          await this._projectService!.deleteProject(previous.id);
+        } catch (err) {
+          console.warn('Could not discard the previous document:', err);
+        }
+      }
+      this._projectList = await this._backend!.projects.list();
+      return result;
     } finally {
+      // Never reached the point of replacing it.
+      if (this._kept && !this._noCanvas) this._kept = null;
       this._replacing = false;
     }
   }
 
-  private async _replaceDocumentBlocked(
-    width: number,
-    height: number,
-    background: string | null,
-    name: string,
-    paint?: (layer: PixelLayer) => void,
-  ) {
-    // A press still down would otherwise leave half a stroke for the save.
-    this.canvas?.cancelGesture();
-    if (this._selectionSettled) await this._selectionSettled;
-    this.canvas?.cancelCrop();
-    this.canvas?.finishWork();
-    if (this._savePromise || this._dirty) {
-      await this._flushPendingSaveAndWait();
+  private _keepDocument(project: StorageProjectMeta): KeptDocument {
+    const { canvas } = this;
+    return {
+      project,
+      state: this._state,
+      images: null,
+      history: canvas.getHistory(),
+      index: canvas.getHistoryIndex(),
+      selection: canvas.selection,
+      counter: this._layerCounter,
+      modified: this.modified,
+      saved: this._savedDocument,
+      generation: this._documentGeneration,
+      exported: this._exportedDocument,
+      text: canvas.unplacedText?.() ?? null,
+      isMobile: this._isMobile,
+      desktopLayersPanelOpen: this._desktopLayersPanelOpen,
+      viewport: canvas.getViewport(),
+      viewportSize: canvas.getViewportSize(),
+    };
+  }
+
+  /**
+   * Opens the document again that was kept while another was to take its
+   * place. If there isn't the memory for that it stays kept, and the screen
+   * that says so has this to try again.
+   */
+  private async _bringBack(kept: KeptDocument): Promise<void> {
+    const retry = () => {
+      this._opening = true;
+      void this._bringBack(kept);
+    };
+    const back = this._enterProject(kept.project, signal => this._showKept(kept, signal), true, { retry });
+    // Counted as it starts: a later opening (switch, reload) bumps it.
+    const generation = this._enterGeneration;
+    await back;
+    if (this._noCanvas || this._enterGeneration !== generation) return;
+    this._kept = null;
+    // Still the document it was: edits since its last save stay unsaved, and
+    // marks (and exports in flight) from before the attempt are valid again,
+    // so the generation goes back too rather than moving on.
+    this._documentGeneration = kept.generation;
+    this._savedDocument = kept.saved;
+    this._exportedDocument = kept.exported;
+    this._reportModified();
+    if (kept.text) this.canvas?.restoreText(kept.text);
+  }
+
+  private async _showKept(kept: KeptDocument, signal: AbortSignal) {
+    if (kept.images) {
+      // Whatever got as far as taking its place.
+      await this._letGoOfDocument();
+      const { records, blobs } = kept.images, { documentWidth, documentHeight } = kept.state;
+      const { layers } = await deserializeLayers(records, documentWidth, documentHeight, blobs, { strict: true, signal });
+      const canvases = new Map(layers.filter(isPixelLayer).map(({ id, canvas }) => [id, canvas]));
+      kept.state = { ...kept.state, layers: kept.state.layers.map(layer => (isPixelLayer(layer) ? { ...layer, canvas: canvases.get(layer.id)! } : layer)) };
+      kept.images = null;
     }
-    const previous = this._currentProject;
-    // Typed text that isn't in the drawing yet is stored nowhere.
-    const text = this.canvas?.unplacedText?.();
-    // Nothing stores the previous document without autosave (embedded, in
-    // memory), so a failed replacement puts this very state back.
-    const keep = !this._autosave && previous && this.canvas
-      ? {
-        state: this._state,
-        history: this.canvas.getHistory(),
-        index: this.canvas.getHistoryIndex(),
-        selection: this.canvas.selection,
-        counter: this._layerCounter,
-        saved: this._savedDocument,
-        generation: this._documentGeneration,
-        exported: this._exportedDocument,
-        // The layout and view it was shown in: the attempt reset both.
-        isMobile: this._isMobile,
-        desktopLayersPanelOpen: this._desktopLayersPanelOpen,
-        viewport: this.canvas.getViewport(),
-        viewportSize: this.canvas.getViewportSize(),
-      }
-      : null;
-    // Announced once this tab has it open (see createProject).
-    const meta = await this._backend!.projects.create({ name, thumbnailRef: null });
-    // Recent stamps are the user's, not the document's; they follow along
-    // before the previous project, and its stamps, are discarded.
-    if (this.embedded && previous) await this._carryStamps(previous.id, meta.id);
-    this._keptLayers = keep?.state.layers ?? null;
-    try {
-      await this._enterOrReturn(meta, async () => {
-        await this._resetToFreshProject(width, height, background);
-        // Painted while the load holds autosave off, so no save sees the blank layer.
-        if (paint) {
-          paint(this._state.layers.find(isPixelLayer)!);
-          this.canvas?.composite();
-        }
-      }, {
-        goBack: async () => {
-          const back = keep
-            ? this._enterProject(previous!, async () => {
-              this._layerCounter = keep.counter;
-              // The layout it had (child mode keeps the compact one at any
-              // width), with the desktop panel state that layout set aside,
-              // then as the width since calls for; the view goes back into it.
-              this._isMobile = keep.isMobile;
-              this._desktopLayersPanelOpen = keep.desktopLayersPanelOpen;
-              const failed = this._state.layers;
-              this._state = keep.state;
-              if (this._layoutWidth > 0) this._updateMobileLayout(this._layoutWidth);
-              await this.updateComplete;
-              await this.canvas?.updateComplete;
-              this.canvas?.setHistory(keep.history, keep.index, keep.selection);
-              this._freeLayers(failed);
-              this.canvas?.composite();
-              this.canvas?.restoreViewport(keep.viewport.zoom, keep.viewport.panX, keep.viewport.panY,
-                keep.viewportSize ?? undefined);
-              this._dirty = false;
-              this._trackLoadedProject(previous!.id, [], []);
-            })
-            : this._enterProject(previous!, () => this._loadProject(previous!.id), true);
-          // Counted as it starts: a later opening (switch, reload) bumps it.
-          const backGeneration = this._enterGeneration;
-          await back;
-          // Still the document it was (unless another opening replaced it
-          // meanwhile): edits since its last save stay unsaved.
-          if (this._enterGeneration === backGeneration && this._currentProject?.id === previous!.id) {
-            if (keep) {
-              // Marks (and exports in flight) from before the attempt are valid
-              // again, so the generation goes back too rather than moving on.
-              this._documentGeneration = keep.generation;
-              this._savedDocument = keep.saved;
-              this._exportedDocument = keep.exported;
-              this._reportModified();
-            }
-            if (text) this.canvas?.restoreText(text);
-          }
-        },
-      });
-    } finally {
-      const kept = this._keptLayers;
-      this._keptLayers = null;
-      if (kept) this._freeLayers(kept);
-    }
+    this._layerCounter = kept.counter;
+    // The layout it had (child mode keeps the compact one at any width), with
+    // the desktop panel state that layout set aside, then as the width since
+    // calls for; the view goes back into it.
+    this._isMobile = kept.isMobile;
+    this._desktopLayersPanelOpen = kept.desktopLayersPanelOpen;
+    const failed = this._state.layers;
+    this._state = kept.state;
+    if (this._layoutWidth > 0) this._updateMobileLayout(this._layoutWidth);
+    await this.updateComplete;
+    await this.canvas?.updateComplete;
+    this.canvas?.setHistory(kept.history, kept.index, kept.selection);
+    this._freeLayers(failed);
+    this.canvas?.composite();
+    this.canvas?.restoreViewport(kept.viewport.zoom, kept.viewport.panX, kept.viewport.panY, kept.viewportSize ?? undefined);
+    this._dirty = false;
+    this._trackLoadedProject(kept.project.id, [], []);
+    if (this._unsavableProjectId === kept.project.id) this._unsavableProjectId = null;
+  }
+
+  /**
+   * Stores contents that were checked, or made just now, as a project of their
+   * own and opens it, or fails with everything as it was: none in the list,
+   * the document of before open again (`goBack`, as `_enterOrReturn` has it),
+   * and no brush added. Gives what the person should know of it all the same.
+   */
+  private async _storeAndEnter(
+    contents: ProjectContents,
+    { signal, onProgress, goBack }: { signal?: AbortSignal; onProgress?: LayersOptions['onProgress']; goBack?: () => Promise<void> } = {},
+  ): Promise<string[]> {
+    // One of its own, whatever it is a copy of, and first in the list, and in a new tab, as the one opened last.
+    const { name, createdAt } = contents.meta;
+    const meta = await addProject(this._backend!, { ...contents, meta: { name, createdAt } }, signal);
+    await this._enterOrReturn(meta, loading => this._loadStored(meta.id, { strict: true, signal: loading, onProgress }), { stored: true, signal, goBack });
     this._announceProjects();
-    if (this.embedded && previous) {
-      // The new document is already on screen; failing to free the old one
-      // only costs memory, and must not fail the replacement.
-      try {
-        await this._projectService!.deleteProject(previous.id);
-      } catch (err) {
-        console.warn('Could not discard the previous document:', err);
-      }
+    const { brushes, blobs } = contents;
+    if (brushes.presets.length === 0) return [];
+    try {
+      if (!this._library) throw new Error('There is no brush library');
+      await this._trackBrushOp(this._library.addMissing(brushes, blobs));
+      return [];
+    } catch (err) {
+      console.error('Could not add the brush of the project:', err);
+      return [BRUSH_NOT_ADDED];
     }
-    this._projectList = await this._backend!.projects.list();
   }
 
   /** Best effort: a stamp that cannot be copied is only a stamp to pick again. */
   private async _carryStamps(fromId: string, toId: string) {
-    const backend = this._backend!;
-    let stamps: StampEntry[];
-    try {
-      stamps = await backend.stamps.list(fromId);
-    } catch (err) {
-      console.warn('Could not keep the recent stamps:', err);
-      return;
-    }
-    for (const stamp of stamps) {
-      try {
-        await backend.stamps.add(toId, await backend.blobs.get(stamp.blobRef), stamp.createdAt);
-      } catch (err) {
-        console.warn('Could not keep a recent stamp:', err);
-      }
+    const held = new HeldBlobs();
+    for (const { blobRef, createdAt } of await this._stampsOf(fromId, held)) {
+      await this._backend!.stamps.add(toId, held.blobs.get(blobRef)!, createdAt)
+        .catch(err => console.warn('Could not keep a recent stamp:', err));
     }
   }
 
@@ -5317,7 +5592,8 @@ export class DrawingApp extends LitElement {
               `}
             ` : this._noCanvas ? html`
               ${this._retryOpen ? html`
-                <p>There isn't enough memory to open \u201c${this._currentProject?.name}\u201d just now. It is stored and safe.</p>
+                <p>There isn't enough memory to open \u201c${this._currentProject?.name}\u201d just now. ${
+                  this._kept ? 'It is kept as long as this page is open.' : 'It is stored and safe.'}</p>
                 <button @click=${this._retryOpen}>Try again</button>
               ` : html`<p>Couldn't make a document to edit. Open another project, or reload to try again.</p>`}
               ${this._isMobile ? this._renderOverlayProjects() : ''}

@@ -3,6 +3,7 @@ import { DrawingApp } from '../src/components/drawing-app.ts';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import { IndexedDBBackend } from '../src/storage/indexeddb/indexeddb-backend.ts';
 import { StorageQuotaError } from '../src/storage/errors.ts';
+import { storedContents } from '../src/utils/project-contents.ts';
 import { makeAppCanvasStub, makeCanvas, makeLayer, makeState } from './helpers.ts';
 
 /**
@@ -121,6 +122,32 @@ describe('one tab edits a project at a time', () => {
     vi.restoreAllMocks();
     FakeChannel.open.clear();
     document.body.replaceChildren();
+  });
+
+  it('has a whole copy of a stored project taken while the tab that edits it saves', async () => {
+    fakeLocks();
+    const { app, backend, project } = await makeSavingApp();
+    // Another tab, which only lists it.
+    const { app: other } = makeApp();
+    const read = backend.blobs.get.bind(backend.blobs), ctx = (app as any)._state.layers[0].canvas.getContext('2d');
+    const save = async (n: number) => {
+      ctx.getImageData = () => new ImageData(new Uint8ClampedArray(20 * 20 * 4).fill(n), 20, 20);
+      (app as any).canvas.getLayerRevision = () => `0:${n}`;
+      (app as any)._markDirty();
+      await (app as any)._save(true);
+    };
+    await save(1);
+    // Each blob takes a while to read, and each save deletes that of the one before.
+    vi.spyOn(backend.blobs, 'get').mockImplementation(async ref => {
+      await settle(3);
+      return read(ref);
+    });
+    const saves = (async () => { for (let n = 2; n <= 6; n++) await save(n); })();
+    for (let i = 0; i < 4; i++) {
+      const { state, blobs } = await (other as any)._holdingSaveLock(project.id, () => storedContents(backend, project.id));
+      expect(blobs.get(state.layers[0].imageBlobRef)!.size).toBeGreaterThan(0);
+    }
+    await saves;
   });
 
   it('shows a project another tab is editing read-only: no edits by key, no saves', async () => {
