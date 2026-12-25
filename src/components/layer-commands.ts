@@ -1,3 +1,4 @@
+import { baseOf } from '../engine/layer-tree.js';
 import { isPixelLayer, type Layer } from '../types.js';
 import { canDelete, canGroup, cantMergeVisible, canUngroup, clippingOf, mergeOf, type Merge } from '../utils/layer-ops.js';
 import { MOD_KEY } from '../utils/platform.js';
@@ -96,10 +97,14 @@ export const LAYER_COMMANDS: Record<LayerCommand, {
 export const maskCommandFor = (layers: readonly Layer[], ids: readonly string[], hides: boolean): MaskCommand => (
   theOne(layers, ids)?.mask ? 'switch-mask' : hides ? 'add-hiding-mask' : 'add-mask');
 
-/** The menus' commands, in order; a line goes between the lists. */
-export const LAYER_MENU: readonly LayerCommand[][] = [
-  ['duplicate', 'group', 'ungroup', 'clip'],
-  ['add-mask', 'add-hiding-mask', 'select-mask'],
+/**
+ * The commands of the menus for these layers, in order; a line goes between the
+ * lists. What a mask has as pictures in the layer's row is here by name.
+ */
+export const layerMenu = (...on: For): readonly LayerCommand[][] => [
+  // Only a group can be ungrouped, and that says so.
+  ['duplicate', 'group', ...(canUngroup(...on) ? ['ungroup'] as const : []), 'clip'],
+  theOne(...on)?.mask ? ['toggle-mask', 'show-mask', 'invert-mask', 'link-mask', 'select-mask', 'apply-mask', 'delete-mask'] : ['add-mask', 'add-hiding-mask'],
   ['merge', 'merge-visible', 'flatten'],
   ['select-pixels'],
 ];
@@ -114,6 +119,26 @@ export function layerCommandRefusal(command: LayerCommand, ...on: For): string |
   // Every mark may have been taken away again; not all commands go by them.
   if (!on[1].length && !['add', 'merge-visible', 'flatten'].includes(command)) return 'Choose a layer first';
   return LAYER_COMMANDS[command].refusal(...on);
+}
+
+/** What a screen reader is told once one has made `after`, with `active` active there; null where something else tells of it. */
+export function layerCommandDone(command: LayerCommand, layers: readonly Layer[], ids: readonly string[], after: readonly Layer[], active: string): string | null {
+  const nameIn = (list: readonly Layer[], id: string) => list.find(layer => layer.id === id)?.name ?? '';
+  const made = nameIn(after, active), which = ids.length > 1 ? `${ids.length} layers` : nameIn(layers, ids[0]);
+  switch (command) {
+    case 'duplicate': return ids.length > 1 ? `${which} duplicated` : `${made} made`;
+    case 'delete': return `${which} deleted`;
+    case 'group': return `${made} made`;
+    case 'ungroup': return `${which} ungrouped`;
+    case 'clip': {
+      const base = baseOf(after, ids[0]);
+      return base ? `${which} clipped to ${base.name}` : `${which} released from the layer below`;
+    }
+    case 'merge':
+    case 'merge-visible':
+    case 'flatten': return `Merged into ${made}`;
+    default: return null;
+  }
 }
 
 /** A command's tooltip: why it can't be used, else what it does, with its keys. */

@@ -3,6 +3,7 @@ import { ContextProvider } from '@lit/context';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import { drawingContext, type DrawingContextValue } from '../src/contexts/drawing-context.ts';
 import { makeLayer, makeState } from './helpers.ts';
+import { installPixelCanvas } from './pixel-canvas.ts';
 
 /**
  * Touch devices have no Enter key, so the crop must be committable from the
@@ -82,10 +83,12 @@ function cropButton(canvas: DrawingCanvas, label: string) {
 describe('committing a crop without a keyboard', () => {
   beforeEach(() => {
     vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+    installPixelCanvas();
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     document.body.replaceChildren();
   });
 

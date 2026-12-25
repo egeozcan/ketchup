@@ -15,10 +15,10 @@ import { moveInMenu } from '../utils/menu-keys.js';
 import { IS_MAC } from '../utils/platform.js';
 import { modeForKeys } from '../tools/selection-options.js';
 import {
-  LAYER_COMMANDS, LAYER_MENU, layerCommandForKey, layerCommandLabel, layerCommandRefusal, layerCommandTitle, maskCommandFor, type LayerCommand,
+  LAYER_COMMANDS, layerCommandForKey, layerCommandLabel, layerCommandRefusal, layerCommandTitle, layerMenu, maskCommandFor, type LayerCommand,
 } from './layer-commands.js';
 import { LayerDrag, listScrolls, ROW_BUTTONS, type Drop } from './layer-drag.js';
-import { insetOf, layerRowStyles, renderLayerRow, type LayerListLook, type LayerRowHost } from './layer-row.js';
+import { insetOf, layerRowStyles, MASK_ALONE_ENDS, renderLayerRow, type LayerListLook, type LayerRowHost } from './layer-row.js';
 
 const icon = (body: ReturnType<typeof svg>) => svg`
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
@@ -231,10 +231,17 @@ export class LayersPanel extends LitElement {
       transition: background 0.15s ease, color 0.15s ease;
     }
 
-    .action-btn:hover:not([aria-disabled='true']),
     .action-btn[aria-expanded='true'] {
       background: #444;
       color: #fff;
+    }
+
+    /* (By touch it would stay after the tap.) */
+    @media (hover: hover) {
+      .action-btn:hover:not([aria-disabled='true']) {
+        background: #444;
+        color: #fff;
+      }
     }
 
     /* Not :disabled, or the keyboard would lose its place. */
@@ -1193,18 +1200,18 @@ export class LayersPanel extends LitElement {
 
   /** The commands for the marked layers or the active one, as a menu has them. */
   private _renderCommands() {
-    const { layers } = this.ctx.state, ids = this._commandIds;
-    // Only a group can be ungrouped, and that says so.
-    const shown = (command: LayerCommand) => command !== 'ungroup' || layerCommandRefusal(command, layers, ids) === null;
+    const { layers, activeLayerId, maskAlone } = this.ctx.state, ids = this._commandIds;
+    const label = (command: LayerCommand) => (
+      command === 'show-mask' && maskAlone && ids[0] === activeLayerId ? MASK_ALONE_ENDS : layerCommandLabel(command, layers, ids));
     return html`
-      ${LAYER_MENU.map((part, i) => html`
+      ${layerMenu(layers, ids).map((part, i) => html`
         ${i > 0 ? html`<hr />` : nothing}
-        ${part.filter(shown).map(command => html`
+        ${part.map(command => html`
           <button role="menuitem" tabindex="-1"
             title=${layerCommandRefusal(command, layers, ids) ?? nothing}
             aria-disabled=${layerCommandRefusal(command, layers, ids) === null ? 'false' : 'true'}
             @click=${(e: MouseEvent) => this._fromMenu(e, () => this._run(command))}
-          ><span>${layerCommandLabel(command, layers, ids)}</span>${
+          ><span>${label(command)}</span>${
             LAYER_COMMANDS[command].keys && !this.ctx.isMobile ? html`<kbd>${LAYER_COMMANDS[command].keys}</kbd>` : nothing}</button>
         `)}
       `)}

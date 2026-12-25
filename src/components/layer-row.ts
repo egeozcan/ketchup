@@ -63,8 +63,10 @@ export const layerRowStyles = css`
     min-height: 45px;
   }
 
-  .layer-row:hover {
-    background: #424242;
+  @media (hover: hover) {
+    .layer-row:hover {
+      background: #424242;
+    }
   }
 
   .layer-row.active {
@@ -133,9 +135,12 @@ export const layerRowStyles = css`
     cursor: pointer;
   }
 
-  .row-btn:hover:not([aria-disabled='true']) {
-    background: #555;
-    color: #fff;
+  /* (By touch it would stay after the tap.) */
+  @media (hover: hover) {
+    .row-btn:hover:not([aria-disabled='true']) {
+      background: #555;
+      color: #fff;
+    }
   }
 
   /* Not :disabled: a button that can't be used just now keeps the keyboard
@@ -185,7 +190,8 @@ export const layerRowStyles = css`
     height: 18px;
   }
 
-  .layer-row.unseen .layer-name,
+  /* What the active layer is called has to be read, also where it doesn't show. */
+  .layer-row.unseen:not(.active) .layer-name,
   .layer-row.unseen .layer-pic {
     opacity: 0.45;
   }
@@ -390,6 +396,15 @@ export const layerRowStyles = css`
     border: 1px solid #555;
   }
 
+  /* A tablet, or a phone on its side: as large as goes into one line. */
+  @media (pointer: coarse) {
+    .mask-btns .row-btn {
+      flex: 1 0 27px;
+      max-width: 36px;
+      height: 32px;
+    }
+  }
+
   .mask-btns [aria-pressed='true'] {
     border-color: #5b8cf7;
     background: #5b8cf7;
@@ -437,6 +452,9 @@ export const layerRowStyles = css`
     height: 32px;
   }
 `;
+
+/** What the command to show a mask alone is called while one is. */
+export const MASK_ALONE_ENDS = 'Show the drawing again';
 
 /** What a row has to do that the context doesn't do for it. */
 export interface LayerRowHost {
@@ -527,7 +545,7 @@ function renderMaskCommands(layer: Layer, host: LayerRowHost) {
   return html`
     <div class="mask-btns" role="group" aria-label=${`Mask of ${layer.name}`}>
       ${button('toggle-mask', maskIcons.toggle, 'Use mask', enabled, enabled ? 'Turn mask off' : 'Turn mask on')}
-      ${button('show-mask', maskIcons.alone, 'Show mask alone', maskAlone, maskAlone ? 'Show the drawing again' : 'Show mask alone')}
+      ${button('show-mask', maskIcons.alone, 'Show mask alone', maskAlone, maskAlone ? MASK_ALONE_ENDS : 'Show mask alone')}
       ${button('invert-mask', maskIcons.invert, 'Invert mask')}
       ${button('link-mask', maskIcons.link, 'Move with layer', linked, linked ? 'Keep mask in place when the layer moves' : 'Move mask with layer')}
       ${button('select-mask', maskIcons.select, 'Select from mask')}

@@ -225,6 +225,24 @@ describe('layers that are duplicated', () => {
   });
 });
 
+it.each<[string, string, string, LayerCommand, string]>([
+  ['a b', 'b', 'b', 'duplicate', 'b copy made'],
+  ['a b', 'b', 'a b', 'duplicate', '2 layers duplicated'],
+  ['a b', 'b', 'b', 'delete', 'b deleted'],
+  ['a b c', 'b', 'b c', 'delete', '2 layers deleted'],
+  ['a b', 'b', 'b', 'group', 'Group 1 made'],
+  ['a g[b]', 'g', 'g', 'ungroup', 'g ungrouped'],
+  ['a b', 'b', 'b', 'clip', 'b clipped to a'],
+  ['a+b', 'b', 'b', 'clip', 'b released from the layer below'],
+  ['a b', 'b', 'b', 'merge', 'Merged into a'],
+  ['a b c', 'b', '', 'merge-visible', 'Merged into a'],
+  ['a b', 'b', '', 'flatten', 'Merged into a'],
+])('tells a screen reader what became of "%s" with %s active and %s chosen: %s, %s', async (text, active, ids, command, said) => {
+  const s = await stackEditor(text, { active });
+  s.ctx().layerCommand(command, ids ? ids.split(' ') : undefined);
+  expect(s.status()).toBe(said);
+});
+
 describe('with no memory', () => {
   /** Has the nth read of a whole layer fail, until it is restored. */
   function failRead(nth: number, sizes = [[W, H]]) {

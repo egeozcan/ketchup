@@ -538,6 +538,18 @@ describe('a mask shown alone', () => {
     expect(at(10, 80)).not.toEqual([0, 0, 0]);
   });
 
+  it('is what the chip says, with the way back', async () => {
+    const s = await masked();
+    s.ctx().layerCommand('show-mask');
+    expect(s.chip()).toMatchObject({ says: 'Only the mask of "a"', buttons: ['Show drawing'] });
+    s.select(10, 10, 20, 20);
+    expect(s.chip()).toMatchObject({ says: 'Mask alone \u00b7 Selection', buttons: ['Show drawing', 'Deselect'] });
+    expect(s.c._chipIsLong).toBe(true);
+    s.canvas.deselect();
+    s.chip().press('Show drawing');
+    expect(s.chip()).toMatchObject({ says: 'Mask of "a"', buttons: ['Edit layer'] });
+  });
+
   it('isn\'t without the memory for it', async () => {
     const s = await masked();
     vi.spyOn(console, 'error').mockImplementation(() => {});

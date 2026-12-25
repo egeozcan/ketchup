@@ -39,7 +39,7 @@ A mask hides parts of a layer, or of a whole group, without deleting anything: p
 - **Make one** with the mask button below the layers list or Shift+M. It shows everything at first, or with something selected only that. With Alt (or *Add mask that hides* in ⋯) it is the other way round.
 - **Paint on it.** The mask's picture beside the layer's own has a ring while it is the one being edited, and the canvas says so. In place of the colours there are *Hide*, *Show* and a slider for anything between. The eraser does the opposite, so `B` hides and `E` brings back. Everything else works on a mask too: shapes, fill, text, stamps, selections, symmetry.
 - **Go back to the layer** with *Edit layer* on the canvas, a press on its picture, or Shift+M, which switches between the two. A group has no pixels, so with a group chosen paint always goes to its mask.
-- **The buttons under the layer** turn its mask off and on, show it alone in black and white, invert it, link it to the layer, select what it shows (also Ctrl/Cmd+click on its picture), apply it, which deletes what it hides, or delete it.
+- **The buttons under the layer**, which ⋯ has by name, turn its mask off and on, show it alone in black and white, invert it, link it to the layer, select what it shows (also Ctrl/Cmd+click on its picture), apply it, which deletes what it hides, or delete it.
 
 A linked mask goes along when its layer, or the group around that, is moved or transformed. Unlink it to slide the picture about behind it, or choose the mask's own picture to move only the mask.
 

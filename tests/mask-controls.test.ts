@@ -108,6 +108,31 @@ describe('a layer with a mask, in the list', () => {
     ]);
   });
 
+  it('has the same by name in the menus, in place of adding one', async () => {
+    const s = await mount(new LayersPanel(), stateOf('a b adj', 'a', { a: { mask: mask() }, adj: { mask: mask({ enabled: false, linked: false }) } }));
+    const menu = async (id: string) => {
+      s.row(id).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await s.el.updateComplete;
+      const items = [...s.root.querySelectorAll<HTMLButtonElement>('.menu [role=menuitem]')], from = items.findIndex(b => /to layer below|below to clip/.test(b.textContent! + b.title));
+      return items.slice(from + 1, items.findIndex(b => b.textContent!.includes('Merge')));
+    };
+    const texts = (items: HTMLButtonElement[]) => items.map(b => b.querySelector('span')!.textContent + (b.title && `: ${b.title}`));
+    const items = await menu('a');
+    expect(texts(items)).toEqual([
+      'Turn mask off', 'Show mask alone', 'Invert mask', 'Keep mask in place when the layer moves', 'Select from mask', 'Apply mask', 'Delete mask',
+    ]);
+    items[2].click();
+    expect(s.context.layerCommand).toHaveBeenLastCalledWith('invert-mask', ['a']);
+    await s.show({ editMask: true, maskAlone: true });
+    expect(texts(await menu('a'))[1]).toBe('Show the drawing again');
+    await s.show({ activeLayerId: 'b', editMask: false, maskAlone: false });
+    expect(texts(await menu('b'))).toEqual(['Add mask', 'Add mask that hides']);
+    await s.show({ activeLayerId: 'adj' });
+    expect(texts(await menu('adj'))).toEqual([
+      'Turn mask on', 'Show mask alone', 'Invert mask', 'Move mask with layer', 'Select from mask', 'Apply mask: Only a layer with pixels can take its mask in', 'Delete mask',
+    ]);
+  });
+
   it('draws the mask\'s picture when that is another, and no layer for it', async () => {
     const state = stateOf('a b', 'a', { a: { mask: mask() } }), s = await mount(new LayersPanel(), state);
     const of = (what: string) => s.row('a').querySelector<HTMLCanvasElement>(what)!.getContext('2d')!;

@@ -2649,10 +2649,12 @@ export class DrawingCanvas extends LitElement {
   }
 
   /** What the chip says of a mask that paint goes to; null where it goes to none. */
-  private get _maskChip(): { text: string; off: boolean; back: string | null } | null {
+  private get _maskChip(): { text: string; alone?: boolean; off: boolean; back: string | null } | null {
     const state = this._ctx.value?.state, edited = state && editedMask(state);
     if (!edited) return null;
     const { layer, mask, taken } = edited, off = !mask.enabled, name = inShort(layer.name);
+    // First of all why the drawing isn't there.
+    if (state.maskAlone && taken) return { alone: true, text: this._shownSelection ? 'Mask alone \u00b7 Selection' : `Only the mask of "${name}"`, off: false, back: null };
     return {
       off,
       text: this._shownSelection ? `${off ? 'Mask is off' : 'Mask'} \u00b7 Selection`
@@ -2681,7 +2683,7 @@ export class DrawingCanvas extends LitElement {
     if (message !== null || corners || moving || jobs.busy) return false;
     if (this._unplaced) return this._unplaced !== 'stamp';
     const mask = this._maskChip;
-    return mask !== null && +mask.off + +(mask.back !== null) + +(this._shownSelection !== null) > 1;
+    return mask !== null && +!!mask.alone + +mask.off + +(mask.back !== null) + +(this._shownSelection !== null) > 1;
   }
   /** Where in the view it ends, as drawing-app knows; 0 without it. */
   private _chipBottom = 0;
@@ -6313,6 +6315,12 @@ export class DrawingCanvas extends LitElement {
     this._selectionTool.say(message);
   }
 
+  /** Tells a screen reader what a command has done that nothing with the keyboard's focus tells of. */
+  public announce(text: string) {
+    this._selectionTool.status = text;
+    this.requestUpdate();
+  }
+
   /** What is selected of a layer's pixels, on a canvas of the document's size; null, after saying so, if that is nothing. */
   public selectedPart(layerId: string): HTMLCanvasElement | null {
     const layer = this.ctx.state.layers.find(l => l.id === layerId), selection = this._shownSelection;
@@ -7248,6 +7256,7 @@ export class DrawingCanvas extends LitElement {
       cancel,
     ] : moving ? [button('Done', 'Keep it here (Enter)', this._onChipDone), cancel] : [
       unplaced === 'away' ? button('Edit text', '', this._onChipEditText) : nothing,
+      mask?.alone ? button('Show drawing', '', this._onChipShowDrawing) : nothing,
       mask?.off ? button('Turn on', 'Turn mask on', this._onChipTurnOn) : nothing,
       mask?.back ? button(mask.back, `${mask.back} (Shift+M)`, this._onChipEditLayer) : nothing,
       this._shownSelection && !this._floatHidesSelection ? button('Deselect', 'Deselect (Esc)', this._onChipDeselect, !unplaced && !mask) : nothing,
@@ -7268,6 +7277,8 @@ export class DrawingCanvas extends LitElement {
   private _onChipDeselect = (e: Event) => this._fromChip(e, () => this.ctx.selectionCommand('deselect'));
 
   private _onChipTurnOn = (e: Event) => this._fromChip(e, () => this.ctx.layerCommand('toggle-mask'));
+
+  private _onChipShowDrawing = (e: Event) => this._fromChip(e, () => this.ctx.layerCommand('show-mask'));
 
   private _onChipEditLayer = (e: Event) => this._fromChip(e, () => this.ctx.editMask(this.ctx.state.activeLayerId, false));
 

@@ -63,7 +63,7 @@ import { freeProjectName, screenSize } from './document-presets.js';
 import type { ResizeImageDialog } from './resize-image-dialog.js';
 import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
 import { IMMEDIATE_TRANSFORMS, imageCommandForKey, type ImageCommand } from './image-commands.js';
-import { layerCommandForKey, layerCommandRefusal, type LayerCommand, type MaskCommand } from './layer-commands.js';
+import { layerCommandDone, layerCommandForKey, layerCommandRefusal, type LayerCommand, type MaskCommand } from './layer-commands.js';
 import { editedMask, transformLayerMask } from '../engine/layer-mask.js';
 import { SELECTION_COMMANDS, nudgeForKey, selectionCommandForKey, type SelectionCommand } from './selection-commands.js';
 import { keepsFloat } from '../transform/transform-types.js';
@@ -3521,10 +3521,6 @@ export class DrawingApp extends LitElement {
     return true;
   }
 
-  /**
-   * Does something with layers: the marked ones, or else the active one. Mid-
-   * gesture it does nothing, nor in Child Mode, which shows no layers.
-   */
   // --- Adjustments ---
 
   /** The adjustment whose editor is shown. One of a kind not known here has none. */
@@ -3600,6 +3596,10 @@ export class DrawingApp extends LitElement {
     if (byKey) void this.updateComplete.then(() => this._adjustmentEditor?.focusFirst());
   }
 
+  /**
+   * Does something with layers: the marked ones, or else the active one. Mid-
+   * gesture it does nothing, nor in Child Mode, which shows no layers.
+   */
   private _layerCommand(command: LayerCommand, ids: readonly string[] = [this._state.activeLayerId]) {
     if (!this._imageEditable || this._state.childMode || this.canvas?.isGestureActive?.()) return;
     const refusal = layerCommandRefusal(command, this._state.layers, ids);
@@ -3618,7 +3618,8 @@ export class DrawingApp extends LitElement {
         // Of what is selected, if that is yet to be known.
         this._whenSettled(() => {
           this.canvas?.finishWork();
-          this._duplicate(ids);
+          const { layers } = this._state;
+          if (this._duplicate(ids)) this._announce(command, layers, ids);
         });
         return;
       case 'add-mask':
@@ -3643,7 +3644,8 @@ export class DrawingApp extends LitElement {
       default:
         this.canvas?.finishWork();
     }
-    this._changeStack(({ layers, activeLayerId, documentWidth, documentHeight }) => {
+    const before = this._state.layers;
+    const changed = this._changeStack(({ layers, activeLayerId, documentWidth, documentHeight }) => {
       const size = { width: documentWidth, height: documentHeight };
       switch (command) {
         case 'delete': return deleteLayers(layers, activeLayerId, ids);
@@ -3655,11 +3657,17 @@ export class DrawingApp extends LitElement {
         case 'flatten': return flattenLayers(layers, activeLayerId, size);
       }
     });
+    if (changed) this._announce(command, before, ids);
+  }
+
+  private _announce(command: LayerCommand, before: readonly Layer[], ids: readonly string[]) {
+    const done = layerCommandDone(command, before, ids, this._state.layers, this._state.activeLayerId);
+    if (done) this.canvas?.announce?.(done);
   }
 
   /** Copies layers, or of a single one with pixels only what is selected, if anything is. */
-  private _duplicate(ids: readonly string[]) {
-    this._changeStack(({ layers, activeLayerId }) => {
+  private _duplicate(ids: readonly string[]): boolean {
+    return this._changeStack(({ layers, activeLayerId }) => {
       const selection = this.canvas?.selection;
       if (ids.length > 1 || !this._pixelLayer(ids[0]) || !selection || selection.everything) return duplicateLayers(layers, activeLayerId, ids);
       const part = this.canvas.selectedPart(ids[0]);

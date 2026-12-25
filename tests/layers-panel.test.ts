@@ -372,7 +372,7 @@ describe('LayersPanel groups and clipping', () => {
       s.done();
       return more.texts;
     };
-    const NO_MASK = ['Add mask', 'Add mask that hides', 'Select from mask: This layer has no mask'];
+    const NO_MASK = ['Add mask', 'Add mask that hides'];
     expect(await menu('a b+c', 'b')).toEqual([
       'Duplicate', 'Group', 'Clip to layer below', ...NO_MASK, 'Merge clipped layers', 'Merge visible', 'Flatten image', 'Select pixels',
     ]);
