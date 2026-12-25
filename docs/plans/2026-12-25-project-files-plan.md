@@ -249,15 +249,15 @@ Tried with 100 projects of three layers, 1.1 GB: the size shows after 0.4 s, wit
 
 | | ag-psd 34.2.8 | own code |
 |---|---|---|
-| size, minified and gzipped | 111 KB (its reader alone 106; it doesn't shake) | the reader 26 (a tenth of that is what the report says in words) |
+| size, minified and gzipped | 111 KB (its reader alone 106; it doesn't shake) | 32, of it the reader 26 (a tenth of that is what the report says in words) |
 | read 98 MB | 1.64 s; memory 254 → 594 MB, as it needs the whole file in one buffer | 1.5 to 1.7 s; 106 → 265 MB, reads the `File` in slices (the prototype; §5, package 5, has the reader's own numbers) |
-| write | 1.85 s | 2.7 s, not optimised yet |
+| write | 1.85 s | 2.7 s (the prototype; §3.13 has the writer's own numbers) |
 | hostile files | throws, or allocates what the header says | our limits, before each allocation |
 | cancel, progress, no long tasks | only by a worker, which the single-file build would have to carry as text | anywhere |
 
 The app is 270 KB gzipped and the library 277. What the app can use of a PSD is a small part of what `ag-psd` reads, and `src/engine/abr/` already has a bounds-checked reader, PackBits and Photoshop's descriptors. So `ag-psd` becomes a `devDependency`: tests read our files with it and give us files it wrote.
 
-`src/engine/psd/` (`index.ts`; `read.ts`, the structure; `layers.ts`, what becomes of it, with `modes.ts`, `effects.ts`, `fills.ts`, `adjustments.ts`, `outline.ts`, `masks.ts` and, for what is said, `notes.ts`; `channels.ts`, `colour.ts`, `icc.ts`, `page.ts`, `pixels.ts` and `picture.ts` for pixels; `make.ts`, `compare.ts` and `scale.ts`; `limits.ts`; and `write.ts` later), loaded by `import()` at the first PSD, so a chunk of its own in the app (the only one this plan adds, §3.10). `abr/reader.ts`, `packbits.ts` and `descriptor.ts` move to `src/engine/adobe/`, used by both. In the library build it is part of the one file: 26 KB more on 277 is a fair price for hosts that get PSDs from their users, and one file is what that build is for.
+`src/engine/psd/` (`index.ts`; `read.ts`, the structure; `layers.ts`, what becomes of it, with `modes.ts`, `effects.ts`, `fills.ts`, `adjustments.ts`, `outline.ts`, `masks.ts` and, for what is said, `notes.ts`; `channels.ts`, `colour.ts`, `icc.ts`, `page.ts`, `pixels.ts` and `picture.ts` for pixels; `make.ts`, `compare.ts` and `scale.ts`; `limits.ts`; and for the way out `write.ts`, `outgoing.ts` and `adjustment-blocks.ts`), loaded by `import()` at the first PSD, so a chunk of its own in the app (the only one this plan adds, §3.10). `abr/reader.ts`, `packbits.ts` and `descriptor.ts` move to `src/engine/adobe/`, used by both. In the library build it is part of the one file: 32 KB more on 277 is a fair price for hosts that get PSDs from their users, and one file is what that build is for.
 
 **PSD runs on the main thread in slices**, not in a worker. Reading, storing and writing the eight layers again took 6.6 to 6.9 s either way, with a longest gap of **24 ms** in slices of 8 ms on the main thread; a worker would bring trouble with hosts' content security policies and a second build, and `mask-ops`, `renderStack` and canvases would have to work there. `src/utils/slices.ts`: `Slices` with `await slices.pause()` (does nothing until 8 ms are up, then goes on by a `MessageChannel` message, which hidden tabs don't slow down), an `AbortSignal` checked there, and `progress(done)`; `selection-jobs.ts` takes its message pump from it. Compression streams must be fed at most 256 KB at a time with a real pause in between, or the browser compresses all in one go (530 ms, tried); `deflate` in `canvas-helpers.ts` does so already.
 
@@ -460,9 +460,9 @@ exportImage({ type: 'image/vnd.adobe.photoshop' })
 
 ### 3.11 What it costs
 
-- **Unused**: 12 to 15 KB gzipped more in the main bundle of 268 (estimated from the export dialog's 9 and the mask codec's 1.3), which run only when used and which the service worker would fetch ahead as a chunk too. PSD is one. No new work per frame, stroke or save. A drag over the window calls one listener; opening a project writes one entry to localStorage and takes it away. (After package 3 the bundle is 293 KB: 16 from packages 1 and 2, which took in the host API and the ways back, and 9 from the dialogs, menus and drops; after package 4 it is 300, after package 6 307, with 25 for PSDs apart.)
+- **Unused**: 12 to 15 KB gzipped more in the main bundle of 268 (estimated from the export dialog's 9 and the mask codec's 1.3), which run only when used and which the service worker would fetch ahead as a chunk too. PSD is one. No new work per frame, stroke or save. A drag over the window calls one listener; opening a project writes one entry to localStorage and takes it away. (After package 3 the bundle is 293 KB: 16 from packages 1 and 2, which took in the host API and the ways back, and 9 from the dialogs, menus and drops; after package 4 it is 300, after package 6 307, with 25 for PSDs apart, and at the end 308 and 32.)
 - **IndexedDB version stays 11**: no new stores, and `addProject` writes records like those of a save. Projects of the live app need no change; projects made here can be opened by the build that is live now. An unknown `lightnessFirst` is dropped by an older build's normaliser when it saves, which then shows the old order; harmless, as only a stale tab could.
-- Times for the eight layers (98 MB as PSD): saving a copy, instantly after the autosave; opening it, about 1.5 s to check it, 0.1 s to store it, and then the 1.5 s that opening that project takes anyway; reading a PSD 0.19 s a layer and 0.45 s to compress it, behind the report where there is one; writing 0.3 s a layer. The check and all PSD work go in slices, longest gap 24 ms. For a file of thirty layers of 4096² (925 MB, zipped) the report was there after 0.2 s, and its layers were read behind it in 24 s without a frame that took more than 60 ms.
+- Times for the eight layers (98 MB as PSD): saving a copy, instantly after the autosave; opening it, about 1.5 s to check it, 0.1 s to store it, and then the 1.5 s that opening that project takes anyway; reading a PSD 0.19 s a layer and 0.45 s to compress it, behind the report where there is one; writing 0.3 s a layer. (Those are the prototypes'; §3.13 has what it came to.) The check and all PSD work go in slices, longest gap 24 ms. For a file of thirty layers of 4096² (925 MB, zipped) the report was there after 0.2 s, and its layers were read behind it in 24 s without a frame that took more than 60 ms.
 
 ### 3.12 What rests on what
 
@@ -474,7 +474,45 @@ exportImage({ type: 'image/vnd.adobe.photoshop' })
 **Read in their source, not tried**: what Krita and GIMP do with clipping and adjustment layers, and that Krita doesn't lay a file's picture over white.
 **Rests on documentation of browsers**: `file_handlers` and `launch_handler` (Chromium on computers); that iOS greys out unknown types in `accept`, and allows a page 384 MB of canvases, refusing the next (when it collects those nobody uses isn't known, so nothing relies on it); that Chrome on Android shares only certain kinds of files, so *Share…* will mostly be missing there and *Download* is the way.
 **Not known**: Photoshop's colour balance and its newer brightness curve to the last level.
-Once somebody opens one of our files in Photoshop, "Rests on Adobe's description" is what to look at; `tests/fixtures/psd/everything.psd` (package 7) is made for that.
+Once somebody opens one of our files in Photoshop, "Rests on Adobe's description" is what to look at; `tests/fixtures/psd/everything.psd` is made for that.
+
+### 3.13 What it came to
+
+Measured on the production build in headless Chromium with `docs/performance/profile.js`, against the build before this branch (`7731feb`).
+
+**Files**, for eight layers of 4096 × 4096 (the group `files`; medians of its runs in ms):
+
+| | takes | size | longest task |
+|---|---|---|---|
+| saving a copy, once the autosave is done | 110 to 150 | 36 MB | under 50 |
+| opening it | 1850 to 2170 | | 200 to 270, as for any project of that size |
+| exporting a PSD | 2700 to 3150 | 90 MB | under 50 |
+| opening that PSD | 8700 to 10600 | | 300 to 390 |
+
+- Writing takes 0.23 s a layer in a drawing of the prototypes' kind, where 0.2 was hoped for, and up to 0.45 the first time, while the browser still has the layers on the GPU.
+- Reading takes 0.9 s a layer here, and not the 0.64 the prototypes came to: these layers are painted all over, and half of it is compressing them for storage. The rest is the 1.5 s that opening any such project takes, which is also where the long task is; reading has none, and the page can be used meanwhile.
+
+**Plain drawings are as quick as before.** All groups of that script that need no file were run at least twice on both builds, and came out the same but for what the runs of one build differ by. Ten layers of 4096 × 4096, medians in ms:
+
+| | before | now |
+|---|---|---|
+| a pan step / a press with a 120 px brush / a frame of the stroke / its release | 0.4 / 25.5 / 9.5 / 71 | 0.4 / 28 / 9.6 / 74 |
+| undo / redo of it | 10.7 / 11.0 | 11.0 / 10.7 |
+| a step of a layer's opacity / an eye | 1.2 / 1.2 | 1.2 / 1.2 |
+| export as PNG | 497 | 493 |
+| storing everything / one dab / loading | 6800 / 26 / 1570 | 7260 / 27 / 1680 |
+
+(Single runs of one and the same build differ by 22 to 31 ms for the press, and by 6.9 to 7.6 s for storing.)
+
+**The bundle** is 308 KB gzipped where it was 270, and not the 12 to 15 more that §3.11 expected (it has the steps). PSDs are another 32 KB that load when one is opened or exported. The library is one file of 344 KB, PSDs included. The page is ready some 10 ms later (medians of 32 openings: 141 ms, before 131).
+
+**Taken all the way round**, in Chromium, by a script that uses the app's own controls and commands: a drawing of twelve layers (an imported brush, a clipped group with a mask, five adjustments, Photoshop's black and white, text, a selection, a stamp, symmetry), saved to a file, opened on a phone, painted on there and taken back; into a host's page with the built library and out again; and from a backup of four projects into an empty browser. Each time all of it was the same, layers and masks byte for byte. As a PSD and back the picture was the same to the level, with the three notes that §1.5 promises. The PSD part being out of reach, or gone after an update, is said in the dialog, which goes on once it is back (§3.4).
+
+**`everything.psd`** (all kinds of layers, clipped groups of both kinds): `psd-tools` and ImageMagick read its picture as our export is, exactly; opened here again it is within 2 levels. Drawn from its layers by `psd-tools`, a drawing without adjustments is within 3 levels, 0.6 on average; with curves, levels and invert within 6; with all of them up to 22, as it leaves colour balance out.
+
+**What was found on the way and mended**: a project from a file was lost with that file where storage is in memory (§3.1, *Storage*). A host that let people save over the very file they had opened could do so once; the second save failed, and the drawing was in neither place.
+
+**Not tried**: Firefox and WebKit, which can't be had here, so all that §3.12 says of them rests on documentation; Photoshop, Krita and GIMP; phones and pens other than emulated.
 
 ## 4. Left out, and why
 
