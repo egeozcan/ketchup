@@ -118,18 +118,29 @@ export function collectBlobRefsFromEntry(
     if (isObject(data) && typeof data.blobRef === 'string') refs.add(data.blobRef as BlobRef);
   };
   const addLayer = (layer: unknown) => {
-    if (isObject(layer)) addRef(layer.imageData);
+    if (!isObject(layer)) return;
+    addRef(layer.imageData);
+    if (isObject(layer.mask)) addRef(layer.mask.mask);
+  };
+  const addLayers = (layers: unknown) => {
+    if (Array.isArray(layers)) layers.forEach(addLayer);
+  };
+  /** The masks before and after a step. */
+  const addMasks = (change: unknown) => {
+    if (!isObject(change)) return;
+    for (const mask of [change.before, change.after]) if (isObject(mask)) addRef(mask.mask);
   };
   // Any step may have changed the selection as well.
   if (isObject(e.selection)) {
     addRef(e.selection.before);
     addRef(e.selection.after);
   }
-  switch (e.type) {
+  switch (entry.type) {
     case 'patch':
       if (Array.isArray(e.parts)) for (const p of e.parts) {
         if (isObject(p)) { addRef(p.before); addRef(p.after); }
       }
+      addMasks(e.mask);
       // fall through
     case 'draw':
     case 'transform':
@@ -142,10 +153,36 @@ export function collectBlobRefsFromEntry(
       break;
     case 'crop':
     case 'merge':
-      if (Array.isArray(e.beforeLayers)) e.beforeLayers.forEach(addLayer);
-      if (Array.isArray(e.afterLayers)) e.afterLayers.forEach(addLayer);
+      addLayers(e.beforeLayers);
+      addLayers(e.afterLayers);
       break;
-    // reorder, visibility, opacity, rename, blend-mode, alpha-lock, selection — no blobs of their own
+    case 'mask':
+      addMasks(e);
+      break;
+    case 'move':
+      if (Array.isArray(e.layers)) for (const layer of e.layers) {
+        if (isObject(layer) && Array.isArray(layer.strips)) for (const strip of layer.strips) if (isObject(strip)) addRef(strip.image);
+      }
+      if (Array.isArray(e.masks)) e.masks.forEach(addMasks);
+      break;
+    case 'several':
+      if (Array.isArray(e.steps)) for (const step of e.steps) collectBlobRefsFromEntry(step as SerializedHistoryEntry, refs);
+      break;
+    case 'stack':
+      addLayers(e.removed);
+      addLayers(e.added);
+      break;
+    // These have no blobs of their own.
+    case 'reorder':
+    case 'visibility':
+    case 'opacity':
+    case 'rename':
+    case 'blend-mode':
+    case 'alpha-lock':
+    case 'props':
+    case 'selection':
+      break;
+    default: entry satisfies never;
   }
 }
 

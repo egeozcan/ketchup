@@ -3,7 +3,8 @@ import { ExportDialog, type ExportSource } from '../src/components/export-dialog
 import { AppToolbar } from '../src/components/app-toolbar.ts';
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { encodeImage, summarizePixels, type PixelSummary } from '../src/utils/export-image.ts';
-import { makeAppCanvasStub, makeCanvas } from './helpers.ts';
+import type { PixelLayer } from '../src/types.ts';
+import { makeAppCanvasStub, makeCanvas, makeGroup } from './helpers.ts';
 
 // The encoder and the pixels it is asked about are the test's: jsdom has neither.
 vi.mock('../src/utils/export-image.ts', async (original) => ({
@@ -228,6 +229,15 @@ describe('export-dialog', () => {
     await pick('[name=leave-out]');
     expect(src.render).toHaveBeenLastCalledWith(null, new Set());
     expect($('.transparency').textContent).toContain('Nothing is see-through yet: “Layer 1” fills the whole picture.');
+  });
+
+  it('takes no more than a plain layer for paper: a group, or one that others are clipped to, stays', async () => {
+    const src = pixels({ '': DRAWN, l2: { ...DRAWN, plain: true }, l1: {} });
+    src.layers = [{ id: 'l1', name: 'Layer 1', compound: true }, src.layers[1]];
+    const { $, pick } = await open(src);
+    await pick('[name=transparent]');
+    expect($('[name=leave-out]')).toBeNull();
+    expect(src.render).toHaveBeenLastCalledWith(null, new Set());
   });
 
   describe('Make white see-through', () => {
@@ -710,6 +720,18 @@ describe('the app and the export dialog', () => {
     expect(stub.saveCanvas).not.toHaveBeenCalled();
     expect(stub.finishWork).not.toHaveBeenCalled();
     expect(stub.commitTransform).not.toHaveBeenCalled();
+  });
+
+  it('lists the stack\'s top level, saying which of it is more than a layer of pixels', () => {
+    const { el, dialog } = app();
+    const [layer] = el._state.layers as PixelLayer[], own = (id: string, rest: Partial<PixelLayer> = {}) => ({ ...layer, id, name: id, ...rest });
+    el._state = { ...el._state, layers: [
+      own('paper'), own('base'), own('over', { clipped: true }), own('alone'), own('unseen', { clipped: true, visible: false }),
+      own('inside', { parent: 'group' }), makeGroup('group'), makeGroup('hidden', { visible: false }),
+    ] };
+    el._buildContextValue().saveCanvas();
+    const { layers } = dialog.show.mock.calls[0][0] as ExportSource;
+    expect(layers.map(({ id, compound }) => `${id}${compound ? ' +' : ''}`)).toEqual(['paper', 'base +', 'alone', 'group +']);
   });
 
   it('opens on Ctrl/Cmd+Shift+E, but not embedded, in Child Mode or while keys are ignored', () => {

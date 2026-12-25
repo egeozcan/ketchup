@@ -1,5 +1,8 @@
-import type { HistoryEntry, LayerSnapshot, SelectionChange } from '../types.js';
-import type { SerializedHistoryEntry, SerializedImageData, SerializedLayerSnapshot, SerializedMask, SerializedSelectionChange } from '../storage/types.js';
+import type { HistoryEntry, LayerCopy, LayerMask, LayerSnapshot, SelectionChange } from '../types.js';
+import type {
+  SerializedHistoryEntry, SerializedImageData, SerializedLayerCopy, SerializedLayerSnapshot, SerializedMask, SerializedSelectionChange, SerializedWholeMask,
+} from '../storage/types.js';
+import { MASK_TILE_BYTES } from '../engine/mask.js';
 
 const MB = 1024 * 1024;
 
@@ -22,17 +25,24 @@ export function historyByteBudget(): number {
 export interface HistoryCost {
   /** Only the selection changed. */
   selectionOnly: boolean;
-  /** Decoded pixels and masks. */
+  /** Decoded pixels, and what was selected. */
   bytes: number;
-  /** Its masks' bytes, by what is the same for a mask that several steps share. */
+  /** Its selections' bytes, by what is the same for one that several steps share. */
   masks: Map<unknown, number>;
+  /**
+   * The bytes of its layers' masks, by what is the same where several steps
+   * share it: the tiles, or as stored the mask, since two that are read back
+   * share no tiles.
+   */
+  layerMasks: Map<unknown, number>;
 }
 
 /**
  * Which steps of a stack there is room for, going from the current one down
  * and then up through those to redo: ones that change the drawing up to
  * `budget` bytes, ones that only change the selection up to a quarter of that,
- * a mask counted once, and MAX_STEPS of either, but always the first of each.
+ * what several share counted once, and MAX_STEPS of either, but always the
+ * first of each.
  *
  * The first that changes the drawing and has no room ends that direction,
  * since there is no undoing past it. A selection step without room goes with
@@ -43,25 +53,29 @@ export function historyThatFits(steps: HistoryCost[], current: number, budget: n
   const kept = steps.map(() => false);
   let drawn = 0, bytes = 0;
   let selections = 0, maskBytes = 0, selectionsFull = false;
-  const masks = new Set<unknown>();
+  const masks = new Set<unknown>(), layerMasks = new Set<unknown>();
+  const added = (parts: Map<unknown, number>, counted: Set<unknown>) => (
+    [...parts].reduce((n, [part, b]) => (counted.has(part) ? n : n + b), 0));
+  const count = (parts: Map<unknown, number>, counted: Set<unknown>) => { for (const part of parts.keys()) counted.add(part); };
   const goOn = (i: number): boolean => {
     const step = steps[i];
     if (!step.selectionOnly) {
-      if (drawn > 0 && (drawn >= MAX_STEPS || bytes + step.bytes > budget)) return false;
+      const size = step.bytes + added(step.layerMasks, layerMasks);
+      if (drawn > 0 && (drawn >= MAX_STEPS || bytes + size > budget)) return false;
       drawn++;
-      bytes += step.bytes;
+      bytes += size;
+      count(step.layerMasks, layerMasks);
       return kept[i] = true;
     }
     if (selectionsFull) return true;
-    const added = [...step.masks].filter(([mask]) => !masks.has(mask));
-    const size = added.reduce((n, [, b]) => n + b, 0);
+    const size = added(step.masks, masks);
     if (selections > 0 && (selections >= MAX_STEPS || maskBytes + size > budget / 4)) {
       selectionsFull = true;
       return true;
     }
     selections++;
     maskBytes += size;
-    for (const [mask] of added) masks.add(mask);
+    count(step.masks, masks);
     return kept[i] = true;
   };
   for (let i = current; i >= 0 && goOn(i); i--);
@@ -72,13 +86,62 @@ export function historyThatFits(steps: HistoryCost[], current: number, budget: n
 export function historyCost(entry: HistoryEntry): HistoryCost {
   const masks = new Map<unknown, number>();
   for (const mask of [entry.selection?.before, entry.selection?.after]) if (mask) masks.set(mask, mask.bytes);
-  return { selectionOnly: entry.type === 'selection', bytes: historyEntryBytes(entry), masks };
+  const layerMasks = new Map<unknown, number>();
+  for (const { mask } of layerMasksIn(entry)) {
+    for (const tile of mask.tiles) if (typeof tile !== 'number') layerMasks.set(tile, MASK_TILE_BYTES);
+  }
+  return { selectionOnly: entry.type === 'selection', bytes: historyEntryBytes(entry), masks, layerMasks };
 }
 
 const selectionBytes = (s?: SelectionChange) => (s?.before?.bytes ?? 0) + (s?.after?.bytes ?? 0);
-const snapshotBytes = (s: LayerSnapshot) => s.imageData.data.byteLength;
+const snapshotBytes = (s: LayerSnapshot | LayerCopy) => ('imageData' in s ? s.imageData.data.byteLength : 0);
 
-/** Bytes of decoded pixels and masks a history entry holds in memory. */
+/** The layers a step holds, live or stored: as they were, or as copies of others. */
+function layersIn(entry: HistoryEntry): (LayerSnapshot | LayerCopy)[];
+function layersIn(entry: SerializedHistoryEntry): (SerializedLayerSnapshot | SerializedLayerCopy)[];
+function layersIn(entry: HistoryEntry | SerializedHistoryEntry): (LayerSnapshot | LayerCopy | SerializedLayerSnapshot | SerializedLayerCopy)[] {
+  switch (entry.type) {
+    case 'add-layer':
+    case 'delete-layer':
+      return [entry.layer];
+    case 'crop':
+    case 'merge':
+      return [...entry.beforeLayers, ...entry.afterLayers];
+    case 'stack':
+      return [...entry.removed, ...entry.added];
+    case 'patch':
+    case 'draw':
+    case 'transform':
+    case 'reorder':
+    case 'visibility':
+    case 'opacity':
+    case 'rename':
+    case 'blend-mode':
+    case 'alpha-lock':
+    case 'props':
+    case 'mask':
+    case 'move':
+    case 'several':
+    case 'selection':
+      return [];
+    default:
+      entry satisfies never;
+      return [];
+  }
+}
+
+/** The layers' masks that a step holds, live or stored: its layers', or what one was and is after it. */
+function layerMasksIn(entry: HistoryEntry): LayerMask[];
+function layerMasksIn(entry: SerializedHistoryEntry): SerializedWholeMask[];
+function layerMasksIn(entry: HistoryEntry | SerializedHistoryEntry): (LayerMask | SerializedWholeMask)[] {
+  if (entry.type === 'several') return (entry.steps as HistoryEntry[]).flatMap(step => layerMasksIn(step));
+  const changes = entry.type === 'move' ? entry.masks : entry.type === 'mask' ? [entry] : entry.type === 'patch' && entry.mask ? [entry.mask] : null;
+  const masks = changes ? changes.flatMap(({ before, after }) => [before, after])
+    : layersIn(entry as HistoryEntry).map(layer => ('copyOf' in layer ? null : layer.mask));
+  return masks.filter(mask => !!mask);
+}
+
+/** Bytes of decoded pixels, and of what was selected, that a history entry holds in memory. */
 export function historyEntryBytes(entry: HistoryEntry): number {
   return pixelBytes(entry) + selectionBytes(entry.selection);
 }
@@ -91,15 +154,12 @@ function pixelBytes(entry: HistoryEntry): number {
     case 'draw':
     case 'transform':
       return entry.before.data.byteLength + entry.after.data.byteLength;
-    case 'add-layer':
-    case 'delete-layer':
-      return snapshotBytes(entry.layer);
-    case 'crop':
-    case 'merge':
-      return entry.beforeLayers.reduce((n, l) => n + snapshotBytes(l), 0)
-        + entry.afterLayers.reduce((n, l) => n + snapshotBytes(l), 0);
+    case 'move':
+      return entry.layers.reduce((n, { strips }) => strips.reduce((n, { image }) => n + image.data.byteLength, n), 0);
+    case 'several':
+      return entry.steps.reduce((n, step) => n + pixelBytes(step), 0);
     default:
-      return 0;
+      return layersIn(entry).reduce((n, layer) => n + snapshotBytes(layer), 0);
   }
 }
 
@@ -108,7 +168,7 @@ const imageBytes = (s: SerializedImageData) => {
   const n = s.width * s.height * 4;
   return Number.isFinite(n) && n > 0 ? n : 0;
 };
-const serializedSnapshotBytes = (s: SerializedLayerSnapshot) => imageBytes(s.imageData);
+const serializedSnapshotBytes = (s: SerializedLayerSnapshot | SerializedLayerCopy) => ('imageData' in s && s.imageData ? imageBytes(s.imageData) : 0);
 const serializedMaskBytes = (s?: SerializedMask | null) => (s && Number.isFinite(s.bytes) && s.bytes > 0 ? s.bytes : 0);
 const serializedSelectionBytes = (s?: SerializedSelectionChange) => serializedMaskBytes(s?.before) + serializedMaskBytes(s?.after);
 
@@ -117,7 +177,11 @@ export function serializedHistoryCost(entry: SerializedHistoryEntry): HistoryCos
   const masks = new Map<unknown, number>();
   // As stored, it may be anything.
   for (const mask of [entry?.selection?.before, entry?.selection?.after]) if (mask) masks.set(mask.id, serializedMaskBytes(mask));
-  return { selectionOnly: entry?.type === 'selection', bytes: serializedHistoryEntryBytes(entry), masks };
+  const layerMasks = new Map<unknown, number>();
+  try {
+    for (const { mask } of layerMasksIn(entry)) layerMasks.set(mask.id, serializedMaskBytes(mask));
+  } catch { /* malformed: as below */ }
+  return { selectionOnly: entry?.type === 'selection', bytes: serializedHistoryEntryBytes(entry), masks, layerMasks };
 }
 
 /** Bytes a stored history entry will hold once decoded, without decoding it. */
@@ -137,14 +201,11 @@ function serializedPixelBytes(entry: SerializedHistoryEntry): number {
     case 'draw':
     case 'transform':
       return imageBytes(entry.before) + imageBytes(entry.after);
-    case 'add-layer':
-    case 'delete-layer':
-      return serializedSnapshotBytes(entry.layer);
-    case 'crop':
-    case 'merge':
-      return entry.beforeLayers.reduce((n, l) => n + serializedSnapshotBytes(l), 0)
-        + entry.afterLayers.reduce((n, l) => n + serializedSnapshotBytes(l), 0);
+    case 'move':
+      return entry.layers.reduce((n, { strips }) => strips.reduce((n, { image }) => n + imageBytes(image), n), 0);
+    case 'several':
+      return entry.steps.reduce((n, step) => n + serializedPixelBytes(step), 0);
     default:
-      return 0;
+      return layersIn(entry).reduce((n, layer) => n + serializedSnapshotBytes(layer), 0);
   }
 }

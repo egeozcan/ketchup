@@ -292,6 +292,7 @@ export interface StampPoint extends PathChannels {
   dab: number;
 }
 
+/** How a layer combines with what is below it: the W3C's blend modes, by its names. */
 export type BlendMode =
   | 'normal'
   | 'multiply'
@@ -299,30 +300,42 @@ export type BlendMode =
   | 'overlay'
   | 'darken'
   | 'lighten'
-  | 'soft-light';
+  | 'soft-light'
+  | 'hard-light'
+  | 'color-burn'
+  | 'color-dodge'
+  | 'difference'
+  | 'exclusion'
+  | 'hue'
+  | 'saturation'
+  | 'color'
+  | 'luminosity';
 
+/** A group that is passed through isn't made on its own first: its layers blend with what is below it. */
+export type GroupBlendMode = BlendMode | 'pass-through';
+
+/** In the order of the list to choose from: by what they do, as in other programs. */
 export const BLEND_MODE_LABELS: Record<BlendMode, string> = {
   'normal': 'Normal',
-  'multiply': 'Multiply',
-  'screen': 'Screen',
-  'overlay': 'Overlay',
   'darken': 'Darken',
+  'multiply': 'Multiply',
+  'color-burn': 'Color Burn',
   'lighten': 'Lighten',
+  'screen': 'Screen',
+  'color-dodge': 'Color Dodge',
+  'overlay': 'Overlay',
   'soft-light': 'Soft Light',
-};
-
-const BLEND_MODE_TO_COMPOSITE: Record<BlendMode, GlobalCompositeOperation> = {
-  'normal': 'source-over',
-  'multiply': 'multiply',
-  'screen': 'screen',
-  'overlay': 'overlay',
-  'darken': 'darken',
-  'lighten': 'lighten',
-  'soft-light': 'soft-light',
+  'hard-light': 'Hard Light',
+  'difference': 'Difference',
+  'exclusion': 'Exclusion',
+  'hue': 'Hue',
+  'saturation': 'Saturation',
+  'color': 'Color',
+  'luminosity': 'Luminosity',
 };
 
 export function blendModeToCompositeOp(mode: BlendMode): GlobalCompositeOperation {
-  return BLEND_MODE_TO_COMPOSITE[mode];
+  return mode === 'normal' ? 'source-over' : mode;
 }
 
 export const PRESSURE_CURVES: Record<PressureCurveName, (p: number) => number> = {

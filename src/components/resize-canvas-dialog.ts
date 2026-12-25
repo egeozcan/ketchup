@@ -14,8 +14,8 @@ export type CanvasChange = Extract<DocumentTransform, { type: 'canvas' }>;
 export interface CanvasDocumentInfo extends DocumentInfo {
   /** The drawing, small, transparent where it is. */
   thumbnail: HTMLCanvasElement;
-  /** How opaque white on the bottom layer shows: its opacity, or 0 while it is hidden. */
-  bottomOpacity: number;
+  /** How white on the bottom layer shows (`whiteAround`). */
+  white: { opacity: number; hidden: 'itself' | 'around' | null };
   /** What added space is filled with unless the user says otherwise. */
   fill: 'white' | 'transparent';
   /** What "This screen" offers. */
@@ -317,7 +317,7 @@ export class ResizeCanvasDialog extends EditorDialog {
     clip(() => {
       checks();
       if (this._fill === 'white') {
-        ctx.globalAlpha = info.bottomOpacity;
+        ctx.globalAlpha = info.white.opacity;
         ctx.fillStyle = '#fff';
         ctx.fillRect(...page);
       }
@@ -413,8 +413,10 @@ export class ResizeCanvasDialog extends EditorDialog {
         </div>
         <div class="fill">
           ${this._renderFill('Added space', this._fill, fill => { this._fill = fill; })}
-          ${this._fill === 'white' && added && info.bottomOpacity === 0
-            ? html`<p class="hint">The bottom layer gets the white. It is hidden, so you won't see it yet.</p>` : ''}
+          ${this._fill === 'white' && added && info.white.hidden
+            ? html`<p class="hint">${info.white.hidden === 'itself'
+              ? 'The bottom layer gets the white. It is hidden, so you won\'t see it yet.'
+              : 'The bottom layer gets the white, but its group, mask or clipping hides it, so you won\'t see it yet.'}</p>` : ''}
         </div>
       </div>
       <div class="outcome" role="status">

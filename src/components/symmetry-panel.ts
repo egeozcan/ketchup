@@ -85,7 +85,7 @@ export function renderSymmetryControls(ctx: DrawingContextValue, onPlace: () => 
     </div>
     ${s.mode !== 'off' ? html`
       <div class="symmetry-adjust">
-        ${ctx.isMobile ? html`<symmetry-preview .layers=${ctx.state.layers} .symmetry=${s}
+        ${ctx.isMobile ? html`<symmetry-preview .layers=${ctx.state.layers} .drawSmall=${ctx.drawSmall} .symmetry=${s}
           .docWidth=${ctx.state.documentWidth} .docHeight=${ctx.state.documentHeight}></symmetry-preview>` : nothing}
         <div class="symmetry-sliders">
           ${s.mode === 'kaleidoscope' ? html`

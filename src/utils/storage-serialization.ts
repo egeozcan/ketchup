@@ -1,15 +1,28 @@
 // src/utils/storage-serialization.ts
-import type { Layer, LayerSnapshot, HistoryEntry, SelectionChange } from '../types.js';
-import type { BlendMode } from '../engine/types.js';
-import type { Mask } from '../engine/mask.js';
 import type {
+  AdjustmentLayer, GroupLayer, HistoryEntry, Layer, LayerMask, LayerSnapshot, MaskChange, MaskStep, PatchStep, PixelLayer, SelectionChange,
+} from '../types.js';
+import type { BlendMode, GroupBlendMode } from '../engine/types.js';
+import type { Adjustment } from '../engine/adjustments.js';
+import { repairStack } from '../engine/layer-tree.js';
+import { MASK_TILE, Mask, tilesAlong, type MaskTile } from '../engine/mask.js';
+import type {
+  BlobRef,
   BlobStore,
   SerializedLayer,
+  SerializedLayerCopy,
+  SerializedLayerMask,
+  SerializedLayerMaskMeta,
+  SerializedLayerMeta,
   SerializedImageData,
   SerializedLayerSnapshot,
   SerializedHistoryEntry,
   SerializedMask,
+  SerializedMaskChange,
+  SerializedMaskStep,
+  SerializedPatchStep,
   SerializedSelectionChange,
+  SerializedWholeMask,
 } from '../storage/types.js';
 import { StorageNotFoundError } from '../storage/errors.js';
 import { PixelDecodeError, blobToCanvas, imageDataToBlob, blobToImageData } from './canvas-helpers.js';
@@ -36,8 +49,16 @@ export class MalformedRecordError extends Error {
  */
 export function isCorruptRecord(err: unknown): boolean {
   const name = (err as { name?: string } | null)?.name;
+  return isGoneForGood(err) || name === 'NotFoundError' || name === 'NotReadableError';
+}
+
+/**
+ * As `isCorruptRecord`, but without what a browser also says of a blob that it
+ * can't read just now: for what the next save would make final.
+ */
+function isGoneForGood(err: unknown): boolean {
   return err instanceof PixelDecodeError || err instanceof MalformedRecordError || err instanceof StorageNotFoundError ||
-    name === 'StorageNotFoundError' || name === 'NotFoundError' || name === 'NotReadableError';
+    (err as { name?: string } | null)?.name === 'StorageNotFoundError';
 }
 
 function malformed(what: string): never {
@@ -61,7 +82,33 @@ function checkImageDataRecord(s: unknown): asserts s is SerializedImageData {
 
 function checkSnapshotRecord(s: unknown): asserts s is SerializedLayerSnapshot {
   if (!isObject(s)) malformed('missing layer');
-  checkImageDataRecord(s.imageData);
+  if (!isWithoutPixels(s)) checkImageDataRecord(s.imageData);
+  if (s.mask !== undefined && !isObject(s.mask)) malformed('invalid layer mask');
+}
+
+/** What a layer's mask was, and is after a step: null for none. */
+function checkMaskChange({ before, after }: Record<string, unknown>) {
+  for (const mask of [before, after]) if (mask !== null && !isObject(mask)) malformed('missing layer mask');
+}
+
+/** Whether a layer's record says that it has no pixels. */
+const isWithoutPixels = (s: { kind?: unknown }) => s.kind === 'group' || s.kind === 'adjustment';
+
+/** What a `stack` step added: layers, or copies of ones that were there before it. */
+function checkAddedList(list: unknown, before: string[]): asserts list is (SerializedLayerSnapshot | SerializedLayerCopy)[] {
+  if (!Array.isArray(list)) malformed('missing layer list');
+  for (const layer of list) {
+    if (!isObject(layer) || layer.copyOf === undefined) checkSnapshotRecord(layer);
+    else if (!before.includes(layer.copyOf as string)) malformed('copy of a missing layer');
+  }
+}
+
+function idsInOrder(order: unknown): string[] {
+  if (!Array.isArray(order)) malformed('missing layer order');
+  return order.map((place: unknown) => {
+    if (!isObject(place) || typeof place.id !== 'string' || !['string', 'undefined'].includes(typeof place.parent)) malformed('invalid layer order');
+    return place.id;
+  });
 }
 
 function checkSnapshotList(list: unknown): asserts list is SerializedLayerSnapshot[] {
@@ -77,12 +124,24 @@ function checkPatchRegion(p: unknown) {
   if (p.before.width !== p.after.width || p.before.height !== p.after.height) malformed('patch sizes differ');
 }
 
-function unchangedLayerIds(order: unknown, snapshots: SerializedLayerSnapshot[], active: unknown): string[] {
+function unchangedLayerIds(order: unknown, snapshots: { id: string }[], active: unknown): string[] {
   if (!Array.isArray(order) || !order.every(id => typeof id === 'string') ||
-      new Set(order).size !== order.length || typeof active !== 'string' || !order.includes(active)) malformed('invalid merge order');
+      new Set(order).size !== order.length || typeof active !== 'string' || !order.includes(active)) malformed('invalid layer order');
   const changed = new Set(snapshots.map(l => l.id));
-  if (changed.size !== snapshots.length || snapshots.some(l => !order.includes(l.id))) malformed('invalid merge snapshots');
+  if (changed.size !== snapshots.length || snapshots.some(l => !order.includes(l.id))) malformed('invalid layer snapshots');
   return order.filter(id => !changed.has(id));
+}
+
+/** Each layer that a `move` step moved, with the pixels that left the page. */
+function checkMovedLayers(list: unknown) {
+  if (!Array.isArray(list)) malformed('missing layer list');
+  for (const layer of list) {
+    if (!isObject(layer) || typeof layer.layerId !== 'string' || !Array.isArray(layer.strips)) malformed('invalid moved layer');
+    for (const strip of layer.strips) {
+      if (!isObject(strip) || !Number.isInteger(strip.x) || !Number.isInteger(strip.y)) malformed('invalid strip position');
+      checkImageDataRecord(strip.image);
+    }
+  }
 }
 
 /** Throws MalformedRecordError unless every pixel reference the entry needs is present and sized. */
@@ -94,6 +153,29 @@ function checkHistoryRecord(entry: unknown): asserts entry is SerializedHistoryE
       if (entry.parts !== undefined) {
         if (!Array.isArray(entry.parts)) malformed('invalid patch parts');
         entry.parts.forEach(checkPatchRegion);
+      }
+      if (entry.mask !== undefined) {
+        if (!isObject(entry.mask)) malformed('missing layer mask');
+        checkMaskChange(entry.mask);
+      }
+      return;
+    case 'mask':
+      checkMaskChange(entry);
+      return;
+    case 'move':
+      if (!Number.isInteger(entry.dx) || !Number.isInteger(entry.dy)) malformed('invalid distance');
+      checkMovedLayers(entry.layers);
+      if (!Array.isArray(entry.masks)) malformed('missing layer masks');
+      for (const mask of entry.masks) {
+        if (!isObject(mask) || typeof mask.layerId !== 'string') malformed('missing layer mask');
+        checkMaskChange(mask);
+      }
+      return;
+    case 'several':
+      if (!Array.isArray(entry.steps)) malformed('missing parts');
+      for (const step of entry.steps) {
+        if (!isObject(step) || (step.type !== 'patch' && step.type !== 'mask')) malformed('invalid part');
+        checkHistoryRecord(step);
       }
       return;
     case 'draw':
@@ -114,6 +196,18 @@ function checkHistoryRecord(entry: unknown): asserts entry is SerializedHistoryE
         const after = unchangedLayerIds(entry.afterOrder, entry.afterLayers, entry.afterActiveLayerId);
         if (before.length !== after.length || before.some((id, i) => id !== after[i])) malformed('unmatched merge layers');
       }
+      return;
+    case 'stack': {
+      const order = idsInOrder(entry.beforeOrder);
+      checkSnapshotList(entry.removed);
+      checkAddedList(entry.added, order);
+      const before = unchangedLayerIds(order, entry.removed, entry.previousActiveLayerId);
+      const after = new Set(unchangedLayerIds(idsInOrder(entry.afterOrder), entry.added, entry.afterActiveLayerId));
+      if (before.length !== after.size || before.some(id => !after.has(id))) malformed('unmatched layers');
+      return;
+    }
+    case 'props':
+      if (!isObject(entry.before) || !isObject(entry.after)) malformed('missing layer properties');
       return;
     case 'reorder':
     case 'visibility':
@@ -180,6 +274,14 @@ async function deserializeImages(images: SerializedImageData[], blobs: BlobStore
   return result;
 }
 
+type Strips<T> = { layerId: string; strips: { x: number; y: number; image: T }[] };
+
+async function mapStrips<T, U>(layers: Strips<T>[], blobs: BlobStore, convert: (images: T[], blobs: BlobStore) => Promise<U[]>): Promise<Strips<U>[]> {
+  const images = await convert(layers.flatMap(({ strips }) => strips.map(({ image }) => image)), blobs);
+  let at = 0;
+  return layers.map(({ layerId, strips }) => ({ layerId, strips: strips.map(({ x, y }) => ({ x, y, image: images[at++] })) }));
+}
+
 type Patch<T> = { x: number; y: number; before: T; after: T };
 
 async function mapPatches<T, U>(
@@ -196,29 +298,93 @@ async function mapPatches<T, U>(
 // LayerSnapshot ↔ SerializedLayerSnapshot
 // ---------------------------------------------------------------------------
 
-async function serializeSnapshot(snapshot: LayerSnapshot, blobs: BlobStore): Promise<SerializedLayerSnapshot> {
+/** Doesn't compile once a layer can have something that its records don't hold. */
+type InRecords<Key extends keyof SerializedLayerMeta | 'mask' | 'canvas' = keyof PixelLayer | keyof GroupLayer | keyof AdjustmentLayer> = Key;
+
+/** What the records of a layer say of it besides its pixels and its mask. */
+export function serializeLayerMeta(layer: Layer | LayerSnapshot): SerializedLayerMeta {
+  const { id, name, visible, opacity, blendMode, parent, clipped } = layer;
   return {
-    id: snapshot.id,
-    name: snapshot.name,
-    visible: snapshot.visible,
-    opacity: snapshot.opacity,
-    blendMode: snapshot.blendMode,
-    alphaLocked: snapshot.alphaLocked,
-    imageData: await serializeImageData(snapshot.imageData, blobs),
+    id, name, visible, opacity, blendMode: blendMode ?? 'normal',
+    ...(layer.kind ? { kind: layer.kind } : { alphaLocked: layer.alphaLocked === true }),
+    ...(parent === undefined ? {} : { parent }),
+    ...(clipped ? { clipped } : {}),
+    ...(layer.kind === 'group' && layer.closed ? { closed: true } : {}),
+    ...(layer.kind === 'adjustment' ? { adjustment: layer.adjustment } : {}),
   };
 }
 
-async function deserializeSnapshot(s: SerializedLayerSnapshot, blobs: BlobStore): Promise<LayerSnapshot> {
+/** Of what a record says, what every layer has. As stored, it may be anything. */
+function commonMeta({ id, name, visible, opacity, parent, clipped }: SerializedLayerMeta) {
   return {
-    id: s.id,
-    name: s.name,
-    visible: s.visible,
-    opacity: s.opacity,
-    blendMode: (s.blendMode as BlendMode) ?? 'normal',
-    alphaLocked: s.alphaLocked === true,
-    imageData: await deserializeImageData(s.imageData, blobs),
+    id, name, visible, opacity,
+    ...(typeof parent === 'string' ? { parent } : {}),
+    ...(clipped === true ? { clipped } : {}),
   };
 }
+
+const pixelMeta = (s: SerializedLayerMeta) => (
+  { ...commonMeta(s), blendMode: (s.blendMode as BlendMode) ?? 'normal', alphaLocked: s.alphaLocked === true });
+
+/** The layer without pixels that a record is of. */
+function layerWithoutPixels(s: SerializedLayerMeta): GroupLayer | AdjustmentLayer {
+  if (s.kind === 'group') {
+    return { ...commonMeta(s), kind: 'group', blendMode: (s.blendMode as GroupBlendMode) ?? 'pass-through', ...(s.closed === true ? { closed: true } : {}) };
+  }
+  // One of a type or with settings that this build can't make sense of is kept as it is, for one that can.
+  const { type, settings, ...rest } = isObject(s.adjustment) ? s.adjustment as Adjustment : { type: '', settings: {} };
+  return {
+    ...commonMeta(s), kind: 'adjustment', blendMode: (s.blendMode as BlendMode) ?? 'normal',
+    adjustment: { ...rest, type: String(type), settings: isObject(settings) ? settings : {} },
+  };
+}
+
+const maskMeta = ({ outside, enabled, linked }: LayerMask): SerializedLayerMaskMeta => ({ outside, enabled, linked });
+
+const readMaskMeta = (s: Partial<SerializedLayerMaskMeta>) => (
+  { outside: s.outside === 0 ? 0 : 255, enabled: s.enabled !== false, linked: s.linked !== false } as const);
+
+async function serializeSnapshot(layer: LayerSnapshot, blobs: BlobStore): Promise<SerializedLayerSnapshot> {
+  const [imageData, mask] = await Promise.all([
+    layer.kind ? undefined : serializeImageData(layer.imageData, blobs),
+    layer.mask && serializeWholeMask(layer.mask, blobs),
+  ]);
+  return {
+    ...serializeLayerMeta(layer),
+    ...(imageData ? { imageData } : {}),
+    ...(mask ? { mask } : {}),
+  };
+}
+
+async function deserializeSnapshot(s: SerializedLayerSnapshot, blobs: BlobStore, masks: LoadedMasks): Promise<LayerSnapshot> {
+  const [imageData, mask] = await Promise.all([
+    isWithoutPixels(s) ? undefined : deserializeImageData(s.imageData!, blobs),
+    s.mask && deserializeWholeMask(s.mask, blobs, masks),
+  ]);
+  return {
+    ...(imageData ? { ...pixelMeta(s), imageData } : layerWithoutPixels(s)),
+    ...(mask ? { mask } : {}),
+  };
+}
+
+const serializeWholeMask = async (layerMask: LayerMask, blobs: BlobStore): Promise<SerializedWholeMask> => (
+  { ...maskMeta(layerMask), mask: await serializeMask(layerMask.mask, blobs) });
+const deserializeWholeMask = async (stored: SerializedWholeMask, blobs: BlobStore, masks: LoadedMasks): Promise<LayerMask> => (
+  { ...readMaskMeta(stored), mask: await deserializeMask(stored.mask, blobs, masks) });
+
+async function serializeMaskChange({ before, after }: MaskChange, blobs: BlobStore): Promise<SerializedMaskChange> {
+  const [b, a] = await Promise.all([before, after].map(mask => mask && serializeWholeMask(mask, blobs)));
+  return { before: b, after: a };
+}
+
+async function deserializeMaskChange({ before, after }: SerializedMaskChange, blobs: BlobStore, masks: LoadedMasks): Promise<MaskChange> {
+  const [b, a] = await Promise.all([before, after].map(mask => mask && deserializeWholeMask(mask, blobs, masks)));
+  return { before: b, after: a };
+}
+
+const serializeSnapshots = (layers: LayerSnapshot[], blobs: BlobStore) => Promise.all(layers.map(l => serializeSnapshot(l, blobs)));
+const deserializeSnapshots = (layers: SerializedLayerSnapshot[], blobs: BlobStore, masks: LoadedMasks) => (
+  Promise.all(layers.map(l => deserializeSnapshot(l, blobs, masks))));
 
 // ---------------------------------------------------------------------------
 // Mask ↔ SerializedMask
@@ -266,21 +432,51 @@ async function deserializeSelection(stored: unknown, blobs: BlobStore, loaded: L
 // ---------------------------------------------------------------------------
 
 export async function serializeLayerFromImageData(
-  meta: { id: string; name: string; visible: boolean; opacity: number; blendMode?: string; alphaLocked?: boolean },
+  meta: SerializedLayerMeta,
   imageData: ImageData,
   blobs: BlobStore,
-): Promise<SerializedLayer> {
+): Promise<SerializedPixelLayer> {
   const blob = await imageDataToBlob(imageData);
   const imageBlobRef = await blobs.put(blob);
-  return { id: meta.id, name: meta.name, visible: meta.visible, opacity: meta.opacity, blendMode: meta.blendMode ?? 'normal', alphaLocked: meta.alphaLocked === true, imageBlobRef };
+  return { ...meta, blendMode: meta.blendMode ?? 'normal', alphaLocked: meta.alphaLocked === true, imageBlobRef };
+}
+
+/** The record of a layer with pixels. */
+export type SerializedPixelLayer = SerializedLayer & { imageBlobRef: BlobRef };
+
+/**
+ * The layers of a project's state, as a sound stack. `missing` says that
+ * records of some hold neither pixels nor what they are instead (a backend
+ * dropped it): those are left out, and what was in them is at the top level.
+ * `maskLost` says that a part of a mask is gone, and shows what it does beyond
+ * the document. Whatever else can't be read fails.
+ */
+export async function deserializeLayers(
+  records: SerializedLayer[], width: number, height: number, blobs: BlobStore,
+): Promise<{ layers: Layer[]; missing: boolean; maskLost: boolean }> {
+  let missing = false, maskLost = false;
+  const layers = await Promise.all(records.map(async (record): Promise<Layer | null> => {
+    const { imageBlobRef, mask: storedMask } = record;
+    if (!isWithoutPixels(record) && typeof imageBlobRef !== 'string') {
+      missing = true;
+      return null;
+    }
+    const [layer, mask] = await Promise.all([
+      isWithoutPixels(record) ? layerWithoutPixels(record) : deserializeLayer(record as SerializedPixelLayer, width, height, blobs),
+      storedMask && deserializeLayerMask(storedMask, width, height, blobs),
+    ]);
+    if (mask?.lost) maskLost = true;
+    return mask ? { ...layer, mask: mask.mask } : layer;
+  }));
+  return { layers: [...repairStack(layers.filter(layer => layer !== null))], missing, maskLost };
 }
 
 export async function deserializeLayer(
-  sl: SerializedLayer,
+  sl: SerializedPixelLayer,
   width: number,
   height: number,
   blobs: BlobStore,
-): Promise<Layer> {
+): Promise<PixelLayer> {
   const blob = await blobs.get(sl.imageBlobRef);
   const canvas = await blobToCanvas(blob, width, height);
   if (sl.patches !== undefined && !Array.isArray(sl.patches)) malformed('invalid layer patches');
@@ -296,7 +492,74 @@ export async function deserializeLayer(
     const ctx = canvas.getContext('2d')!;
     batch.forEach(({ x, y }, i) => ctx.putImageData(images[i], x, y));
   }
-  return { id: sl.id, name: sl.name, visible: sl.visible, opacity: sl.opacity, blendMode: (sl.blendMode as BlendMode) ?? 'normal', alphaLocked: sl.alphaLocked === true, canvas };
+  return { ...pixelMeta(sl), canvas };
+}
+
+/** Side in pixels of the blocks that a layer's mask is stored in. */
+const MASK_BLOCK = 1024;
+const TILES_ALONG_BLOCK = MASK_BLOCK / MASK_TILE;
+
+/** The blocks of a mask, row by row: the size of each and which of the mask's tiles it holds. */
+function maskBlocks(width: number, height: number): { w: number; h: number; tiles: number[] }[] {
+  const cols = tilesAlong(width), rows = tilesAlong(height), blocks = [];
+  for (let row = 0; row < rows; row += TILES_ALONG_BLOCK) {
+    for (let col = 0; col < cols; col += TILES_ALONG_BLOCK) {
+      const tiles: number[] = [];
+      for (let r = row; r < Math.min(rows, row + TILES_ALONG_BLOCK); r++) {
+        for (let c = col; c < Math.min(cols, col + TILES_ALONG_BLOCK); c++) tiles.push(r * cols + c);
+      }
+      blocks.push({ w: Math.min(MASK_BLOCK, width - col * MASK_TILE), h: Math.min(MASK_BLOCK, height - row * MASK_TILE), tiles });
+    }
+  }
+  return blocks;
+}
+
+/** A layer's mask as of the last save, and its record. */
+export interface SavedLayerMask {
+  mask: Mask;
+  stored: SerializedLayerMask;
+}
+
+/**
+ * Stores a layer's mask. A block whose tiles are the ones of the last save
+ * keeps its record, if that is still the one in storage (`current`).
+ */
+export async function serializeLayerMask(
+  layerMask: LayerMask, blobs: BlobStore, saved?: SavedLayerMask, current?: SerializedLayerMask,
+): Promise<SerializedLayerMask> {
+  const { mask, outside } = layerMask, { width, height } = mask;
+  const before = saved?.mask.width === width && saved.mask.height === height ? saved : null;
+  const blocks = await Promise.all(maskBlocks(width, height).map(({ w, h, tiles }, i) => {
+    if (tiles.every(t => mask.tiles[t] === outside)) return null;
+    const known = before && tiles.every(t => mask.tiles[t] === before.mask.tiles[t]) ? before.stored.blocks[i] : null;
+    const now = current?.blocks?.[i];
+    if (known && now?.id === known.id && now.blobRef === known.blobRef) return known;
+    return serializeMask(Mask.tiles(w, h, tiles.map(t => mask.tiles[t])), blobs);
+  }));
+  return { ...maskMeta(layerMask), width, height, blocks };
+}
+
+/** A layer's mask as it was stored; `lost` where a part of it is gone and as `outside` now. */
+async function deserializeLayerMask(
+  stored: SerializedLayerMask, width: number, height: number, blobs: BlobStore,
+): Promise<{ mask: LayerMask; lost: boolean }> {
+  const meta = readMaskMeta(stored), places = maskBlocks(width, height);
+  const tiles: MaskTile[] = new Array(tilesAlong(width) * tilesAlong(height)).fill(meta.outside);
+  const { blocks } = stored;
+  let lost = stored.width !== width || stored.height !== height || !Array.isArray(blocks) || blocks.length !== places.length;
+  if (!lost) await Promise.all(places.map(async (place, i) => {
+    if (blocks[i] === null) return;
+    try {
+      const block = await deserializeMask(blocks[i]!, blobs, new Map());
+      if (block.width !== place.w || block.height !== place.h) malformed('invalid mask block');
+      place.tiles.forEach((t, j) => { tiles[t] = block.tiles[j]; });
+    } catch (err) {
+      if (!isGoneForGood(err)) throw err;
+      console.error('Opening a layer without a part of its mask:', err);
+      lost = true;
+    }
+  }));
+  return { mask: { ...meta, mask: Mask.tiles(width, height, tiles) }, lost };
 }
 
 // ---------------------------------------------------------------------------
@@ -307,6 +570,13 @@ export async function deserializeLayer(
 type OwnPart<T extends { type: string }> = T extends { type: 'selection' } ? never : Omit<T, 'selection'>;
 type DrawingStep = OwnPart<HistoryEntry>;
 type SerializedDrawingStep = OwnPart<SerializedHistoryEntry>;
+
+/** One after the other, since each may hold a whole layer's pixels. */
+async function eachOf<T, U>(list: readonly T[], convert: (part: T) => Promise<U>): Promise<U[]> {
+  const converted: U[] = [];
+  for (const part of list) converted.push(await convert(part));
+  return converted;
+}
 
 export async function serializeHistoryEntry(
   entry: HistoryEntry,
@@ -331,15 +601,30 @@ async function serializeDrawingStep(entry: DrawingStep, blobs: BlobStore): Promi
       return { type: 'draw', layerId: entry.layerId, before, after };
     }
     case 'patch':
-      return { type: 'patch', layerId: entry.layerId, ...await mapPatches(entry, blobs, serializeImages) };
+      return {
+        type: 'patch', layerId: entry.layerId, ...await mapPatches(entry, blobs, serializeImages),
+        ...(entry.onMask ? { onMask: true } : {}), ...(entry.mask ? { mask: await serializeMaskChange(entry.mask, blobs) } : {}),
+      };
+    case 'mask':
+      return { type: 'mask', layerId: entry.layerId, ...await serializeMaskChange(entry, blobs) };
+    case 'move':
+      return {
+        type: 'move', dx: entry.dx, dy: entry.dy, layers: await mapStrips(entry.layers, blobs, serializeImages),
+        masks: await eachOf(entry.masks, async mask => ({ layerId: mask.layerId, ...await serializeMaskChange(mask, blobs) })),
+      };
+    case 'several':
+      return { type: 'several', steps: await eachOf(entry.steps, step => serializeDrawingStep(step, blobs) as Promise<SerializedPatchStep | SerializedMaskStep>) };
     case 'add-layer':
-      return { type: 'add-layer', layer: await serializeSnapshot(entry.layer, blobs), index: entry.index };
+      return {
+        type: 'add-layer', layer: await serializeSnapshot(entry.layer, blobs), index: entry.index,
+        ...(entry.active === undefined ? {} : { active: entry.active }),
+      };
     case 'delete-layer':
       return { type: 'delete-layer', layer: await serializeSnapshot(entry.layer, blobs), index: entry.index };
     case 'crop': {
       const [beforeLayers, afterLayers] = await Promise.all([
-        Promise.all(entry.beforeLayers.map((l) => serializeSnapshot(l, blobs))),
-        Promise.all(entry.afterLayers.map((l) => serializeSnapshot(l, blobs))),
+        serializeSnapshots(entry.beforeLayers, blobs),
+        serializeSnapshots(entry.afterLayers, blobs),
       ]);
       return {
         type: 'crop', beforeLayers, afterLayers,
@@ -352,8 +637,8 @@ async function serializeDrawingStep(entry: DrawingStep, blobs: BlobStore): Promi
     }
     case 'merge': {
       const [beforeLayers, afterLayers] = await Promise.all([
-        Promise.all(entry.beforeLayers.map((l) => serializeSnapshot(l, blobs))),
-        Promise.all(entry.afterLayers.map((l) => serializeSnapshot(l, blobs))),
+        serializeSnapshots(entry.beforeLayers, blobs),
+        serializeSnapshots(entry.afterLayers, blobs),
       ]);
       return {
         ...entry, type: 'merge', beforeLayers, afterLayers,
@@ -361,12 +646,20 @@ async function serializeDrawingStep(entry: DrawingStep, blobs: BlobStore): Promi
         afterActiveLayerId: entry.afterActiveLayerId,
       };
     }
+    case 'stack': {
+      const [removed, added] = await Promise.all([
+        serializeSnapshots(entry.removed, blobs),
+        Promise.all(entry.added.map(layer => ('copyOf' in layer ? layer : serializeSnapshot(layer, blobs)))),
+      ]);
+      return { ...entry, removed, added };
+    }
     case 'reorder':
     case 'visibility':
     case 'opacity':
     case 'rename':
     case 'blend-mode':
     case 'alpha-lock':
+    case 'props':
       return entry;
     case 'transform': {
       const [before, after] = await Promise.all([
@@ -390,7 +683,7 @@ export async function deserializeHistoryEntry(
   checkHistoryRecord(entry);
   if (entry.type === 'selection') return { type: 'selection', selection: await deserializeSelection(entry.selection, blobs, masks) };
   const { selection: stored, ...drawing } = entry;
-  const step = await deserializeDrawingStep(drawing, blobs);
+  const step = await deserializeDrawingStep(drawing, blobs, masks);
   if (!stored) return step;
   try {
     return { ...step, selection: await deserializeSelection(stored, blobs, masks) };
@@ -401,7 +694,7 @@ export async function deserializeHistoryEntry(
   }
 }
 
-async function deserializeDrawingStep(entry: SerializedDrawingStep, blobs: BlobStore): Promise<DrawingStep> {
+async function deserializeDrawingStep(entry: SerializedDrawingStep, blobs: BlobStore, masks: LoadedMasks): Promise<DrawingStep> {
   switch (entry.type) {
     case 'draw': {
       const [before, after] = await Promise.all([
@@ -411,15 +704,30 @@ async function deserializeDrawingStep(entry: SerializedDrawingStep, blobs: BlobS
       return { type: 'draw', layerId: entry.layerId, before, after };
     }
     case 'patch':
-      return { type: 'patch', layerId: entry.layerId, ...await mapPatches(entry, blobs, deserializeImages) };
+      return {
+        type: 'patch', layerId: entry.layerId, ...await mapPatches(entry, blobs, deserializeImages),
+        ...(entry.onMask === true ? { onMask: true } : {}), ...(entry.mask ? { mask: await deserializeMaskChange(entry.mask, blobs, masks) } : {}),
+      };
+    case 'mask':
+      return { type: 'mask', layerId: entry.layerId, ...await deserializeMaskChange(entry, blobs, masks) };
+    case 'move':
+      return {
+        type: 'move', dx: entry.dx, dy: entry.dy, layers: await mapStrips(entry.layers, blobs, deserializeImages),
+        masks: await eachOf(entry.masks, async mask => ({ layerId: mask.layerId, ...await deserializeMaskChange(mask, blobs, masks) })),
+      };
+    case 'several':
+      return { type: 'several', steps: await eachOf(entry.steps, step => deserializeDrawingStep(step, blobs, masks) as Promise<PatchStep | MaskStep>) };
     case 'add-layer':
-      return { type: 'add-layer', layer: await deserializeSnapshot(entry.layer, blobs), index: entry.index };
+      return {
+        type: 'add-layer', layer: await deserializeSnapshot(entry.layer, blobs, masks), index: entry.index,
+        ...(typeof entry.active === 'string' ? { active: entry.active } : {}),
+      };
     case 'delete-layer':
-      return { type: 'delete-layer', layer: await deserializeSnapshot(entry.layer, blobs), index: entry.index };
+      return { type: 'delete-layer', layer: await deserializeSnapshot(entry.layer, blobs, masks), index: entry.index };
     case 'crop': {
       const [beforeLayers, afterLayers] = await Promise.all([
-        Promise.all(entry.beforeLayers.map((l) => deserializeSnapshot(l, blobs))),
-        Promise.all(entry.afterLayers.map((l) => deserializeSnapshot(l, blobs))),
+        deserializeSnapshots(entry.beforeLayers, blobs, masks),
+        deserializeSnapshots(entry.afterLayers, blobs, masks),
       ]);
       return {
         type: 'crop', beforeLayers, afterLayers,
@@ -432,8 +740,8 @@ async function deserializeDrawingStep(entry: SerializedDrawingStep, blobs: BlobS
     }
     case 'merge': {
       const [beforeLayers, afterLayers] = await Promise.all([
-        Promise.all(entry.beforeLayers.map((l) => deserializeSnapshot(l, blobs))),
-        Promise.all(entry.afterLayers.map((l) => deserializeSnapshot(l, blobs))),
+        deserializeSnapshots(entry.beforeLayers, blobs, masks),
+        deserializeSnapshots(entry.afterLayers, blobs, masks),
       ]);
       return {
         ...entry, type: 'merge', beforeLayers, afterLayers,
@@ -441,14 +749,22 @@ async function deserializeDrawingStep(entry: SerializedDrawingStep, blobs: BlobS
         afterActiveLayerId: entry.afterActiveLayerId,
       };
     }
+    case 'stack': {
+      const [removed, added] = await Promise.all([
+        deserializeSnapshots(entry.removed, blobs, masks),
+        Promise.all(entry.added.map(layer => ('copyOf' in layer ? layer : deserializeSnapshot(layer, blobs, masks)))),
+      ]);
+      return { ...entry, removed, added };
+    }
     case 'reorder':
     case 'visibility':
     case 'opacity':
     case 'rename':
     case 'alpha-lock':
+    case 'props':
       return entry;
     case 'blend-mode':
-      return { type: 'blend-mode', layerId: entry.layerId, before: entry.before as BlendMode, after: entry.after as BlendMode };
+      return { type: 'blend-mode', layerId: entry.layerId, before: entry.before as GroupBlendMode, after: entry.after as GroupBlendMode };
     case 'transform': {
       const [before, after] = await Promise.all([
         deserializeImageData(entry.before, blobs),

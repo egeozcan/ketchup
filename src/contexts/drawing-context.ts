@@ -4,10 +4,36 @@ import type { ProjectMeta, BrushTipMeta } from '../storage/types.js';
 import type { SymmetrySettings } from '../engine/symmetry.js';
 import type { ConfirmOptions } from '../components/confirm-dialog.js';
 import type { ImageCommand } from '../components/image-commands.js';
+import type { LayerCommand } from '../components/layer-commands.js';
 import type { SelectionCommand } from '../components/selection-commands.js';
+import type { Adjustment } from '../engine/adjustments.js';
+import type { Histogram } from '../engine/histogram.js';
+import type { Place } from '../engine/layer-tree.js';
 import type { SelectMode, SelectOptions } from '../tools/selection-options.js';
 import type { PixelRect } from '../utils/image-diff.js';
-import type { BlendMode, BrushDescriptor, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from '../engine/types.js';
+import type { BrushDescriptor, GroupBlendMode, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from '../engine/types.js';
+
+export interface AddLayerOptions {
+  /** In the same undo step nothing is selected any more (a paste). */
+  endsSelection?: boolean;
+  /** It is for an image, and goes where that shows (`imagePlace`). */
+  image?: boolean;
+}
+
+/** Of the transform that is active. */
+export interface TransformValues {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  skewX: number;
+  skewY: number;
+  flipH: boolean;
+  flipV: boolean;
+  /** It is of a group, say: there are no lifted pixels, for what else those are good for. */
+  boxOnly?: boolean;
+}
 
 export interface DrawingContextValue {
   state: DrawingState;
@@ -34,6 +60,8 @@ export interface DrawingContextValue {
   endShading: () => void;
   /** Selects a layer's pixels, or combines them with the selection, without making it the active layer. */
   selectLayerPixels: (layerId: string, how: SelectMode) => void;
+  /** Draws all layers together on `target`, reduced to `width` × `height`. */
+  drawSmall: (target: CanvasRenderingContext2D, width: number, height: number) => void;
   /** False while the document can't be changed here (read-only, or another being opened). */
   imageEditable: boolean;
   /** Save: opens the export dialog standalone (in Child Mode, downloads a PNG), asks the host (`save-request`) when embedded. */
@@ -41,17 +69,50 @@ export interface DrawingContextValue {
   /** A host page owns the document; project management is its business. See `DrawingApp.embedded`. */
   embedded: boolean;
   // Layer operations
-  /** `endsSelection`: in the same undo step nothing is selected any more (a paste). */
-  addLayer: (name?: string, options?: { endsSelection?: boolean }) => string;
-  deleteLayer: (id: string) => void;
+  /**
+   * Adds an empty layer and makes it active: above the active one, or in an
+   * open group on top of what is in it; in Child Mode on top of everything.
+   * Returns its id, or null, with a notice, where there is no memory for it.
+   */
+  addLayer: (name?: string, options?: AddLayerOptions) => string | null;
+  /**
+   * Child Mode: chooses the layer that paint shows on (`paintPlace`), or with
+   * `mayAdd` adds one if there is none. Returns whether that is active now.
+   */
+  takePaintPlace: (mayAdd: boolean) => boolean;
+  /** Does something with these layers, or else with the active one; where it can't, the canvas says why. */
+  layerCommand: (command: LayerCommand, ids?: readonly string[]) => void;
+  /** Moves layers, with what is in them and clipped to them, to another place in the list. Returns whether anything moved. */
+  moveLayers: (ids: readonly string[], place: Place) => boolean;
+  /** Folds a group in the list, or opens it. No undo step. */
+  setGroupClosed: (id: string, closed: boolean) => void;
   setActiveLayer: (id: string) => void;
+  /** Chooses a layer and whether its mask is edited or itself; for a group that is what Move and Transform take. */
+  editMask: (id: string, onMask: boolean) => void;
+  /** What is painted on masks, a grey. */
+  setMaskColor: (color: string) => void;
+  /** Selects what a layer's mask shows, or combines that with the selection, without making it the active layer. */
+  selectMask: (layerId: string, how: SelectMode) => void;
+  /**
+   * Adds an adjustment layer of a kind (`ADJUSTMENTS`), where a new layer goes
+   * and with a mask, of what is selected if anything is, and opens its editor.
+   * That takes the keyboard's focus if this was done `byKey`.
+   */
+  addAdjustment: (type: string, byKey?: boolean) => void;
+  /** Changes an adjustment's settings: again and again while a slider is held, and `done` once it is let go of, which makes one undo step of it all. */
+  setAdjustment: (id: string, settings: Adjustment['settings'], done: boolean) => void;
+  /** The adjustment whose editor is open. */
+  adjusting: string | null;
+  /** Opens the editor of an adjustment, which becomes the active layer, or closes it (null). */
+  editAdjustment: (id: string | null, byKey?: boolean) => void;
+  /** Has the canvas show the drawing without this layer, to compare, until null is given. */
+  showWithout: (id: string | null) => void;
+  /** How much there is of each value in what an adjustment works on; null where there is nothing. */
+  histogramBelow: (id: string) => Histogram | null;
   setLayerVisibility: (id: string, visible: boolean) => void;
-  setLayerOpacity: (id: string, opacity: number) => void;
-  reorderLayer: (id: string, newIndex: number) => void;
+  /** Sets it again and again while the slider is held, and with `done` once it is let go of, as with `setAdjustment`. */
+  setLayerOpacity: (id: string, opacity: number, done: boolean) => void;
   renameLayer: (id: string, name: string) => void;
-  mergeLayerDown: (id: string) => void;
-  mergeVisibleLayers: () => void;
-  flattenImage: () => void;
   toggleLayersPanel: () => void;
   setCropAspectRatio: (ratio: string) => void;
   setFontFamily: (family: string) => void;
@@ -92,7 +153,7 @@ export interface DrawingContextValue {
   deleteUserPreset: (presetId: string) => Promise<void>;
   /** Deletes a tip and the presets made on it (after asking). */
   deleteUserTip: (tipId: string) => Promise<void>;
-  setLayerBlendMode: (id: string, mode: BlendMode) => void;
+  setLayerBlendMode: (id: string, mode: GroupBlendMode) => void;
   setLayerAlphaLocked: (id: string, locked: boolean) => void;
   setEyedropperSampleAll: (v: boolean) => void;
   setStabilizer: (percent: number) => void;
@@ -125,7 +186,7 @@ export interface DrawingContextValue {
   /** True when the TransformManager is active */
   transformActive: boolean;
   /** Get current transform values for numeric panel, or null if not in transform mode */
-  getTransformValues: () => { x: number; y: number; width: number; height: number; rotation: number; skewX: number; skewY: number; flipH: boolean; flipV: boolean } | null;
+  getTransformValues: () => TransformValues | null;
   /** Set a transform value from the numeric panel */
   setTransformValue: (key: string, value: number | boolean) => void;
   setChildMode: (on: boolean) => void;

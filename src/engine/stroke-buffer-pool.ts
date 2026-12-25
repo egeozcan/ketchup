@@ -60,16 +60,20 @@ export function blendsInMemory(paint: Pick<StrokePaint, 'eraser' | 'mode' | 'alp
  * blends the region pixel by pixel (blend-math.ts) and writes back only the
  * colour. It reads the region back, so it costs more than a draw: acceptable
  * for a locked layer with a mode, and only the stroke's bounds are touched.
+ *
+ * `target` may be a canvas of part of the document, whose corner is at
+ * `origin`: its transform then maps document pixels, which reading and writing
+ * pixels takes no notice of.
  */
-export function paintStroke(target: CanvasRenderingContext2D, source: AnyCanvas, bounds: BufferRect, paint: StrokePaint) {
+export function paintStroke(target: CanvasRenderingContext2D, source: AnyCanvas, bounds: BufferRect, paint: StrokePaint, origin = { x: 0, y: 0 }) {
   const op = strokeCompositeOp(paint.eraser, paint.mode, paint.alphaLocked);
   if (!op) return;
   const { x, y, w, h } = bounds;
   const src = source as HTMLCanvasElement;
   if (blendsInMemory(paint)) {
-    const dst = target.getImageData(x, y, w, h);
+    const dst = target.getImageData(x - origin.x, y - origin.y, w, h);
     blendKeepingAlpha(dst, get2dContext(source).getImageData(x, y, w, h), paint.opacity, paint.mode);
-    target.putImageData(dst, x, y);
+    target.putImageData(dst, x - origin.x, y - origin.y);
     return;
   }
   target.save();

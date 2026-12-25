@@ -7,7 +7,7 @@
 // alone. "Nothing is selected" is null, not an empty mask; an empty one is
 // valid all the same (a layer mask that hides everything).
 
-import type { PixelRect } from '../utils/image-diff.js';
+import { unionRect, type PixelRect } from '../utils/image-diff.js';
 
 /** Tile side in pixels; a power of two, so a pixel's tile is a shift away. */
 export const MASK_TILE_SHIFT = 8;
@@ -182,6 +182,20 @@ export class Mask {
     this.everything = solid && x1 - x0 === width && y1 - y0 === height;
     this.level = peak === 0 || peak >= 128 ? 128 : Math.ceil(peak / 2);
     this.bytes = new Set(tiles.filter(tile => typeof tile !== 'number')).size * MASK_TILE_BYTES;
+  }
+
+  /** The exact box of coverage below 255; null when there is none. (Without a mask of the opposite, for which there may be no memory.) */
+  hiddenBounds(): PixelRect | null {
+    let box: PixelRect | null = null;
+    this._eachTile((tile, x, y, w, h) => {
+      if (tile === 255) return;
+      const opposite = tile === 0 ? null : new Uint8Array(new Uint32Array(tile.buffer, tile.byteOffset, MASK_TILE_BYTES / 4).map(word => ~word).buffer);
+      const facts = opposite && factsOf(opposite, w, h);
+      if (facts?.peak === 0) return;
+      const own = facts ? { x: x + facts.x0, y: y + facts.y0, w: facts.x1 - facts.x0, h: facts.y1 - facts.y0 } : { x, y, w, h };
+      box = box ? unionRect(box, own) : own;
+    });
+    return box;
   }
 
   private _eachTile(visit: (tile: MaskTile, x: number, y: number, w: number, h: number) => void) {

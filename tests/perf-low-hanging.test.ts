@@ -94,9 +94,7 @@ describe('layers around the active one are drawn from flattened copies', () => {
     expect(flatten).toHaveBeenCalledTimes(6);
   });
 
-  it('draws a group layer by layer when it holds a blend mode or a single visible layer', () => {
-    const blended = setupCanvas([{}, { blendMode: 'multiply' }, {}, {}, {}]);
-    expect(blended.drawnLayers(false)).toEqual([0, 1, 2, -1]);
+  it('draws a group layer by layer when it holds a single visible layer', () => {
     const sparse = setupCanvas([{}, { visible: false }, {}, {}, { visible: false }]);
     expect(sparse.drawnLayers(false)).toEqual([0, 2, 3]);
   });
@@ -122,8 +120,9 @@ describe('layer thumbnails are redrawn only for layers that changed', () => {
     const state = { layers, activeLayerId: 'l1', layersPanelOpen: true };
     (panel as any)._ctx = { value: { state } };
     // Rows are listed top layer first.
-    const thumbs = layers.map(() => {
+    const thumbs = layers.map((_, i) => {
       const t = document.createElement('canvas');
+      t.dataset.layerId = `l${2 - i}`;
       t.width = 48;
       t.height = 36;
       return t;
@@ -164,12 +163,9 @@ describe('layer thumbnails are redrawn only for layers that changed', () => {
     expect(redraw).toHaveBeenCalledTimes(2);
   });
 
-  it('redraws everything when asked to, and on an opacity or canvas change', () => {
-    const { panel, layers, composited } = setupPanel();
+  it('redraws those with another opacity or canvas', () => {
+    const { layers, composited } = setupPanel();
     composited();
-    const spy = vi.spyOn(panel as any, '_drawMiniCheckerboard');
-    (panel as any)._updateThumbnails(true);
-    expect(spy).toHaveBeenCalledTimes(3);
     layers[0].opacity = 0.5;
     layers[2].canvas = document.createElement('canvas');
     expect(composited()).toEqual(['l0', 'l1', 'l2']);

@@ -498,7 +498,7 @@ describe('saves that reuse stored layers', () => {
     await save('setting');
 
     expect(error).not.toHaveBeenCalled();
-    const ref = (await backend.state.get(project.id))!.layers[0].imageBlobRef;
+    const ref = (await backend.state.get(project.id))!.layers[0].imageBlobRef!;
     expect(ref).not.toBe(otherRef);
     expect(await backend.blobs.get(ref)).toBeInstanceOf(Blob);
     expect((app as any)._savedContentVersion).toBe(-1);

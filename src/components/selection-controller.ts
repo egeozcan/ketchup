@@ -28,8 +28,8 @@ const DOUBLE_CLICK_MS = 500;
 const CLOSING_REACH = 8;
 const CLOSING_REACH_TOUCH = 22;
 
-const HIDDEN_LAYER = 'This layer is hidden';
 const EMPTY_LAYER = 'This layer is empty';
+const EMPTY_MASK = 'This mask shows nothing';
 const NOTHING_LEFT = 'Nothing is selected any more';
 const NO_MODIFIERS: TransformModifiers = { shift: false, ctrl: false, alt: false };
 
@@ -54,10 +54,12 @@ export interface SelectionHost {
   /** What is selected, as far as this editor shows it: null in Child Mode. */
   selection(): Mask | null;
   view(): SelectionView;
-  /** The active layer. */
-  layer(): { id: string; visible: boolean } | null;
+  /** The active layer, if it has pixels, and why it doesn't show, if it doesn't. */
+  layer(): { id: string; hidden: string | null } | null;
   /** A layer's pixels, hidden or not, or with null those of all that is visible, as it looks together. Null if there is no such layer. */
   pixels(layerId: string | null): SelectionPixels | null;
+  /** What is edited, a layer or its mask: another text for each. */
+  edited(): string;
   /** Whether the selection's handles may show: nothing else is being worked on, and there is someone to press them. */
   editable(): boolean;
   /** Makes `mask` what is selected, as one step. */
@@ -143,6 +145,8 @@ export class SelectionController {
   /** While the "Move outline" command is under way: how far it has gone, in document pixels, but for the drag that is on. */
   private _moved: Point | null = null;
   private _message: string | null = null;
+  /** What was edited as it was said. */
+  private _messageAbout = '';
   private _messageTimer: ReturnType<typeof setTimeout> | undefined;
   /** What a screen reader is told: the last message, or change of what is selected. */
   status = '';
@@ -164,6 +168,7 @@ export class SelectionController {
   say(message: string) {
     clearTimeout(this._messageTimer);
     this._message = this.status = message;
+    this._messageAbout = this._host.edited();
     this._messageTimer = setTimeout(() => this.hush(), MESSAGE_MS);
     this._host.changed();
   }
@@ -176,6 +181,11 @@ export class SelectionController {
     if (this.status === this._message) this.status = '';
     this._message = null;
     this._host.changed();
+  }
+
+  /** Takes off one that was about something else than what is edited now. */
+  hushOld() {
+    if (this._message !== null && this._messageAbout !== this._host.edited()) this.hush();
   }
 
   /** Something else is selected now. */
@@ -652,17 +662,25 @@ export class SelectionController {
   private _pick(at: Point, how: SelectMode) {
     const { docWidth, docHeight } = this._host.view(), x = Math.floor(at.x), y = Math.floor(at.y);
     if (x < 0 || y < 0 || x >= docWidth || y >= docHeight) return this._apply(null, how);
-    const options = this._host.options(), layer = this._host.layer();
-    if (!options.allLayers && !layer?.visible) return this.say(HIDDEN_LAYER);
-    this._find(options.allLayers ? null : layer!.id, source => selectAlike(source, x, y, options), mask => this._apply(mask, how));
+    // Where the active layer has no pixels, a group's say, it looks at the picture.
+    const options = this._host.options(), layer = options.allLayers ? null : this._host.layer();
+    if (layer?.hidden) return this.say(layer.hidden);
+    this._find(layer?.id ?? null, source => selectAlike(source, x, y, options), mask => this._apply(mask, how));
   }
 
-  /** Selects a layer's pixels by their alpha, whether it is shown or not. */
+  /** Selects a layer's pixels by their alpha, or a group's as they look together, whether it is shown or not. */
   selectLayer(layerId: string, how: SelectMode) {
     this._find(layerId, fromAlpha, mask => {
       if (mask.bounds) this._apply(mask, this._mode(how));
       else this.say(EMPTY_LAYER);
     });
+  }
+
+  /** Selects what a mask of the document's size covers. */
+  selectMask(mask: Mask, how: SelectMode) {
+    if (!mask.bounds) return this.say(EMPTY_MASK);
+    const steps = function* () { return mask; };
+    this.jobs.start({ begin: () => ({ steps: this._withOutline(steps()) }), done: () => this._apply(mask, this._mode(how)) });
   }
 
   private _find(layerId: string | null, find: (source: PixelSource) => Generator<void, Mask>, done: (mask: Mask) => void) {

@@ -18,10 +18,11 @@ export function setup({ width = 400, height = 300, zoom = 1, view = { width: 800
     tool: vi.fn((): ToolType => 'select'),
     options: () => options,
     mode: vi.fn((): SelectMode => 'new'),
-    layer: vi.fn((): { id: string; visible: boolean } | null => ({ id: 'l1', visible: true })),
+    layer: vi.fn((): { id: string; hidden: string | null } | null => ({ id: 'l1', hidden: null })),
     pixels: (id: string | null) => pixels.get(id ?? 'visible') ?? null,
     selection: () => selection,
     view: () => ({ ...at, ...view, docWidth: width, docHeight: height }),
+    edited: () => 'l1',
     editable: () => true,
     select: vi.fn((mask: Mask | null) => {
       selection = mask?.bounds ? mask : null;

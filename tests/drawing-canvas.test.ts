@@ -7,6 +7,7 @@ import {
   makeState,
   makeTransformManagerStub,
 } from './helpers.ts';
+import { installPixelCanvas } from './pixel-canvas.ts';
 
 function setupCanvas({
   width = 100,
@@ -454,6 +455,7 @@ describe('DrawingCanvas', () => {
   });
 
   it('crops only within the document, which may have changed size under the rectangle', () => {
+    installPixelCanvas();
     const { canvas, layers } = setupCanvas({ width: 100, height: 80 });
     (canvas as any)._cropRectValue = { x: 50, y: 40, w: 300, h: 200 };
     const crop = vi.fn();
@@ -721,8 +723,8 @@ describe('DrawingCanvas', () => {
     (canvas as any)._ctx.value.state.activeTool = 'pencil';
     (canvas as any)._onPointerUp({ clientX: 60, clientY: 60, pointerId: 1 } as PointerEvent);
 
-    expect((canvas as any)._moveTempCanvas).toBeNull();
-    expect((canvas as any)._moveStartPoint).toBeNull();
+    expect((canvas as any)._move).toBeNull();
+    expect((canvas as any)._beforeDrawCanvas).toBeNull();
     expect((canvas as any)._history.length).toBeGreaterThan(0);
   });
 

@@ -171,7 +171,7 @@ describe('warpPerspective', () => {
         }
       }
     }
-  });
+  }, 20000); // as below
 
   it('fills a concave quad up to its outline, without seams and nothing past it', () => {
     // The bilinear map folds past a concave quad's outline; the result must

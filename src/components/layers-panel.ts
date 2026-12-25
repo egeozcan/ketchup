@@ -1,26 +1,82 @@
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, svg, css, nothing } from 'lit';
 import { createThrottledScheduler } from '../utils/raf-throttle.js';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
-import type { Layer } from '../types.js';
-import { BLEND_MODE_LABELS } from '../engine/types.js';
+import { isPixelLayer, type Layer } from '../types.js';
+import { ADJUSTMENTS } from '../engine/adjustments.js';
+import { maskPicture } from '../engine/layer-mask.js';
+import { itemOf, stepPlace, type Place } from '../engine/layer-tree.js';
+import type { Mask } from '../engine/mask.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
-import { IS_MAC, MOD_KEY } from '../utils/platform.js';
+import { moveInMenu } from '../utils/menu-keys.js';
+import { IS_MAC } from '../utils/platform.js';
 import { modeForKeys } from '../tools/selection-options.js';
+import {
+  LAYER_COMMANDS, layerCommandForKey, layerCommandLabel, layerCommandRefusal, layerCommandTitle, layerMenu, maskCommandFor, type LayerCommand,
+} from './layer-commands.js';
+import { LayerDrag, listScrolls, ROW_BUTTONS, type Drop } from './layer-drag.js';
+import { insetOf, layerRowStyles, MASK_ALONE_ENDS, renderLayerRow, type LayerListLook, type LayerRowHost } from './layer-row.js';
+
+const icon = (body: ReturnType<typeof svg>) => svg`
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+
+const more = icon(svg`<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>`);
+const done = icon(svg`<path d="M5 12.5l5 5 9-11"/>`);
+const adjustment = icon(svg`<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>`);
+
+/** The commands that have a button below the list: with a word under it on the phone, where there are no tooltips. */
+const BUTTONS: Partial<Record<LayerCommand, { word: string; icon: ReturnType<typeof icon> }>> = {
+  'add': { word: 'Add', icon: icon(svg`<path d="M12 5v14M5 12h14"/>`) },
+  'group': { word: 'Group', icon: icon(svg`<path d="M3 6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/>`) },
+  'add-mask': { word: 'Mask', icon: icon(svg`<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3.5"/>`) },
+  'merge': { word: 'Merge', icon: icon(svg`<path d="M12 3v11M7 9.5l5 5 5-5M5 20h14"/>`) },
+  'duplicate': { word: 'Duplicate', icon: icon(svg`<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>`) },
+  'delete': { word: 'Delete', icon: icon(svg`<path d="M3 6h18M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>`) },
+};
+
+/** The bar's buttons, but for that with the adjustments, and those it has while layers are being chosen. */
+const BAR: readonly LayerCommand[] = ['add', 'group', 'add-mask', 'delete'];
+const CHOOSING_BAR: readonly LayerCommand[] = ['group', 'merge', 'duplicate', 'delete'];
+
+/** What is said when layers have been moved: where they are now. */
+function whereMoved(before: readonly Layer[], after: readonly Layer[], ids: readonly string[]): string {
+  // The topmost is in none of the others.
+  const id = ids.at(-1)!, was = itemOf(before, id), now = itemOf(after, id);
+  if (!was || !now) return '';
+  const from = was.parent?.layer, to = now.parent?.layer;
+  const beside = after.filter(layer => layer.parent === to?.id && (layer === now.layer || !ids.includes(layer.id)));
+  const below = beside[beside.indexOf(now.layer) - 1];
+  const where = from?.id !== to?.id ? (to ? `in ${to.name}` : `out of ${from!.name}`)
+    : below ? `above ${below.name}` : to ? `at the bottom of ${to.name}` : 'at the bottom';
+  const base = now.base?.layer;
+  const clipping = base && base.id !== was.base?.layer.id ? `, clipped to ${base.name}` : was.base && !base ? ', no longer clipped' : '';
+  return `${ids.length > 1 ? `${ids.length} layers` : now.layer.name}, now ${where}${clipping}`;
+}
 
 @customElement('layers-panel')
 export class LayersPanel extends LitElement {
-  static override styles = css`
+  static override styles = [layerRowStyles, css`
     :host {
       display: flex;
       flex-direction: column;
       font-family: system-ui, -apple-system, sans-serif;
       font-size: 0.8125rem;
       color: #ddd;
+      -webkit-user-select: none;
       user-select: none;
+      -webkit-touch-callout: none;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
     }
 
     /* ── Panel (expanded) ─────────────────────── */
@@ -29,9 +85,6 @@ export class LayersPanel extends LitElement {
       flex-direction: column;
       flex: 1;
       overflow: hidden;
-    }
-
-    .panel.collapsed {
     }
 
     /* ── Collapsed strip ──────────────────────── */
@@ -112,230 +165,49 @@ export class LayersPanel extends LitElement {
     /* ── Layer list ────────────────────────────── */
     .layer-list {
       flex: 1;
+      min-height: 0;
       overflow-y: auto;
       overflow-x: hidden;
+      overscroll-behavior: contain;
       scrollbar-width: thin;
       scrollbar-color: #555 transparent;
     }
 
-    /* ── Layer row ─────────────────────────────── */
-    .layer-row {
+    /* Nothing that is drawn while a row is dragged makes it longer. */
+    .rows {
       position: relative;
-      display: flex;
-      flex-direction: column;
-      padding: 6px 8px;
-      min-height: 44px;
-      background: #3a3a3a;
-      border-bottom: 1px solid #333;
-      cursor: pointer;
-      transition: background 0.1s ease;
-      touch-action: none;
-    }
-
-    .layer-row.dragging {
-      opacity: 0.4;
-    }
-
-    .layer-row.drop-above::before {
-      content: '';
-      position: absolute;
-      top: -1px;
-      left: 0;
-      right: 0;
-      height: 2px;
-      background: #5b8cf7;
-    }
-
-    .layer-row.drop-below::after {
-      content: '';
-      position: absolute;
-      bottom: -1px;
-      left: 0;
-      right: 0;
-      height: 2px;
-      background: #5b8cf7;
-    }
-
-    .layer-row:hover {
-      background: #424242;
-    }
-
-    .layer-row.active {
-      background: #3a3a5c;
-    }
-
-    .layer-row-main {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      min-height: 24px;
-      cursor: grab;
-    }
-
-    .layer-row-main:active {
-      cursor: grabbing;
-    }
-
-    /* ── Visibility button ─────────────────────── */
-    .vis-btn {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 24px;
-      height: 24px;
-      border: none;
-      border-radius: 4px;
-      background: transparent;
-      color: #bbb;
-      cursor: pointer;
-      padding: 0;
-      flex-shrink: 0;
-    }
-
-    .vis-btn:hover {
-      background: #555;
-      color: #fff;
-    }
-
-    .vis-btn.hidden {
-      color: #666;
-    }
-
-    .vis-btn svg {
-      width: 14px;
-      height: 14px;
-    }
-
-    /* ── Lock transparency button ──────────────── */
-    .lock-btn {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 24px;
-      height: 24px;
-      border: none;
-      border-radius: 4px;
-      background: transparent;
-      color: #666;
-      cursor: pointer;
-      padding: 0;
-      flex-shrink: 0;
-    }
-
-    .lock-btn:hover {
-      background: #555;
-      color: #fff;
-    }
-
-    .lock-btn[aria-pressed='true'] {
-      color: #f2c14e;
-    }
-
-    .lock-btn svg {
-      width: 14px;
-      height: 14px;
-    }
-
-    /* ── Layer thumbnail ──────────────────────── */
-    .layer-thumb {
-      width: 48px;
-      height: 36px;
-      border-radius: 3px;
-      border: 1px solid #555;
-      flex-shrink: 0;
-    }
-
-    /* ── Layer name ─────────────────────────────── */
-    .layer-name {
-      flex: 1;
-      min-width: 0;
       overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-size: 0.75rem;
-      line-height: 22px;
     }
 
-    .layer-name-input {
-      flex: 1;
-      min-width: 0;
-      font-size: 0.75rem;
-      background: #222;
-      border: 1px solid #5b8cf7;
-      border-radius: 3px;
-      color: #ddd;
-      padding: 1px 4px;
-      outline: 2px solid transparent;
-      font-family: inherit;
+    /* Where what is dragged would go, as far in as it will be there. */
+    .drop-line {
+      position: absolute;
+      right: 0;
+      z-index: 2;
+      height: 2px;
+      margin-top: -1px;
+      background: #5b8cf7;
+      pointer-events: none;
     }
 
-    /* ── Reorder buttons ───────────────────────── */
-    /* Every button in the row is at least 24px square (WCAG 2.5.8 target
-       size); no other spacing keeps two stacked arrows clear of each other. */
-    .reorder-btns {
-      display: flex;
-      flex-direction: column;
-      gap: 0px;
-      flex-shrink: 0;
-    }
-
-    .reorder-btn {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 24px;
-      height: 24px;
-      border: none;
-      border-radius: 3px;
-      background: transparent;
-      color: #888;
-      cursor: pointer;
-      font-size: 0.5rem;
-      padding: 0;
-      line-height: 1;
-    }
-
-    .reorder-btn:hover:not([aria-disabled="true"]) {
-      background: #555;
-      color: #fff;
-    }
-
-    /* Not :disabled: a button at the end of the list keeps keyboard focus
-       (it would jump to the other one, and a repeated key move it back). */
-    .reorder-btn[aria-disabled="true"] {
-      opacity: 0.25;
-      cursor: default;
-    }
-
-    /* ── Opacity slider ────────────────────────── */
-    .opacity-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      margin-top: 4px;
-      padding-left: 26px;
-    }
-
-    .opacity-row input[type="range"] {
-      flex: 1;
-      height: 4px;
-      accent-color: #5b8cf7;
-      min-width: 0;
-    }
-
-    .opacity-value {
-      font-size: 0.6875rem;
-      color: #aaa;
-      min-width: 28px;
-      text-align: right;
+    .drop-line::before {
+      content: '';
+      position: absolute;
+      top: -3px;
+      left: -4px;
+      box-sizing: border-box;
+      width: 8px;
+      height: 8px;
+      border: 2px solid #5b8cf7;
+      border-radius: 50%;
+      background: #2c2c2c;
     }
 
     /* ── Action bar ────────────────────────────── */
     .action-bar {
       display: flex;
-      justify-content: center;
-      gap: 6px;
-      padding: 6px 8px;
+      justify-content: space-evenly;
+      padding: 4px 2px;
       border-top: 1px solid #444;
       flex-shrink: 0;
     }
@@ -345,36 +217,82 @@ export class LayersPanel extends LitElement {
       align-items: center;
       justify-content: center;
       gap: 4px;
+      box-sizing: border-box;
+      min-width: 32px;
+      height: 28px;
       border: none;
       border-radius: 6px;
       background: transparent;
       color: #bbb;
       cursor: pointer;
       font-size: 0.6875rem;
-      padding: 4px 10px;
+      padding: 0 6px;
       font-family: inherit;
-      transition: all 0.15s ease;
+      transition: background 0.15s ease, color 0.15s ease;
     }
 
-    .action-btn:hover:not(:disabled) {
+    .action-btn[aria-expanded='true'] {
       background: #444;
       color: #fff;
     }
 
-    .action-btn:disabled {
+    /* (By touch it would stay after the tap.) */
+    @media (hover: hover) {
+      .action-btn:hover:not([aria-disabled='true']) {
+        background: #444;
+        color: #fff;
+      }
+    }
+
+    /* Not :disabled, or the keyboard would lose its place. */
+    .action-btn[aria-disabled='true'] {
       opacity: 0.3;
       cursor: default;
     }
 
     .action-btn svg {
-      width: 14px;
-      height: 14px;
+      width: 16px;
+      height: 16px;
     }
 
-    /* ── Context menu ──────────────────────────── */
-    .context-menu {
+    .caption {
+      display: none;
+    }
+
+    [data-command='done'] .caption {
+      display: inline;
+    }
+
+    .touch .action-bar {
+      padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
+    }
+
+    .touch .action-btn {
+      flex: 1;
+      flex-direction: column;
+      gap: 3px;
+      height: 48px;
+      padding: 0;
+    }
+
+    .touch .action-btn svg {
+      width: 20px;
+      height: 20px;
+    }
+
+    .touch .caption {
+      display: inline;
+    }
+
+    /* ── Menus ─────────────────────────────────── */
+    /* The context menu and those of the bar's buttons, put in place by _fitMenu. */
+    .menu {
       position: fixed;
       z-index: 300;
+      box-sizing: border-box;
+      max-height: 100vh;
+      max-height: 100dvh;
+      overflow-y: auto;
       background: #2a2a2a;
       border: 1px solid #555;
       border-radius: 6px;
@@ -383,69 +301,83 @@ export class LayersPanel extends LitElement {
       box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
     }
 
-    .context-menu-item {
-      display: block;
+    .menu button {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
       width: 100%;
-      padding: 6px 14px;
+      min-height: 28px;
+      padding: 4px 14px;
       border: none;
       background: transparent;
       color: #ddd;
       font-size: 0.8125rem;
       font-family: inherit;
       text-align: left;
+      white-space: nowrap;
       cursor: pointer;
     }
 
-    .context-menu-item:hover:not(:disabled) {
+    .menu button:focus {
+      outline: none;
+    }
+
+    .menu button:hover,
+    .menu button:focus-visible {
       background: #5b8cf7;
       color: #fff;
     }
 
-    .context-menu-item:disabled {
-      color: #666;
+    .menu button[aria-disabled='true'] {
+      background: none;
+      color: #777;
       cursor: default;
     }
 
-    /* ── Dropdown menu ─────────────────────────── */
-    .action-bar-wrapper {
-      position: relative;
+    .menu button[aria-disabled='true']:focus-visible {
+      background: #3a3a3a;
     }
 
-    .dropdown-menu {
-      position: absolute;
-      bottom: 100%;
-      right: 0;
-      margin-bottom: 4px;
-      background: #2a2a2a;
-      border: 1px solid #555;
-      border-radius: 6px;
-      padding: 4px 0;
-      min-width: 160px;
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
-      z-index: 300;
+    .menu kbd {
+      color: #999;
+      font: inherit;
+      font-size: 0.75rem;
     }
 
-    .dropdown-menu button {
-      display: block;
-      width: 100%;
-      padding: 6px 14px;
+    .menu button:hover kbd,
+    .menu button:focus-visible kbd {
+      color: inherit;
+    }
+
+    .menu [aria-disabled='true'] kbd {
+      visibility: hidden;
+    }
+
+    .touch .menu button {
+      min-height: 40px;
+    }
+
+    /* The sidebar of a wide touch screen: a tablet, or a phone on its side. */
+    @media (pointer: coarse) {
+      .panel .action-btn,
+      .panel .menu button {
+        min-height: 36px;
+      }
+    }
+
+    .refusal {
+      flex-shrink: 0;
+      padding: 8px 12px;
+      border-top: 1px solid #444;
+      background: #4a3a20;
+      color: #ffe2b0;
+    }
+
+    .menu hr {
+      margin: 4px 0;
       border: none;
-      background: transparent;
-      color: #ddd;
-      font-size: 0.8125rem;
-      font-family: inherit;
-      text-align: left;
-      cursor: pointer;
-    }
-
-    .dropdown-menu button:hover:not(:disabled) {
-      background: #5b8cf7;
-      color: #fff;
-    }
-
-    .dropdown-menu button:disabled {
-      color: #666;
-      cursor: default;
+      border-top: 1px solid #444;
     }
 
     /* ── Mobile bottom sheet ───────────────────── */
@@ -475,7 +407,6 @@ export class LayersPanel extends LitElement {
       transition: transform 0.3s ease;
       transform: translateY(100%);
       will-change: transform;
-      padding-bottom: env(safe-area-inset-bottom);
     }
 
     .sheet-handle {
@@ -493,44 +424,14 @@ export class LayersPanel extends LitElement {
       background: #666;
     }
 
+    /* Only the list in it scrolls, so that its buttons stay in reach. */
     .sheet-content {
-      flex: 1;
-      overflow-y: auto;
-      touch-action: pan-y;
-      -webkit-overflow-scrolling: touch;
-    }
-
-    .rename-btn {
       display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 28px;
-      height: 28px;
-      border: none;
-      border-radius: 4px;
-      background: transparent;
-      color: #888;
-      cursor: pointer;
-      padding: 0;
-      flex-shrink: 0;
+      flex: 1;
+      flex-direction: column;
+      min-height: 0;
     }
-
-    .rename-btn:hover {
-      background: #444;
-      color: #ddd;
-    }
-
-    .blend-mode-select {
-      width: 100%;
-      background: #444;
-      color: #ddd;
-      border: 1px solid #555;
-      border-radius: 4px;
-      padding: 2px 4px;
-      font-size: 0.75rem;
-      cursor: pointer;
-    }
-  `;
+  `];
 
   private _ctx = new ContextConsumer(this, {
     context: drawingContext,
@@ -567,31 +468,27 @@ export class LayersPanel extends LitElement {
   /** What each thumbnail canvas was last drawn from. */
   private _thumbDrawn = new WeakMap<HTMLCanvasElement, { canvas: HTMLCanvasElement; key: string }>();
 
-  private _onDocClick = () => {
-    this._closeContextMenu();
-    this._dropdownOpen = false;
-  };
+  private _onDocClick = () => this._closeMenus();
 
   private _onDocPointerDown = (e: PointerEvent) => {
-    if ((this._contextMenuOpen || this._dropdownOpen) && !e.composedPath().includes(this)) markDismissingPress(e);
+    if (this._menuOpen && !e.composedPath().includes(this)) markDismissingPress(e);
   };
 
   private _onDocKeyDown = (e: KeyboardEvent) => {
     // A layer name being edited takes its own Escape.
     if (e.key !== 'Escape' || this._editingLayerId || !keyIsForEditorOf(this, e)) return;
     // Seen first (capture) and kept from the app, which would take it to
-    // cancel a float as well: a menu closes, or else the phone's sheet.
+    // cancel a float as well: a drag, a menu, the marks and the phone's sheet
+    // end, one at a time.
+    if (this._drag.moving) this._drag.cancel();
+    else if (this._menuOpen) this._closeMenus(true);
+    // (Typed text is nearer to hand than the marks.)
+    else if (this._marks && !(e.composedPath()[0] instanceof HTMLTextAreaElement)) this._endMarking();
+    else if (this._sheetOpen) this.closeSheet();
+    else return;
+    e.stopPropagation();
     // Nor (preventDefault) a host dialog's close request.
-    if (this._contextMenuOpen || this._dropdownOpen) {
-      e.stopPropagation();
-      e.preventDefault();
-      this._closeContextMenu();
-      this._dropdownOpen = false;
-    } else if (this._sheetOpen) {
-      e.stopPropagation();
-      e.preventDefault();
-      this.closeSheet();
-    }
+    e.preventDefault();
   };
 
   override connectedCallback() {
@@ -608,6 +505,11 @@ export class LayersPanel extends LitElement {
     super.disconnectedCallback();
     (this.getRootNode() as ShadowRoot | Document).removeEventListener('composited', this._onComposited);
     this._thumbnailScheduler.cancel();
+    this._listObserver?.disconnect();
+    this._observedList = null;
+    this._drag.cancel();
+    this._closeMenus();
+    this._sayRefusal('');
     window.removeEventListener('resize', this._onResize);
     document.removeEventListener('click', this._onDocClick);
     document.removeEventListener('pointerdown', this._onDocPointerDown, true);
@@ -624,58 +526,44 @@ export class LayersPanel extends LitElement {
   private _sheetSnapFull = 0;
   private _sheetDragTimestamps: { y: number; t: number }[] = [];
 
+  /**
+   * Whether a drawing has more to it than plain layers: a small picture and
+   * few buttons a row then, so that what is deep in it keeps room for a name.
+   * (The app says so, which gives the panel its width. The phone's sheet has
+   * room enough.)
+   */
+  @property({ type: Boolean }) compact = false;
+
   @state() private _contextMenuOpen = false;
   @state() private _contextMenuX = 0;
   @state() private _contextMenuY = 0;
   @state() private _dropdownOpen = false;
+  @state() private _adjustmentsOpen = false;
 
   /** The layer id currently in rename mode */
   @state() private _editingLayerId: string | null = null;
 
-  /** The layer id currently being dragged */
-  @state() private _draggedLayerId: string | null = null;
+  /** The layers that are marked besides or instead of the active one, for the commands and for dragging. */
+  @state() private _marks: ReadonlySet<string> | null = null;
+  /** Set while presses on rows mark them ("Select layers"). */
+  @state() private _choosing = false;
+  /** The layer that was active when marking began; another ends it. */
+  private _markedFrom: string | null = null;
 
-  private _dragPointerId: number | null = null;
-  private _dragStartY = 0;
-  private _dragCurrentY = 0;
-  private _dragThreshold = 5;
-  private _dragActivated = false;
-
-  /** Track opacity value before drag for undo */
-  private _opacityBefore: number | null = null;
-
-  // ── SVG icons ──────────────────────────────
-
-  private _eyeOpen = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`;
-
-  private _eyeClosed = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
-
-  private _plusIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
-
-  private _trashIcon = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`;
-
-  private _lockOpen = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></svg>`;
-  private _lockClosed = html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
-
-  // ── Lock transparency toggle ───────────────
-
-  private _toggleAlphaLock(layer: Layer, e: Event) {
-    e.stopPropagation();
-    this.ctx.setLayerAlphaLocked(layer.id, !layer.alphaLocked);
-  }
-
-  // ── Visibility toggle ──────────────────────
-
-  private _toggleVisibility(layer: Layer, e: Event) {
-    e.stopPropagation();
-    this.ctx.setLayerVisibility(layer.id, !layer.visible);
-  }
+  /** What is spoken of what can only be seen. */
+  @state() private _status = '';
+  /** Why a command can't be used, on the phone, where the sheet covers what the drawing would say. */
+  @state() private _refusal = '';
+  private _refusalTimer = 0;
 
   // ── Inline rename ──────────────────────────
 
-  private _startRename(layerId: string, e: Event) {
-    e.stopPropagation();
+  /** Whether the name was a button with the keyboard's focus, which it gets back. */
+  private _renamedByKey = false;
+
+  private _startRename(layerId: string, byKey = false) {
     this._editingLayerId = layerId;
+    this._renamedByKey = byKey;
   }
 
   private _commitRename(layerId: string, input: HTMLInputElement) {
@@ -691,167 +579,114 @@ export class LayersPanel extends LitElement {
     // Stop all keydown events from reaching the app-level shortcut handler
     // (Backspace/Delete triggers deleteSelection, Ctrl+Z triggers undo, etc.)
     e.stopPropagation();
-    if (e.key === 'Enter') {
-      this._commitRename(layerId, e.target as HTMLInputElement);
-      // The input goes; focus would fall to the page.
-      focusEditor(this);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      this._editingLayerId = null;
-      focusEditor(this);
-    }
+    if (e.key !== 'Enter' && e.key !== 'Escape') return;
+    // Enter would go on to press what gets the focus, and Escape to a host's dialog.
+    e.preventDefault();
+    if (e.key === 'Enter') this._commitRename(layerId, e.target as HTMLInputElement);
+    else this._editingLayerId = null;
+    // The input goes; focus would fall to the page.
+    if (this._renamedByKey) void this.updateComplete.then(() => this._focusName(layerId));
+    else focusEditor(this);
   }
 
   private _onRenameBlur(layerId: string, e: FocusEvent) {
     this._commitRename(layerId, e.target as HTMLInputElement);
   }
 
-  // ── Reorder ────────────────────────────────
+  // ── Moving layers ──────────────────────────
 
-  private _moveUp(layer: Layer, e: Event) {
-    e.stopPropagation();
-    const layers = this.ctx.state.layers;
-    const idx = layers.findIndex(l => l.id === layer.id);
-    if (idx < layers.length - 1) {
-      this._reorderFrom(e, layer.id, idx + 1);
-    }
+  /** A move the app has been asked for, and the button it was asked with, if that has the focus. */
+  private _moved: { ids: readonly string[]; before: readonly Layer[]; button?: string } | null = null;
+
+  private _move(ids: readonly string[], place: Place, button?: string) {
+    this._moved = { ids, before: this.ctx.state.layers, button };
+    // Where nothing moves, a later change of the stack isn't this one.
+    if (!this.ctx.moveLayers(ids, place)) this._moved = null;
   }
 
-  private _moveDown(layer: Layer, e: Event) {
-    e.stopPropagation();
-    const layers = this.ctx.state.layers;
-    const idx = layers.findIndex(l => l.id === layer.id);
-    if (idx > 0) {
-      this._reorderFrom(e, layer.id, idx - 1);
-    }
+  /** Moves a layer a row up or down, into open groups and out again. */
+  private _step(id: string, up: boolean, e: Event) {
+    const place = stepPlace(this.ctx.state.layers, id, up), button = e.currentTarget as HTMLButtonElement | null;
+    // The button pressed loses the focus with the row's move.
+    if (place) this._move([id], place, button && this.shadowRoot?.activeElement === button ? button.title : undefined);
   }
 
-  /** A Move up/down button's press, whose focus the row's move would drop. */
-  private _reorderFrom(e: Event, layerId: string, toIndex: number) {
-    const button = e.currentTarget as HTMLButtonElement | null;
-    if (button && this.shadowRoot?.activeElement === button) {
-      this._focusAfterReorder = { layerId, toIndex, title: button.title };
-    }
-    this.ctx.reorderLayer(layerId, toIndex);
+  /** Once a moved row is drawn in its new place, its button is focused again. */
+  private _afterMove() {
+    const moved = this._moved;
+    if (!moved || this.ctx.state.layers === moved.before) return;
+    this._moved = null;
+    const row = this._rowOf(moved.ids[0]);
+    if (!row) return;
+    if (moved.button) row.querySelector<HTMLButtonElement>(`.reorder-btn[title="${moved.button}"]`)?.focus({ preventScroll: true });
+    this._scrollTo(row);
   }
 
-  private _focusAfterReorder: { layerId: string; toIndex: number; title: string } | null = null;
+  private _drag = new LayerDrag({
+    layers: () => this.ctx.state.layers,
+    list: () => this._list,
+    idsFor: id => this._idsFor(id),
+    dropLayers: (ids, place) => this._move(ids, place),
+    openGroup: id => this.ctx.setGroupClosed(id, false),
+    requestUpdate: () => this.requestUpdate(),
+  });
 
-  /** Once the moved row is drawn in its new place, focus its button again. */
-  private _restoreReorderFocus() {
-    const pending = this._focusAfterReorder;
-    if (!pending || this.ctx.state.layers[pending.toIndex]?.id !== pending.layerId) return;
-    this._focusAfterReorder = null;
-    const row = this.shadowRoot?.querySelector(`[data-layer-id="${pending.layerId}"]`);
-    row?.querySelector<HTMLButtonElement>(`.reorder-btn[title="${pending.title}"]`)?.focus();
+  private _onListPointerUp = (e: PointerEvent) => {
+    this._drag.onPointerUp(e);
+    this._leaveName();
+  };
+
+  // ── Marking several ────────────────────────
+
+  /** The marked layers, or null without any: what a command, by shortcut too, is for instead of the active one. */
+  get markedLayers(): readonly string[] | null {
+    const marks = this._marks;
+    return marks && this.ctx.state.layers.filter(({ id }) => marks.has(id)).map(({ id }) => id);
   }
 
-  // ── Pointer-based reorder ─────────────────
-
-  private _onReorderPointerDown(layer: Layer, e: PointerEvent) {
-    if (e.button !== 0) return;
-    // A control in the row (the opacity slider, say) has a drag of its own.
-    if ((e.composedPath()[0] as Element).closest?.('input, select, button, textarea')) return;
-    this._draggedLayerId = layer.id;
-    this._dragPointerId = e.pointerId;
-    this._dragStartY = e.clientY;
-    this._dragCurrentY = e.clientY;
-    this._dragActivated = false;
-    this._dragTarget = e.currentTarget as HTMLElement;
+  /** What a command is for that a row was used for: all that are marked with it, or it alone. */
+  private _idsFor(id: string): readonly string[] {
+    return this._marks?.has(id) ? this.markedLayers! : [id];
   }
 
-  private _dragTarget: HTMLElement | null = null;
-
-  private _onReorderPointerMove(e: PointerEvent) {
-    if (this._dragPointerId !== e.pointerId || !this._draggedLayerId) return;
-    this._dragCurrentY = e.clientY;
-
-    if (!this._dragActivated) {
-      if (Math.abs(this._dragCurrentY - this._dragStartY) < this._dragThreshold) return;
-      this._dragActivated = true;
-      if (this._dragTarget) {
-        this._dragTarget.setPointerCapture(e.pointerId);
-      }
-    }
-
-    this._clearDropIndicators();
-    const rows = this.shadowRoot?.querySelectorAll('.layer-row');
-    if (!rows) return;
-
-    for (const row of rows) {
-      const rect = (row as HTMLElement).getBoundingClientRect();
-      if (this._dragCurrentY >= rect.top && this._dragCurrentY <= rect.bottom) {
-        const midY = rect.top + rect.height / 2;
-        if (this._dragCurrentY < midY) {
-          row.classList.add('drop-above');
-        } else {
-          row.classList.add('drop-below');
-        }
-        break;
-      }
-    }
+  private get _commandIds(): readonly string[] {
+    return this.markedLayers ?? [this.ctx.state.activeLayerId];
   }
 
-  private _onReorderPointerUp(e: PointerEvent) {
-    if (this._dragPointerId !== e.pointerId) return;
-
-    const draggedId = this._draggedLayerId;
-    if (!draggedId || !this._dragActivated) {
-      this._clearDragState();
-      return;
-    }
-
-    const rows = this.shadowRoot?.querySelectorAll('.layer-row');
-    if (!rows) {
-      this._clearDragState();
-      return;
-    }
-
-    let targetId: string | null = null;
-    let dropAbove = false;
-
-    for (const row of rows) {
-      const rect = (row as HTMLElement).getBoundingClientRect();
-      if (this._dragCurrentY >= rect.top && this._dragCurrentY <= rect.bottom) {
-        targetId = (row as HTMLElement).dataset.layerId ?? null;
-        const midY = rect.top + rect.height / 2;
-        dropAbove = this._dragCurrentY < midY;
-        break;
-      }
-    }
-
-    if (targetId && targetId !== draggedId) {
-      const layers = this.ctx.state.layers;
-      const targetArrayIdx = layers.findIndex(l => l.id === targetId);
-      if (targetArrayIdx !== -1) {
-        let newArrayIdx = dropAbove ? targetArrayIdx + 1 : targetArrayIdx;
-        const draggedArrayIdx = layers.findIndex(l => l.id === draggedId);
-        if (draggedArrayIdx < newArrayIdx) newArrayIdx -= 1;
-        newArrayIdx = Math.max(0, Math.min(layers.length - 1, newArrayIdx));
-        if (draggedArrayIdx !== newArrayIdx) {
-          this.ctx.reorderLayer(draggedId, newArrayIdx);
-        }
-      }
-    }
-
-    this._clearDragState();
+  private _mark(ids: Iterable<string>) {
+    const marks = new Set(ids), active = this.ctx.state.activeLayerId;
+    this._markedFrom = active;
+    // The active one alone is what there is without marks.
+    this._marks = this._choosing || marks.size > (marks.has(active) ? 1 : 0) ? marks : null;
   }
 
-  private _onReorderPointerCancel(_e: PointerEvent) {
-    this._clearDragState();
+  private _toggleMark(id: string) {
+    const marks = new Set(this._marks ?? [this.ctx.state.activeLayerId]);
+    if (!marks.delete(id) || !this._marks) marks.add(id);
+    this._mark(marks);
   }
 
-  private _clearDropIndicators() {
-    const rows = this.shadowRoot?.querySelectorAll('.layer-row');
-    rows?.forEach(row => row.classList.remove('drop-above', 'drop-below'));
+  /** Marks the rows from the active one to this one, or this one alone if that isn't listed. */
+  private _markTo(id: string, also: Iterable<string>) {
+    const rows = this._rows.map(layer => layer.id), to = rows.indexOf(id), from = rows.indexOf(this.ctx.state.activeLayerId);
+    this._mark([...also, ...rows.slice(Math.min(from < 0 ? to : from, to), Math.max(from, to) + 1)]);
   }
 
-  private _clearDragState() {
-    this._draggedLayerId = null;
-    this._dragPointerId = null;
-    this._dragActivated = false;
-    this._dragTarget = null;
-    this._clearDropIndicators();
+  /** By key, the focus goes on to the rows, and back to where it came from at the end. */
+  private _startChoosing(byKey: boolean) {
+    this._choosing = true;
+    this._mark(this._commandIds);
+    if (byKey) void this.updateComplete.then(() => this._focusName(this.ctx.state.activeLayerId));
+  }
+
+  private _stopChoosing(byKey: boolean) {
+    this._endMarking();
+    if (byKey) void this.updateComplete.then(() => this.shadowRoot?.querySelector<HTMLElement>('.more-btn')?.focus());
+  }
+
+  private _endMarking() {
+    this._marks = this._markedFrom = null;
+    this._choosing = false;
   }
 
   // ── Mobile bottom sheet ─────────────────────
@@ -881,6 +716,9 @@ export class LayersPanel extends LitElement {
     if (this._sheetOpen && !this._sheetDragging) {
       this._recalcSnapPoints();
     }
+    // A phone that is turned, or whose keyboard comes for a name.
+    const row = this._ctx.value && this._rowOf(this._editingLayerId ?? this.ctx.state.activeLayerId);
+    if (row) this._scrollTo(row);
   };
 
   private _recalcSnapPoints() {
@@ -951,65 +789,141 @@ export class LayersPanel extends LitElement {
     this._sheetY = distToHalf < distToFull ? this._sheetSnapHalf : this._sheetSnapFull;
   }
 
-  // ── Opacity ────────────────────────────────
+  // ── Menus ──────────────────────────────────
 
-  private _onOpacityPointerDown(layer: Layer) {
-    this._opacityBefore = layer.opacity;
+  private get _menuOpen(): boolean {
+    return this._contextMenuOpen || this._dropdownOpen || this._adjustmentsOpen;
   }
 
-  private _onOpacityInput(layerId: string, e: Event) {
-    // Capture the "before" value on the first input event if pointerdown
-    // didn't fire (keyboard-driven slider changes skip pointerdown).
-    if (this._opacityBefore === null) {
-      const layer = this._getLayerById(layerId);
-      if (layer) this._opacityBefore = layer.opacity;
-    }
-    const value = Number((e.target as HTMLInputElement).value) / 100;
-    this.ctx.setLayerOpacity(layerId, value);
-  }
+  /** Whether the open menu was opened by key: the focus goes back to where that was. */
+  private _menuByKey = false;
 
-  private _onOpacityChange(layerId: string, e: Event) {
-    const after = Number((e.target as HTMLInputElement).value) / 100;
-    const before = this._opacityBefore;
-    this._opacityBefore = null;
-    if (before !== null && before !== after) {
-      this.dispatchEvent(new CustomEvent('commit-opacity', {
-        bubbles: true,
-        composed: true,
-        detail: { layerId, before, after },
-      }));
-    }
-  }
-
-  // ── Context menu ───────────────────────────
-
-  private _onContextMenu(e: MouseEvent, layerId: string) {
+  private _onContextMenu(id: string, e: MouseEvent) {
     e.preventDefault();
-    this._selectLayer(layerId);
+    // A long press by touch is a hold here (LayerDrag), and the ⋯ menu has all of it. (Not every browser says what an event was made with.)
+    if (((e as PointerEvent).pointerType || this._drag.pressedWith) === 'touch') return;
+    if (!this._marks?.has(id)) {
+      this._endMarking();
+      this._selectLayer(id);
+    }
     this._contextMenuX = e.clientX;
     this._contextMenuY = e.clientY;
-    this._contextMenuOpen = true;
+    this._showMenu('context', e.button !== 2 && !e.ctrlKey);
   }
 
-  private _closeContextMenu() {
-    this._contextMenuOpen = false;
+  private _showMenu(which: 'context' | 'dropdown' | 'adjustments', byKey: boolean) {
+    this._contextMenuOpen = which === 'context';
+    this._dropdownOpen = which === 'dropdown';
+    this._adjustmentsOpen = which === 'adjustments';
+    this._menuByKey = byKey;
+    void this.updateComplete.then(() => this._menuItems[0]?.focus({ preventScroll: true }));
   }
 
-  /** Keeps a menu opened near the window's right or bottom edge inside it. */
-  private _fitContextMenu() {
-    const menu = this.shadowRoot?.querySelector<HTMLElement>('.context-menu');
-    if (!menu) return;
-    const rect = menu.getBoundingClientRect();
-    // Where it is drawn against where it was put: inside the phone's sheet,
-    // which is transformed, `fixed` is relative to the sheet, not the window.
-    const ox = rect.left - this._contextMenuX, oy = rect.top - this._contextMenuY;
-    const x = Math.max(0, Math.min(this._contextMenuX, window.innerWidth - rect.width));
-    const y = Math.max(0, Math.min(this._contextMenuY, window.innerHeight - rect.height));
-    // Straight onto the element: the menu is already drawn, and this needs no second render.
-    if (ox || oy || x !== this._contextMenuX || y !== this._contextMenuY) {
-      menu.style.left = `${x - ox}px`;
-      menu.style.top = `${y - oy}px`;
+  private get _menuItems(): HTMLButtonElement[] {
+    return [...this.shadowRoot?.querySelectorAll<HTMLButtonElement>('.menu button') ?? []];
+  }
+
+  private _closeMenus(restoreFocus = false) {
+    if (!this._menuOpen) return;
+    const back = this._contextMenuOpen ? '.active .layer-name' : '.action-bar [aria-expanded="true"]';
+    const from = this.shadowRoot?.querySelector<HTMLElement>(back);
+    this._contextMenuOpen = this._dropdownOpen = this._adjustmentsOpen = false;
+    if (!restoreFocus) return;
+    if (this._menuByKey) from?.focus();
+    else focusEditor(this);
+  }
+
+  private _onMenuKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Tab') {
+      // On from where it was opened, since the item goes.
+      this._menuByKey = true;
+      this._closeMenus(true);
+      return;
     }
+    // The shortcuts it shows are the app's, and work in it too.
+    if (layerCommandForKey(e, [], [])) this._closeMenus(true);
+    else moveInMenu(e, this._menuItems);
+  };
+
+
+  /** Puts the open menu where it belongs, by the pointer or above its button, but inside the window. */
+  private _fitMenu() {
+    const menu = this.shadowRoot?.querySelector<HTMLElement>('.menu');
+    if (!menu) return;
+    // Straight onto the element: the menu is already drawn, and this needs no second render.
+    menu.style.left = menu.style.top = '0';
+    // Where that is: inside the phone's sheet, which is transformed, `fixed`
+    // is relative to the sheet, not the window.
+    const { left, top, width, height } = menu.getBoundingClientRect();
+    let x = this._contextMenuX, y = this._contextMenuY;
+    if (!this._contextMenuOpen) {
+      const bar = this.shadowRoot!.querySelector('.action-bar')!.getBoundingClientRect();
+      const button = this.shadowRoot!.querySelector('.action-bar [aria-expanded="true"]')?.getBoundingClientRect();
+      x = this._adjustmentsOpen && button ? (button.left + button.right - width) / 2 : bar.right - width;
+      y = bar.top - 4 - height;
+    }
+    menu.style.left = `${Math.max(0, Math.min(x, window.innerWidth - width)) - left}px`;
+    menu.style.top = `${Math.max(0, Math.min(y, window.innerHeight - height)) - top}px`;
+  }
+
+  /** Does a command, with the marked layers or else the active one, or says why it can't be done. */
+  private _run(command: LayerCommand, ids = this._commandIds) {
+    const refusal = layerCommandRefusal(command, this.ctx.state.layers, ids);
+    // The phone's sheet covers what the drawing says.
+    const covered = refusal !== null && this.ctx.isMobile;
+    this._sayRefusal(covered ? refusal : '');
+    if (!covered) this.ctx.layerCommand(command, ids);
+  }
+
+  private _sayRefusal(refusal: string) {
+    clearTimeout(this._refusalTimer);
+    this._refusal = refusal;
+    if (!refusal) return;
+    this._status = refusal;
+    this._refusalTimer = window.setTimeout(() => { this._refusal = ''; }, 5000);
+  }
+
+  // ── The list ───────────────────────────────
+
+  private get _list(): HTMLElement | null {
+    return this.shadowRoot?.querySelector<HTMLElement>('.layer-list') ?? null;
+  }
+
+  private _rowOf(id: string): HTMLElement | undefined {
+    return [...this._list?.querySelectorAll<HTMLElement>('.layer-row') ?? []].find(row => row.dataset.layerId === id);
+  }
+
+  /** What is listed, from the top: the last in the array first, and not what is in a closed group. */
+  private get _rows(): Layer[] {
+    const { layers } = this.ctx.state;
+    const isFolded = (layer: Layer): boolean => {
+      for (let up = itemOf(layers, layer.id)?.parent; up; up = up.parent) if (up.layer.kind === 'group' && up.layer.closed) return true;
+      return false;
+    };
+    return layers.filter(layer => !isFolded(layer)).reverse();
+  }
+
+  /** Scrolls the list, and nothing around it, until a row can be seen. */
+  private _scrollTo(row: HTMLElement) {
+    const list = this._list;
+    if (!list) return;
+    const { top, bottom } = list.getBoundingClientRect(), box = row.getBoundingClientRect();
+    if (box.top < top) list.scrollTop -= top - box.top;
+    else if (box.bottom > bottom) list.scrollTop += Math.min(box.bottom - bottom, box.top - top);
+  }
+
+  private _listObserver: ResizeObserver | null = null;
+  private _observedList: HTMLElement | null = null;
+
+  /** Has the list know whether there is more in it than it shows: a finger scrolls it then. */
+  private _watchList() {
+    const list = this._list;
+    if (typeof ResizeObserver === 'undefined' || list === this._observedList) return;
+    this._listObserver?.disconnect();
+    this._observedList = list;
+    if (!list) return;
+    this._listObserver = new ResizeObserver(() => list.classList.toggle('scrolls', listScrolls(list)));
+    for (const el of [list, list.querySelector('.rows')!]) this._listObserver.observe(el);
   }
 
   // ── Helpers ────────────────────────────────
@@ -1022,14 +936,79 @@ export class LayersPanel extends LitElement {
     this.ctx.setActiveLayer(id);
   }
 
-  /** Makes the layer the active one; on its thumbnail with Ctrl or Cmd, selects its pixels instead. (On a Mac, Ctrl opens the menu.) */
+  private _focusName(id: string | undefined) {
+    if (id !== undefined) this._rowOf(id)?.querySelector<HTMLElement>('.layer-name')?.focus();
+  }
+
+  /** Has the button that opens an adjustment's editor take the keyboard's focus, if it is there. */
+  focusAdjustment(id: string): boolean {
+    const button = this._rowOf(id)?.querySelector<HTMLElement>('.adjust-btn');
+    button?.focus();
+    return !!button && this.shadowRoot!.activeElement === button;
+  }
+
+  /** A press on a name or a picture, buttons for the keyboard's sake, leaves the keys with the drawing. */
+  private _leaveName() {
+    if (this.shadowRoot?.activeElement?.matches(ROW_BUTTONS)) focusEditor(this);
+  }
+
+  /**
+   * Makes the layer the active one, and on one of the two pictures of a layer
+   * with a mask that the one being edited. With Ctrl or Cmd it is marked
+   * besides that, or on a picture what that shows is selected; with Shift all
+   * rows up to it are marked. (On a Mac, Ctrl opens the menu.)
+   */
   private _onRowClick(id: string, e: MouseEvent) {
-    const held = IS_MAC ? e.metaKey : e.ctrlKey;
-    if (!held || !(e.composedPath()[0] as Element).classList?.contains('layer-thumb')) this._selectLayer(id);
-    else this.ctx.selectLayerPixels(id, modeForKeys({ shift: e.shiftKey, alt: e.altKey }) ?? 'new');
+    const target = e.composedPath()[0] as Element, control = target.closest?.('button, input, select');
+    if (control && !control.matches(ROW_BUTTONS)) return;
+    // (By key it has no number of clicks.)
+    if (e.detail > 0) this._leaveName();
+    const held = IS_MAC ? e.metaKey : e.ctrlKey, onMask = !!control?.matches('[data-mask]');
+    const how = modeForKeys({ shift: e.shiftKey, alt: e.altKey }) ?? 'new';
+    if (held && onMask) this.ctx.selectMask(id, how);
+    else if (held && target.closest?.('[data-pixels]')) this.ctx.selectLayerPixels(id, how);
+    else if (e.shiftKey) this._markTo(id, held || this._choosing ? this._marks ?? [] : []);
+    else if (held || this._choosing) this._toggleMark(id);
+    else {
+      this._endMarking();
+      if (control?.matches('.pic-btn')) this.ctx.editMask(id, onMask);
+      else this._selectLayer(id);
+      // On a phone, where there is no room beside the list, its settings come in place of that.
+      const layer = this._getLayerById(id);
+      if (this.ctx.isMobile && layer?.kind === 'adjustment' && ADJUSTMENTS.has(layer.adjustment.type)) this.ctx.editAdjustment(id, e.detail === 0);
+    }
+  }
+
+  /** From a name, the keyboard goes to the others, folds groups and changes the name. */
+  private _onNameKeyDown(id: string, e: KeyboardEvent) {
+    this._drag.pressedWith = '';
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    const rows = this._rows, at = rows.findIndex(layer => layer.id === id), layer = rows[at];
+    if (!layer) return;
+    const group = layer.kind === 'group' ? layer : null;
+    switch (e.key) {
+      case 'ArrowUp': this._focusName(rows[at - 1]?.id); break;
+      case 'ArrowDown': this._focusName(rows[at + 1]?.id); break;
+      case 'Home': this._focusName(rows[0].id); break;
+      case 'End': this._focusName(rows.at(-1)!.id); break;
+      case 'ArrowLeft':
+        if (group && !group.closed) this.ctx.setGroupClosed(id, true);
+        else this._focusName(layer.parent);
+        break;
+      case 'ArrowRight': if (group) this.ctx.setGroupClosed(id, false); break;
+      case 'F2': this._startRename(id, true); break;
+      default: return;
+    }
+    // Otherwise arrow keys move the drawing's pixels.
+    e.preventDefault();
+    e.stopPropagation();
   }
 
   // ── Render ─────────────────────────────────
+
+  private get _compact(): boolean {
+    return this.compact && !this.ctx.isMobile;
+  }
 
   override render() {
     if (!this._ctx.value) return html``;
@@ -1056,7 +1035,7 @@ export class LayersPanel extends LitElement {
     }
 
     return html`
-      <div class="panel">
+      <div class="panel ${this._compact ? 'compact' : ''}">
         ${this._renderLayersList()}
       </div>
     `;
@@ -1073,7 +1052,7 @@ export class LayersPanel extends LitElement {
         @click=${() => this.closeSheet()}
       ></div>
       <div
-        class="sheet ${this._sheetOpen ? 'open' : ''}"
+        class="sheet touch ${this._sheetOpen ? 'open' : ''}"
         style=${sheetStyle}
       >
         <div
@@ -1092,14 +1071,38 @@ export class LayersPanel extends LitElement {
     `;
   }
 
+  private _rowHost(): LayerRowHost {
+    return {
+      ctx: this.ctx,
+      idsFor: id => this._idsFor(id),
+      run: (command, id) => this._run(command, this._idsFor(id)),
+      runHere: (command, id) => this._run(command, [id]),
+      onRowClick: (id, e) => this._onRowClick(id, e),
+      onNameKeyDown: (id, e) => this._onNameKeyDown(id, e),
+      onContextMenu: (id, e) => this._onContextMenu(id, e),
+      startRename: id => this._startRename(id),
+      renderRename: layer => html`
+        <input
+          class="layer-name-input"
+          aria-label="Layer name"
+          .value=${layer.name}
+          @keydown=${(e: KeyboardEvent) => this._onRenameKeyDown(layer.id, e)}
+          @blur=${(e: FocusEvent) => this._onRenameBlur(layer.id, e)}
+        />`,
+      step: (id, up, e) => this._step(id, up, e),
+    };
+  }
+
   private _renderLayersList() {
-    const { layers, activeLayerId } = this.ctx.state;
-    // Reverse order: top of list = highest z-index = last in array
-    const reversed = [...layers].reverse();
+    const { moving, lifted, drop } = this._drag, { layers } = this.ctx.state, count = this._marks?.size;
+    const look: LayerListLook = {
+      compact: this._compact, marks: this._marks, choosing: this._choosing, renaming: this._editingLayerId, moving, lifted, into: drop?.into ?? null,
+    };
+    const host = this._rowHost();
 
     return html`
       <div class="header">
-        <span class="header-title">Layers</span>
+        <span class="header-title">${count === undefined ? 'Layers' : count === 1 ? '1 layer marked' : `${count} layers marked`}</span>
         <button
           class="collapse-btn"
           title="Hide layers"
@@ -1107,263 +1110,210 @@ export class LayersPanel extends LitElement {
         >&#9664; hide</button>
       </div>
 
-      <div class="layer-list">
-        ${repeat(reversed, layer => layer.id, layer => this._renderLayerRow(layer, layers, activeLayerId))}
-      </div>
-
-      ${this._contextMenuOpen ? html`
-        <div
-          class="context-menu"
-          style="left:${this._contextMenuX}px;top:${this._contextMenuY}px"
-          @click=${(e: Event) => e.stopPropagation()}
-        >
-          <button
-            class="context-menu-item"
-            ?disabled=${layers.findIndex(l => l.id === activeLayerId) === 0}
-            @click=${() => { this.ctx.mergeLayerDown(activeLayerId); this._closeContextMenu(); }}
-          >Merge Down</button>
-          <button
-            class="context-menu-item"
-            ?disabled=${layers.filter(l => l.visible).length < 2}
-            @click=${() => { this.ctx.mergeVisibleLayers(); this._closeContextMenu(); }}
-          >Merge Visible</button>
-          <button
-            class="context-menu-item"
-            ?disabled=${layers.length <= 1}
-            @click=${() => { this.ctx.flattenImage(); this._closeContextMenu(); }}
-          >Flatten Image</button>
-          <button
-            class="context-menu-item"
-            title="Select what is on this layer"
-            @click=${() => { this.ctx.selectLayerPixels(activeLayerId, 'new'); this._closeContextMenu(); }}
-          >Select Pixels</button>
-        </div>
-      ` : nothing}
-
-      <div class="action-bar-wrapper">
-        ${this._dropdownOpen ? html`
-          <div class="dropdown-menu" @click=${(e: Event) => e.stopPropagation()}>
-            <button
-              ?disabled=${layers.findIndex(l => l.id === activeLayerId) === 0}
-              @click=${() => { this.ctx.mergeLayerDown(activeLayerId); this._dropdownOpen = false; }}
-            >Merge Down</button>
-            <button
-              ?disabled=${layers.filter(l => l.visible).length < 2}
-              @click=${() => { this.ctx.mergeVisibleLayers(); this._dropdownOpen = false; }}
-            >Merge Visible</button>
-            <button
-              ?disabled=${layers.length <= 1}
-              @click=${() => { this.ctx.flattenImage(); this._dropdownOpen = false; }}
-            >Flatten Image</button>
-            <button
-              title="Select what is on this layer"
-              @click=${() => { this.ctx.selectLayerPixels(activeLayerId, 'new'); this._dropdownOpen = false; }}
-            >Select Pixels</button>
-          </div>
-        ` : nothing}
-        <div class="action-bar">
-          <button
-            class="action-btn"
-            title="Add layer"
-            @click=${() => this.ctx.addLayer()}
-          >${this._plusIcon} Add</button>
-          <button
-            class="action-btn"
-            title="Delete layer"
-            ?disabled=${layers.length <= 1}
-            @click=${() => this.ctx.deleteLayer(activeLayerId)}
-          >${this._trashIcon} Delete</button>
-          <button
-            class="action-btn"
-            title="More actions"
-            @click=${(e: Event) => { e.stopPropagation(); this._dropdownOpen = !this._dropdownOpen; }}
-          >&#8943;</button>
-        </div>
-      </div>
-    `;
-  }
-
-  private _renderLayerRow(layer: Layer, layers: Layer[], activeLayerId: string) {
-    const isActive = layer.id === activeLayerId;
-    const idx = layers.findIndex(l => l.id === layer.id);
-    const isTop = idx === layers.length - 1;
-    const isBottom = idx === 0;
-    const isEditing = this._editingLayerId === layer.id;
-
-    return html`
-      <div
-        class="layer-row ${isActive ? 'active' : ''} ${this._draggedLayerId === layer.id ? 'dragging' : ''}"
-        data-layer-id=${layer.id}
-        @click=${(e: MouseEvent) => this._onRowClick(layer.id, e)}
-        @contextmenu=${(e: MouseEvent) => this._onContextMenu(e, layer.id)}
-        @pointerdown=${(e: PointerEvent) => this._onReorderPointerDown(layer, e)}
-        @pointermove=${(e: PointerEvent) => this._onReorderPointerMove(e)}
-        @pointerup=${(e: PointerEvent) => this._onReorderPointerUp(e)}
-        @pointercancel=${(e: PointerEvent) => this._onReorderPointerCancel(e)}
+      <div class="layer-list"
+        @pointerdown=${this._drag.onPointerDown}
+        @pointermove=${this._drag.onPointerMove}
+        @pointerup=${this._onListPointerUp}
+        @pointercancel=${this._drag.onPointerCancel}
+        @click=${this._drag.onClick}
+        @touchmove=${this._drag.onTouchMove}
       >
-        <div
-          class="layer-row-main"
-        >
-          <button
-            class="vis-btn ${layer.visible ? '' : 'hidden'}"
-            title=${layer.visible ? 'Hide layer' : 'Show layer'}
-            @click=${(e: Event) => this._toggleVisibility(layer, e)}
-          >
-            ${layer.visible ? this._eyeOpen : this._eyeClosed}
-          </button>
-
-          <canvas class="layer-thumb" width="48" height="36"
-            title=${`${MOD_KEY}click selects this layer's pixels. With Shift it adds them, with Alt it subtracts them.`}></canvas>
-
-          ${isEditing
-            ? html`<input
-                class="layer-name-input"
-                aria-label="Layer name"
-                .value=${layer.name}
-                @keydown=${(e: KeyboardEvent) => this._onRenameKeyDown(layer.id, e)}
-                @blur=${(e: FocusEvent) => this._onRenameBlur(layer.id, e)}
-                @click=${(e: Event) => e.stopPropagation()}
-                ${this._autoFocusDirective()}
-              />`
-            : html`<span
-                class="layer-name"
-                @dblclick=${(e: Event) => this._startRename(layer.id, e)}
-              >${layer.name}</span>`
-          }
-
-          ${this.ctx.isMobile ? html`
-            <button
-              class="rename-btn"
-              title="Rename"
-              @click=${(e: Event) => { e.stopPropagation(); this._startRename(layer.id, e); }}
-            >
-              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5">
-                <path d="M11.5 1.5l3 3L5 14H2v-3L11.5 1.5z"/>
-              </svg>
-            </button>
-          ` : ''}
-
-          <button
-            class="lock-btn"
-            aria-label=${`Lock transparent pixels of ${layer.name}`}
-            aria-pressed=${layer.alphaLocked ? 'true' : 'false'}
-            title=${layer.alphaLocked ? 'Unlock transparent pixels' : 'Lock transparent pixels'}
-            @click=${(e: Event) => this._toggleAlphaLock(layer, e)}
-          >
-            ${layer.alphaLocked ? this._lockClosed : this._lockOpen}
-          </button>
-
-          <div class="reorder-btns">
-            <button
-              class="reorder-btn"
-              title="Move up"
-              aria-disabled=${isTop ? 'true' : 'false'}
-              @click=${(e: Event) => this._moveUp(layer, e)}
-            >&#9650;</button>
-            <button
-              class="reorder-btn"
-              title="Move down"
-              aria-disabled=${isBottom ? 'true' : 'false'}
-              @click=${(e: Event) => this._moveDown(layer, e)}
-            >&#9660;</button>
+        <div class="rows">
+          <div role="list" aria-label="Layers, the topmost first">
+            ${repeat(this._rows, layer => layer.id, layer => renderLayerRow(layer, layers, host, look))}
           </div>
+          ${drop && drop.into === null ? html`<div class="drop-line" style=${this._lineStyle(drop)}></div>` : nothing}
         </div>
-
-        ${isActive
-          ? html`
-            <div class="opacity-row">
-              <select class="blend-mode-select"
-                aria-label=${`Blend mode of ${layer.name}`}
-                .value=${layer.blendMode}
-                @change=${(e: Event) => this.ctx.setLayerBlendMode(layer.id, (e.target as HTMLSelectElement).value as any)}>
-                ${Object.entries(BLEND_MODE_LABELS).map(([value, label]) => html`
-                  <option value=${value}>${label}</option>
-                `)}
-              </select>
-            </div>
-            <div class="opacity-row">
-              <input
-                type="range"
-                min="0"
-                max="100"
-                aria-label=${`Opacity of ${layer.name}`}
-                .value=${String(Math.round(layer.opacity * 100))}
-                @pointerdown=${() => this._onOpacityPointerDown(layer)}
-                @input=${(e: Event) => this._onOpacityInput(layer.id, e)}
-                @change=${(e: Event) => this._onOpacityChange(layer.id, e)}
-              />
-              <span class="opacity-value">${Math.round(layer.opacity * 100)}%</span>
-            </div>
-          `
-          : nothing}
       </div>
+
+      ${this._menuOpen ? html`
+        <div class="menu ${this._contextMenuOpen ? 'context-menu' : 'dropdown-menu'}" role="menu" aria-label=${this._adjustmentsOpen ? 'Add adjustment layer' : 'Layer commands'}
+          @click=${(e: Event) => e.stopPropagation()}
+          @contextmenu=${(e: Event) => e.preventDefault()}
+          @keydown=${this._onMenuKeyDown}
+        >${this._adjustmentsOpen ? this._renderAdjustments() : this._renderCommands()}</div>
+      ` : nothing}
+      ${this._refusal ? html`<div class="refusal" aria-hidden="true">${this._refusal}</div>` : nothing}
+      <div class="action-bar" role="group" aria-label="Layer commands">${this._renderBar()}</div>
+      <span class="sr-only" role="status">${this._status}</span>
     `;
   }
 
-  /**
-   * Returns a lit directive-like callback that focuses the input
-   * after it is rendered. We use updated() instead of a real directive
-   * to keep things simple.
-   */
-  private _autoFocusDirective() {
-    // We schedule focus for the next microtask so the element is in the DOM.
-    requestAnimationFrame(() => {
-      const input = this.shadowRoot?.querySelector<HTMLInputElement>('.layer-name-input');
-      if (input) {
-        input.focus();
-        input.select();
-      }
-    });
-    return nothing;
+  private _renderBar() {
+    const { layers } = this.ctx.state, ids = this._commandIds;
+    // The mask's button does what its key does: the layer may have one already.
+    const commandOf = (shown: LayerCommand, alt = false) => (shown === 'add-mask' ? maskCommandFor(layers, ids, alt) : shown);
+    const button = (shown: LayerCommand) => {
+      const command = commandOf(shown);
+      return html`
+        <button class="action-btn" data-command=${shown}
+          title=${layerCommandTitle(command, layers, ids) + (command === 'add-mask' && !layerCommandRefusal(command, layers, ids) ? '. With Alt it hides.' : '')}
+          aria-label=${layerCommandLabel(command, layers, ids)}
+          aria-disabled=${layerCommandRefusal(command, layers, ids) === null ? 'false' : 'true'}
+          @click=${(e: MouseEvent) => this._run(commandOf(shown, e.altKey))}
+        >${BUTTONS[shown]!.icon}<span class="caption">${BUTTONS[shown]!.word}</span></button>`;
+    };
+    if (this._choosing) {
+      return html`
+        ${CHOOSING_BAR.map(button)}
+        <button class="action-btn" data-command="done" title="Stop choosing layers (Escape)"
+          @click=${(e: MouseEvent) => this._stopChoosing(e.detail === 0)}
+        >${done}<span class="caption">Done</span></button>`;
+    }
+    const menuButton = (which: 'dropdown' | 'adjustments', name: string, title: string, word: string, picture: ReturnType<typeof icon>) => {
+      const open = which === 'dropdown' ? this._dropdownOpen : this._adjustmentsOpen;
+      return html`
+        <button class="action-btn ${name}" title=${title} aria-label=${title} aria-haspopup="menu" aria-expanded=${open ? 'true' : 'false'}
+          @keydown=${(e: KeyboardEvent) => {
+            if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (!open) this._showMenu(which, true);
+          }}
+          @click=${(e: MouseEvent) => {
+            e.stopPropagation();
+            if (open) this._closeMenus(true);
+            else this._showMenu(which, e.detail === 0);
+          }}
+        >${picture}<span class="caption">${word}</span></button>`;
+    };
+    return html`
+      ${BAR.slice(0, -1).map(button)}
+      ${menuButton('adjustments', 'adjustments-btn', 'Add adjustment layer', 'Adjust', adjustment)}
+      ${BAR.slice(-1).map(button)}
+      ${menuButton('dropdown', 'more-btn', 'More actions', 'More', more)}`;
   }
 
-  // ── Thumbnails ──────────────────────────────
+  /** What an item of a menu does, once that is closed. */
+  private _fromMenu(e: MouseEvent, then: () => void) {
+    if (e.detail === 0) this._menuByKey = true;
+    this._closeMenus(true);
+    then();
+  }
+
+  private _renderAdjustments() {
+    return [...ADJUSTMENTS].map(([type, { label }]) => html`
+      <button role="menuitem" tabindex="-1" data-adjustment=${type}
+        @click=${(e: MouseEvent) => this._fromMenu(e, () => this.ctx.addAdjustment(type, e.detail === 0))}
+      >${label}</button>`);
+  }
+
+  /** The commands for the marked layers or the active one, as a menu has them. */
+  private _renderCommands() {
+    const { layers, activeLayerId, maskAlone } = this.ctx.state, ids = this._commandIds;
+    const label = (command: LayerCommand) => (
+      command === 'show-mask' && maskAlone && ids[0] === activeLayerId ? MASK_ALONE_ENDS : layerCommandLabel(command, layers, ids));
+    return html`
+      ${layerMenu(layers, ids).map((part, i) => html`
+        ${i > 0 ? html`<hr />` : nothing}
+        ${part.map(command => html`
+          <button role="menuitem" tabindex="-1"
+            title=${layerCommandRefusal(command, layers, ids) ?? nothing}
+            aria-disabled=${layerCommandRefusal(command, layers, ids) === null ? 'false' : 'true'}
+            @click=${(e: MouseEvent) => this._fromMenu(e, () => this._run(command))}
+          ><span>${label(command)}</span>${
+            LAYER_COMMANDS[command].keys && !this.ctx.isMobile ? html`<kbd>${LAYER_COMMANDS[command].keys}</kbd>` : nothing}</button>
+        `)}
+      `)}
+      ${this._dropdownOpen ? html`
+        <button role="menuitem" tabindex="-1" title="Press the layers that a command or a drag is for"
+          @click=${(e: MouseEvent) => this._fromMenu(e, () => this._startChoosing(e.detail === 0))}
+        ><span>Select layers</span></button>` : nothing}
+    `;
+  }
+
+  /** The line begins where the picture of what goes there will. */
+  private _lineStyle({ y, depth, clipped }: Drop): string {
+    const { top: start, height } = this.shadowRoot!.querySelector('.rows')!.getBoundingClientRect();
+    // At the very ends all of it still shows.
+    const top = Math.min(Math.max(y - start, 1), height - 1);
+    return `top: ${top}px; left: ${36 + insetOf(depth) + (clipped ? 12 : 0)}px`;
+  }
+
+  // ── Around each update ─────────────────────
+
+  /** The layer whose name, or what of its mask may go, had the keyboard's focus before this update. */
+  private _focusedName: string | undefined;
 
   override willUpdate() {
+    if (!this._ctx.value) return;
+    const { layers, activeLayerId, layersPanelOpen } = this.ctx.state;
     // Synchronize reactive sheet state before rendering so opening/closing the
     // panel is included in this update instead of scheduling a second one.
-    if (this.ctx?.isMobile && !this._syncingSheet) {
+    if (this.ctx.isMobile && !this._syncingSheet) {
       this._syncingSheet = true;
-      if (this.ctx.state.layersPanelOpen && !this._sheetOpen) {
+      if (layersPanelOpen && !this._sheetOpen) {
         this.openSheet();
-      } else if (!this.ctx.state.layersPanelOpen && this._sheetOpen) {
+      } else if (!layersPanelOpen && this._sheetOpen) {
         this.closeSheet();
       }
       this._syncingSheet = false;
     }
+    if (!layersPanelOpen) {
+      this._drag.cancel();
+      this._closeMenus();
+    }
+    if ((this._marks || this._choosing) && (!layersPanelOpen || activeLayerId !== this._markedFrom || this.markedLayers!.length < this._marks!.size)) {
+      this._endMarking();
+    }
+    if (this._moved && layers !== this._moved.before) this._status = whereMoved(this._moved.before, layers, this._moved.ids);
+    const focused = this.shadowRoot?.activeElement;
+    this._focusedName = focused?.matches('.layer-name, .pic-btn:focus-visible, .mask-btns :focus-visible') ? focused.closest<HTMLElement>('.layer-row')?.dataset.layerId : undefined;
   }
 
   override updated(changed: Map<string, unknown>) {
     super.updated(changed);
-    if (this._contextMenuOpen && ['_contextMenuOpen', '_contextMenuX', '_contextMenuY'].some(k => changed.has(k))) {
-      this._fitContextMenu();
+    if (!this._ctx.value) return;
+    if (['_contextMenuOpen', '_contextMenuX', '_contextMenuY', '_dropdownOpen', '_adjustmentsOpen'].some(k => changed.has(k))) this._fitMenu();
+    if (changed.has('_editingLayerId')) {
+      const input = this.shadowRoot!.querySelector<HTMLInputElement>('.layer-name-input');
+      input?.focus();
+      input?.select();
     }
-    this._restoreReorderFocus();
+    this._watchList();
 
     // Most context changes (a tool, a colour, a brush setting) re-render this
     // panel without touching a layer, so painting thumbnails on every update
-    // would downscale every layer for nothing. Only a structural change — a row added,
-    // removed, reordered, or rendered for the first time — needs them here;
+    // would downscale every layer for nothing. Only a structural change (a row added,
+    // removed, reordered, or rendered for the first time) needs them here, and
+    // unfolding a group those of the rows that came;
     // content changes come through the throttled `composited` path instead.
-    const layers = this._ctx.value?.state.layers ?? null;
-    const rowCount = this.shadowRoot?.querySelectorAll('.layer-thumb').length ?? 0;
-    if (layers !== this._lastThumbLayers || rowCount !== this._lastThumbRowCount) {
-      this._lastThumbLayers = layers;
-      this._lastThumbRowCount = rowCount;
-      this._updateThumbnails(true);
+    // (An adjustment, which has no picture, is another layer with each step of its sliders.)
+    const { layers, activeLayerId } = this.ctx.state, last = this._lastThumbLayers;
+    const restacked = layers.length !== last?.length
+      || layers.some((layer, i) => layer !== last[i] && !(layer.kind === 'adjustment' && layer.id === last[i].id));
+    if (restacked || [...this.shadowRoot!.querySelectorAll<HTMLCanvasElement>('.layer-thumb')].some(thumb => !this._thumbDrawn.has(thumb))) this._updateThumbnails();
+    else this._updateMaskThumbnails();
+    this._lastThumbLayers = layers;
+
+    // (A mask that comes puts its buttons in the row.)
+    const shown = activeLayerId + (this._getLayerById(activeLayerId)?.mask ? ' masked' : '');
+    if (shown !== this._shownActive) {
+      const row = this._rowOf(activeLayerId);
+      if (row) this._scrollTo(row);
+      this._shownActive = row && shown;
     }
+    this._afterMove();
+    // A row that moves in the list, or goes, takes the focus along.
+    if (this._focusedName !== undefined && !this.shadowRoot!.activeElement) {
+      this._focusName(this._rowOf(this._focusedName) ? this._focusedName : activeLayerId);
+    }
+    if (restacked) this._drag.aim();
   }
 
-  private _lastThumbLayers: readonly unknown[] | null = null;
-  private _lastThumbRowCount = -1;
+  /** The active layer that the list was last scrolled to, and whether it had a mask. */
+  private _shownActive: string | undefined;
+
+  private _lastThumbLayers: readonly Layer[] | null = null;
 
   /**
    * Draws the layer thumbnails. Each is a downscale of a full-size layer, so
-   * unless `all` is set (the rows themselves changed) only those whose layer
-   * changed are redrawn: the ones active at a content change, and any whose
-   * canvas, size, opacity or pixel revision is not what was last drawn.
+   * only new ones and those whose layer changed are redrawn: the ones active
+   * at a content change, and any whose canvas, size, opacity or pixel revision
+   * is not what was last drawn.
    */
-  private _updateThumbnails(all = false) {
+  private _updateThumbnails() {
+    this._updateMaskThumbnails();
     const layers = this._ctx.value?.state.layers ?? [];
     const thumbnails = this.shadowRoot?.querySelectorAll<HTMLCanvasElement>('.layer-thumb');
     if (!thumbnails) return;
@@ -1371,13 +1321,12 @@ export class LayersPanel extends LitElement {
     const touched = this._thumbTouched;
     this._thumbTouched = new Set();
 
-    const reversed = [...layers].reverse();
-    thumbnails.forEach((thumb, i) => {
-      const layer = reversed[i];
-      if (!layer) return;
+    thumbnails.forEach(thumb => {
+      const layer = layers.find(({ id }) => id === thumb.closest<HTMLElement>('[data-layer-id]')?.dataset.layerId);
+      if (!layer || !isPixelLayer(layer)) return;
       const key = `${layer.id}|${revisions?.getLayerRevision(layer.id) ?? ''}|${layer.opacity}|${layer.canvas.width}x${layer.canvas.height}|${thumb.width}x${thumb.height}`;
       const drawn = this._thumbDrawn.get(thumb);
-      if (!all && revisions && !touched.has(layer.id) && drawn && drawn.canvas === layer.canvas && drawn.key === key) return;
+      if (revisions && !touched.has(layer.id) && drawn && drawn.canvas === layer.canvas && drawn.key === key) return;
       this._thumbDrawn.set(thumb, { canvas: layer.canvas, key });
       const ctx = thumb.getContext('2d')!;
       ctx.clearRect(0, 0, thumb.width, thumb.height);
@@ -1388,6 +1337,19 @@ export class LayersPanel extends LitElement {
       ctx.drawImage(layer.canvas, 0, 0, thumb.width, thumb.height);
       ctx.globalAlpha = 1.0;
     });
+  }
+
+  /** What each picture of a mask was last drawn from. */
+  private _maskDrawn = new WeakMap<HTMLCanvasElement, Mask>();
+
+  /** Draws the pictures of those masks that are others than they show: all that is read of one is a few thousand pixels. */
+  private _updateMaskThumbnails() {
+    for (const thumb of this.shadowRoot?.querySelectorAll<HTMLCanvasElement>('.mask-thumb') ?? []) {
+      const mask = this._getLayerById(thumb.closest<HTMLElement>('[data-layer-id]')?.dataset.layerId ?? '')?.mask?.mask;
+      if (!mask || this._maskDrawn.get(thumb) === mask) continue;
+      this._maskDrawn.set(thumb, mask);
+      thumb.getContext('2d')!.putImageData(maskPicture(mask, thumb.width, thumb.height), 0, 0);
+    }
   }
 
   private _miniCheckerboardPattern: CanvasPattern | null = null;

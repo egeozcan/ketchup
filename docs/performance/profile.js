@@ -13,7 +13,7 @@ async (page) => {
     const errors = [];
     tab.on('pageerror', error => errors.push(error.message));
     if (!['storage', 'encoding', 'verify', 'verify2', 'journal', 'burst', 'noise', 'crop',
-      'floats', 'flush', 'switch', 'stored', 'release-save'].includes(group)) {
+      'floats', 'flush', 'switch', 'stored', 'release-save', 'stack-stored'].includes(group)) {
       await tab.route(url, async route => {
         const response = await route.fetch();
         const html = (await response.text()).replace('<drawing-app ', '<drawing-app embedded ');
@@ -108,7 +108,9 @@ async (page) => {
           c.ctx.addLayer();
           break;
         case 'merge':
-          c.ctx.mergeLayerDown(a._state.activeLayerId);
+          // Builds of before the layer commands are measured with this too.
+          if (c.ctx.layerCommand) c.ctx.layerCommand('merge');
+          else c.ctx.mergeLayerDown(a._state.activeLayerId);
           break;
         case 'undo':
           c.undo();
@@ -1017,8 +1019,10 @@ async (page) => {
         await tab.evaluate(mode => {
           const a = document.querySelector('drawing-app');
           window.untouchedLayer = a._state.layers[1].canvas;
-          if (mode === 'down') a.canvas.ctx.mergeLayerDown(a._state.activeLayerId);
-          else a.canvas.ctx.mergeVisibleLayers();
+          const { ctx } = a.canvas;
+          if (ctx.layerCommand) ctx.layerCommand(mode === 'down' ? 'merge' : 'merge-visible');
+          else if (mode === 'down') ctx.mergeLayerDown(a._state.activeLayerId);
+          else ctx.mergeVisibleLayers();
         }, mode);
         const merged = await snapshot();
         if (before === merged) throw new Error('Merge left fixture unchanged');
@@ -1392,6 +1396,259 @@ async (page) => {
         await a.updateComplete;
         return { wall };
       }, selected);
+    } else if (group === 'stack' || group === 'stack-stored') {
+      // Ten layers of 4096 x 4096, by themselves and with masks, clipping,
+      // groups and a curve. Builds of before those give the plain ones only.
+      const drawing = async mixed => {
+        await fixture(4096, 4096, 10);
+        const [has, needs] = await tab.evaluate(async mixed => {
+          const a = document.querySelector('drawing-app'), c = a.canvas, side = 4096;
+          a._state.layers.slice(1).forEach(({ canvas }, i) => {
+            const ctx = canvas.getContext('2d'), wash = ctx.createLinearGradient(0, 0, side, side);
+            wash.addColorStop(0, 'hsl(' + i * 40 + ' 70% 55% / .9)');
+            wash.addColorStop(1, 'hsl(' + (i * 40 + 120) + ' 70% 45% / .4)');
+            ctx.fillStyle = wash;
+            ctx.fillRect(i * 60, i * 40, side - i * 120, side - i * 80);
+          });
+          if (mixed) {
+            if (!c.ctx.addAdjustment) return [0, 0];
+            const [paper, masked, base, multiplied, clipped, one, two, three, screen, top] = a._state.layers;
+            c.ctx.layerCommand('add-mask', [masked.id]);
+            await a.updateComplete;
+            const { mask: full } = a._state.layers[1], { constructor: Mask } = full.mask;
+            const soft = Mask.tiles(side, side, Array.from({ length: 256 }, (_, tile) => (
+              Uint8Array.from({ length: 65536 }, (_, i) => 128 + 120 * Math.sin(((tile & 15) * 256 + i % 256) / 300) * Math.cos(((tile >> 4) * 256 + (i >> 8)) / 250)))));
+            c.ctx.setActiveLayer(top.id);
+            await a.updateComplete;
+            c.ctx.addAdjustment('curves');
+            await a.updateComplete;
+            const curve = a._state.layers.at(-1), mask = { ...full, mask: soft };
+            const { settings } = curve.adjustment, group = { kind: 'group', visible: true, opacity: 1 };
+            const layers = [
+              paper, { ...masked, mask }, base, { ...multiplied, clipped: true, blendMode: 'multiply' }, { ...clipped, clipped: true },
+              ...[one, two, three].map(layer => ({ ...layer, parent: 'isolated' })), { ...group, id: 'isolated', name: 'Isolated', blendMode: 'normal', opacity: 0.8 },
+              { ...screen, parent: 'passed', blendMode: 'screen' }, { ...group, id: 'passed', name: 'Passed', blendMode: 'pass-through' }, top,
+              { ...curve, mask, adjustment: { ...curve.adjustment, settings: { ...settings, rgb: [[0, 0], [96, 140], [255, 255]] } } },
+            ];
+            a._state = { ...a._state, layers };
+            c.ctx.editAdjustment(null);
+          }
+          c.setHistory([], -1);
+          c.ctx.setActiveLayer(a._state.layers[2].id);
+          await a.updateComplete;
+          await c.updateComplete;
+          return [a._state.layers.length, mixed ? 13 : 10];
+        }, mixed);
+        if (has && has !== needs) throw new Error('Not the drawing meant');
+        await nextFrame();
+        return has > 0;
+      };
+      const install = () => tab.evaluate(() => {
+        const a = document.querySelector('drawing-app'), c = a.canvas, main = c.mainCanvas;
+        const clock = run => {
+          const start = performance.now();
+          run();
+          return performance.now() - start;
+        };
+        const frame = () => new Promise(requestAnimationFrame);
+        const probe = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+        window.stackBench = {
+          clock,
+          // Drawing is only recorded until a pixel is asked for, and not of the display itself, which would then leave the GPU.
+          shown: run => clock(() => {
+            run?.();
+            c._composite(false);
+            probe.drawImage(main, 0, 0, 1, 1, 0, 0, 1, 1);
+            probe.getImageData(0, 0, 1, 1);
+          }),
+          median: list => [...list].sort((a, b) => a - b)[list.length >> 1],
+          // As with a slider of the panel.
+          hold: down => window.dispatchEvent(
+            new PointerEvent(down ? 'pointerdown' : 'pointerup', { pointerId: 7, pointerType: 'mouse', isPrimary: true, buttons: down ? 1 : 0 })),
+          send(type, x, y) {
+            const r = main.getBoundingClientRect(), v = c.getViewport();
+            main.dispatchEvent(new PointerEvent(type, {
+              pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, bubbles: true, composed: true,
+              clientX: r.x + v.panX + x * v.zoom, clientY: r.y + v.panY + y * v.zoom,
+            }));
+          },
+          /** Until nothing is left to be made: how long that takes, till when it is shown reduced, and the longest wait for a frame. */
+          async settled() {
+            const start = performance.now(), view = c._stackView;
+            let last = start, longest = 0, sharp = 0;
+            while (view?.active && !view._full?.isDone) {
+              await frame();
+              const now = performance.now();
+              longest = Math.max(longest, now - last);
+              last = now;
+              if (view._showsReduced) sharp = now - start;
+            }
+            return { sharp, all: last - start, longest };
+          },
+        };
+      });
+      const repeat = async (name, body, arg = null, times = 6) => {
+        for (let i = 0; i < times; i++) {
+          const result = await tab.evaluate(body, arg);
+          if (i || times === 1) sample(name, result);
+          await tab.evaluate(() => window.stackBench.settled());
+          await nextFrame();
+        }
+      };
+      for (const mixed of [false, true]) {
+        const kind = mixed ? 'mixed' : 'plain';
+        await install();
+        if (!await drawing(mixed)) continue;
+        if (group === 'stack-stored') {
+          sample(kind + '/save-all', await action('save'));
+          await repeat(kind + '/save-a-dab', async () => {
+            const a = document.querySelector('drawing-app'), c = a.canvas, { clock, send } = window.stackBench;
+            c.ctx.setTool('pencil');
+            send('pointerdown', 1500, 1500);
+            send('pointerup', 1500, 1500);
+            const start = performance.now();
+            const sync = clock(() => { window.saving = a._save(true); });
+            await window.saving;
+            return { sync, wall: performance.now() - start };
+          });
+          for (let i = 0; i < 3; i++) {
+            const start = Date.now();
+            await tab.reload();
+            const loaded = await tab.evaluate(() => window.benchReady);
+            const [layers, wall] = await tab.evaluate(async start => {
+              const a = document.querySelector('drawing-app');
+              a.canvas.mainCanvas.getContext('2d').getImageData(0, 0, 1, 1);
+              return [a._state.layers.length, Date.now() - start];
+            }, start);
+            if (layers !== (mixed ? 13 : 10)) throw new Error('Loaded ' + layers + ' layers');
+            sample(kind + '/load', { loaded, wall });
+          }
+          continue;
+        }
+        await repeat(kind + '/frames', async () => {
+          const c = document.querySelector('drawing-app').canvas, { shown, send, median, clock, settled } = window.stackBench, v = c.getViewport();
+          c.ctx.setTool('pencil');
+          c.ctx.setBrushSize(120);
+          await c.updateComplete;
+          await settled();
+          const pan = [], stroke = [];
+          for (let i = 0; i < 24; i++) pan.push(shown(() => c.setViewport(v.zoom, v.panX + i % 12, v.panY)));
+          c.setViewport(v.zoom, v.panX, v.panY);
+          shown();
+          const down = shown(() => send('pointerdown', 1000, 1000));
+          for (let i = 1; i < 24; i++) stroke.push(shown(() => send('pointermove', 1000 + i * 80, 1000 + i * 60)));
+          const up = shown(() => send('pointerup', 2840, 2380));
+          if (c.getHistory().at(-1)?.type !== 'patch') throw new Error('Nothing was painted');
+          const undo = shown(() => c.undo()), redo = shown(() => c.redo());
+          c.undo();
+          return { pan: median(pan), down, stroke: median(stroke), up, undo, redo };
+        });
+        for (const [name, at] of [['opacity', 2], ['opacity-top', mixed ? 11 : 9]]) await repeat(kind + '/' + name, async at => {
+          const a = document.querySelector('drawing-app'), c = a.canvas, { shown, hold, median, settled } = window.stackBench, { id } = a._state.layers[at];
+          c.ctx.setActiveLayer(id);
+          await a.updateComplete;
+          shown();
+          await settled();
+          hold(true);
+          const steps = [];
+          for (let i = 0; i < 16; i++) {
+            c.ctx.setLayerOpacity(id, 0.9 - i * 0.02);
+            await a.updateComplete;
+            steps.push(shown());
+          }
+          const [first] = steps;
+          hold(false);
+          const { sharp, all, longest } = await settled();
+          return { first, step: median(steps), sharp, all, longest };
+        }, at);
+        await repeat(kind + '/eye', async () => {
+          const a = document.querySelector('drawing-app'), c = a.canvas, { shown, settled } = window.stackBench, { id, visible } = a._state.layers[1];
+          c.ctx.setLayerVisibility(id, !visible);
+          await a.updateComplete;
+          return { first: shown(), ...await settled() };
+        });
+        sample(kind + '/export', await action('export'));
+        if (mixed) {
+          for (const side of [120, 200, 400, 800]) await repeat('mixed/region-' + side, side => {
+            const c = document.querySelector('drawing-app').canvas;
+            return { shown: window.stackBench.shown(() => c._stackView._full.mark({ x: 1700, y: 1700, w: side, h: side })) };
+          }, side);
+          await repeat('mixed/anew', async () => {
+            const c = document.querySelector('drawing-app').canvas, { shown, settled } = window.stackBench;
+            c._stackView.free();
+            return { first: shown(), ...await settled() };
+          });
+          await repeat('mixed/curve', async () => {
+            const a = document.querySelector('drawing-app'), c = a.canvas, { shown, hold, median, settled } = window.stackBench, { id, adjustment } = a._state.layers.at(-1);
+            hold(true);
+            const steps = [];
+            for (let i = 0; i < 16; i++) {
+              c.ctx.setAdjustment(id, { ...adjustment.settings, rgb: [[0, 0], [96, 100 + i * 4], [255, 255]] }, false);
+              await a.updateComplete;
+              steps.push(shown());
+            }
+            hold(false);
+            return { first: steps[0], step: median(steps), scale: c._stackView._showsReduced ? c._stackView._reduced.scale : 1, ...await settled() };
+          });
+          await repeat('mixed/mask-stroke', async () => {
+            const a = document.querySelector('drawing-app'), c = a.canvas, { shown, send, median, settled } = window.stackBench;
+            c.ctx.editMask(a._state.layers[1].id, true);
+            c.ctx.setTool('pencil');
+            c.ctx.setBrushSize(120);
+            c.ctx.setMaskColor('#404040');
+            await a.updateComplete;
+            shown();
+            await settled();
+            const stroke = [], down = shown(() => send('pointerdown', 1000, 1000));
+            for (let i = 1; i < 24; i++) stroke.push(shown(() => send('pointermove', 1000 + i * 80, 1000 + i * 60)));
+            const up = shown(() => send('pointerup', 2840, 2380));
+            const undo = shown(() => c.undo());
+            return { down, stroke: median(stroke), up, undo };
+          });
+        }
+        // Eight layers in a group, or all of the drawing but its paper, moved and turned.
+        if (!await tab.evaluate(async mixed => {
+          const a = document.querySelector('drawing-app'), c = a.canvas;
+          if (!c.ctx.moveLayers) return false;
+          const { layers } = a._state;
+          c.ctx.layerCommand('group', (mixed ? layers.slice(1) : layers.slice(1, 9)).filter(({ parent }) => !parent).map(({ id }) => id));
+          await a.updateComplete;
+          await window.stackBench.settled();
+          return true;
+        }, mixed)) continue;
+        await repeat(kind + '/group-move', async () => {
+          const a = document.querySelector('drawing-app'), c = a.canvas, { shown, send, median, settled } = window.stackBench;
+          c.ctx.setTool('move');
+          await a.updateComplete;
+          shown();
+          await settled();
+          const steps = [], down = shown(() => send('pointerdown', 2000, 2000));
+          for (let i = 1; i < 16; i++) steps.push(shown(() => send('pointermove', 2000 + i * 20, 2000 + i * 10)));
+          const up = shown(() => send('pointerup', 2300, 2150));
+          if (c.getHistory().at(-1)?.type !== 'move') throw new Error('Nothing was moved');
+          const rest = await settled(), undo = shown(() => c.undo());
+          return { down, first: steps[0], step: median(steps), up, ...rest, undo };
+        }, null, 4);
+        await repeat(kind + '/group-turn', async () => {
+          const a = document.querySelector('drawing-app'), c = a.canvas, { shown, hold, median, settled } = window.stackBench;
+          const begin = shown(() => c.enterTransformMode());
+          hold(true);
+          const steps = [];
+          for (let i = 1; i < 16; i++) steps.push(shown(() => c.setTransformValue('rotation', i)));
+          hold(false);
+          const commit = shown(() => c.commitTransform());
+          const rest = await settled(), undo = shown(() => c.undo());
+          return { begin, first: steps[0], step: median(steps), commit, ...rest, undo };
+        }, null, 4);
+        await repeat(kind + '/merge-group', async () => {
+          const a = document.querySelector('drawing-app'), c = a.canvas, { clock } = window.stackBench;
+          const merge = clock(() => c.ctx.layerCommand('merge'));
+          await a.updateComplete;
+          const undo = clock(() => c.undo());
+          await a.updateComplete;
+          return { merge, undo };
+        }, null, 4);
+      }
     } else if (group === 'pool') {
       for (const [w, h] of [[4096, 256], [256, 4096], [256, 256]]) {
         await fixture(w, h);

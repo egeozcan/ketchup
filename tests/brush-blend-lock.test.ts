@@ -2,13 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StampStrokeEngine } from '../src/engine/stamp-stroke.ts';
 import { paintStroke, strokeCompositeOp } from '../src/engine/stroke-buffer-pool.ts';
 import { copyDescriptor, getDefaultDescriptor, BRUSH_PRESETS } from '../src/engine/brush-presets.ts';
-import { BRUSH_BLEND_MODE_LABELS, isBrushBlendMode, type BrushBlendMode } from '../src/engine/types.ts';
+import { BLEND_MODE_LABELS, BRUSH_BLEND_MODE_LABELS, isBrushBlendMode, type BlendMode, type BrushBlendMode } from '../src/engine/types.ts';
 import { blendColor, blendKeepingAlpha } from '../src/engine/blend-math.ts';
 import { floodFill } from '../src/tools/fill.ts';
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import { deserializeHistoryEntry, deserializeLayer, serializeHistoryEntry, serializeLayerFromImageData } from '../src/utils/storage-serialization.ts';
+import { snapshotLayer } from '../src/utils/layer-snapshot.ts';
 import type { HistoryEntry } from '../src/types.ts';
 import { attachCanvasElements, makeAppCanvasStub, makeBrush, makeLayer, makeState } from './helpers.ts';
 
@@ -252,6 +253,9 @@ describe('paintStroke on a locked layer', () => {
 });
 
 describe('blend math', () => {
+  /** Those that make a colour of two, not a place to paint. */
+  const isBlend = (mode: string): mode is BlendMode => mode !== 'behind' && mode !== 'clear';
+
   it('follows the separable formulas', () => {
     expect(blendColor('multiply', [0.5, 1, 0], [0.5, 0.5, 1])).toEqual([0.25, 0.5, 0]);
     expect(blendColor('screen', [0.5, 0, 1], [0.5, 0.5, 0.5])).toEqual([0.75, 0.5, 1]);
@@ -298,6 +302,26 @@ describe('blend math', () => {
     blendKeepingAlpha(dst, px(0, 0, 0, 128), 0.5, 'multiply');
     const cover = (128 / 255) * 0.5;
     expect([...dst.data]).toEqual([Math.round(200 * (1 - cover)), Math.round(100 * (1 - cover)), Math.round(50 * (1 - cover)), 255]);
+  });
+
+  it('blends every two bytes as a pair of colours in each mode', () => {
+    const modes = [...new Set([...Object.keys(BRUSH_BLEND_MODE_LABELS), ...Object.keys(BLEND_MODE_LABELS)])].filter(isBlend);
+    expect(modes).toHaveLength(16);
+    const both = [new ImageData(256, 256), new ImageData(256, 256)];
+    for (let i = 0; i < 256 * 256; i++) {
+      both[0].data.set([i >> 8, 255 - (i >> 8), i >> 8, 255], i * 4);
+      both[1].data.set([i & 255, i & 255, 90, 255], i * 4);
+    }
+    const [below, laid] = both, unit = ([r, g, b]: Uint8ClampedArray): [number, number, number] => [r / 255, g / 255, b / 255];
+    for (const mode of modes) {
+      const dst = new ImageData(new Uint8ClampedArray(below.data), 256, 256), expected = new Uint8ClampedArray(below.data);
+      blendKeepingAlpha(dst, laid, 0.6, mode);
+      for (let i = 0; i < expected.length; i += 4) {
+        const from = unit(below.data.subarray(i, i + 3)), blended = blendColor(mode, from, unit(laid.data.subarray(i, i + 3)));
+        for (let c = 0; c < 3; c++) expected[i + c] = Math.round(255 * (0.6 * blended[c] + (1 - 0.6) * from[c]));
+      }
+      expect(dst.data.findIndex((byte, i) => byte !== expected[i]), mode).toBe(-1);
+    }
   });
 
   it('does not lighten semi-transparent pixels under white Multiply', () => {
@@ -438,13 +462,13 @@ describe('alphaLocked persistence', () => {
     for (const type of ['add-layer', 'delete-layer'] as const) {
       const stored = await serializeHistoryEntry({ type, layer: snapshot, index: 0 }, backend.blobs);
       const back = await deserializeHistoryEntry(stored, backend.blobs) as Extract<HistoryEntry, { type: 'add-layer' }>;
-      expect(back.layer.alphaLocked).toBe(true);
+      expect(back.layer).toMatchObject({ alphaLocked: true });
     }
     const merge = await serializeHistoryEntry({
       type: 'merge', beforeLayers: [snapshot], afterLayers: [{ ...snapshot, alphaLocked: false }], previousActiveLayerId: 'a', afterActiveLayerId: 'a',
     }, backend.blobs);
     const merged = await deserializeHistoryEntry(merge, backend.blobs) as Extract<HistoryEntry, { type: 'merge' }>;
-    expect([merged.beforeLayers[0].alphaLocked, merged.afterLayers[0].alphaLocked]).toEqual([true, false]);
+    expect([merged.beforeLayers[0], merged.afterLayers[0]]).toMatchObject([{ alphaLocked: true }, { alphaLocked: false }]);
 
     const lock: HistoryEntry = { type: 'alpha-lock', layerId: 'a', before: false, after: true };
     const storedLock = await serializeHistoryEntry(lock, backend.blobs);
@@ -475,7 +499,7 @@ describe('lock toggle', () => {
   it('snapshots the lock for history entries', () => {
     const app = new DrawingApp();
     (app as any)._state.layers[0].alphaLocked = true;
-    expect((app as any)._snapshotLayer((app as any)._state.layers[0]).alphaLocked).toBe(true);
+    expect(snapshotLayer((app as any)._state.layers[0]).alphaLocked).toBe(true);
   });
 
   it('undoes and redoes in the canvas without touching layer pixels', () => {

@@ -106,18 +106,21 @@ describe('custom brushes in tool settings', () => {
     expect(container.querySelector('.brush-dropdown-btn span')!.textContent).toBe('Leafy');
   });
 
-  it('offers to define a brush from the selection while a selection is transformed', () => {
+  it('offers to define a brush from the selection while a selection is transformed, but not while a group is', () => {
     const defineBrushFromSelection = vi.fn(async () => null);
-    const settings = new ToolSettings();
-    (settings as any)._ctx = { value: {
-      state: makeState({ activeTool: 'select' }), transformActive: true, defineBrushFromSelection,
-      getTransformValues: () => ({ x: 0, y: 0, width: 10, height: 10, rotation: 0, skewX: 0, skewY: 0, flipH: false, flipV: false }),
-    } };
-    const container = document.createElement('div');
-    render(settings.render(), container);
-    const button = [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Define brush')!;
-    button.click();
+    const button = (boxOnly: boolean) => {
+      const settings = new ToolSettings();
+      (settings as any)._ctx = { value: {
+        state: makeState({ activeTool: 'select' }), transformActive: true, defineBrushFromSelection,
+        getTransformValues: () => ({ x: 0, y: 0, width: 10, height: 10, rotation: 0, skewX: 0, skewY: 0, flipH: false, flipV: false, boxOnly }),
+      } };
+      const container = document.createElement('div');
+      render(settings.render(), container);
+      return [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Define brush');
+    };
+    button(false)!.click();
     expect(defineBrushFromSelection).toHaveBeenCalled();
+    expect(button(true)).toBeUndefined();
   });
 
   it('shows a deleted active preset as a modified custom brush, not as Round', () => {

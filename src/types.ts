@@ -1,4 +1,5 @@
-import type { BlendMode, BrushDescriptor } from './engine/types.js';
+import type { Adjustment } from './engine/adjustments.js';
+import type { BlendMode, BrushDescriptor, GroupBlendMode } from './engine/types.js';
 import type { Mask } from './engine/mask.js';
 import type { DocumentTransform } from './utils/document-transform.js';
 import type { SymmetryChange } from './utils/document-symmetry.js';
@@ -49,25 +50,79 @@ export interface FloatingSelection {
   rotation: number;
 }
 
-export interface Layer {
+interface LayerBase {
   id: string;
   name: string;
   visible: boolean;
   opacity: number;
+  /** The group it is in; absent at the top level. */
+  parent?: string;
+  /** Shows only where the layer below it, or the one that is clipped to in turn, has pixels (`baseOf`). */
+  clipped?: boolean;
+  mask?: LayerMask;
+}
+
+/** A layer with pixels of its own. The only kind stored records had once, so it is the one without a `kind`. */
+export interface PixelLayer extends LayerBase {
+  kind?: undefined;
   blendMode: BlendMode;
   /** Lock transparent pixels: brush strokes recolour existing pixels but never change a pixel's alpha. */
   alphaLocked: boolean;
   canvas: HTMLCanvasElement;
 }
 
-export interface LayerSnapshot {
+export interface GroupLayer extends LayerBase {
+  kind: 'group';
+  blendMode: GroupBlendMode;
+  /** Folded in the layers list. */
+  closed?: boolean;
+}
+
+/** Changes the colours of what is below it. */
+export interface AdjustmentLayer extends LayerBase {
+  kind: 'adjustment';
+  blendMode: BlendMode;
+  adjustment: Adjustment;
+}
+
+export type Layer = PixelLayer | GroupLayer | AdjustmentLayer;
+
+/** What of a layer shows, and how much. Immutable, as its mask is: a change is another one. */
+export interface LayerMask {
+  mask: Mask;
+  /** What holds beyond the document. */
+  outside: 0 | 255;
+  enabled: boolean;
+  /** Moves with its layer. */
+  linked: boolean;
+}
+
+/** A pixel layer as history holds it: with its pixels at that time in place of its canvas. */
+export type PixelLayerSnapshot = Omit<PixelLayer, 'canvas'> & { imageData: ImageData };
+export type LayerSnapshot = PixelLayerSnapshot | GroupLayer | AdjustmentLayer;
+
+export const isPixelLayer = (layer: Layer): layer is PixelLayer => !layer.kind;
+
+/** A layer's place in an order of all of them, bottom first. */
+export interface StackPlace {
+  id: string;
+  parent?: string;
+  clipped?: boolean;
+}
+
+/** A layer that was copied, as history holds it: whenever the step is redone, `copyOf` is again just as it was copied. */
+export interface LayerCopy {
   id: string;
   name: string;
-  visible: boolean;
-  opacity: number;
-  blendMode: BlendMode;
-  alphaLocked: boolean;
-  imageData: ImageData;
+  copyOf: string;
+}
+
+/** What of a layer can change without its pixels or its place in the list doing so. */
+export interface LayerProps {
+  clipped?: boolean;
+  maskEnabled?: boolean;
+  maskLinked?: boolean;
+  adjustment?: Adjustment;
 }
 
 export interface DrawingState {
@@ -87,8 +142,26 @@ export interface DrawingState {
   selectOptions: SelectOptions;
   /** What it does to what is selected already; for the session, not stored. */
   selectMode: SelectMode;
+  /**
+   * Bottom first. A group stands directly above the last thing in it, and what
+   * is in it is contiguous below it (see `engine/layer-tree.ts`). Where a
+   * layer's place, clipping, visibility, opacity or mode changes, or a mask
+   * comes, goes or is turned on or off, this is a new array before the next
+   * draw, since trees are kept by array.
+   */
   layers: Layer[];
   activeLayerId: string;
+  /**
+   * The active layer's mask is being edited, not the layer (`editedMask` in
+   * `engine/layer-mask.ts` says where paint goes); for a group only what moves
+   * or takes pixels asks. Every way of choosing a layer but its mask's picture
+   * ends it. Not stored, nor are the next two.
+   */
+  editMask: boolean;
+  /** What is painted on masks, a grey: black hides, white shows. */
+  maskColor: string;
+  /** The canvas shows the mask being edited in place of the drawing. */
+  maskAlone: boolean;
   layersPanelOpen: boolean;
   documentWidth: number;
   documentHeight: number;
@@ -115,10 +188,39 @@ export interface SelectionChange {
   after: Mask | null;
 }
 
+/** What is so of the masks as a drawing opens, or once another layer is chosen. */
+export const NO_MASK_EDITED = { editMask: false, maskColor: '#000000', maskAlone: false } satisfies Partial<DrawingState>;
+
+/** A layer's mask before a step and after it; null for none. */
+export interface MaskChange {
+  before: LayerMask | null;
+  after: LayerMask | null;
+}
+
+/** What changed within a rectangle of a layer, or several. */
+export interface PatchStep {
+  type: 'patch'; layerId: string; parts?: { x: number; y: number; before: ImageData; after: ImageData }[]; x: number; y: number; before: ImageData; after: ImageData;
+  /** The pixels are the layer's mask's, in grey, and not its own. */
+  onMask?: true;
+  /** The layer's mask, where the step changes that too. */
+  mask?: MaskChange;
+}
+
+/** The layer gets a mask or loses it, or has another one: the pixels stay as they are. */
+export type MaskStep = { type: 'mask'; layerId: string } & MaskChange;
+
+/** Pixels that a step took off the page, and where they were. */
+export interface PixelStrip {
+  x: number;
+  y: number;
+  image: ImageData;
+}
+
 export type HistoryEntry = (
   | { type: 'draw'; layerId: string; before: ImageData; after: ImageData }
-  | { type: 'patch'; layerId: string; parts?: { x: number; y: number; before: ImageData; after: ImageData }[]; x: number; y: number; before: ImageData; after: ImageData }
-  | { type: 'add-layer'; layer: LayerSnapshot; index: number }
+  | PatchStep
+  /** `active`: what was active before, where that isn't the layer below it. */
+  | { type: 'add-layer'; layer: LayerSnapshot; index: number; active?: string }
   | { type: 'delete-layer'; layer: LayerSnapshot; index: number }
   | { type: 'reorder'; fromIndex: number; toIndex: number }
   | { type: 'visibility'; layerId: string; before: boolean; after: boolean }
@@ -150,7 +252,32 @@ export type HistoryEntry = (
       afterActiveLayerId: string;
     }
   | { type: 'alpha-lock'; layerId: string; before: boolean; after: boolean }
-  | { type: 'blend-mode'; layerId: string; before: BlendMode; after: BlendMode }
+  | { type: 'blend-mode'; layerId: string; before: GroupBlendMode; after: GroupBlendMode }
+  | MaskStep
+  /**
+   * Layers that were moved together by whole pixels. Moving them back puts all
+   * of them where they were, but for what had left the page: the strips.
+   */
+  | {
+      type: 'move'; dx: number; dy: number;
+      layers: { layerId: string; strips: PixelStrip[] }[];
+      masks: ({ layerId: string } & MaskChange)[];
+    }
+  /** What one step did to several layers, a part for each. */
+  | { type: 'several'; steps: (PatchStep | MaskStep)[] }
+  /** Both sides name the same properties. */
+  | { type: 'props'; layerId: string; before: LayerProps; after: LayerProps }
+  | {
+      type: 'stack';
+      /** Every layer there is, before and after. */
+      beforeOrder: StackPlace[];
+      afterOrder: StackPlace[];
+      /** What the step takes away, or replaces, as it was. */
+      removed: LayerSnapshot[];
+      added: (LayerSnapshot | LayerCopy)[];
+      previousActiveLayerId: string;
+      afterActiveLayerId: string;
+    }
   | { type: 'transform'; layerId: string; before: ImageData; after: ImageData }
   /** Only what is selected changed; the drawing is as it was. */
   | { type: 'selection'; selection: SelectionChange }

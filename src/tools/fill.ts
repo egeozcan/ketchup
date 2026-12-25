@@ -134,24 +134,34 @@ function* wallsOf(barrier: Mask, x: number, y: number, w: number, h: number): Ge
 /**
  * The area a fill from (startX, startY) covers and its edit, limited to
  * `limit` if there is one: it spreads only through pixels that have some
- * coverage, and paints them in the measure they have it. Null where there is
- * nothing to fill. Compute against a stable layer; the caller publishes the
- * finished patch as one edit.
+ * coverage, and paints them in the measure they have it. With `look` the area
+ * is looked for there, in the picture say, and painted on the layer. Null
+ * where there is nothing to fill. Compute against stable layers; the caller
+ * publishes the finished patch as one edit.
  */
 export function* planFill(ctx: CanvasRenderingContext2D, startX: number, startY: number,
-  fillColor: string, tolerance = DEFAULT_FILL_TOLERANCE, keepAlpha = false, limit: Mask | null = null): Generator<void, FillResult | null> {
+  fillColor: string, tolerance = DEFAULT_FILL_TOLERANCE, keepAlpha = false, limit: Mask | null = null, look?: PixelSource): Generator<void, FillResult | null> {
   const source = layerPixels(ctx);
   const colors = fillColors(parseColor(fillColor), keepAlpha);
   const px = Math.floor(startX), py = Math.floor(startY);
   // Without tolerance all of the area is of the first pixel's colour: if that is the fill's, there is nothing to do.
-  if (tolerance === 0 && px >= 0 && py >= 0 && px < source.width && py < source.height) {
+  if (tolerance === 0 && !look && px >= 0 && py >= 0 && px < source.width && py < source.height) {
     const { data } = source.read(px, py, 1, 1);
     if (new Uint32Array(data.buffer, data.byteOffset, 1)[0] === colors[data[3]]) return null;
   }
-  const area = yield* planArea(source, startX, startY, { tolerance, barrier: limit });
+  const area = yield* planArea(look ?? source, startX, startY, { tolerance, barrier: limit });
   if (!area) return null;
   const { bounds, count, contains, mask } = area;
-  return { bounds, count, contains, mask, patch: yield* paintArea(area, colors, limit) };
+  const painted = look ? yield* onto(source, area) : area;
+  return { bounds, count, contains, mask, patch: yield* paintArea(painted, colors, limit) };
+}
+
+/** An area found elsewhere, with the pixels `source` has there. */
+function* onto(source: PixelSource, area: FillArea): Generator<void, FillArea> {
+  const { x, y, image: { width: w, height: h } } = area.searched;
+  const image = yield* readRegion(source, x, y, w, h);
+  // All of one colour there doesn't mean it is here.
+  return { ...area, mask: area.mask ?? { x, y, w, data: new Uint8Array(w * h).fill(1) }, searched: { x, y, image } };
 }
 
 /** The edit that gives an area's pixels their colour, by their alpha, as far as `limit` lets it; null if that changes none. */

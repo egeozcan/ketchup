@@ -382,6 +382,18 @@ export interface PixelSource {
   read(x: number, y: number, w: number, h: number): ImageData;
 }
 
+/**
+ * How much a pixel drawn on a mask in any colour lets through: as much as it
+ * is bright, and nothing where there is none. A grey is that very number.
+ */
+export function greyCoverage({ data }: ImageData): Uint8Array {
+  const coverage = new Uint8Array(data.length / 4);
+  for (let i = 0, p = 0; i < coverage.length; i++, p += 4) {
+    coverage[i] = Math.round((0.3 * data[p] + 0.59 * data[p + 1] + 0.11 * data[p + 2]) * data[p + 3] / 255);
+  }
+  return coverage;
+}
+
 /** A tile that starts with the alpha of an image, which may be smaller. */
 function alphaOf({ data, width, height }: ImageData): Uint8Array {
   const tile = new Uint8Array(MASK_TILE_BYTES);

@@ -5,6 +5,57 @@ A drawing app with stamps, and basic tools that run in the browser
 
 On browsers that support Progressive Web Apps, use the browser's install action to add Ketchup to your home screen or applications. Once the app has been loaded online, its interface is also available offline; drawings and projects remain in local browser storage.
 
+## Layers
+
+The panel on the right (on a phone, *Layers* at the bottom) lists the layers, the topmost first. A press on one makes it the one you paint on; the eye hides it, the padlock keeps what is see-through on it that way, and a double press on its name renames it. The buttons below the list add layers, group them, give them masks, add adjustments and delete; every command is in the menus, the **⋯** button or a right click on a layer.
+
+So a figure can be put together without ever spoiling a part of it: lines on a layer of their own; below them the colours, with the shadows on a *Multiply* layer clipped to them; all of it in a group, which moves as one; a photo behind it, cut out with a mask; and curves on top for the light of the whole. All of it can be undone, is stored with the project, and shows in an export as on the screen.
+
+### Blend modes
+
+In the layers panel, the list beside a layer's opacity says how it mixes with what is below it: sixteen modes, from Darken and Multiply to Hue and Luminosity. Over see-through areas a layer keeps its own colours, on screen as in an export.
+
+### Groups and clipping
+
+- **Group** (Ctrl/Cmd+G) puts the active layer into a group, with what is clipped to it. A group can be hidden, faded or given a blend mode as one, and hold further groups; its triangle folds it. Grouping alone changes nothing in the picture: a new group lets its layers "Pass through". With Normal or another blend mode, they mix only among themselves first. **Ungroup** is Ctrl/Cmd+Shift+G.
+- **Clip to layer below** (Ctrl/Cmd+Alt+G) shows a layer only where the one below it has something, so you can shade a shape without going over its edge. Several in a row clip to the same layer, and stay with it when it changes places in the list, is grouped or duplicated. The same command releases it, as does the ↴ button beside the layer's blend mode.
+- **Duplicate** (Ctrl/Cmd+J) copies a layer, or a group with all that is in it. With something selected, only the selected pixels go to the new layer.
+- **Merge** (Ctrl/Cmd+E) makes one layer of a group, of a layer and all that is clipped to it, or of a layer and the one below.
+
+**Moving and transforming a group.** With a group chosen, the move tool moves everything in it, hidden layers too, and Ctrl/Cmd+T scales, turns, skews or flips it all at once, as a single undo step.
+
+**Changing the order.** Drag a layer up or down the list; a line shows where it goes. Drop it on the middle of a group to put it in, at the top; hold it over a closed group to open that. Below the last layer in a group, drag to the left to come out of the group. On a touch screen, hold a layer for a moment to pick it up when the list is long enough to scroll. A layer's arrows go through the list a row at a time, into open groups and out again.
+
+**Several layers at once.** Ctrl/Cmd+click marks layers besides the active one, Shift+click all up to it. On a touch screen choose *Select layers* in ⋯ and tap them. The buttons, menus and shortcuts, and dragging, are then for all of them. A plain click, Escape or *Done* ends it.
+
+**By keyboard**, Tab to a layer's name: the arrow keys go from name to name and fold groups, Enter chooses, Shift+Enter marks up to there, F2 renames, and the menu key opens the menu.
+
+To paint, or to move only what is selected, choose a layer: a group has no pixels of its own, though it may have a mask (below). In Child Mode, a layer that paint wouldn't show on is left alone, and what is painted goes on the topmost layer or on a new one above everything.
+
+### Masks
+
+A mask hides parts of a layer, or of a whole group, without deleting anything: paint on it to hide, and paint again to bring back.
+
+- **Make one** with the mask button below the layers list or Shift+M. It shows everything at first, or with something selected only that. With Alt (or *Add mask that hides* in ⋯) it is the other way round.
+- **Paint on it.** The mask's picture beside the layer's own has a ring while it is the one being edited, and the canvas says so. In place of the colours there are *Hide*, *Show* and a slider for anything between. The eraser does the opposite, so `B` hides and `E` brings back. Everything else works on a mask too: shapes, fill, text, stamps, selections, symmetry.
+- **Go back to the layer** with *Edit layer* on the canvas, a press on its picture, or Shift+M, which switches between the two. A group has no pixels, so with a group chosen paint always goes to its mask.
+- **The buttons under the layer**, which ⋯ has by name, turn its mask off and on, show it alone in black and white, invert it, link it to the layer, select what it shows (also Ctrl/Cmd+click on its picture), apply it, which deletes what it hides, or delete it.
+
+A linked mask goes along when its layer, or the group around that, is moved or transformed. Unlink it to slide the picture about behind it, or choose the mask's own picture to move only the mask.
+
+If a stroke doesn't show because a mask, a group or the layer below hides it, the canvas tells you which.
+
+### Adjustment layers
+
+An adjustment changes the colours of everything below it without touching a pixel, so it can be altered or deleted at any time. The half-filled circle below the layers list adds one: *Brightness and contrast*, *Levels*, *Curves*, *Hue and saturation*, *Colour balance* or *Invert*.
+
+- **Set it** in the box that opens beside the list (on a phone, a sheet at the bottom). The drawing changes as you drag, and each drag is one undo step. Hold *Compare* to see the drawing without it; *Reset* starts over. The icon in its row opens and closes the box.
+- **On a curve**, press to add a point, drag to bend, drag a point out or press Delete to remove it. The arrow keys move the chosen point by 1, with Shift by 10.
+- **Use it on a part.** With something selected, a new adjustment works only there. It always has a mask, so painting while it is active hides it from where you paint.
+- **Use it on some layers.** Clip it to the layer below, or put it in a group whose blend mode is *Normal* instead of *Pass through*. *Merge down* works it into the layer below.
+
+Opacity makes it weaker, and Curves in *Luminosity* change light and dark but not the colours.
+
 ## Symmetry drawing
 
 With the brush, the eraser, a shape or the fill, open **Symmetry** in the top bar (on a phone, in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show guides* hides the lines while the mirroring carries on. The guides are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
@@ -18,7 +69,7 @@ With the select tool, drag to select an area; its outline marches and stays unti
 - **Polygon**: click its corners; a double click, a click on the first corner, Enter or *Done* closes it, and Backspace takes the last corner back.
 - **Wand** (`W`): click a colour to select what is like it, as far as *Tolerance* says: only what hangs together with it (*Connected*), on this layer or as the drawing looks (*All layers*). To move or delete a shape you picked without leaving a thin line of its edge, *Grow* the selection by 1 or 2 px first.
 
-*Smooth edge* softens the steps along the outline; turn it off for pixel art. The four buttons beside the shapes start a new selection, add to the one there is, subtract from it or keep only what both have; holding Shift, Alt or both as you press does the same. Ctrl/Cmd+Shift+A, "Select Pixels" in the layers panel's menus or Ctrl/Cmd+click on a layer's picture there select what is on a layer.
+*Smooth edge* softens the steps along the outline; turn it off for pixel art. The four buttons beside the shapes start a new selection, add to the one there is, subtract from it or keep only what both have; holding Shift, Alt or both as you press does the same. Ctrl/Cmd+Shift+A, "Select pixels" in the layers panel's menus or Ctrl/Cmd+click on a layer's picture there select what is on a layer.
 
 Once something is selected:
 
@@ -74,7 +125,7 @@ Another page can host the editor and keep the image itself, for example an app t
 
 The `embedded` attribute (or property, set before the element is connected) means the host owns the document. The editor then keeps its working state in memory instead of IndexedDB and does not autosave it (unless you pass your own `storageBackend`), hides project switching and creation (recent stamps carry over from one opened document to the next), and answers the Save button and Ctrl/Cmd+S with a `save-request` event instead of opening the export dialog.
 
-A custom `storageBackend` implements the exported `StorageBackend` interface (see `MemoryBackend` for a complete one). Its `blobs.get` should reject with the exported `StorageNotFoundError` (or any error whose `name` is `"StorageNotFoundError"`) for a blob that no longer exists: loading then drops the undo steps that needed it instead of failing. Any other error fails the load and leaves stored data as it is. Store and return records whole, including fields it doesn't know, since newer versions add some. Reject writes that run out of space with `StorageQuotaError`.
+A custom `storageBackend` implements the exported `StorageBackend` interface (see `MemoryBackend` for a complete one). Its `blobs.get` should reject with the exported `StorageNotFoundError` (or any error whose `name` is `"StorageNotFoundError"`) for a blob that no longer exists: loading then drops the undo steps that needed it instead of failing. Any other error fails the load and leaves stored data as it is. Store and return records whole, including fields it doesn't know, since newer versions add some: a layer's `kind`, `parent`, `clipped`, `closed`, `adjustment` and `mask` hold the groups, clipping, masks and adjustments, and a layer without `imageBlobRef` is a group or an adjustment. A drawing whose records come back without them opens with its pixel layers in one list, and says so. Reject writes that run out of space with `StorageQuotaError`.
 
 | Member | What it does |
 |--------|--------------|

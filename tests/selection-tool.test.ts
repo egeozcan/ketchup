@@ -175,7 +175,7 @@ describe('a lifted float that is where it was', () => {
       expect(s.c._isFloatUnmoved()).toBe(true);
       // Shown, sampled, exported and saved as it was.
       expect(s.c._layerWithTransform(s.layer(), 'l1')).toBe(s.c._beforeDrawCanvas);
-      expect([...s.canvas.previewFloatCommit()!.imageData.data].join()).toBe(before);
+      expect([...s.canvas.previewFloatCommit()!.imageData!.data].join()).toBe(before);
       expect(s.canvas.getHistoryAsCommitted()).toEqual({ history: s.canvas.getHistory(), index: 1, selection: mask });
       await s.save();
       expect((await s.records()).length).toBe(2);

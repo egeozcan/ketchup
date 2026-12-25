@@ -9,6 +9,7 @@ import type { PressureCurveName, TipShape, OrientationMode, BrushDescriptor, Bru
 import { BRUSH_BLEND_MODE_LABELS, TEXTURE_MODE_LABELS } from '../engine/types.js';
 import { BRUSH_PRESETS, MAX_SCATTER, MAX_SCATTER_COUNT, colorDynamicsActive, copyDescriptor, MIN_AIRBRUSH_RATE, MAX_AIRBRUSH_RATE, normalizeAirbrushRate } from '../engine/brush-presets.js';
 import { texturePatternList } from '../engine/brush-texture.js';
+import { editedMask } from '../engine/layer-mask.js';
 import { getDefaultTipDescriptor, getTipCapabilities } from '../engine/brush-capabilities.js';
 import { isTipMissing, tipMaskRevision } from '../engine/tip-images.js';
 import { tipFootprint, tipGenerators } from '../engine/tip-generators.js';
@@ -22,7 +23,7 @@ import { usesSymmetry } from './symmetry-overlay.js';
 import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
 import { SELECTION_COMMANDS, type SelectionCommand } from './selection-commands.js';
 import { renderSelectionCommands, renderSelectionControls, renderSelectionHint, selectionStyles } from './selection-panel.js';
-import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
+import { focusEditor, keyIsForEditorOf, leaveByEnter } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import './image-menu.js';
 
@@ -980,6 +981,40 @@ export class ToolSettings extends LitElement {
       color: #888;
     }
 
+    .mask-ends {
+      display: flex;
+    }
+
+    .mask-ends button {
+      padding: 0.25rem 0.5rem;
+      border: 1px solid #555;
+      background: #444;
+      color: #ddd;
+      font: inherit;
+      font-size: 0.8125rem;
+      cursor: pointer;
+    }
+
+    .mask-ends button:first-child {
+      border-radius: 0.25rem 0 0 0.25rem;
+    }
+
+    .mask-ends button:last-child {
+      margin-left: -1px;
+      border-radius: 0 0.25rem 0.25rem 0;
+    }
+
+    .mask-ends button:hover {
+      background: #555;
+    }
+
+    .mask-ends button.active {
+      position: relative;
+      border-color: #5b8cf7;
+      background: #5b8cf7;
+      color: #fff;
+    }
+
     .color-chip {
       width: 1.25rem;
       height: 1.25rem;
@@ -1158,6 +1193,16 @@ export class ToolSettings extends LitElement {
       :host(:not([mobile])) .transform-input {
         width: 3rem;
       }
+
+      /* The paint of a mask needs more room than a colour, which this gives it. */
+      .mask-paint ~ .panel-wrap .symmetry-trigger-label {
+        display: none;
+      }
+    }
+
+    /* It takes the place of one small button. */
+    :host(:not([mobile])) .mask-paint > input[type="range"] {
+      width: 4rem;
     }
 
     @media (max-width: 1160px) {
@@ -1190,6 +1235,14 @@ export class ToolSettings extends LitElement {
       :host(:not([mobile])) .section > input[type="range"] {
         width: 3.5rem;
       }
+
+      :host(:not([mobile])) .mask-paint .size-value {
+        display: none;
+      }
+
+      :host(:not([mobile])) .mask-ends button {
+        padding: 0.25rem 0.375rem;
+      }
     }
 
     /* ── Inside mobile popover ─────────────────── */
@@ -1200,6 +1253,8 @@ export class ToolSettings extends LitElement {
       min-height: 0;
       background: transparent;
       touch-action: manipulation;
+      /* The saving indicator goes beside the popover's tools: there is no room for it beside the settings. */
+      position: static;
     }
 
     :host([mobile]) .section {
@@ -1531,18 +1586,6 @@ export class ToolSettings extends LitElement {
       document.addEventListener('click', this._onDocumentClick);
     }
   }
-
-  /**
-   * Enter applies a number field's value and hands the keyboard back to the
-   * app (whose shortcuts listen on it), so the next Enter or Escape commits
-   * or cancels the transform or stamp.
-   */
-  private _blurOnEnter = (e: KeyboardEvent) => {
-    if (e.key !== 'Enter') return;
-    const input = e.target as HTMLInputElement;
-    focusEditor(this);
-    if (this.shadowRoot?.activeElement === input) input.blur();
-  };
 
   /** The dropdowns close at the click this press ends in. */
   private _onDropdownOutsidePointer = (e: PointerEvent) => {
@@ -1924,6 +1967,26 @@ export class ToolSettings extends LitElement {
     `;
   }
 
+  /** What a mask is painted with, in place of the colours: a grey, as how much it lets show. */
+  private _renderMaskPaint() {
+    const shows = parseInt(this.ctx.state.maskColor.slice(1, 3), 16);
+    const set = (level: number) => this.ctx.setMaskColor(`#${level.toString(16).padStart(2, '0').repeat(3)}`);
+    const button = (label: string, level: number, title: string) => html`
+      <button class=${shows === level ? 'active' : ''} aria-pressed=${String(shows === level)} title=${title} @click=${() => set(level)}>${label}</button>`;
+    return html`
+      <div class="section mask-paint" role="group" aria-label="Paint on the mask">
+        <div class="mask-ends">
+          ${button('Hide', 0, 'Paint hides the layer (the eraser brings it back)')}
+          ${button('Show', 255, 'Paint brings the layer back (the eraser hides it)')}
+        </div>
+        <input type="range" min="0" max="100" aria-label="How much of the layer shows where you paint"
+          title=${`Shows ${Math.round(shows / 2.55)}% of the layer where you paint`}
+          .value=${String(Math.round(shows / 2.55))}
+          @input=${(e: Event) => set(Math.round(Number((e.target as HTMLInputElement).value) * 2.55))} />
+        <span class="size-value">${Math.round(shows / 2.55)}%</span>
+      </div>`;
+  }
+
   /**
    * Symmetry: a button with a panel on the desktop bar; on a phone its tiles,
    * straight in the tool's sheet, which "Move centre" closes to show the canvas.
@@ -2035,10 +2098,9 @@ export class ToolSettings extends LitElement {
     if (!vals) {
       return html`<div class="section"><label>No transform active</label></div>`;
     }
-    const { x, y, width, height, rotation, skewX, skewY, flipH, flipV } = vals;
+    const { x, y, width, height, rotation, skewX, skewY, flipH, flipV, boxOnly } = vals;
     const set = (key: string, value: number | boolean) => this._ctx.value?.setTransformValue(key, value);
 
-    const blurOnEnter = this._blurOnEnter;
     const onNumericInput = (key: string, suffix?: string) => (e: Event) => {
       const input = e.target as HTMLInputElement;
       const raw = input.value;
@@ -2068,11 +2130,11 @@ export class ToolSettings extends LitElement {
         <label>Position</label>
         <div class="transform-row">
           <span class="transform-suffix">X</span>
-          <input class="transform-input" @keydown=${blurOnEnter} type="number" step="0.1"
+          <input class="transform-input" @keydown=${leaveByEnter} type="number" step="0.1"
             .value=${String(Math.round(x * 10) / 10)}
             aria-label="X position" @change=${onNumericInput('x')} />
           <span class="transform-suffix">Y</span>
-          <input class="transform-input" @keydown=${blurOnEnter} type="number" step="0.1"
+          <input class="transform-input" @keydown=${leaveByEnter} type="number" step="0.1"
             .value=${String(Math.round(y * 10) / 10)}
             aria-label="Y position" @change=${onNumericInput('y')} />
         </div>
@@ -2082,7 +2144,7 @@ export class ToolSettings extends LitElement {
         <label>Size</label>
         <div class="transform-row">
           <span class="transform-suffix">W</span>
-          <input class="transform-input" @keydown=${blurOnEnter} type="number" step="0.1" min="1"
+          <input class="transform-input" @keydown=${leaveByEnter} type="number" step="0.1" min="1"
             .value=${String(Math.round(width * 10) / 10)}
             aria-label="Width" @change=${onNumericInput('width')} />
           <button
@@ -2097,7 +2159,7 @@ export class ToolSettings extends LitElement {
             </svg>
           </button>
           <span class="transform-suffix">H</span>
-          <input class="transform-input" @keydown=${blurOnEnter} type="number" step="0.1" min="1"
+          <input class="transform-input" @keydown=${leaveByEnter} type="number" step="0.1" min="1"
             .value=${String(Math.round(height * 10) / 10)}
             aria-label="Height" @change=${onNumericInput('height')} />
         </div>
@@ -2106,7 +2168,7 @@ export class ToolSettings extends LitElement {
       <div class="transform-section">
         <label>Rotation</label>
         <div class="transform-row">
-          <input class="transform-input" @keydown=${blurOnEnter} type="number" step="0.1"
+          <input class="transform-input" @keydown=${leaveByEnter} type="number" step="0.1"
             .value=${String(Math.round(rotation * 10) / 10)}
             aria-label="Rotation in degrees" @change=${onNumericInput('rotation', '°')} />
           <span class="transform-suffix">°</span>
@@ -2117,12 +2179,12 @@ export class ToolSettings extends LitElement {
         <label>Skew</label>
         <div class="transform-row">
           <span class="transform-suffix">X</span>
-          <input class="transform-input" @keydown=${blurOnEnter} type="number" step="0.1"
+          <input class="transform-input" @keydown=${leaveByEnter} type="number" step="0.1"
             .value=${String(Math.round(skewX * 10) / 10)}
             aria-label="Horizontal skew in degrees" @change=${onNumericInput('skewX', '°')} />
           <span class="transform-suffix">°</span>
           <span class="transform-suffix" style="margin-left:0.25rem;">Y</span>
-          <input class="transform-input" @keydown=${blurOnEnter} type="number" step="0.1"
+          <input class="transform-input" @keydown=${leaveByEnter} type="number" step="0.1"
             .value=${String(Math.round(skewY * 10) / 10)}
             aria-label="Vertical skew in degrees" @change=${onNumericInput('skewY', '°')} />
           <span class="transform-suffix">°</span>
@@ -2152,8 +2214,10 @@ export class ToolSettings extends LitElement {
           </button>
         </div>
       </div>
-      <div class="separator"></div>
-      ${this._renderDefineBrush()}
+      ${boxOnly ? nothing : html`
+        <div class="separator"></div>
+        ${this._renderDefineBrush()}
+      `}
     `;
   }
 
@@ -2615,12 +2679,14 @@ export class ToolSettings extends LitElement {
       ${colorSlider('Saturation', 'saturation', 'How much more or less colourful each dab can randomly be.')}
       ${colorSlider('Brightness', 'brightness', 'How much lighter or darker each dab can randomly be.')}
       ${colorSlider('Purity', 'purity', 'Makes the whole stroke less colourful (toward grey at -100%) or more.', -100)}
-      ${colorSlider('FG/BG', 'fgBg', 'How far each dab can randomly move from the stroke colour toward the fill colour.')}
-      <div class="section">
-        <label title="The colour FG/BG moves each dab toward; it is also the fill colour of shapes.">Fill colour</label>
-        <input type="color" aria-label="Fill colour" .value=${this.ctx.state.fillColor} @input=${(e: Event) => this._onFillColor(e)} />
-      </div>
-      ${colorSwitch('Pressure', 'fgBgPressure', 'Let pen pressure set the mix instead of chance: light pressure goes toward the fill colour. A mouse always presses fully.')}
+      ${editedMask(this.ctx.state) ? nothing : html`
+        ${colorSlider('FG/BG', 'fgBg', 'How far each dab can randomly move from the stroke colour toward the fill colour.')}
+        <div class="section">
+          <label title="The colour FG/BG moves each dab toward; it is also the fill colour of shapes.">Fill colour</label>
+          <input type="color" aria-label="Fill colour" .value=${this.ctx.state.fillColor} @input=${(e: Event) => this._onFillColor(e)} />
+        </div>
+        ${colorSwitch('Pressure', 'fgBgPressure', 'Let pen pressure set the mix instead of chance: light pressure goes toward the fill colour. A mouse always presses fully.')}
+      `}
       ${colorSwitch('Per tip', 'perTip', 'Vary the colour at every dab. Off picks one variation for the whole stroke.')}
       `,
       texture: () => html`
@@ -2730,7 +2796,7 @@ export class ToolSettings extends LitElement {
     }
     const brushSize = brush.size;
 
-    const isMobile = this.ctx.isMobile;
+    const isMobile = this.ctx.isMobile, onMask = editedMask(state) !== null;
 
     return html`
       ${!isMobile ? html`
@@ -2803,7 +2869,7 @@ export class ToolSettings extends LitElement {
       ` : nothing}
 
       ${activeTool !== 'eraser' && activeTool !== 'stamp' ? html`
-      ${isMobile ? html`
+      ${onMask ? this._renderMaskPaint() : isMobile ? html`
         <div class="section">
           <label>Color</label>
           ${this._renderColorControls(strokeColor)}
@@ -2873,7 +2939,7 @@ export class ToolSettings extends LitElement {
                 title="Stamp size in pixels"
                 .value=${String(stampSize)}
                 @change=${this._onStampSize}
-                @keydown=${this._blurOnEnter}
+                @keydown=${leaveByEnter}
               />
             `
           : html`<span class="size-value">${brushSize}</span>`}
@@ -2951,7 +3017,7 @@ export class ToolSettings extends LitElement {
                 <input type="checkbox" .checked=${useFill} @change=${this._onUseFill} />
                 Fill
               </label>
-              ${useFill
+              ${useFill && !onMask
             ? html`
                     <input
                       type="color"
@@ -3020,7 +3086,7 @@ export class ToolSettings extends LitElement {
                 max="200"
                 .value=${String(this.ctx.state.fontSize)}
                 @change=${(e: Event) => this.ctx.setFontSize(Number((e.target as HTMLInputElement).value))}
-                @keydown=${this._blurOnEnter}
+                @keydown=${leaveByEnter}
               />
             </div>
             <div class="section">

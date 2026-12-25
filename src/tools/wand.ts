@@ -1,6 +1,8 @@
 import { Mask, MASK_TILE, MASK_TILE_BYTES, normaliseTile, tilesAlong, type MaskTile } from '../engine/mask.js';
 import { matching, smoothOutward, type PixelSource } from '../engine/mask-ops.js';
-import { blendModeToCompositeOp } from '../engine/types.js';
+import { flatLayers, stackTree } from '../engine/layer-tree.js';
+import { renderStack } from '../engine/stack-renderer.js';
+import { liveSource } from '../engine/stack-source.js';
 import type { Layer } from '../types.js';
 import { planArea, type FillArea } from './fill.js';
 import type { SelectOptions } from './selection-options.js';
@@ -49,9 +51,9 @@ function* maskOf(width: number, height: number, { bounds, mask: area }: FillArea
   return Mask.tiles(width, height, tiles);
 }
 
-/** What `layers`, bottom to top, look like together, on nothing. Made region by region as it is read. */
+/** What the layers shown look like together, on nothing. Made region by region as it is read. */
 export function flattenedPixels(layers: readonly Layer[], width: number, height: number): PixelSource {
-  const canvas = document.createElement('canvas');
+  const canvas = document.createElement('canvas'), flat = flatLayers(layers);
   return {
     width, height,
     read(x, y, w, h) {
@@ -59,10 +61,15 @@ export function flattenedPixels(layers: readonly Layer[], width: number, height:
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext('2d')!;
-      for (const layer of layers) {
-        ctx.globalAlpha = layer.opacity;
-        ctx.globalCompositeOperation = blendModeToCompositeOp(layer.blendMode);
-        ctx.drawImage(layer.canvas, x, y, w, h, 0, 0, w, h);
+      if (flat) {
+        for (const layer of flat) {
+          if (!layer.visible) continue;
+          ctx.globalAlpha = layer.opacity;
+          ctx.drawImage(layer.canvas, x, y, w, h, 0, 0, w, h);
+        }
+      } else {
+        ctx.setTransform(1, 0, 0, 1, -x, -y);
+        renderStack(ctx, stackTree(layers), { x, y, w, h }, liveSource(width, height, null, layers));
       }
       return ctx.getImageData(0, 0, w, h);
     },

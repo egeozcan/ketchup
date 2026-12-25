@@ -772,8 +772,8 @@ describe('app shortcuts and layer changes with a float', () => {
       const { app, canvas } = makeApp({ hasExternalFloat: true });
       (app as any)._state = makeState({ layers, activeLayerId: layers[1].id });
       const ctx = (app as any)._buildContextValue();
-      if (op === 'reorder') ctx.reorderLayer(layers[1].id, 0);
-      else ctx.deleteLayer(layers[2].id);
+      if (op === 'reorder') ctx.moveLayers([layers[1].id], { parent: null, above: null });
+      else ctx.layerCommand('delete', [layers[2].id]);
       expect(canvas.commitTransform, op).toHaveBeenCalled();
     }
   });

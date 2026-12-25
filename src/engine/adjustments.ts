@@ -1,0 +1,298 @@
+/**
+ * What an adjustment layer does to the colours below it. The settings are
+ * replaced, never written to: what is worked out from them is kept by them.
+ */
+export interface Adjustment {
+  /** A key of `ADJUSTMENTS`; one that isn't there (a newer build's) changes nothing. */
+  readonly type: string;
+  /** As stored, which may be anything: read them through the kind's `normalize`. */
+  readonly settings: Readonly<Record<string, unknown>>;
+}
+
+type Settings = Adjustment['settings'];
+/** Changes the colours of straight RGBA in place, and leaves its alpha alone. */
+type Run = (rgba: Uint8ClampedArray) => void;
+
+export interface AdjustmentKind {
+  label: string;
+  /** The settings that change nothing, with which a new one starts. (Invert has none, and always does the same.) */
+  neutral: Settings;
+  /** Settings to go by, whatever was stored: only these are given to the other two. */
+  normalize(stored: unknown): Settings;
+  /** How many pixels around it a pixel depends on. */
+  reach(settings: Settings): number;
+  compile(settings: Settings): Run;
+}
+
+// ── Settings ──────────────────────────────────────────────
+
+export const CHANNELS = ['rgb', 'red', 'green', 'blue'] as const;
+/** All three colours at once, or one of them. What is set for that comes first. */
+export type Channel = typeof CHANNELS[number];
+
+export type BrightnessContrast = Readonly<{ brightness: number; contrast: number }>;
+
+/** Input from `black` to `white` becomes output from `outBlack` to `outWhite`, in bytes, with midtones lightened by a `gamma` over 1. */
+export type LevelsRange = Readonly<{ black: number; gamma: number; white: number; outBlack: number; outWhite: number }>;
+export type Levels = Readonly<Record<Channel, LevelsRange>>;
+
+/** Input and output, 0 to 255. */
+export type CurvePoint = readonly [input: number, output: number];
+/** Two points or more, by their input, of which each has another. */
+export type Curve = readonly CurvePoint[];
+export type Curves = Readonly<Record<Channel, Curve>>;
+export const MAX_CURVE_POINTS = 16;
+
+type Hsl = Readonly<{ hue: number; saturation: number; lightness: number }>;
+/** With `colorize` everything takes the one colour that `tint` says, instead of what the others do to each. */
+export type HueSaturation = Hsl & Readonly<{ colorize: boolean; tint: Hsl }>;
+
+export const TONES = ['shadows', 'midtones', 'highlights'] as const;
+export type Tone = typeof TONES[number];
+/** From cyan to red, magenta to green and yellow to blue, for each tone. */
+export type ColorBalance = Readonly<Record<Tone, readonly [red: number, green: number, blue: number]>> & Readonly<{ keepBrightness: boolean }>;
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
+const partOf = (value: unknown, key: string): unknown => (isObject(value) ? value[key] : undefined);
+
+/** A number that was stored, brought into its range and to whole ones (or hundredths). */
+function number(value: unknown, min: number, max: number, otherwise: number, places = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return otherwise;
+  return Number(Math.max(min, Math.min(max, value)).toFixed(places)) + 0;
+}
+
+const percent = (value: unknown, otherwise = 0) => number(value, -100, 100, otherwise);
+
+const forChannels = <T>(make: (channel: Channel) => T): Record<Channel, T> => (
+  { rgb: make('rgb'), red: make('red'), green: make('green'), blue: make('blue') });
+
+function levelsRange(stored: unknown): LevelsRange {
+  const black = number(partOf(stored, 'black'), 0, 254, 0);
+  return {
+    black, gamma: number(partOf(stored, 'gamma'), 0.1, 9.99, 1, 2), white: number(partOf(stored, 'white'), black + 1, 255, 255),
+    outBlack: number(partOf(stored, 'outBlack'), 0, 255, 0), outWhite: number(partOf(stored, 'outWhite'), 0, 255, 255),
+  };
+}
+
+const STRAIGHT: Curve = [[0, 0], [255, 255]];
+
+/** Points in their order, the last of those with the same input; a straight line where that leaves fewer than two. */
+export function curveOf(stored: unknown): Curve {
+  const byInput = new Map<number, number>();
+  for (const point of Array.isArray(stored) ? stored : []) {
+    const [input, output] = Array.isArray(point) ? point.map(value => number(value, 0, 255, NaN)) : [];
+    if (input >= 0 && output >= 0) byInput.set(input, output);
+  }
+  const points = [...byInput].sort(([a], [b]) => a - b).slice(0, MAX_CURVE_POINTS);
+  return points.length < 2 ? STRAIGHT : points;
+}
+
+const toneOf = (stored: unknown): [number, number, number] => {
+  const [red, green, blue] = Array.isArray(stored) ? stored : [];
+  return [percent(red), percent(green), percent(blue)];
+};
+
+// ── What they do ──────────────────────────────────────────
+
+const clip = (value: number): number => Math.max(0, Math.min(1, value));
+
+/** What becomes of one channel's value, 0 to 1, whatever the others are. */
+type Tonal = (value: number) => number;
+
+/** Does something to each channel by itself, by way of three tables. */
+function byTables(red: Tonal, green = red, blue = red): Run {
+  const [r, g, b] = [red, green, blue].map(of => Uint8ClampedArray.from({ length: 256 }, (_, v) => clip(of(v / 255)) * 255));
+  return rgba => {
+    for (let i = 0; i < rgba.length; i += 4) {
+      rgba[i] = r[rgba[i]];
+      rgba[i + 1] = g[rgba[i + 1]];
+      rgba[i + 2] = b[rgba[i + 2]];
+    }
+  };
+}
+
+/** The same with what is set for one colour, then for all three. */
+function byChannels(make: (channel: Channel) => Tonal): Run {
+  const all = make('rgb');
+  const [red, green, blue] = (['red', 'green', 'blue'] as const).map(channel => {
+    const own = make(channel);
+    return (value: number) => all(clip(own(value)));
+  });
+  return byTables(red, green, blue);
+}
+
+/** GIMP's. */
+function brightnessContrast({ brightness, contrast }: BrightnessContrast): Tonal {
+  const b = brightness / 200, slope = Math.tan((contrast / 100 + 1) * Math.PI / 4);
+  return v => ((b < 0 ? v * (1 + b) : v + (1 - v) * b) - 0.5) * slope + 0.5;
+}
+
+function levels({ black, gamma, white, outBlack, outWhite }: LevelsRange): Tonal {
+  // Clipped before the power, which there is none of for what lies below black.
+  return v => (outBlack + clip((v * 255 - black) / (white - black)) ** (1 / gamma) * (outWhite - outBlack)) / 255;
+}
+
+/** A natural cubic spline through the points, level beyond the ends and within 0 to 255, as those are. */
+export function curveThrough(points: Curve): (input: number) => number {
+  const last = points.length - 1;
+  // The second derivatives, none at either end, by elimination.
+  const bend = new Float64Array(last + 1), rest = new Float64Array(last + 1);
+  for (let i = 1; i < last; i++) {
+    const [[x0, y0], [x1, y1], [x2, y2]] = points.slice(i - 1, i + 2);
+    const share = (x1 - x0) / (x2 - x0), by = share * bend[i - 1] + 2;
+    bend[i] = (share - 1) / by;
+    rest[i] = (6 * ((y2 - y1) / (x2 - x1) - (y1 - y0) / (x1 - x0)) / (x2 - x0) - share * rest[i - 1]) / by;
+  }
+  for (let i = last - 1; i > 0; i--) bend[i] = bend[i] * bend[i + 1] + rest[i];
+  return input => {
+    if (input <= points[0][0]) return points[0][1];
+    if (input >= points[last][0]) return points[last][1];
+    const i = points.findIndex(([x]) => x > input), [x0, y0] = points[i - 1], [x1, y1] = points[i];
+    const h = x1 - x0, a = (x1 - input) / h, b = (input - x0) / h;
+    const output = a * y0 + b * y1 + ((a ** 3 - a) * bend[i - 1] + (b ** 3 - b) * bend[i]) * h * h / 6;
+    return Math.max(0, Math.min(255, output));
+  };
+}
+
+/** A pixel's channels, 0 to 1. */
+type Rgb = Float64Array;
+
+/** How much of its chroma a colour of a hue (0 to 6 around the circle) has in the channel at `from`: 0 for red, 4 for green, 2 for blue. */
+const shareOf = (hue: number, from: number): number => clip(Math.abs(((hue + from) % 6 + 6) % 6 - 3) - 1);
+
+/** What hue, saturation and lightness, by HSL, do to a colour. */
+function shiftHsl({ hue, saturation, lightness }: Hsl): (rgb: Rgb) => void {
+  const turn = hue / 60, s = saturation / 100, l = lightness / 100;
+  return rgb => {
+    const [r, g, b] = rgb, max = Math.max(r, g, b), min = Math.min(r, g, b), chroma = max - min, middle = (max + min) / 2;
+    // A grey has no hue to turn, and no colour to strengthen.
+    if (chroma > 0) {
+      if (turn) {
+        const was = max === r ? (g - b) / chroma : max === g ? 2 + (b - r) / chroma : 4 + (r - g) / chroma;
+        for (let i = 0; i < 3; i++) rgb[i] = min + chroma * shareOf(was + turn, (6 - 2 * i) % 6);
+      }
+      const saturated = chroma / (1 - Math.abs(2 * middle - 1));
+      const by = s > 0 ? 1 / (s + saturated >= 1 ? saturated : 1 - s) : 1 + s;
+      if (s) for (let i = 0; i < 3; i++) rgb[i] = middle + (rgb[i] - middle) * by;
+    }
+    if (l) for (let i = 0; i < 3; i++) rgb[i] = l < 0 ? rgb[i] * (1 + l) : rgb[i] + (1 - rgb[i]) * l;
+  };
+}
+
+const MEMO_BITS = 14;
+
+/** Does something to whole pixels that takes a while, and keeps what became of the colours it met last. */
+function byColours(change: (rgb: Rgb) => void): Run {
+  const colours = new Int32Array(1 << MEMO_BITS).fill(-1), made = new Uint8ClampedArray(3 << MEMO_BITS), rgb = new Float64Array(3);
+  return rgba => {
+    for (let i = 0; i < rgba.length; i += 4) {
+      const colour = rgba[i] << 16 | rgba[i + 1] << 8 | rgba[i + 2], slot = Math.imul(colour, 0x9e3779b1) >>> (32 - MEMO_BITS), at = slot * 3;
+      if (colours[slot] !== colour) {
+        colours[slot] = colour;
+        for (let c = 0; c < 3; c++) rgb[c] = rgba[i + c] / 255;
+        change(rgb);
+        for (let c = 0; c < 3; c++) made[at + c] = rgb[c] * 255;
+      }
+      rgba[i] = made[at];
+      rgba[i + 1] = made[at + 1];
+      rgba[i + 2] = made[at + 2];
+    }
+  };
+}
+
+/** Gives everything one hue and saturation: what is left of a pixel is its lightness, half of its greatest channel with its least. */
+function colorize({ hue, saturation, lightness }: Hsl): Run {
+  const made = new Uint8ClampedArray(511 * 3), rgb = new Float64Array(3), lighten = shiftHsl({ hue: 0, saturation: 0, lightness });
+  for (let sum = 0; sum <= 510; sum++) {
+    const middle = sum / 510, chroma = (1 - Math.abs(2 * middle - 1)) * saturation / 100;
+    for (let i = 0; i < 3; i++) rgb[i] = middle + chroma * (shareOf(hue / 60, (6 - 2 * i) % 6) - 0.5);
+    lighten(rgb);
+    for (let i = 0; i < 3; i++) made[sum * 3 + i] = rgb[i] * 255;
+  }
+  return rgba => {
+    for (let i = 0; i < rgba.length; i += 4) {
+      const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+      const at = 3 * ((r > g ? (r > b ? r : b) : g > b ? g : b) + (r < g ? (r < b ? r : b) : g < b ? g : b));
+      rgba[i] = made[at];
+      rgba[i + 1] = made[at + 1];
+      rgba[i + 2] = made[at + 2];
+    }
+  };
+}
+
+/** GIMP's. */
+function colorBalance({ shadows, midtones, highlights, keepBrightness }: ColorBalance): Run {
+  const near = (distance: number) => clip(distance * 4 + 0.5);
+  const [red, green, blue] = [0, 1, 2].map(i => (v: number) => clip(v + 0.7 / 100 * (
+    shadows[i] * near(1 / 3 - v) + midtones[i] * near(v - 1 / 3) * near(2 / 3 - v) + highlights[i] * near(v - 2 / 3))));
+  if (!keepBrightness) return byTables(red, green, blue);
+  const [rs, gs, bs] = [red, green, blue].map(of => Float64Array.from({ length: 256 }, (_, v) => of(v / 255) * 255));
+  return rgba => {
+    for (let i = 0; i < rgba.length; i += 4) {
+      const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2], r1 = rs[r], g1 = gs[g], b1 = bs[b];
+      const was = Math.max(r, g, b) + Math.min(r, g, b), is = Math.max(r1, g1, b1) + Math.min(r1, g1, b1);
+      // With its hue and HSL saturation, the lightness it had; black and white have neither to keep.
+      const room = 255 - Math.abs(is - 255), by = room > 0 ? (255 - Math.abs(was - 255)) / room : 0;
+      rgba[i] = (was + (2 * r1 - is) * by) / 2;
+      rgba[i + 1] = (was + (2 * g1 - is) * by) / 2;
+      rgba[i + 2] = (was + (2 * b1 - is) * by) / 2;
+    }
+  };
+}
+
+// ── The kinds ─────────────────────────────────────────────
+
+/** A kind that looks at no pixel but the one it changes. */
+const kind = <S extends Settings>(label: string, normalize: (stored: unknown) => S, compile: (settings: S) => Run): AdjustmentKind => (
+  { label, neutral: normalize(null), normalize, reach: () => 0, compile: settings => compile(settings as S) });
+
+/** The kinds there are, by `Adjustment.type`, in the order they are offered. (A map, so no stored name finds what an object inherits.) */
+export const ADJUSTMENTS = new Map<string, AdjustmentKind>([
+  ['brightness-contrast', kind('Brightness and contrast', (stored): BrightnessContrast => (
+    { brightness: percent(partOf(stored, 'brightness')), contrast: percent(partOf(stored, 'contrast')) }),
+  settings => byTables(brightnessContrast(settings)))],
+  ['levels', kind('Levels', (stored): Levels => forChannels(channel => levelsRange(partOf(stored, channel))),
+    settings => byChannels(channel => levels(settings[channel])))],
+  ['curves', kind('Curves', (stored): Curves => forChannels(channel => curveOf(partOf(stored, channel))),
+    settings => byChannels(channel => {
+      const curve = curveThrough(settings[channel]);
+      return v => curve(v * 255) / 255;
+    }))],
+  ['hue-saturation', kind('Hue and saturation', (stored): HueSaturation => {
+    const hsl = (of: unknown, least: number, saturation: number): Hsl => ({
+      hue: number(partOf(of, 'hue'), -180, 180, 0), saturation: number(partOf(of, 'saturation'), least, 100, saturation), lightness: percent(partOf(of, 'lightness')),
+    });
+    // A tint that is none would only take the colours away.
+    return { ...hsl(stored, -100, 0), colorize: partOf(stored, 'colorize') === true, tint: hsl(partOf(stored, 'tint'), 0, 25) };
+  }, settings => (settings.colorize ? colorize(settings.tint) : byColours(shiftHsl(settings))))],
+  ['color-balance', kind('Colour balance', (stored): ColorBalance => ({
+    shadows: toneOf(partOf(stored, 'shadows')), midtones: toneOf(partOf(stored, 'midtones')), highlights: toneOf(partOf(stored, 'highlights')),
+    keepBrightness: partOf(stored, 'keepBrightness') !== false,
+  }), colorBalance)],
+  ['invert', kind('Invert', () => ({}), () => byTables(v => 1 - v))],
+]);
+
+/** What an adjustment is called; one of an unknown kind says so. */
+export const adjustmentLabel = ({ type }: Adjustment): string => ADJUSTMENTS.get(type)?.label ?? 'Unknown adjustment';
+
+/** Whether two adjustments of a known kind do the same. */
+export function sameAdjustment(a: Adjustment, b: Adjustment): boolean {
+  const known = ADJUSTMENTS.get(a.type);
+  return a === b || (!!known && a.type === b.type && JSON.stringify(known.normalize(a.settings)) === JSON.stringify(known.normalize(b.settings)));
+}
+
+const compiled = new WeakMap<Settings, Run>();
+
+/** What an adjustment does to straight RGBA, in place; null for one of a kind not known here. */
+export function compileAdjustment({ type, settings }: Adjustment): Run | null {
+  const known = compiled.get(settings);
+  if (known) return known;
+  const kind = ADJUSTMENTS.get(type);
+  if (!kind) return null;
+  const sound = kind.normalize(settings);
+  // `renderStack` makes a rectangle from the same rectangle below; a kind that needs more asks for it by `grown`.
+  if (kind.reach(sound) !== 0) throw new Error(`The adjustment "${type}" reaches beyond a pixel`);
+  const run = kind.compile(sound);
+  compiled.set(settings, run);
+  return run;
+}

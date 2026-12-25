@@ -318,7 +318,7 @@ describe('changing the whole image', () => {
     const mask = oval(2);
     canvas.setSelection(mask);
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.spyOn(app, '_snapshotAllLayers').mockImplementation(() => { throw new RangeError('no memory'); });
+    vi.spyOn(app._state.layers[0].canvas.getContext('2d'), 'getImageData').mockImplementation(() => { throw new RangeError('no memory'); });
     expect(app._transformDocument({ type: 'rotate', clockwise: true })).toMatch(/Nothing was changed/);
     expect(canvas.selection).toBe(mask);
     expect(types()).toEqual(['selection']);

@@ -138,7 +138,7 @@ export function drawLimited(
     target.restore();
     return;
   }
-  const painted = paintLimited(region, limit, draw);
+  const painted = paintLimited(region, limit.mask, limit, draw);
   if (!painted) return;
   target.save();
   target.globalCompositeOperation = op;
@@ -147,23 +147,45 @@ export function drawLimited(
   painted.canvas.width = painted.canvas.height = 0;
 }
 
-/** What `draw` paints within `region`, limited, on a canvas of its own whose corner is at (x, y) of the document; null if they don't meet. */
-function paintLimited(region: PixelRect, limit: MaskLimit, draw: (ctx: Ctx2D) => void): { canvas: AnyCanvas; x: number; y: number } | null {
-  const { width, height } = limit.mask;
+/** What was painted on a canvas of its own, whose corner is at (x, y) of the document. */
+export interface Painted {
+  canvas: AnyCanvas;
+  x: number;
+  y: number;
+}
+
+/**
+ * What `draw` paints within `region` of a page, limited if there is a limit;
+ * null if nothing of it can land. The canvas has `scale` of its own pixels to
+ * one of the page's, and starts at a whole one; `reuse` is one to take for it.
+ */
+export function paintLimited(
+  region: PixelRect, page: { width: number; height: number }, limit: MaskLimit | null, draw: (ctx: Ctx2D) => void,
+  scale = 1, reuse?: AnyCanvas,
+): Painted | null {
   // All of it that is on the document, though only the part within the mask's
   // bounds is laid: a shape cut off there would come out a little different
   // along its edge than one drawn without a limit.
-  const x = Math.max(0, Math.floor(region.x)), y = Math.max(0, Math.floor(region.y));
-  const w = Math.min(width, Math.ceil(region.x + region.w)) - x, h = Math.min(height, Math.ceil(region.y + region.h)) - y;
-  if (!intersectRect({ x, y, w, h }, limit.bounds)) return null;
-  const canvas = createOffscreenCanvas(w, h);
+  const x = Math.max(0, Math.floor(region.x * scale)), y = Math.max(0, Math.floor(region.y * scale));
+  const w = Math.min(Math.ceil(page.width * scale), Math.ceil((region.x + region.w) * scale)) - x;
+  const h = Math.min(Math.ceil(page.height * scale), Math.ceil((region.y + region.h) * scale)) - y;
+  const at = { x: x / scale, y: y / scale };
+  if (w <= 0 || h <= 0 || (limit && !intersectRect({ ...at, w: w / scale, h: h / scale }, limit.bounds))) return null;
+  const canvas = reuse ?? createOffscreenCanvas(w, h);
   const ctx = get2dContext(canvas);
-  ctx.translate(-x, -y);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  } else if (reuse) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+  }
+  ctx.setTransform(scale, 0, 0, scale, -x, -y);
   ctx.save();
   draw(ctx);
   ctx.restore();
-  limit.apply(ctx);
-  return { canvas, x, y };
+  limit?.apply(ctx);
+  return { canvas, ...at };
 }
 
 /**
@@ -173,7 +195,7 @@ function paintLimited(region: PixelRect, limit: MaskLimit, draw: (ctx: Ctx2D) =>
  */
 export function lands(region: PixelRect, limit: MaskLimit, draw: (ctx: Ctx2D) => void): boolean {
   if (!limit.mask.touches(region)) return false;
-  const painted = paintLimited(region, limit, draw);
+  const painted = paintLimited(region, limit.mask, limit, draw);
   if (!painted) return false;
   const { canvas, x, y } = painted;
   const found = limitedAlpha(canvas, { x: 0, y: 0, w: canvas.width, h: canvas.height }, limit, x, y);

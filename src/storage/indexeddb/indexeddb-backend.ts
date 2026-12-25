@@ -49,7 +49,10 @@ const DEFAULT_DB_NAME = 'ketchup-projects';
 // earlier builds would load only the base PNG and lose later edits.
 // v10 gates selections, again without a schema change: a v9 build doesn't know
 // the `selection` history entry and would drop it with everything older.
-const DEFAULT_VERSION = 10;
+// v11 gates groups, clipping, layer masks and adjustments, without a schema
+// change: a v10 build fails on a layer without an image, shows the others in
+// the wrong places, and drops the history entries it doesn't know.
+const DEFAULT_VERSION = 11;
 
 export class IndexedDBBackend implements StorageBackend {
   private _projects?: ProjectStore;

@@ -357,7 +357,7 @@ describe('IndexedDB upgrade to the brush library', () => {
 
     const backend = new IndexedDBBackend({ dbName: name });
     await backend.init();
-    expect((await indexedDB.databases()).find(d => d.name === name)?.version).toBe(10);
+    expect((await indexedDB.databases()).find(d => d.name === name)?.version).toBe(11);
     expect((await backend.projects.list()).map(p => p.name)).toEqual(['Old']);
     expect((await backend.stamps.list('p1')).map(s => s.id)).toEqual(['s1']);
     expect(await backend.brushes!.list()).toEqual({ tips: [], presets: [] });

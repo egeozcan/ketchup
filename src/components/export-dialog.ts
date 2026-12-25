@@ -17,8 +17,8 @@ export interface ExportSource {
   project: ExportProject | null;
   width: number;
   height: number;
-  /** The visible layers, bottom first. */
-  layers: readonly { id: string; name: string }[];
+  /** What is visible of the stack's top level, bottom first. `compound`: more than a layer of its own pixels (a group, say), so never paper to be left out. */
+  layers: readonly { id: string; name: string; compound?: boolean }[];
   /** Flattens them onto a new canvas at document size (or reduced to `maxSide`), but for the ones in `leaveOut`. */
   render: (background: string | null, leaveOut: ReadonlySet<string>, maxSide?: number) => HTMLCanvasElement;
   /** Told the file's name once it has been handed to the browser, as the dialog closes. */
@@ -787,7 +787,7 @@ export class ExportDialog extends LitElement {
       if (base.opaque) {
         ways.cover = bottom;
         const rest = this._summarize([bottom.id]);
-        ways.canLeaveOut = !rest.blank && !rest.opaque;
+        ways.canLeaveOut = !bottom.compound && !rest.blank && !rest.opaque;
         if (ways.canLeaveOut && base.plain) {
           this._leaveOut = true;
           ways.canClearWhite = rest.white >= WORTHWHILE_WHITE;
