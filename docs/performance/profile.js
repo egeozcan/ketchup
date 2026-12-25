@@ -13,7 +13,7 @@ async (page) => {
     const errors = [];
     tab.on('pageerror', error => errors.push(error.message));
     if (!['storage', 'encoding', 'verify', 'verify2', 'journal', 'burst', 'noise', 'crop',
-      'floats', 'flush', 'switch', 'stored', 'release-save', 'stack-stored'].includes(group)) {
+      'floats', 'flush', 'switch', 'stored', 'release-save', 'stack-stored', 'files'].includes(group)) {
       await tab.route(url, async route => {
         const response = await route.fetch();
         const html = (await response.text()).replace('<drawing-app ', '<drawing-app embedded ');
@@ -488,11 +488,18 @@ async (page) => {
             await tab.mouse.down();
             await tab.mouse.move(x + 32, y + 32);
             await tab.mouse.up();
+            // The drag took hold of the pixels itself once; now one inside what it selected does.
+            if (await tab.evaluate(() => !document.querySelector('drawing-app').canvas.getTransformValues())) {
+              await tab.mouse.move(x + 16, y + 16);
+              await tab.mouse.down();
+              await tab.mouse.move(x + 32, y + 16, { steps: 4 });
+              await tab.mouse.up();
+            }
             await tab.evaluate(() => {
               const c = document.querySelector('drawing-app').canvas;
               const v = c.getTransformValues();
               if (v?.width !== 64 || v.height !== 64) throw new Error('Missed selection: ' + JSON.stringify(v));
-              c.setTransformValue('x', v.x + 128);
+              c.setTransformValue('x', 256);
             });
             if (group === 'switch') {
               await nextFrame();
@@ -1648,6 +1655,93 @@ async (page) => {
           await a.updateComplete;
           return { merge, undo };
         }, null, 4);
+      }
+    } else if (group === 'files') {
+      // Eight layers of 4096 x 4096 as a Ketchup file and as a PSD, written and
+      // opened again as a person does it, by way of the dialogs.
+      await fixture(4096, 4096, 8);
+      await tab.evaluate(async () => {
+        const a = document.querySelector('drawing-app'), side = 4096;
+        let seed = 7;
+        const random = () => {
+          seed = (seed * 1664525 + 1013904223) >>> 0;
+          return seed / 4294967296;
+        };
+        a._state.layers.forEach(({ canvas }, i) => {
+          const ctx = canvas.getContext('2d');
+          ctx.lineCap = 'round';
+          for (let k = 0; i && k < 60; k++) {
+            ctx.strokeStyle = 'hsla(' + random() * 360 + ',70%,' + (30 + random() * 40) + '%,' + (0.2 + random() * 0.8) + ')';
+            ctx.lineWidth = 10 + random() * side / 12;
+            ctx.shadowBlur = k % 3 ? 0 : 30;
+            ctx.shadowColor = ctx.strokeStyle;
+            ctx.beginPath();
+            ctx.moveTo(random() * side, random() * side);
+            ctx.bezierCurveTo(...Array.from({ length: 6 }, () => random() * side));
+            ctx.stroke();
+          }
+        });
+        a._state = { ...a._state, layers: a._state.layers.map((layer, i) => ({ ...layer, blendMode: i % 4 === 2 ? 'multiply' : 'normal', opacity: i % 3 ? 1 : 0.8 })) };
+        a.canvas.setHistory([], -1);
+        await a.updateComplete;
+        const dialog = name => a.shadowRoot.querySelector(name), long = [];
+        new PerformanceObserver(list => long.push(...list.getEntries().map(({ duration }) => duration))).observe({ entryTypes: ['longtask'] });
+        window.filesBench = {
+          kept: {},
+          pause: ms => new Promise(resolve => setTimeout(resolve, ms)),
+          /** How long until `run` is done, and how much of that in tasks of more than 50 ms, and in the longest. */
+          async timed(run) {
+            long.length = 0;
+            const start = performance.now(), more = await run(), wall = performance.now() - start;
+            await this.pause(100);
+            return { wall, long: long.reduce((sum, ms) => sum + ms, 0), longest: Math.max(0, ...long), ...more };
+          },
+          /** Opens a file, past what it asks: when that was there, if it was, and when all of it was in. */
+          async open(file) {
+            const was = a._currentProject.id, start = performance.now(), opening = a.openFiles([file]), ui = dialog('open-file-dialog');
+            let done = false, asked = 0;
+            opening.finally(() => { done = true; });
+            while (!done) {
+              const go = !asked && [...ui.shadowRoot.querySelectorAll('footer .primary')].find(button => button.textContent.trim().startsWith('Open') && button.ariaDisabled !== 'true');
+              if (go) {
+                asked = performance.now() - start;
+                go.click();
+              }
+              await this.pause(5);
+            }
+            if (a._currentProject.id === was || a._state.layers.length !== 8) throw new Error('Not opened: ' + (ui.shadowRoot.querySelector('dialog')?.textContent ?? '').trim());
+            ui.finish?.();
+            return { asked };
+          },
+        };
+      });
+      await action('save');
+      for (let i = 0; i < 3; i++) {
+        sample('files/save-a-copy', await tab.evaluate(() => {
+          const a = document.querySelector('drawing-app'), bench = window.filesBench;
+          return bench.timed(async () => {
+            a.canvas.ctx.projectCommand('save-copy');
+            const dialog = a.shadowRoot.querySelector('save-file-dialog');
+            while (!dialog._copy) await bench.pause(5);
+            bench.kept.copy = dialog._copy.file;
+            dialog.dismiss();
+            return { MB: bench.kept.copy.size / 1e6 };
+          });
+        }));
+        sample('files/export-psd', await tab.evaluate(() => {
+          const a = document.querySelector('drawing-app'), bench = window.filesBench;
+          return bench.timed(async () => {
+            bench.kept.psd = await a.exportImage({ type: 'image/vnd.adobe.photoshop' });
+            return { MB: bench.kept.psd.size / 1e6 };
+          });
+        }));
+        for (const [name, kept] of [['copy.ketchup', 'copy'], ['copy.psd', 'psd']]) {
+          sample('files/open-' + (kept === 'copy' ? 'a-copy' : 'psd'), await tab.evaluate(([name, kept]) => {
+            const bench = window.filesBench;
+            return bench.timed(() => bench.open(new File([bench.kept[kept]], name)));
+          }, [name, kept]));
+          await action('save');
+        }
       }
     } else if (group === 'pool') {
       for (const [w, h] of [[4096, 256], [256, 4096], [256, 256]]) {

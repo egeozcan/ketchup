@@ -303,6 +303,35 @@ describe('raw KTCH pixel format', () => {
       const blob = await helpers.imageDataToBlob(noise(32, 32));
       expect((await header(blob)).magic).toBe('KTCH');
     });
+
+    it('makes one at once of a large opaque image that someone waits for, and only of one', async () => {
+      installStreams();
+      const helpers = await freshHelpers(), side = 1024, large = noise(side, side);
+      await helpers.canCompress();
+      let compressions = 0;
+      vi.stubGlobal('CompressionStream', class extends CompressionStream {
+        constructor(format: CompressionFormat) {
+          super(format);
+          compressions++;
+        }
+      });
+      const toBlob = pngOfSize(8 << 20);
+      expect((await helpers.imageDataToBlob(large, { quickly: true })).type).toBe('image/png');
+      expect(compressions).toBe(0);
+      expect(toBlob).toHaveBeenCalledTimes(1);
+      // A hole in it, or less to wait for, or a browser that makes none: as ever, saying how far it is.
+      const { data } = noise(side, side);
+      data[data.length - 1] = 254;
+      const shares: number[] = [], raw = await helpers.imageDataToBlob(new ImageData(data, side, side), { quickly: true, onProgress: share => { shares.push(share); } });
+      expect(await header(raw)).toMatchObject({ magic: 'KTCH', width: side, height: side });
+      expect([shares[0], shares.at(-1)]).toEqual([0, 1]);
+      expect(shares.length).toBeGreaterThan(10);
+      expect(shares).toEqual([...shares].sort((a, b) => a - b));
+      expect((await header(await helpers.imageDataToBlob(noise(32, 32), { quickly: true }))).magic).toBe('KTCH');
+      expect(toBlob).toHaveBeenCalledTimes(1);
+      toBlob.mockImplementation(done => done(null));
+      expect((await header(await helpers.imageDataToBlob(large, { quickly: true }))).magic).toBe('KTCH');
+    });
   });
 
   describe('canCompress fallback to PNG', () => {

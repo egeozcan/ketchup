@@ -4,6 +4,7 @@ import { live } from 'lit/directives/live.js';
 import { EditorDialog } from './editor-dialog.js';
 import { documentPresets, type DocumentSize } from './document-presets.js';
 import { LARGE_DOCUMENT_NOTE, isLargeDocument, sideError } from '../utils/document-transform.js';
+import { MAX_NAME_LENGTH } from '../utils/project-contents.js';
 
 /** Longest side offered for a new, blank project. */
 const MAX_NEW_PROJECT_SIDE = 8192;
@@ -78,7 +79,7 @@ export class NewProjectDialog extends EditorDialog {
     return this._renderDialog('New Project', null, html`
       <label>
         <span class="field-label">Name</span>
-        <input class="new-project-name-input" type="text" autocomplete="off" .value=${live(this._name)}
+        <input class="new-project-name-input" type="text" autocomplete="off" maxlength=${MAX_NAME_LENGTH} .value=${live(this._name)}
           @pointerdown=${(e: Event) => { this._focusingName = this.shadowRoot?.activeElement !== e.target; }}
           @click=${(e: Event) => {
             // The suggested name is there to be typed over (a press would put the caret in it).

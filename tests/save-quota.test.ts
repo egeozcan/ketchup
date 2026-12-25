@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import { StorageQuotaError } from '../src/storage/errors.ts';
-import { makeAppCanvasStub, makeCanvas, makeLayer, makeState } from './helpers.ts';
+import { makeAppCanvasStub, makeLayer, makeState } from './helpers.ts';
 
 /** A standalone app editing a stored project, whose saves really write (to a MockBackend). */
 async function makeSavingApp() {
@@ -10,7 +10,7 @@ async function makeSavingApp() {
   const app = new DrawingApp();
   app.storageBackend = backend;
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-  Object.defineProperty(app, 'canvas', { configurable: true, value: makeAppCanvasStub({ mainCanvas: makeCanvas(40, 30) }) });
+  Object.defineProperty(app, 'canvas', { configurable: true, value: makeAppCanvasStub({ drawSmall: () => {} }) });
   vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (cb) {
     cb(new Blob(['png'], { type: 'image/png' }));
   });
@@ -57,14 +57,16 @@ describe('a save that fails for want of space', () => {
     (app as any)._clearSaveError();
   });
 
-  it('has its banner above a notice on a phone, not under it', async () => {
+  it.each([true, false])('has its banner above a notice, not under it, and over none of the controls (on a phone: %s)', async isMobile => {
     const { app } = await makeSavingApp();
     vi.spyOn(console, 'error').mockImplementation(() => {});
     await failingSave(app, new StorageQuotaError('full'));
-    Object.assign(app, { _isMobile: true, _notice: 'Exported.' });
+    Object.assign(app, { _isMobile: isMobile, _notice: 'Exported.' });
     await app.updateComplete;
-    const shown = [...app.shadowRoot!.querySelector('.notices')!.children].map(el => el.className);
-    expect(shown).toEqual(['save-banner actionable', 'notice']);
+    const notices = app.shadowRoot!.querySelector('.notices')!;
+    expect([...notices.children].map(el => el.className)).toEqual(['save-banner actionable', 'notice']);
+    // As wide as the canvas at the most: a long one would lie on the layers panel's buttons.
+    expect(notices.parentElement!.className).toBe('canvas-area');
     expect(app.shadowRoot!.querySelectorAll('.save-banner')).toHaveLength(1);
     (app as any)._clearSaveError();
   });

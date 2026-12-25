@@ -37,6 +37,7 @@ export class ConfirmDialog extends LitElement {
     p {
       margin: 0 0 16px;
       line-height: 1.5;
+      overflow-wrap: anywhere;
     }
     .buttons {
       display: flex;

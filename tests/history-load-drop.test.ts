@@ -179,7 +179,6 @@ describe('loading history with damaged records', () => {
   });
 
   it.each([
-    ['out of memory (RangeError)', () => new RangeError('Array buffer allocation failed')],
     ['a transient read failure', () => Object.assign(new Error('busy'), { name: 'StorageNetworkError' })],
     ['a TypeError (e.g. no 2D context for the pixels)', () => new TypeError("Cannot read properties of null (reading 'putImageData')")],
   ])('fails the load on %s, leaving stored history untouched', async (_label, makeErr) => {
@@ -196,6 +195,32 @@ describe('loading history with damaged records', () => {
     // Work carries on in a new project; the failed one is never saved over.
     expect((app as any)._currentProject.id).not.toBe(project.id);
     expect(await backend.history.getEntries(project.id)).toEqual(records);
+  });
+
+  it('stays with a project that there isn\u2019t the memory for (RangeError), leaving stored history untouched', async () => {
+    const { app, backend, project, records, loaded } = await savedApp();
+    const projects = await backend.projects.list();
+    const ref = (records[1].entry as { before: { blobRef: string } }).before.blobRef;
+    const get = backend.blobs.get.bind(backend.blobs);
+    const failing = vi.spyOn(backend.blobs, 'get').mockImplementation(async (r) => {
+      if (r === ref) throw new RangeError('Array buffer allocation failed');
+      return get(r);
+    });
+    const open = () => (app as any)._enterProject(project, () => (app as any)._loadProject(project.id), true);
+    await open();
+    // Not a blank one in its place, which would be saved over it.
+    expect((app as any)._currentProject.id).toBe(project.id);
+    expect((app as any)._readOnly).toBe(true);
+    expect(loaded()?.xs ?? []).toEqual([]);
+    (app as any)._markDirty();
+    await (app as any)._flushPendingSaveAndWait();
+    expect(await backend.history.getEntries(project.id)).toEqual(records);
+    expect(await backend.projects.list()).toEqual(projects);
+
+    failing.mockRestore();
+    await open();
+    expect((app as any)._readOnly).toBe(false);
+    expect(loaded()).toEqual({ xs: [1, 2, 3], index: 2 });
   });
 });
 

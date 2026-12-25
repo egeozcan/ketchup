@@ -9,6 +9,9 @@ export interface CropRect {
   h: number;
 }
 
+/** The proportions to choose from: any, or width to height. */
+export const CROP_RATIOS: readonly string[] = ['free', '1:1', '4:3', '3:2', '16:9', '3:4', '2:3', '9:16'];
+
 const HANDLE_SIZE = 8;
 
 /**

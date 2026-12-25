@@ -1,17 +1,25 @@
 // The user's custom brushes held in memory, over the storage backend's
 // BrushLibraryStore: sampled tips and the presets built on them. Item for item
 // the lists a UI shows, plus the one place masks get into the tip registry.
-import type { BrushLibraryStore, BrushTipMeta, UserBrushPreset, StoredPattern } from '../storage/types.js';
+import type { BlobRef, BrushLibraryStore, BrushTipMeta, UserBrushPreset, StoredPattern } from '../storage/types.js';
 import type { BrushDescriptor, BrushPreset } from './types.js';
+import { PixelDecodeError } from '../utils/canvas-helpers.js';
+import { readGrey, type StoredBrushes, type StoredTip } from '../utils/project-contents.js';
+import { Slices, type SliceOptions } from '../utils/slices.js';
 import { generateUUID } from '../utils/uuid.js';
 import { thumbnailMask, isTipMask, type TipMask } from './tip-mask.js';
-import { registerTipMask, retainTipMask, hasTipMask, unregisterTipMask } from './tip-images.js';
+import { getTipMask, registerTipMask, retainTipMask, hasTipMask, unregisterTipMask } from './tip-images.js';
 import { copyDescriptor, normalizeBrushDescriptor } from './brush-presets.js';
 import { getDefaultTipDescriptor } from './brush-capabilities.js';
-import { registerTexturePattern, unregisterTexturePattern } from './brush-texture.js';
+import { getTexturePattern, registerTexturePattern, unregisterTexturePattern } from './brush-texture.js';
 
 /** Photoshop's default spacing for a sampled tip. */
 export const DEFAULT_TIP_SPACING = 0.25;
+
+/** What the patterns of a library may take in memory, where all of them are from every start, before a backup's are left out. */
+export const MAX_PATTERNS_BYTES = 256 * 1024 * 1024;
+/** How much of a backup's tips and patterns is decoded and stored in one step. */
+const RESTORED_AT_ONCE = 64 * 1024 * 1024;
 
 /** One brush to add to the library: a mask, a name, and optionally the rest of the brush. */
 export interface NewUserBrush {
@@ -38,6 +46,12 @@ export interface ImportedBrushes {
   patterns: { id: string; name: string; width: number; height: number; data: Uint8Array }[];
 }
 
+interface BrushBatch {
+  tips: { meta: BrushTipMeta; mask: TipMask }[];
+  presets: UserBrushPreset[];
+  patterns: StoredPattern[];
+}
+
 export class BrushLibrary {
   tips: BrushTipMeta[] = [];
   presets: UserBrushPreset[] = [];
@@ -48,8 +62,8 @@ export class BrushLibrary {
   private _known = new Set<string>();
   /** Tips whose read failed or found nothing, not asked for again until the lists are loaded anew. */
   private _failed = new Set<string>();
-  /** Patterns this library has registered, to tell which another tab deleted. */
-  private _knownPatterns = new Set<string>();
+  /** Patterns this library has registered, with when they were added; to tell which another tab deleted. */
+  private _knownPatterns = new Map<string, number>();
   /** Counts the changes this library has stored, for `load` to tell its read went stale. */
   private _changes = 0;
   /** Set by `release()`, until the lists are loaded again. */
@@ -86,8 +100,8 @@ export class BrushLibrary {
       this._known = listed;
       // Patterns are registered at once (a brush's grain can't wait for a read), in step with the store.
       if (patterns) {
-        const stored = new Set(patterns.map(p => p.id));
-        for (const id of this._knownPatterns) if (!stored.has(id)) unregisterTexturePattern(id, this);
+        const stored = new Map(patterns.map(p => [p.id, p.createdAt]));
+        for (const id of this._knownPatterns.keys()) if (!stored.has(id)) unregisterTexturePattern(id, this);
         for (const p of patterns) registerTexturePattern(p.id, p.name, p.width, p.height, p.data, this);
         this._knownPatterns = stored;
       }
@@ -114,7 +128,7 @@ export class BrushLibrary {
     this._released = true;
     this._releases++;
     for (const id of this._known) unregisterTipMask(id, this);
-    for (const id of this._knownPatterns) unregisterTexturePattern(id, this);
+    for (const id of this._knownPatterns.keys()) unregisterTexturePattern(id, this);
   }
 
   /** Looks the lists up again after another tab changed them. */
@@ -195,16 +209,26 @@ export class BrushLibrary {
       presets.push({ id: generateUUID(), name: b.name, descriptor, tipId: id, createdAt: now + i });
     });
     await this._store.putBatch({ tips, presets });
+    this._added({ tips, presets });
+    return presets;
+  }
+
+  /** Takes in what has just been stored in one step. Many tips are only read again when a brush needs them. */
+  private _added({ tips, presets, patterns = [] }: Omit<BrushBatch, 'patterns'> & { patterns?: StoredPattern[] }, keepsMasks = true) {
     for (const t of tips) {
-      if (!this._released) registerTipMask(t.meta.id, t.mask, this);
+      if (!this._released && keepsMasks) registerTipMask(t.meta.id, t.mask, this);
       this._known.add(t.meta.id);
+      this._failed.delete(t.meta.id);
+    }
+    for (const p of patterns) {
+      if (!this._released) registerTexturePattern(p.id, p.name, p.width, p.height, p.data, this);
+      this._knownPatterns.set(p.id, p.createdAt);
     }
     this.tips = [...this.tips, ...tips.map(t => t.meta)];
     this.presets = [...this.presets, ...presets];
     this._changes++;
     this._onChange();
     this._onStored();
-    return presets;
   }
 
   /**
@@ -232,20 +256,130 @@ export class BrushLibrary {
     });
     const patterns: StoredPattern[] = batch.patterns.map((p, i) => ({ ...p, createdAt: now + i }));
     await this._store.putBatch({ tips, presets, patterns });
-    for (const t of tips) {
-      if (!this._released) registerTipMask(t.meta.id, t.mask, this);
-      this._known.add(t.meta.id);
-    }
-    for (const p of patterns) {
-      if (!this._released) registerTexturePattern(p.id, p.name, p.width, p.height, p.data, this);
-      this._knownPatterns.add(p.id);
-    }
-    this.tips = [...this.tips, ...tips.map(t => t.meta)];
-    this.presets = [...this.presets, ...presets];
-    this._changes++;
-    this._onChange();
-    this._onStored();
+    this._added({ tips, presets, patterns });
     return presets.length;
+  }
+
+  /**
+   * Adds the brush that a project came with, in one stored step: its tip and
+   * its pattern where the library hasn't one of that id, and if either was
+   * missing the preset too. So it is there once however often the project is
+   * opened, and one that was deleted here only comes back with what it needs.
+   * Resolves to the presets added.
+   */
+  async addMissing(brushes: StoredBrushes, blobs: ReadonlyMap<BlobRef, Blob>): Promise<UserBrushPreset[]> {
+    const tips: BrushBatch['tips'] = [], patterns: StoredPattern[] = [];
+    for (const tip of brushes.tips) if (!this._known.has(tip.id)) tips.push(await unpackTip(tip, blobs));
+    for (const { heights, ...pattern } of brushes.patterns) {
+      if (!this._knownPatterns.has(pattern.id)) patterns.push({ ...pattern, ...await readGrey(heights, blobs) });
+    }
+    if (!tips.length && !patterns.length) return [];
+    const presets = brushes.presets.map(preset => (this.presets.some(p => p.id === preset.id) ? { ...preset, id: generateUUID() } : preset));
+    await this._store.putBatch({ tips, presets, patterns });
+    this._added({ tips, presets, patterns });
+    return presets;
+  }
+
+  /** Whether any brush of a backup isn't here, or lacks something that it has there. */
+  lacksAnyOf(brushes: StoredBrushes): boolean {
+    return this._missing(brushes).length > 0;
+  }
+
+  /** The brushes of a backup that aren't here, by their ids, and what of their tips and patterns isn't either. */
+  private _missing({ tips, patterns, presets }: StoredBrushes) {
+    const here = new Set(this.presets.map(({ id }) => id)), inUse = new Set(presets.map(({ tipId }) => tipId));
+    const lacking = <T extends { id: string }>(theirs: T[], ours: { has(id: string): boolean }) => new Map(theirs.flatMap(part => (ours.has(part.id) ? [] : [[part.id, part]])));
+    const newTips = lacking(tips, this._known), newPatterns = lacking(patterns, this._knownPatterns);
+    return [
+      ...presets.map(preset => ({
+        name: preset.name, preset: here.has(preset.id) ? undefined : preset,
+        tip: newTips.get(preset.tipId ?? ''), pattern: newPatterns.get(preset.descriptor.texture?.pattern ?? ''),
+      })),
+      ...[...newTips.values()].filter(({ id }) => !inUse.has(id)).map(tip => ({ name: tip.name, preset: undefined, tip, pattern: undefined })),
+    ].filter(({ preset, tip, pattern }) => preset || tip || pattern);
+  }
+
+  /**
+   * Adds those brushes of a backup that aren't here, by their ids, and changes
+   * none that are. They are stored in steps, each brush in one with the tip and
+   * the pattern it needs, so however this ends one is there whole or not at
+   * all. `onProgress` is told after each step how many are. Resolves to the
+   * names of those left out: their tip or pattern is damaged, or there would be
+   * more patterns than a library may have.
+   */
+  async restore(brushes: StoredBrushes, blobs: ReadonlyMap<BlobRef, Blob>, options: SliceOptions = {}): Promise<string[]> {
+    const slices = new Slices(options), missing = this._missing(brushes), leftOut = new Set<string>();
+    let room = MAX_PATTERNS_BYTES - this.patterns.reduce((sum, id) => sum + (getTexturePattern(id)?.data.length ?? 0), 0);
+    let batch: BrushBatch = { tips: [], presets: [], patterns: [] }, bytes = 0, inBatch = 0, added = 0;
+    const store = async () => {
+      if (inBatch === 0) return;
+      options.signal?.throwIfAborted();
+      await this._store.putBatch(batch);
+      this._added(batch, false);
+      slices.progress(added += inBatch, missing.length);
+      batch = { tips: [], presets: [], patterns: [] };
+      bytes = inBatch = 0;
+    };
+    /** What a brush before had with it already, and what none can have. */
+    const taken = new Set<object>(), unusable = new Set<object>();
+    const unpacked = async <P extends object, T>(part: P | undefined, unpack: (part: P) => Promise<T>): Promise<T[]> => {
+      if (!part || taken.has(part) || unusable.has(part)) return [];
+      try {
+        return [await unpack(part)];
+      } catch (err) {
+        if (!(err instanceof PixelDecodeError)) throw err;
+        unusable.add(part);
+        return [];
+      }
+    };
+    for (const { name, preset, tip, pattern } of missing) {
+      const wanted = (part: object | undefined, { width, height } = { width: 0, height: 0 }) => (part && !taken.has(part) ? width * height : 0);
+      const heights = wanted(pattern, pattern?.heights), size = wanted(tip, tip?.mask) + heights;
+      if (pattern && heights > room) unusable.add(pattern);
+      if (bytes + size > RESTORED_AT_ONCE) await store();
+      const tips = await unpacked(tip, tip => unpackTip(tip, blobs));
+      const patterns = await unpacked(pattern, async ({ heights, ...pattern }) => ({ ...pattern, ...await readGrey(heights, blobs) }));
+      if ([tip, pattern].some(part => part && unusable.has(part))) leftOut.add(name);
+      else {
+        for (const part of [tip, pattern]) if (part) taken.add(part);
+        batch.tips.push(...tips);
+        batch.patterns.push(...patterns);
+        if (preset) batch.presets.push(preset);
+        room -= heights;
+        bytes += size;
+        inBatch++;
+      }
+      await slices.pause();
+    }
+    await store();
+    return [...leftOut];
+  }
+
+  /** The ids of the library's own patterns. */
+  get patterns(): string[] {
+    return [...this._knownPatterns.keys()];
+  }
+
+  /** A tip with its mask, for a copy of it; null where the library hasn't it, or can't read it, as the brush then paints round here too. */
+  async readTip(id: string): Promise<{ meta: BrushTipMeta; mask: TipMask } | null> {
+    const meta = this.tipMeta(id);
+    if (!meta) return null;
+    try {
+      const mask = getTipMask(id) ?? await this._store.getMask(id);
+      return mask && isTipMask(mask) ? { meta, mask } : null;
+    } catch (e) {
+      console.error('Could not read a brush tip:', e);
+      return null;
+    }
+  }
+
+  /** A pattern of the library, for a copy of it; null for a built-in one and what isn't there. */
+  readPattern(id: string | undefined): StoredPattern | null {
+    const createdAt = id === undefined ? undefined : this._knownPatterns.get(id);
+    const pattern = createdAt === undefined ? null : getTexturePattern(id!);
+    if (!pattern) return null;
+    const { label: name, width, height, data } = pattern;
+    return { id: id!, name, width, height, data, createdAt: createdAt! };
   }
 
   /** The headings imported brushes are listed under, in the order first imported. */
@@ -275,7 +409,7 @@ export class BrushLibrary {
   /** Imported patterns no preset of this library names: candidates for deletion, which the store confirms against what it holds. */
   private _unusedPatterns(presets: UserBrushPreset[]): string[] {
     const used = new Set(presets.map(p => p.descriptor?.texture?.pattern));
-    return [...this._knownPatterns].filter(id => !used.has(id));
+    return [...this._knownPatterns.keys()].filter(id => !used.has(id));
   }
 
   private _forgetPatterns(ids: string[]) {
@@ -327,4 +461,9 @@ export class BrushLibrary {
     // Brushes in use that still name it paint round from now on.
     unregisterTipMask(id, this);
   }
+}
+
+async function unpackTip({ mask, ...tip }: StoredTip, blobs: ReadonlyMap<BlobRef, Blob>): Promise<BrushBatch['tips'][number]> {
+  const { width, height, data: alpha } = await readGrey(mask, blobs), own = { width, height, alpha };
+  return { meta: { ...tip, width, height, thumb: thumbnailMask(own) }, mask: own };
 }

@@ -9,16 +9,18 @@ export interface Adjustment {
   readonly settings: Readonly<Record<string, unknown>>;
 }
 
-type Settings = Adjustment['settings'];
+export type Settings = Adjustment['settings'];
 /** Changes the colours of straight RGBA in place, and leaves its alpha alone. */
 type Run = (rgba: Uint8ClampedArray) => void;
 
 export interface AdjustmentKind {
   label: string;
-  /** The settings that change nothing, with which a new one starts. (Invert has none, and always does the same.) */
+  /** The settings that change nothing, with which a new one starts and to which one is reset. (Invert has none, and always does the same.) */
   neutral: Settings;
   /** Settings to go by, whatever was stored: only these are given to the other two. */
   normalize(stored: unknown): Settings;
+  /** The same settings for all that do the same, where there are others that do. */
+  seen?(settings: Settings): Settings;
   /** How many pixels around it a pixel depends on. */
   reach(settings: Settings): number;
   compile(settings: Settings): Run;
@@ -43,9 +45,14 @@ export type Curve = readonly CurvePoint[];
 export type Curves = Readonly<Record<Channel, Curve>>;
 export const MAX_CURVE_POINTS = 16;
 
-type Hsl = Readonly<{ hue: number; saturation: number; lightness: number }>;
-/** With `colorize` everything takes the one colour that `tint` says, instead of what the others do to each. */
-export type HueSaturation = Hsl & Readonly<{ colorize: boolean; tint: Hsl }>;
+export type Hsl = Readonly<{ hue: number; saturation: number; lightness: number }>;
+/**
+ * With `colorize` everything takes the one colour that `tint` says, instead of
+ * what the others do to each. Photoshop changes the lightness before the rest,
+ * and so does every new one; without `lightnessFirst`, as in drawings from
+ * before there was this setting, it comes last, so that those look as ever.
+ */
+export type HueSaturation = Hsl & Readonly<{ colorize: boolean; tint: Hsl; lightnessFirst: boolean }>;
 
 export const TONES = ['shadows', 'midtones', 'highlights'] as const;
 export type Tone = typeof TONES[number];
@@ -160,10 +167,17 @@ type Rgb = Float64Array;
 /** How much of its chroma a colour of a hue (0 to 6 around the circle) has in the channel at `from`: 0 for red, 4 for green, 2 for blue. */
 const shareOf = (hue: number, from: number): number => clip(Math.abs(((hue + from) % 6 + 6) % 6 - 3) - 1);
 
+/** A value that much lighter, or darker below 0. (1 at the most: a hair more, and what follows would divide by nothing.) */
+const lightened = (value: number, by: number): number => (by < 0 ? value * (1 + by) : Math.min(1, value + (1 - value) * by));
+
 /** What hue, saturation and lightness, by HSL, do to a colour. */
-function shiftHsl({ hue, saturation, lightness }: Hsl): (rgb: Rgb) => void {
+function shiftHsl({ hue, saturation, lightness }: Hsl, lightnessFirst: boolean): (rgb: Rgb) => void {
   const turn = hue / 60, s = saturation / 100, l = lightness / 100;
+  const lighten = (rgb: Rgb) => {
+    if (l) for (let i = 0; i < 3; i++) rgb[i] = lightened(rgb[i], l);
+  };
   return rgb => {
+    if (lightnessFirst) lighten(rgb);
     const [r, g, b] = rgb, max = Math.max(r, g, b), min = Math.min(r, g, b), chroma = max - min, middle = (max + min) / 2;
     // A grey has no hue to turn, and no colour to strengthen.
     if (chroma > 0) {
@@ -175,7 +189,7 @@ function shiftHsl({ hue, saturation, lightness }: Hsl): (rgb: Rgb) => void {
       const by = s > 0 ? 1 / (s + saturated >= 1 ? saturated : 1 - s) : 1 + s;
       if (s) for (let i = 0; i < 3; i++) rgb[i] = middle + (rgb[i] - middle) * by;
     }
-    if (l) for (let i = 0; i < 3; i++) rgb[i] = l < 0 ? rgb[i] * (1 + l) : rgb[i] + (1 - rgb[i]) * l;
+    if (!lightnessFirst) lighten(rgb);
   };
 }
 
@@ -201,13 +215,13 @@ function byColours(change: (rgb: Rgb) => void): Run {
 }
 
 /** Gives everything one hue and saturation: what is left of a pixel is its lightness, half of its greatest channel with its least. */
-function colorize({ hue, saturation, lightness }: Hsl): Run {
-  const made = new Uint8ClampedArray(511 * 3), rgb = new Float64Array(3), lighten = shiftHsl({ hue: 0, saturation: 0, lightness });
+function colorize({ hue, saturation, lightness }: Hsl, lightnessFirst: boolean): Run {
+  const made = new Uint8ClampedArray(511 * 3), before = lightnessFirst ? lightness / 100 : 0, after = lightnessFirst ? 0 : lightness / 100;
   for (let sum = 0; sum <= 510; sum++) {
-    const middle = sum / 510, chroma = (1 - Math.abs(2 * middle - 1)) * saturation / 100;
-    for (let i = 0; i < 3; i++) rgb[i] = middle + chroma * (shareOf(hue / 60, (6 - 2 * i) % 6) - 0.5);
-    lighten(rgb);
-    for (let i = 0; i < 3; i++) made[sum * 3 + i] = rgb[i] * 255;
+    const middle = lightened(sum / 510, before), chroma = (1 - Math.abs(2 * middle - 1)) * saturation / 100;
+    for (let i = 0; i < 3; i++) {
+      made[sum * 3 + i] = 255 * lightened(middle + chroma * (shareOf(hue / 60, (6 - 2 * i) % 6) - 0.5), after);
+    }
   }
   return rgba => {
     for (let i = 0; i < rgba.length; i += 4) {
@@ -242,9 +256,13 @@ function colorBalance({ shadows, midtones, highlights, keepBrightness }: ColorBa
 
 // ── The kinds ─────────────────────────────────────────────
 
-/** A kind that looks at no pixel but the one it changes. */
-const kind = <S extends Settings>(label: string, normalize: (stored: unknown) => S, compile: (settings: S) => Run): AdjustmentKind => (
-  { label, neutral: normalize(null), normalize, reach: () => 0, compile: settings => compile(settings as S) });
+/** A kind that looks at no pixel but the one it changes. `start` is what a new one has other than settings that say nothing. */
+const kind = <S extends Settings>(
+  label: string, normalize: (stored: unknown) => S, compile: (settings: S) => Run, { start, seen }: { start?: Partial<S>; seen?: (settings: S) => S } = {},
+): AdjustmentKind => ({
+  label, neutral: normalize(start), normalize, reach: () => 0, compile: settings => compile(settings as S),
+  ...(seen ? { seen: settings => seen(settings as S) } : {}),
+});
 
 /** The kinds there are, by `Adjustment.type`, in the order they are offered. (A map, so no stored name finds what an object inherits.) */
 export const ADJUSTMENTS = new Map<string, AdjustmentKind>([
@@ -263,8 +281,15 @@ export const ADJUSTMENTS = new Map<string, AdjustmentKind>([
       hue: number(partOf(of, 'hue'), -180, 180, 0), saturation: number(partOf(of, 'saturation'), least, 100, saturation), lightness: percent(partOf(of, 'lightness')),
     });
     // A tint that is none would only take the colours away.
-    return { ...hsl(stored, -100, 0), colorize: partOf(stored, 'colorize') === true, tint: hsl(partOf(stored, 'tint'), 0, 25) };
-  }, settings => (settings.colorize ? colorize(settings.tint) : byColours(shiftHsl(settings))))],
+    return {
+      ...hsl(stored, -100, 0), colorize: partOf(stored, 'colorize') === true, tint: hsl(partOf(stored, 'tint'), 0, 25),
+      lightnessFirst: partOf(stored, 'lightnessFirst') === true,
+    };
+  }, settings => (settings.colorize ? colorize(settings.tint, settings.lightnessFirst) : byColours(shiftHsl(settings, settings.lightnessFirst))), {
+    start: { lightnessFirst: true },
+    // Without lightness nothing shows of when it is changed.
+    seen: settings => ({ ...settings, lightnessFirst: settings.lightnessFirst && (settings.colorize ? settings.tint : settings).lightness !== 0 }),
+  })],
   ['color-balance', kind('Colour balance', (stored): ColorBalance => ({
     shadows: toneOf(partOf(stored, 'shadows')), midtones: toneOf(partOf(stored, 'midtones')), highlights: toneOf(partOf(stored, 'highlights')),
     keepBrightness: partOf(stored, 'keepBrightness') !== false,
@@ -272,13 +297,40 @@ export const ADJUSTMENTS = new Map<string, AdjustmentKind>([
   ['invert', kind('Invert', () => ({}), () => byTables(v => 1 - v))],
 ]);
 
+/**
+ * Kinds of Photoshop's that Ketchup lacks, by the key of their block in a PSD.
+ * One is kept as it came, as an adjustment of the type `psd:` and that key
+ * with the settings `{ block }`, the block's bytes in base64, and changes
+ * nothing here.
+ */
+export const PSD_ONLY: ReadonlyMap<string, string> = new Map([
+  ['vibA', 'Vibrance'], ['blwh', 'Black and white'], ['phfl', 'Photo filter'], ['mixr', 'Channel mixer'], ['clrL', 'Colour lookup'],
+  ['post', 'Posterise'], ['thrs', 'Threshold'], ['grdm', 'Gradient map'], ['selc', 'Selective colour'],
+]);
+export const PSD_TYPE = 'psd:';
+
+const psdOnly = (type: string) => (type.startsWith(PSD_TYPE) ? PSD_ONLY.get(type.slice(PSD_TYPE.length)) : undefined);
+
 /** What an adjustment is called; one of an unknown kind says so. */
-export const adjustmentLabel = ({ type }: Adjustment): string => ADJUSTMENTS.get(type)?.label ?? 'Unknown adjustment';
+export function adjustmentLabel({ type }: Adjustment): string {
+  const foreign = psdOnly(type);
+  return ADJUSTMENTS.get(type)?.label ?? (foreign ? `${foreign}, from Photoshop` : 'Unknown adjustment');
+}
+
+/** Why one of a kind that isn't among `ADJUSTMENTS` changes nothing. */
+export const whyWithoutEffect = ({ type }: Adjustment): string => (psdOnly(type)
+  ? 'Ketchup has no such adjustment. It is kept, but changes nothing here.'
+  : 'It was made by a newer Ketchup. It is kept, but changes nothing here.');
 
 /** Whether two adjustments of a known kind do the same. */
 export function sameAdjustment(a: Adjustment, b: Adjustment): boolean {
   const known = ADJUSTMENTS.get(a.type);
-  return a === b || (!!known && a.type === b.type && JSON.stringify(known.normalize(a.settings)) === JSON.stringify(known.normalize(b.settings)));
+  if (a === b || !known || a.type !== b.type) return a === b;
+  const [one, other] = [a, b].map(({ settings }) => {
+    const sound = known.normalize(settings);
+    return JSON.stringify(known.seen?.(sound) ?? sound);
+  });
+  return one === other;
 }
 
 const compiled = new WeakMap<Settings, Run>();

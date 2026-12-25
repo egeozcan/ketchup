@@ -1,4 +1,4 @@
-import type { DescObject } from './descriptor.js';
+import type { DescObject } from '../adobe/descriptor.js';
 
 /**
  * A sampled tip as Photoshop stores it: 8-bit coverage, row by row, where 255

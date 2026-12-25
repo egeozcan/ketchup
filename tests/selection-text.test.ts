@@ -261,15 +261,15 @@ describe('text put away', () => {
 
   it('has a chip of two lines on a phone while it has two buttons, and says where it ends for the notices to be below it', async () => {
     const s = await setup();
-    let bottom = 0;
-    s.canvas.addEventListener('selection-chip', e => { ({ bottom } = (e as CustomEvent).detail); });
+    let taken = 0;
+    s.canvas.addEventListener('edge-taken', e => { ({ taken } = (e as CustomEvent).detail); });
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('long') ? 80 : 40; });
     const root = s.c.shadowRoot ?? s.canvas.attachShadow({ mode: 'open' }), place = root.appendChild(document.createElement('div'));
     /** Lines, from where it ends: 12 px from the top. */
     const lines = () => {
       render(s.c._chipShown ? s.c._renderChip() : nothing, place, { host: s.canvas });
       s.c.updated();
-      return bottom && (bottom - 12) / 40;
+      return taken && (taken - 12) / 40;
     };
     s.app._isMobile = true;
     expect(lines()).toBe(0);
@@ -285,7 +285,7 @@ describe('text put away', () => {
     s.app._isMobile = false;
     s.app._state = { ...s.app._state };
     lines();
-    expect(bottom).toBe(s.c._vh - 12);
+    expect(taken).toBe(12 + 80);
     s.press('Discard text');
     s.canvas.deselect();
     expect(lines()).toBe(0);

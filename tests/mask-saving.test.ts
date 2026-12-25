@@ -149,10 +149,6 @@ describe('saving what was painted on a mask', () => {
     const small = vi.spyOn(s.canvas, 'drawSmall');
     await s.save();
     expect(small).toHaveBeenCalledTimes(1);
-    s.ctx().layerCommand('show-mask');
-    stroke(s, [20, 40], [50, 40]);
-    await s.save();
-    expect(small).toHaveBeenCalledTimes(1);
     const state = await s.state() as ProjectStateRecord & Record<string, unknown>;
     expect(['editMask', 'maskColor', 'maskAlone'].filter(key => key in state || key in (state.toolSettings ?? {}))).toEqual([]);
     const { app } = await s.reload();

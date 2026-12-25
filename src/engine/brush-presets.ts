@@ -1,9 +1,27 @@
-import type { BrushDescriptor, TipDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from './types.js';
-import { isBrushBlendMode, isTextureMode, isTipShape } from './types.js';
+import type { BrushDescriptor, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from './types.js';
+import { isBrushBlendMode, isOrientationMode, isPressureCurve, isTextureMode, isTipShape } from './types.js';
 import { MAX_PATTERN_ID_LENGTH } from './brush-texture.js';
 import { getDefaultTipDescriptor } from './brush-capabilities.js';
 
-const NO_INK = { depletion: 0, depletionLength: 500, buildup: 0, wetness: 0 };
+/** `v` within a range; `fallback` where it isn't a number. */
+const inRange = (v: unknown, min: number, max: number, fallback: number): number =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
+/** `v` where it is a switch, else `fallback`. */
+const isOn = (v: unknown, fallback: boolean): boolean => typeof v === 'boolean' ? v : fallback;
+
+/** The ranges the brush's controls, imports and stored values stay within. */
+export const MIN_BRUSH_SIZE = 1;
+export const MAX_BRUSH_SIZE = 150;
+export const MIN_SPACING = 0.05;
+export const MAX_SPACING = 1;
+export const MAX_TIP_ASPECT = 10;
+const MAX_TIP_ANGLE = 360;
+const MAX_BRISTLES = 20;
+/** Of a fan in degrees, of any other tip a share of its size. */
+const MAX_FAN_SPREAD = 200, MAX_SPREAD = 2;
+const MAX_DEPLETION_LENGTH = 5000;
+
+const NO_INK: InkDescriptor = { depletion: 0, depletionLength: 500, buildup: 0, wetness: 0 };
 export const NO_DYNAMICS: BrushDynamics = { sizeVelocity: 0, flowVelocity: 0, minSize: 0, tilt: 0 };
 export const NO_JITTER: BrushJitter = { size: 0, angle: 0, roundness: 0, flow: 0 };
 
@@ -19,7 +37,7 @@ export const DEFAULT_AIRBRUSH_RATE = 20;
 
 /** A stored airbrush rate clamped to its range; the default when it isn't a number (older stored brushes have none). */
 export function normalizeAirbrushRate(v: unknown): number {
-  return typeof v === 'number' && Number.isFinite(v) ? Math.max(MIN_AIRBRUSH_RATE, Math.min(MAX_AIRBRUSH_RATE, v)) : DEFAULT_AIRBRUSH_RATE;
+  return inRange(v, MIN_AIRBRUSH_RATE, MAX_AIRBRUSH_RATE, DEFAULT_AIRBRUSH_RATE);
 }
 
 /** Longest fade or taper length (px) a stored value may have. */
@@ -29,10 +47,7 @@ export const NO_FADE: BrushFade = { sizeLength: 0, sizeUnit: 'distance', taperSt
 /** Stored fade lengths over the defaults, each clamped to 0..MAX_FADE_LENGTH; a value that isn't a number keeps its default (off). */
 export function normalizeFade(stored: Partial<BrushFade> | undefined): BrushFade {
   const out = { ...NO_FADE };
-  for (const key of ['sizeLength', 'taperStart'] as const) {
-    const v = stored?.[key];
-    if (typeof v === 'number' && Number.isFinite(v)) out[key] = Math.max(0, Math.min(MAX_FADE_LENGTH, v));
-  }
+  for (const key of ['sizeLength', 'taperStart'] as const) out[key] = inRange(stored?.[key], 0, MAX_FADE_LENGTH, out[key]);
   if (stored?.sizeUnit === 'dabs') out.sizeUnit = 'dabs';
   return out;
 }
@@ -46,8 +61,8 @@ export function normalizeTexture(stored: Partial<BrushTexture> | undefined): Bru
   const out = { ...NO_TEXTURE };
   if (!stored || typeof stored !== 'object') return out;
   if (typeof stored.pattern === 'string' && stored.pattern.length > 0 && stored.pattern.length <= MAX_PATTERN_ID_LENGTH) out.pattern = stored.pattern;
-  if (typeof stored.scale === 'number' && Number.isFinite(stored.scale)) out.scale = Math.max(MIN_TEXTURE_SCALE, Math.min(MAX_TEXTURE_SCALE, stored.scale));
-  if (typeof stored.depth === 'number' && Number.isFinite(stored.depth)) out.depth = Math.max(0, Math.min(1, stored.depth));
+  out.scale = inRange(stored.scale, MIN_TEXTURE_SCALE, MAX_TEXTURE_SCALE, out.scale);
+  out.depth = inRange(stored.depth, 0, 1, out.depth);
   if (isTextureMode(stored.mode)) out.mode = stored.mode;
   out.invert = stored.invert === true;
   out.depthPressure = stored.depthPressure === true;
@@ -340,9 +355,7 @@ const DYNAMICS_RANGES: Record<keyof BrushDynamics, [number, number]> = {
 export function normalizeDynamics(stored: Partial<BrushDynamics> | undefined): BrushDynamics {
   const out = { ...NO_DYNAMICS };
   for (const key of Object.keys(out) as (keyof BrushDynamics)[]) {
-    const v = stored?.[key];
-    const [min, max] = DYNAMICS_RANGES[key];
-    if (typeof v === 'number' && Number.isFinite(v)) out[key] = Math.max(min, Math.min(max, v));
+    out[key] = inRange(stored?.[key], ...DYNAMICS_RANGES[key], out[key]);
   }
   return out;
 }
@@ -350,37 +363,30 @@ export function normalizeDynamics(stored: Partial<BrushDynamics> | undefined): B
 /** Stored jitter over the defaults, each clamped to 0..1; a value that isn't a number keeps its default. */
 export function normalizeJitter(stored: Partial<BrushJitter> | undefined): BrushJitter {
   const out = { ...NO_JITTER };
-  for (const key of Object.keys(out) as (keyof BrushJitter)[]) {
-    const v = stored?.[key];
-    if (typeof v === 'number' && Number.isFinite(v)) out[key] = Math.max(0, Math.min(1, v));
-  }
+  for (const key of Object.keys(out) as (keyof BrushJitter)[]) out[key] = inRange(stored?.[key], 0, 1, out[key]);
   return out;
 }
 
 /** Stored scatter over the defaults: amount 0..5, count a whole number 1..16, countJitter 0..1; anything else keeps its default. */
 export function normalizeScatter(stored: Partial<BrushScatter> | undefined): BrushScatter {
   const out = { ...NO_SCATTER };
-  const num = (v: unknown, min: number, max: number, fallback: number) =>
-    typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
-  out.amount = num(stored?.amount, 0, MAX_SCATTER, out.amount);
-  out.count = Math.round(num(stored?.count, 1, MAX_SCATTER_COUNT, out.count));
-  out.countJitter = num(stored?.countJitter, 0, 1, out.countJitter);
-  if (typeof stored?.bothAxes === 'boolean') out.bothAxes = stored.bothAxes;
+  out.amount = inRange(stored?.amount, 0, MAX_SCATTER, out.amount);
+  out.count = Math.round(inRange(stored?.count, 1, MAX_SCATTER_COUNT, out.count));
+  out.countJitter = inRange(stored?.countJitter, 0, 1, out.countJitter);
+  out.bothAxes = isOn(stored?.bothAxes, out.bothAxes);
   return out;
 }
 
 /** Stored colour dynamics over the defaults: purity -1..1, the other amounts 0..1, the switches booleans; anything else keeps its default. */
 export function normalizeColorDynamics(stored: Partial<BrushColorDynamics> | undefined): BrushColorDynamics {
   const out = { ...NO_COLOR };
-  const num = (v: unknown, min: number, max: number, fallback: number) =>
-    typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
-  out.hue = num(stored?.hue, 0, 1, out.hue);
-  out.saturation = num(stored?.saturation, 0, 1, out.saturation);
-  out.brightness = num(stored?.brightness, 0, 1, out.brightness);
-  out.purity = num(stored?.purity, -1, 1, out.purity);
-  out.fgBg = num(stored?.fgBg, 0, 1, out.fgBg);
-  if (typeof stored?.fgBgPressure === 'boolean') out.fgBgPressure = stored.fgBgPressure;
-  if (typeof stored?.perTip === 'boolean') out.perTip = stored.perTip;
+  out.hue = inRange(stored?.hue, 0, 1, out.hue);
+  out.saturation = inRange(stored?.saturation, 0, 1, out.saturation);
+  out.brightness = inRange(stored?.brightness, 0, 1, out.brightness);
+  out.purity = inRange(stored?.purity, -1, 1, out.purity);
+  out.fgBg = inRange(stored?.fgBg, 0, 1, out.fgBg);
+  out.fgBgPressure = isOn(stored?.fgBgPressure, out.fgBgPressure);
+  out.perTip = isOn(stored?.perTip, out.perTip);
   return out;
 }
 
@@ -388,40 +394,58 @@ export function normalizeColorDynamics(stored: Partial<BrushColorDynamics> | und
 export const MAX_TIP_ID_LENGTH = 128;
 
 /**
- * A stored tip over the round default. An unknown shape, or a sampled tip
- * that names no image, is the round default (a brush saved by a newer build
- * must still paint here); the other shapes merge over the default as ever.
+ * A stored tip over the round default, each field of its kind and in range.
+ * An unknown shape, or a sampled tip that names no image, is the round default
+ * (a brush saved by a newer build must still paint here).
  */
 export function normalizeTip(stored: Partial<TipDescriptor> | undefined): TipDescriptor {
   const base = getDefaultTipDescriptor('round');
   if (!stored || typeof stored !== 'object' || !isTipShape(stored.shape)) return base;
-  const { imageId, ...rest } = stored;
-  if (stored.shape === 'image') {
-    if (typeof imageId !== 'string' || imageId.length === 0 || imageId.length > MAX_TIP_ID_LENGTH) return base;
-    return { ...getDefaultTipDescriptor('image'), ...rest, imageId };
-  }
-  return { ...base, ...rest };
+  const { shape, imageId, bristles, spread } = stored, own = getDefaultTipDescriptor(shape);
+  if (shape === 'image' && (typeof imageId !== 'string' || imageId.length === 0 || imageId.length > MAX_TIP_ID_LENGTH)) return base;
+  const tip: TipDescriptor = {
+    shape,
+    aspect: inRange(stored.aspect, 1, MAX_TIP_ASPECT, base.aspect),
+    angle: inRange(stored.angle, -MAX_TIP_ANGLE, MAX_TIP_ANGLE, base.angle),
+    orientation: isOrientationMode(stored.orientation) ? stored.orientation : base.orientation,
+  };
+  // Absent they are the shape's own, and a tip that has been a fan keeps what that had.
+  if (bristles != null) tip.bristles = Math.round(inRange(bristles, 1, MAX_BRISTLES, own.bristles ?? 1));
+  if (spread != null) tip.spread = inRange(spread, 0, shape === 'fan' ? MAX_FAN_SPREAD : MAX_SPREAD, own.spread ?? 0);
+  if (shape === 'image') tip.imageId = imageId;
+  return tip;
+}
+
+/** Stored ink over none, each field in range; a value that isn't a number keeps its default. */
+function normalizeInk(stored: Partial<InkDescriptor> | undefined): InkDescriptor {
+  return {
+    depletion: inRange(stored?.depletion, 0, 1, NO_INK.depletion),
+    depletionLength: inRange(stored?.depletionLength, 1, MAX_DEPLETION_LENGTH, NO_INK.depletionLength),
+    buildup: inRange(stored?.buildup, 0, 1, NO_INK.buildup),
+    wetness: inRange(stored?.wetness, 0, 1, NO_INK.wetness),
+  };
 }
 
 /**
- * A stored brush over the default one: every field present and in range,
- * whatever an older build (or an imported file) left out. The one place
+ * A stored brush over the default one: every field present, of its kind and in
+ * range, whatever an older build (or an imported file) left out or a damaged
+ * one says, so that any of them can be shown and painted with. The one place
  * stored brushes are read through: project state, user presets, imports.
  */
 export function normalizeBrushDescriptor(stored: Partial<BrushDescriptor> | undefined): BrushDescriptor {
   const base = getDefaultDescriptor();
   const s = stored ?? {};
   return {
-    size: s.size ?? base.size,
-    opacity: s.opacity ?? base.opacity,
-    flow: s.flow ?? base.flow,
-    hardness: s.hardness ?? base.hardness,
-    spacing: s.spacing ?? base.spacing,
-    pressureSize: s.pressureSize ?? base.pressureSize,
-    pressureOpacity: s.pressureOpacity ?? base.pressureOpacity,
-    pressureCurve: s.pressureCurve ?? base.pressureCurve,
+    size: inRange(s.size, MIN_BRUSH_SIZE, MAX_BRUSH_SIZE, base.size),
+    opacity: inRange(s.opacity, 0, 1, base.opacity),
+    flow: inRange(s.flow, 0, 1, base.flow),
+    hardness: inRange(s.hardness, 0, 1, base.hardness),
+    spacing: inRange(s.spacing, MIN_SPACING, MAX_SPACING, base.spacing),
+    pressureSize: isOn(s.pressureSize, base.pressureSize),
+    pressureOpacity: isOn(s.pressureOpacity, base.pressureOpacity),
+    pressureCurve: isPressureCurve(s.pressureCurve) ? s.pressureCurve : base.pressureCurve,
     tip: normalizeTip(s.tip),
-    ink: { ...base.ink, ...(s.ink ?? {}) },
+    ink: normalizeInk(s.ink),
     dynamics: normalizeDynamics(s.dynamics),
     jitter: normalizeJitter(s.jitter),
     scatter: normalizeScatter(s.scatter),

@@ -3,78 +3,9 @@ import { DrawingApp } from '../src/components/drawing-app.ts';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import { IndexedDBBackend } from '../src/storage/indexeddb/indexeddb-backend.ts';
 import { StorageQuotaError } from '../src/storage/errors.ts';
-import { makeAppCanvasStub, makeCanvas, makeLayer, makeState } from './helpers.ts';
-
-/**
- * Web Locks shared by every app in the test, standing for tabs: exclusive
- * locks granted in a later task (as browsers do), queued, `ifAvailable`,
- * `steal` and `signal`.
- */
-function fakeLocks() {
-  const held = new Map<string, (err: Error) => void>();
-  const queues = new Map<string, (() => void)[]>();
-  const grantNext = (name: string) => queues.get(name)?.shift()?.();
-  const request = vi.fn((name: string, options: LockOptions, cb: (lock: Lock | null) => unknown) =>
-    new Promise((resolve, reject) => {
-      const grant = () => {
-        let stolen = false;
-        held.set(name, err => { stolen = true; reject(err); });
-        setTimeout(() => {
-          Promise.resolve(cb({ name, mode: 'exclusive' } as Lock)).then(
-            value => { if (!stolen) { held.delete(name); resolve(value); grantNext(name); } },
-            err => { if (!stolen) { held.delete(name); reject(err); grantNext(name); } },
-          );
-        }, 0);
-      };
-      if (options.steal) {
-        held.get(name)?.(new DOMException('Stolen', 'AbortError'));
-        grant();
-      } else if (!held.has(name)) {
-        grant();
-      } else if (options.ifAvailable) {
-        setTimeout(() => Promise.resolve(cb(null)).then(resolve, reject), 0);
-      } else {
-        const queue = queues.get(name) ?? [];
-        queues.set(name, queue);
-        queue.push(grant);
-        options.signal?.addEventListener('abort', () => {
-          const i = queue.indexOf(grant);
-          if (i < 0) return;
-          queue.splice(i, 1);
-          reject(new DOMException('Aborted', 'AbortError'));
-        });
-      }
-    }));
-  /** Another tab holding a lock until the returned function lets it go. */
-  const holdElsewhere = (name: string) => {
-    let release!: () => void;
-    void request(name, {}, () => new Promise<void>(r => { release = r; })).catch(() => {});
-    return () => release();
-  };
-  // Every lock here is this tab's, as the browser reports them.
-  const query = vi.fn(async () => ({ held: [...held.keys()].map(name => ({ name, clientId: 'tab', mode: 'exclusive' })),
-    // Requests waiting in a lock's queue, as the browser reports them.
-    pending: [...queues].flatMap(([name, queue]) => queue.map(() => ({ name, clientId: 'tab', mode: 'exclusive' }))),
-  }));
-  vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { locks: { request, query } }));
-  return { held, request, query, holdElsewhere };
-}
-
-/** BroadcastChannel between the apps in the test, delivering in a later task. */
-class FakeChannel {
-  static open = new Set<FakeChannel>();
-  private _listeners = new Set<(e: MessageEvent) => void>();
-  constructor(readonly name: string) { FakeChannel.open.add(this); }
-  addEventListener(_type: string, fn: (e: MessageEvent) => void) { this._listeners.add(fn); }
-  removeEventListener(_type: string, fn: (e: MessageEvent) => void) { this._listeners.delete(fn); }
-  postMessage(data: unknown) {
-    for (const other of FakeChannel.open) {
-      if (other === this || other.name !== this.name) continue;
-      setTimeout(() => other._listeners.forEach(fn => fn({ data } as MessageEvent)), 0);
-    }
-  }
-  close() { FakeChannel.open.delete(this); }
-}
+import { storedContents } from '../src/utils/project-contents.ts';
+import { makeAppCanvasStub, makeLayer, makeState } from './helpers.ts';
+import { FakeChannel, fakeLocks } from './tabs.ts';
 
 function makeApp() {
   const app = new DrawingApp();
@@ -93,7 +24,7 @@ async function makeSavingApp(name = 'P') {
   const { app } = makeApp();
   const layer = makeLayer(20, 20, { id: 'l1' });
   (app as any)._state = makeState({ layers: [layer], activeLayerId: 'l1', documentWidth: 20, documentHeight: 20 });
-  const canvas = makeAppCanvasStub({ mainCanvas: makeCanvas(40, 30) });
+  const canvas = makeAppCanvasStub({ drawSmall: () => {} });
   Object.defineProperty(app, 'canvas', { configurable: true, value: canvas });
   (app as any)._backend = backend;
   await (app as any)._enterProject(project, async () => { (app as any)._trackLoadedProject(project.id, [], []); });
@@ -121,6 +52,32 @@ describe('one tab edits a project at a time', () => {
     vi.restoreAllMocks();
     FakeChannel.open.clear();
     document.body.replaceChildren();
+  });
+
+  it('has a whole copy of a stored project taken while the tab that edits it saves', async () => {
+    fakeLocks();
+    const { app, backend, project } = await makeSavingApp();
+    // Another tab, which only lists it.
+    const { app: other } = makeApp();
+    const read = backend.blobs.get.bind(backend.blobs), ctx = (app as any)._state.layers[0].canvas.getContext('2d');
+    const save = async (n: number) => {
+      ctx.getImageData = () => new ImageData(new Uint8ClampedArray(20 * 20 * 4).fill(n), 20, 20);
+      (app as any).canvas.getLayerRevision = () => `0:${n}`;
+      (app as any)._markDirty();
+      await (app as any)._save(true);
+    };
+    await save(1);
+    // Each blob takes a while to read, and each save deletes that of the one before.
+    vi.spyOn(backend.blobs, 'get').mockImplementation(async ref => {
+      await settle(3);
+      return read(ref);
+    });
+    const saves = (async () => { for (let n = 2; n <= 6; n++) await save(n); })();
+    for (let i = 0; i < 4; i++) {
+      const { state, blobs } = await (other as any)._holdingSaveLock(project.id, () => storedContents(backend, project.id));
+      expect(blobs.get(state.layers[0].imageBlobRef)!.size).toBeGreaterThan(0);
+    }
+    await saves;
   });
 
   it('shows a project another tab is editing read-only: no edits by key, no saves', async () => {
@@ -340,7 +297,7 @@ describe('one tab edits a project at a time', () => {
     const { app } = makeApp();
     const layer = makeLayer(20, 20, { id: 'l1' });
     (app as any)._state = makeState({ layers: [layer], activeLayerId: 'l1', documentWidth: 20, documentHeight: 20 });
-    Object.defineProperty(app, 'canvas', { configurable: true, value: makeAppCanvasStub({ mainCanvas: makeCanvas(40, 30) }) });
+    Object.defineProperty(app, 'canvas', { configurable: true, value: makeAppCanvasStub({ drawSmall: () => {} }) });
     (app as any)._backend = backend;
     await (app as any)._enterProject(project, async () => { (app as any)._trackLoadedProject(project.id, [], []); });
     vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (cb) {
@@ -911,9 +868,8 @@ describe('one tab edits a project at a time', () => {
     expect(root.querySelector('tool-settings')!.hasAttribute('inert')).toBe(true);
     Object.assign(app as any, { _claiming: true, _waitingForTab: true, _otherTabSilent: true });
     await app.updateComplete;
-    expect([...root.querySelectorAll('.read-only button')].map(b => b.textContent!.trim())).toEqual(['Use here anyway', 'Keep them as a new project']);
+    expect([...root.querySelectorAll('.read-only button')].map(b => b.textContent!.trim())).toEqual(['Use here anyway', 'Keep them as a new project', 'Save a copy to a file']);
   });
-
 
   it('drops the save banner when going back online finds saving no longer possible', async () => {
     const locks = fakeLocks();
@@ -1203,18 +1159,27 @@ describe('one tab edits a project at a time', () => {
     expect((editing as any)._readOnly).toBe(false);
   });
 
-  it('announces a project whose document could not be made, which carries on blank', async () => {
-    fakeLocks();
-    const { app } = await makeSavingApp();
+  it('goes back to the project before, locked again, where a new one\u2019s document could not be made', async () => {
+    const locks = fakeLocks();
+    const { app, backend, project } = await makeSavingApp();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    // The fallback blank document is made; the one asked for isn't.
-    (app as any)._resetToFreshProject = vi.fn()
-      .mockRejectedValueOnce(new RangeError('too big'))
-      .mockResolvedValue(undefined);
+    (app as any)._resetToFreshProject = vi.fn().mockRejectedValue(new RangeError('too big'));
+    const load = vi.spyOn(app as any, '_loadProject').mockResolvedValue(undefined);
     const announce = vi.spyOn(app as any, '_announceProjects');
+    const listed = (await backend.projects.list()).map(p => p.id);
+    (app as any)._projectService = { deleteProject: (id: string) => backend.projects.delete(id) };
     (app as any)._buildContextValue().createProject('Big', 100000, 100000);
-    await vi.waitFor(() => expect((app as any)._currentProject.name).toBe('Big'));
     await vi.waitFor(() => expect(announce).toHaveBeenCalled());
+    await settle();
+    expect(load.mock.calls).toEqual([[project.id]]);
+    expect((app as any)._currentProject.id).toBe(project.id);
+    expect([...locks.held.keys()]).toEqual([`ketchup-project:${project.id}`]);
+    expect((app as any)._readOnly).toBe(false);
+    expect((app as any)._notice).toBe("Couldn't make a canvas that large.");
+    // Made for this and gone again, never announced before.
+    expect((await backend.projects.list()).map(p => p.id)).toEqual(listed);
+    expect((app as any)._projectList.map((p: { id: string }) => p.id)).toEqual(listed);
+    expect(announce).toHaveBeenCalledTimes(1);
   });
 
   it('embedded, a project gone from storage leaves its unsaved work as a failed save, banner up', async () => {
@@ -1275,7 +1240,7 @@ describe('one tab edits a project at a time', () => {
       let history: unknown[] = [];
       let index = -1;
       const canvas = makeAppCanvasStub({
-        mainCanvas: makeCanvas(40, 30),
+        drawSmall: () => {},
         getHistory: vi.fn(() => [...history]),
         getHistoryIndex: vi.fn(() => index),
         setHistory: vi.fn((h: unknown[], i: number) => { history = [...h]; index = i; }),
@@ -1339,22 +1304,27 @@ describe('one tab edits a project at a time', () => {
     const build = (app as any)._buildContextValue.bind(app);
     vi.spyOn(app as any, '_buildContextValue').mockImplementation(() => ({ ...build(), switchProject }));
     const buttons = () => [...app.shadowRoot!.querySelectorAll<HTMLButtonElement>('.read-only button')];
-    const texts = () => buttons().map(b => b.textContent!.trim());
+    const texts = () => buttons().map(b => b.textContent!.trim()), commands = ['New project', 'Open a file\u2026', 'Save a copy\u2026', 'Back up all\u2026'];
     Object.assign(app as any, {
       _projectList: [current, other], _isMobile: true, _readOnly: true, _opening: true, _switching: true,
     });
     await app.updateComplete;
     expect(app.shadowRoot!.querySelector('.read-only')!.textContent).toContain('Opening the project…');
-    expect(texts()).toEqual(['Open another project']);
+    expect(texts()).toEqual(['Open another project', ...commands]);
 
     buttons()[0].click();
     await app.updateComplete;
     // Only the others: the one being opened isn't offered.
-    expect(texts()).toEqual(['Open another project', 'Other']);
+    expect(texts()).toEqual(['Open another project', 'Other', ...commands]);
     buttons()[1].click();
     await app.updateComplete;
     expect(switchProject).toHaveBeenCalledWith(other.id);
-    expect(texts()).toEqual(['Open another project']);
+    expect(texts()).toEqual(['Open another project', ...commands]);
+
+    // These are a way on without any other.
+    Object.assign(app as any, { _projectList: [current] });
+    await app.updateComplete;
+    expect(texts()).toEqual(commands);
 
     // Not on the desktop layout, which has the project menu at hand.
     Object.assign(app as any, { _isMobile: false });

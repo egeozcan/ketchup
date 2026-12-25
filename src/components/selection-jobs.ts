@@ -1,3 +1,5 @@
+import { inNextTask } from '../utils/slices.js';
+
 /** How long the page is kept from other things at a time. */
 const SLICE_MS = 6;
 /** A job that takes longer than this is one to be told about. */
@@ -38,7 +40,8 @@ export class SelectionJobs {
   private _running: Running | null = null;
   private _waiting: Waiting[] = [];
   private _settling: (() => void)[] = [];
-  private _nextSlice: MessageChannel | null = null;
+  /** Calls off the slice that is to come. */
+  private _dropNextSlice: (() => void) | null = null;
   private _slowTimer: ReturnType<typeof setTimeout> | undefined;
   private _slow = false;
 
@@ -91,18 +94,7 @@ export class SelectionJobs {
       }
       throw error;
     }
-    this._later();
-  }
-
-  /** The next slice, after whatever the page has to do first. A message, since browsers hold a timer that follows on another back for 4 ms. */
-  private _later() {
-    if (!this._nextSlice) {
-      const channel = this._nextSlice = new MessageChannel();
-      channel.port1.onmessage = () => {
-        if (this._nextSlice === channel) this._advance();
-      };
-    }
-    this._nextSlice.port2.postMessage(null);
+    this._dropNextSlice = inNextTask(() => this._advance());
   }
 
   /** The job is over: `done` with it, then what waits, until one of those starts another. */
@@ -116,8 +108,8 @@ export class SelectionJobs {
   }
 
   private _clear() {
-    this._nextSlice?.port1.close();
-    this._nextSlice = null;
+    this._dropNextSlice?.();
+    this._dropNextSlice = null;
     clearTimeout(this._slowTimer);
     this._running = null;
     this._slowTimer = undefined;

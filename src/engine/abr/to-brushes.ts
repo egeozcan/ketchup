@@ -1,9 +1,12 @@
 import { cropMask, downscaleMask, MAX_TIP_SIZE, type TipMask } from '../tip-mask.js';
-import { normalizeBrushDescriptor, MAX_FADE_LENGTH, MAX_SCATTER, MAX_SCATTER_COUNT, MIN_TEXTURE_SCALE, MAX_TEXTURE_SCALE } from '../brush-presets.js';
+import {
+  normalizeBrushDescriptor, MAX_BRUSH_SIZE, MAX_FADE_LENGTH, MAX_SCATTER, MAX_SCATTER_COUNT, MAX_SPACING, MAX_TEXTURE_SCALE, MAX_TIP_ASPECT,
+  MIN_BRUSH_SIZE, MIN_SPACING, MIN_TEXTURE_SCALE,
+} from '../brush-presets.js';
 import { getDefaultTipDescriptor } from '../brush-capabilities.js';
-import { MAX_PATTERN_ID_LENGTH } from '../brush-texture.js';
+import { MAX_PATTERN_ID_LENGTH, MAX_PATTERN_SIDE } from '../brush-texture.js';
 import type { BrushBlendMode, BrushDescriptor, OrientationMode, TextureMode } from '../types.js';
-import { getBool, getEnum, getNumber, getObject, getString, type DescObject } from './descriptor.js';
+import { getBool, getEnum, getNumber, getObject, getString, type DescObject } from '../adobe/descriptor.js';
 import { parseAbrEvents } from './parse.js';
 import { AbrParseError } from './errors.js';
 import type { AbrPattern, AbrPreset, AbrSample } from './types.js';
@@ -62,16 +65,11 @@ export interface PlanOptions {
   sliceMs?: number;
 }
 
-const MAX_BRUSH_SIZE = 150;
 /** Photoshop's default spacing, a share of the diameter. */
 const DEFAULT_SPACING = 0.25;
-/** The spacing control's range. */
-const MIN_SPACING = 0.05, MAX_SPACING = 1;
 /** Decoded masks and pattern tiles a plan holds at once. */
 const MAX_PLAN_MASK_BYTES = 256 * 1024 * 1024;
 const MAX_PLAN_PATTERN_BYTES = 128 * 1024 * 1024;
-/** Longest side of a stored pattern tile. */
-const MAX_PATTERN_SIDE = 1024;
 const MAX_NAME_LENGTH = 80;
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -300,14 +298,14 @@ function applyTip(d: BrushDescriptor, preset: AbrPreset, entry: SampleEntry | nu
   if (tip.kind === 'sampled') {
     d.tip = { ...getDefaultTipDescriptor('image'), angle };
     const diameter = tip.diameter > 0 ? tip.diameter : entry!.originalLong;
-    d.size = clamp(Math.round(diameter * entry!.cropShare), 1, MAX_BRUSH_SIZE);
+    d.size = clamp(Math.round(diameter * entry!.cropShare), MIN_BRUSH_SIZE, MAX_BRUSH_SIZE);
     return;
   }
-  d.size = clamp(Math.round(tip.diameter), 1, MAX_BRUSH_SIZE);
+  d.size = clamp(Math.round(tip.diameter), MIN_BRUSH_SIZE, MAX_BRUSH_SIZE);
   d.hardness = clamp(tip.hardness, 0, 1);
   // A round tip with no aspect of its own: a squashed one is the calligraphy ellipse.
   if (tip.roundness < 0.97) {
-    d.tip = { ...getDefaultTipDescriptor('calligraphy'), aspect: clamp(1 / Math.max(tip.roundness, 0.05), 1, 10), angle, orientation: 'fixed' };
+    d.tip = { ...getDefaultTipDescriptor('calligraphy'), aspect: clamp(1 / Math.max(tip.roundness, 0.05), 1, MAX_TIP_ASPECT), angle, orientation: 'fixed' };
   } else {
     d.tip = getDefaultTipDescriptor('round');
   }

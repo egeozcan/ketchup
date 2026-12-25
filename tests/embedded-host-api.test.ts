@@ -489,21 +489,24 @@ describe('embedded host API', () => {
     document.body.append(app);
     await app.whenReady();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const keptGeneration = (app as any)._documentGeneration;
     const enter = (app as any)._enterProject.bind(app);
     let calls = 0;
     vi.spyOn(app as any, '_enterProject').mockImplementation(async (...args: unknown[]) => {
       calls++;
       const done = enter(...args);
-      // Going back: another opening starts meanwhile.
-      if (calls === 2) void Promise.resolve().then(() => { (app as any)._enterGeneration++; });
+      // Going back: another opening starts meanwhile, whose document gets marks of its own.
+      if (calls === 2) void Promise.resolve().then(() => {
+        (app as any)._enterGeneration++;
+        (app as any)._documentGeneration = 99;
+      });
       return done;
     });
 
     await expect((app as any)._replaceDocument(16, 8, null, 'Failing', () => { throw new Error('paint'); }))
       .rejects.toThrow('paint');
 
-    expect((app as any)._documentGeneration).not.toBe(keptGeneration);
+    expect(calls).toBe(2);
+    expect((app as any)._documentGeneration).toBe(99);
   });
 
   it('replaces the document one call at a time, in the order the calls were made', async () => {

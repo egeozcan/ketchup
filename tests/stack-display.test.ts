@@ -284,7 +284,10 @@ describe('others who look at the picture', () => {
     s.app._state = { ...s.app._state, layers: s.app._state.layers.map((l: Layer) => (l.id === 'l1' ? { ...l, opacity: 0.5 } : l)) };
     made();
     await s.save();
-    expect(made()).toBe(0);
+    // It has a small picture made for the list of projects.
+    expect(made()).toBeLessThanOrEqual(W * H / 4);
+    s.canvas.composite();
+    expect(made()).toBeGreaterThan(W * H / 4);
   });
 
   it('have it small, as the size dialog has, with nothing made at the document\'s size', async () => {

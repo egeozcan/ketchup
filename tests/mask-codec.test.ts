@@ -124,9 +124,19 @@ describe('stored masks', () => {
     expect(back.tiles.filter(t => typeof t === 'number').length).toBe(mask.tiles.filter(t => typeof t === 'number').length);
   });
 
-  it('are refused when they make no sense', async () => {
+  it('can have tiles as large as the mask, but none larger', async () => {
     installStreams();
     const { encodeMask, decodeMask, PixelDecodeError } = await fresh();
+    const mask = rasterise(1024, 1024, ellipsePoints({ x: 10, y: 10, w: 1000, h: 900 }), true), stored = await encodeMask(mask);
+    const inOne = async (side: number) => altered(stored.blob!, { 2: side, 5: 1, 6: 0 }, new Blob([
+      new Uint8Array([0, 0, 0, 2]), mask.read(0, 0, side, side)] as BlobPart[]));
+    expect(same(await decodeMask({ ...stored, blob: await inOne(1024) }), mask)).toBe(true);
+    await expect(decodeMask({ ...stored, blob: await inOne(4096) })).rejects.toBeInstanceOf(PixelDecodeError);
+  });
+
+  it('are refused when they make no sense', async () => {
+    installStreams();
+    const { encodeMask, decodeMask, checkMask, PixelDecodeError } = await fresh();
     const stored = await encodeMask(sample()), blob = stored.blob!;
     const broken: Record<string, Blob | undefined> = {
       'no blob': undefined,
@@ -146,11 +156,23 @@ describe('stored masks', () => {
     };
     for (const [what, bad] of Object.entries(broken)) {
       await expect(decodeMask({ ...stored, blob: bad }), what).rejects.toBeInstanceOf(PixelDecodeError);
+      await expect(checkMask({ ...stored, blob: bad }), what).rejects.toBeInstanceOf(PixelDecodeError);
     }
     for (const rect of [{ x: 0, y: 0, w: W + 1, h: 5 }, { x: -1, y: 0, w: 5, h: 5 }, { x: 0, y: 0, w: 0, h: 5 }, { x: 0.5, y: 0, w: 5, h: 5 }, { x: 0, y: 0, w: NaN, h: 5 }]) {
       await expect(decodeMask({ ...stored, rect })).rejects.toBeInstanceOf(PixelDecodeError);
+      await expect(checkMask({ ...stored, rect })).rejects.toBeInstanceOf(PixelDecodeError);
     }
     await expect(decodeMask({ ...stored, width: 20000, height: 5, rect: { x: 0, y: 0, w: 1, h: 1 } })).rejects.toBeInstanceOf(PixelDecodeError);
+  });
+
+  it('can be checked without being kept, deflated or not', async () => {
+    for (const deflated of [true, false]) {
+      vi.unstubAllGlobals();
+      if (deflated) installStreams();
+      else vi.stubGlobal('CompressionStream', undefined);
+      const { encodeMask, checkMask } = await fresh();
+      for (const mask of [sample(), Mask.rect(W, H, { x: 5, y: 6, w: 7, h: 8 })]) await checkMask(await encodeMask(mask));
+    }
   });
 
   it('that can\'t be read from storage fail as that, not as broken', async () => {

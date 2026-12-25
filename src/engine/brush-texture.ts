@@ -43,12 +43,20 @@ const builtinLabels: [string, string][] = [
 const BUILTIN_IDS = new Set(builtinLabels.map(([id]) => id));
 const builtinCache = new Map<string, TexturePattern>();
 
+/** The longest side (px) of a pattern's tile that is kept; larger ones are scaled down to it. */
+export const MAX_PATTERN_SIDE = 1024;
+
 /** Longest pattern id a stored brush keeps (normalizeTexture), so registration refuses longer. */
 export const MAX_PATTERN_ID_LENGTH = 100;
 
+/** Whether a pattern can be registered under this id: it is none of the built-in ones', and a stored brush can name it. */
+export function isCustomPatternId(id: string): boolean {
+  return id.length > 0 && id.length <= MAX_PATTERN_ID_LENGTH && id !== 'none' && !BUILTIN_IDS.has(id);
+}
+
 /** Add (or replace) a pattern, for a tile that isn't built in. Returns false for a tile that can't be used. */
 export function registerTexturePattern(id: string, label: string, width: number, height: number, data: Uint8Array, holder?: object): boolean {
-  if (!id || id.length > MAX_PATTERN_ID_LENGTH || id === 'none' || BUILTIN_IDS.has(id)) return false;
+  if (!isCustomPatternId(id)) return false;
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || data.length !== width * height) return false;
   registry.set(id, { id, label, width, height, data });
   if (holder) {

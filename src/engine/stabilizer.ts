@@ -4,9 +4,9 @@ import { lerpDegrees } from './angle.js';
 export const MAX_STABILIZER_MS = 120;
 
 /** A stabilizer setting in percent, clamped to 0–100; `fallback` when it isn't a number. */
-export function normalizeStabilizer(value: number | undefined, fallback = 0): number {
-  if (!Number.isFinite(value)) return fallback;
-  return Math.max(0, Math.min(100, value!));
+export function normalizeStabilizer(value: unknown, fallback = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(100, value));
 }
 
 /** The time constant for a stabilizer setting in percent (0 = off). */

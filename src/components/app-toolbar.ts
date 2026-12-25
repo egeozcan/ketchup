@@ -3,7 +3,8 @@ import { customElement, state } from 'lit/decorators.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
 import type { ToolType } from '../types.js';
-import { toolIcons, selectionShapeIcons, toolLabels, toolShortcuts, actionIcons, CHILD_TOOLS, shapesIcon } from './tool-icons.js';
+import { toolIcons, selectionShapeIcons, toolLabels, toolShortcuts, actionIcons, CHILD_TOOLS, shapesIcon, trashIcon } from './tool-icons.js';
+import { PROJECT_COMMANDS, askToDelete, type ProjectCommand } from './project-commands.js';
 import { MOD_KEY } from '../utils/platform.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { editedMask } from '../engine/layer-mask.js';
@@ -289,13 +290,15 @@ export class AppToolbar extends LitElement {
       padding: 0 4px;
     }
 
-    .popover .image-commands {
+    .popover .image-commands,
+    .popover .project-commands {
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 2px;
     }
 
-    .popover .image-commands button.menu-btn {
+    .popover .image-commands button.menu-btn,
+    .popover .project-commands button.menu-btn {
       min-height: 44px;
       white-space: nowrap;
     }
@@ -310,18 +313,9 @@ export class AppToolbar extends LitElement {
 
     .popover .project-item {
       display: flex;
-      align-items: center;
-      justify-content: flex-start;
-      gap: 6px;
-      width: 100%;
-      padding: 8px 10px;
-      border: none;
+      flex: none;
       border-radius: 6px;
-      background: transparent;
       color: #bbb;
-      font-size: 0.85rem;
-      text-align: left;
-      cursor: pointer;
     }
 
     .popover .project-item:hover {
@@ -333,10 +327,53 @@ export class AppToolbar extends LitElement {
       color: #fff;
     }
 
+    .popover .project-item button {
+      width: auto;
+      height: auto;
+      min-height: 40px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+    }
+
+    .popover .project-open {
+      display: flex;
+      flex: 1;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 6px;
+      min-width: 0;
+      padding: 8px 10px;
+      font-size: 0.85rem;
+      text-align: left;
+    }
+
+    .popover .project-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .popover .project-item .project-delete {
+      display: flex;
+      flex: none;
+      align-items: center;
+      justify-content: center;
+      width: 40px;
+      padding: 0;
+      color: #999;
+    }
+
     .popover .project-item .check {
       width: 16px;
       flex-shrink: 0;
       color: #5b8cf7;
+    }
+
+    .popover button.menu-btn[aria-disabled='true'] {
+      opacity: 0.45;
     }
 
     .popover button.menu-btn {
@@ -909,6 +946,16 @@ export class AppToolbar extends LitElement {
     this._popoverGroup = null;
   }
 
+  private _onProjectCommand(command: ProjectCommand) {
+    if (this.ctx.betweenProjects) return;
+    this._closePopover();
+    this.ctx.projectCommand(command);
+  }
+
+  private async _deleteProject(id: string) {
+    if (await askToDelete(this.ctx, id)) this._closePopover();
+  }
+
   private _stopCropActionKeydown(e: KeyboardEvent) {
     if (e.key === 'Enter') {
       e.stopPropagation();
@@ -943,20 +990,24 @@ export class AppToolbar extends LitElement {
         ${!this.ctx.embedded ? html`
         <span class="popover-label">Projects</span>
         <div class="project-list">
-          ${this.ctx.projectList.map(p => html`
-            <button
-              class="project-item ${p.id === this.ctx.currentProject?.id ? 'current' : ''}"
-              @click=${() => { this.ctx.switchProject(p.id); this._closePopover(); }}
-            >
-              <span class="check">${p.id === this.ctx.currentProject?.id ? '\u2713' : ''}</span>
-              ${p.name}
-            </button>
+          ${this.ctx.projectList.map(p => {
+            const isCurrent = p.id === this.ctx.currentProject?.id;
+            return html`
+              <div class="project-item ${isCurrent ? 'current' : ''}">
+                <button class="project-open" aria-current=${isCurrent} @click=${() => { this.ctx.switchProject(p.id); this._closePopover(); }}>
+                  <span class="check">${isCurrent ? '\u2713' : ''}</span>
+                  <span class="project-name">${p.name}</span>
+                </button>
+                <button class="project-delete" aria-label=${`Delete ${p.name}`} @click=${() => this._deleteProject(p.id)}>${trashIcon}</button>
+              </div>
+            `;
+          })}
+        </div>
+        <div class="project-commands">
+          ${PROJECT_COMMANDS.map(({ id, short, icon }) => html`
+            <button class="menu-btn" aria-disabled=${this.ctx.betweenProjects} @click=${() => this._onProjectCommand(id)}>${icon} ${short}</button>
           `)}
         </div>
-        <button class="menu-btn" @click=${() => { this._closePopover(); this.ctx.openNewProject(); }}>
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          New Project
-        </button>
         <div class="popover-divider"></div>
         ` : ''}
         <button class="menu-btn" @click=${() => { this.ctx.saveCanvas(); this._closePopover(); }}>${actionIcons.save} ${this._saveLabel}</button>

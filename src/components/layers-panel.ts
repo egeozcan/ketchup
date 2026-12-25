@@ -13,6 +13,7 @@ import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import { moveInMenu } from '../utils/menu-keys.js';
 import { IS_MAC } from '../utils/platform.js';
+import { MAX_NAME_LENGTH } from '../utils/project-contents.js';
 import { modeForKeys } from '../tools/selection-options.js';
 import {
   LAYER_COMMANDS, layerCommandForKey, layerCommandLabel, layerCommandRefusal, layerCommandTitle, layerMenu, maskCommandFor, type LayerCommand,
@@ -491,10 +492,14 @@ export class LayersPanel extends LitElement {
     e.preventDefault();
   };
 
+  /** What it is in while it is anywhere (it can't be asked for once it has left). */
+  private _root: ShadowRoot | Document | null = null;
+
   override connectedCallback() {
     super.connectedCallback();
     // composited event bubbles from sibling drawing-canvas through the shared shadow root
-    (this.getRootNode() as ShadowRoot | Document).addEventListener('composited', this._onComposited);
+    this._root = this.getRootNode() as ShadowRoot | Document;
+    this._root.addEventListener('composited', this._onComposited);
     window.addEventListener('resize', this._onResize);
     document.addEventListener('click', this._onDocClick);
     document.addEventListener('pointerdown', this._onDocPointerDown, true);
@@ -503,7 +508,7 @@ export class LayersPanel extends LitElement {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
-    (this.getRootNode() as ShadowRoot | Document).removeEventListener('composited', this._onComposited);
+    this._root?.removeEventListener('composited', this._onComposited);
     this._thumbnailScheduler.cancel();
     this._listObserver?.disconnect();
     this._observedList = null;
@@ -1084,6 +1089,7 @@ export class LayersPanel extends LitElement {
       renderRename: layer => html`
         <input
           class="layer-name-input"
+          maxlength=${MAX_NAME_LENGTH}
           aria-label="Layer name"
           .value=${layer.name}
           @keydown=${(e: KeyboardEvent) => this._onRenameKeyDown(layer.id, e)}
@@ -1327,8 +1333,10 @@ export class LayersPanel extends LitElement {
       const key = `${layer.id}|${revisions?.getLayerRevision(layer.id) ?? ''}|${layer.opacity}|${layer.canvas.width}x${layer.canvas.height}|${thumb.width}x${thumb.height}`;
       const drawn = this._thumbDrawn.get(thumb);
       if (revisions && !touched.has(layer.id) && drawn && drawn.canvas === layer.canvas && drawn.key === key) return;
+      const ctx = thumb.getContext('2d');
+      // Refused, as one is where canvases take all there is for them: with the next change, then.
+      if (!ctx) return;
       this._thumbDrawn.set(thumb, { canvas: layer.canvas, key });
-      const ctx = thumb.getContext('2d')!;
       ctx.clearRect(0, 0, thumb.width, thumb.height);
       // Mini checkerboard to show transparency
       this._drawMiniCheckerboard(ctx, thumb.width, thumb.height);
@@ -1347,8 +1355,10 @@ export class LayersPanel extends LitElement {
     for (const thumb of this.shadowRoot?.querySelectorAll<HTMLCanvasElement>('.mask-thumb') ?? []) {
       const mask = this._getLayerById(thumb.closest<HTMLElement>('[data-layer-id]')?.dataset.layerId ?? '')?.mask?.mask;
       if (!mask || this._maskDrawn.get(thumb) === mask) continue;
+      const ctx = thumb.getContext('2d');
+      if (!ctx) continue;
       this._maskDrawn.set(thumb, mask);
-      thumb.getContext('2d')!.putImageData(maskPicture(mask, thumb.width, thumb.height), 0, 0);
+      ctx.putImageData(maskPicture(mask, thumb.width, thumb.height), 0, 0);
     }
   }
 

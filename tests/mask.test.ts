@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { MASK_TILE, MASK_TILE_BYTES, Mask, tilesAlong } from '../src/engine/mask.ts';
+import { MASK_TILE, MASK_TILE_BYTES, Mask, greyMask, tilesAlong } from '../src/engine/mask.ts';
 import {
-  combine, ellipsePoints, fromAlpha, fromImageAt, grow, growKernel, invert, mapNeighbourhood, matching, rasterise,
+  areaInside, combine, ellipsePoints, fromAlpha, fromImageAt, grow, growKernel, invert, mapNeighbourhood, matching, multiply, rasterise,
   runToEnd, shrink, smoothOutward, soften, softenKernel, transformMask, translate, type PixelSource,
 } from '../src/engine/mask-ops.ts';
 import { transformedSize, flipImageData, placeImageData, rotateImageData, scaleImageDataPixelated, type DocumentTransform } from '../src/utils/document-transform.ts';
@@ -150,6 +150,15 @@ describe('Mask', () => {
   });
 });
 
+describe('greyMask', () => {
+  it.each([[300, 520], [257, 1], [40, 30], [256, 256]])('holds the greys of %i × %i pixels as coverage', (w, h) => {
+    const greys = Uint8Array.from({ length: w * h }, (_, i) => (i * 31 + (i >> 8)) % 256);
+    const mask = greyMask(greys, w, h);
+    expect([mask.width, mask.height]).toEqual([w, h]);
+    expect(mask.read(0, 0, w, h)).toEqual(greys);
+  });
+});
+
 describe('combining masks', () => {
   const values = [0, 1, 100, 128, 254, 255];
   const n = values.length;
@@ -183,6 +192,18 @@ describe('combining masks', () => {
 
   it('refuses masks of different sizes', () => {
     expect(() => combine(blobs(300, 300), blobs(300, 200), 'add')).toThrow(RangeError);
+    expect(() => multiply(blobs(300, 300), blobs(300, 200))).toThrow(RangeError);
+  });
+
+  it('multiplies, sharing the tiles that one leaves as the other has them', () => {
+    for (const rest of [[0, 0], [0, 255], [255, 0], [255, 255], [90, 200]] as [number, number][]) {
+      const [a, b] = pair(rest), once = multiply(a, b), and = all(b);
+      expectSame(all(once), Array.from(all(a), (v, i) => Math.round(v * and[i] / 255)));
+      expect(facts(once)).toEqual(factsByHand(once));
+    }
+    const soft = maskOf(600, 300, (x, y) => (x + y) % 200), part = Mask.rect(600, 300, { x: 0, y: 0, w: 512, h: 256 });
+    expect(multiply(soft, part).tiles.map((tile, i) => tile === soft.tiles[i])).toEqual([true, true, false, false, false, false]);
+    expect(multiply(part, soft).tiles).toEqual(multiply(soft, part).tiles);
   });
 
   it('shares the tiles a small area leaves alone, and doesn\'t read them again', () => {
@@ -274,14 +295,18 @@ describe('rasterise', () => {
     });
     return n;
   }
-  /** The share of each pixel inside, by looking at 16 × 16 points in it. */
-  function sampled(width: number, height: number, points: { x: number; y: number }[]) {
+  /** The share of each pixel inside several lines together, by looking at 16 × 16 points in it. */
+  function sampledInside(width: number, height: number, lines: { x: number; y: number }[][], isInside: (times: number) => boolean) {
     return Float64Array.from({ length: width * height }, (_, i) => {
       let inside = 0;
-      for (let k = 0; k < 256; k++) if (winding(points, (i % width) + ((k & 15) + 0.5) / 16, Math.floor(i / width) + ((k >> 4) + 0.5) / 16) !== 0) inside++;
+      for (let k = 0; k < 256; k++) {
+        const x = (i % width) + ((k & 15) + 0.5) / 16, y = Math.floor(i / width) + ((k >> 4) + 0.5) / 16;
+        if (isInside(lines.reduce((times, line) => times + winding(line, x, y), 0))) inside++;
+      }
       return (inside / 256) * 255;
     });
   }
+  const sampled = (width: number, height: number, points: { x: number; y: number }[]) => sampledInside(width, height, [points], times => times !== 0);
 
   it('covers each pixel by the share of it that lies inside', () => {
     const outlines = {
@@ -313,6 +338,47 @@ describe('rasterise', () => {
     }
     // A side that is level runs through the middle tiles without adding anything there.
     expect(rasterise(1000, 900, corners, true).tiles[1]).toBeInstanceOf(Uint8Array);
+  });
+
+  it('comes out as it always did, to the byte', () => {
+    const next = randomly(7);
+    let hash = 0;
+    for (let i = 0; i < 24; i++) {
+      const w = 100 + Math.floor(next() * 600), h = 100 + Math.floor(next() * 600), whole = i % 5 === 0 ? 64 : 0;
+      const points = Array.from({ length: 3 + Math.floor(next() * 14) }, () => {
+        const x = (next() * 1.6 - 0.3) * w, y = (next() * 1.6 - 0.3) * h;
+        return whole ? { x: Math.round(x / whole) * whole, y: Math.round(y / whole) * whole } : { x, y };
+      });
+      for (const v of all(rasterise(w, h, points, i % 2 > 0))) hash = (Math.imul(hash, 31) + v) >>> 0;
+    }
+    // What was counted before there were several lines and pauses.
+    expect(hash).toBe(159690542);
+  });
+
+  it('takes several lines together, by either rule', () => {
+    const square = (x: number, y: number, side: number, back = false) => {
+      const points = [{ x, y }, { x: x + side, y }, { x: x + side, y: y + side }, { x, y: y + side }];
+      return back ? points.reverse() : points;
+    };
+    const lines = [square(2.5, 3.25, 24), square(8, 9, 9.5), square(20, 4, 15.75, true), [{ x: 1, y: 25 }, { x: 38, y: 29 }, { x: 12, y: 8 }]];
+    // Where a line runs through a pixel that others cover in part, the share is the sum's, which is near enough.
+    expectSame(all(runToEnd(areaInside(40, 30, lines.slice(0, 2), { rule: 'even-odd' }))), sampledInside(40, 30, lines.slice(0, 2), n => n % 2 !== 0), 9);
+    expectSame(all(runToEnd(areaInside(40, 30, lines.slice(0, 2), { rule: 'nonzero' }))), sampledInside(40, 30, lines.slice(0, 2), n => n !== 0), 9);
+    for (const rule of ['even-odd', 'nonzero'] as const) {
+      const got = all(runToEnd(areaInside(40, 30, lines, { rule }))), want = sampledInside(40, 30, lines, n => (rule === 'nonzero' ? n !== 0 : n % 2 !== 0));
+      expect(got.reduce((sum, v, i) => sum + Math.abs(v - want[i]), 0) / got.length).toBeLessThan(3);
+      for (let i = 0; i < got.length; i++) if (want[i] === 0 || want[i] === 255) expect(Math.abs(got[i] - want[i]), `${rule} at ${i}`).toBeLessThanOrEqual(2);
+    }
+    expect(runToEnd(areaInside(300, 300, [], { rule: 'nonzero' })).bounds).toBeNull();
+  });
+
+  it('goes over only the tiles of the lines\' box, and yields within a long row of them', () => {
+    const zigzag = Array.from({ length: 40 }, (_, i) => ({ x: 20 + (i % 2) * 8000, y: 300 + i * 5 }));
+    const job = areaInside(8192, 2048, [zigzag], { rule: 'even-odd' });
+    let steps = 0;
+    while (!job.next().done) steps++;
+    // One row of tiles, thirty-two wide.
+    expect(steps).toBe(32 * MASK_TILE_BYTES / (512 * 512) + 1);
   });
 
   it('is hard without smooth edges: in from half covered', () => {

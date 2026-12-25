@@ -5,13 +5,18 @@
 
 import { MAX_DOCUMENT_SIDE } from './document-transform.js';
 
-export type ExportFormat = 'png' | 'jpeg' | 'webp';
+/** What the browser encodes. */
+export type ImageFormat = 'png' | 'jpeg' | 'webp';
+/** All that an export can be: a PSD, which has the layers, is written by `engine/psd`. */
+export type ExportFormat = ImageFormat | 'psd';
 
 export const EXPORT_FORMATS: Record<ExportFormat, { mime: string; extension: string }> = {
   png: { mime: 'image/png', extension: 'png' },
   jpeg: { mime: 'image/jpeg', extension: 'jpg' },
   webp: { mime: 'image/webp', extension: 'webp' },
+  psd: { mime: 'image/vnd.adobe.photoshop', extension: 'psd' },
 };
+const IMAGE_FORMATS: readonly ImageFormat[] = ['png', 'jpeg', 'webp'];
 
 export const EXPORT_SCALES = [0.5, 1, 2, 3] as const;
 export type ExportScale = typeof EXPORT_SCALES[number];
@@ -65,9 +70,9 @@ export function exportFileBaseName(projectName: string | undefined): string {
   return cleaned || 'drawing';
 }
 
-/** What was typed as a file name, without an image extension of its own: the format's takes its place. */
+/** What was typed as a file name, without an extension of its own that is a format's: the format's takes its place. */
 function withoutExtension(typed: string): string {
-  return typed.replace(/\.(png|jpe?g|webp)\s*$/i, '');
+  return typed.replace(/\.(png|jpe?g|webp|psd)\s*$/i, '');
 }
 
 /** The file name for what was typed. */
@@ -90,6 +95,8 @@ export interface ExportChoices {
   leftOut?: string | null;
   /** White made see-through, or kept, and the kind of drawing that was chosen for: another starts afresh. */
   clearWhite?: { on: boolean; kind: string };
+  /** What its copy in a file of its own was called, without extension; none is the project's name. */
+  copyName?: string;
 }
 
 /** Of this tab, reloads included: by project id, the choices and the project's name then. */
@@ -103,14 +110,15 @@ function loadAllChoices(): Record<string, unknown> {
   return {};
 }
 
-/** What was chosen for this project before; without a file name if the project was renamed since. */
+/** What was chosen for this project before; without the names of files if the project was renamed since. */
 export function loadExportChoices(project: ExportProject | null): ExportChoices {
   const all = loadAllChoices();
   const stored = project && Object.hasOwn(all, project.id) ? all[project.id] : null;
   if (!stored || typeof stored !== 'object') return {};
-  const { projectName, fileName, size, leftOut, clearWhite } = stored as Record<string, unknown>;
+  const { projectName, fileName, copyName, size, leftOut, clearWhite } = stored as Record<string, unknown>;
   const choices: ExportChoices = {};
   if (projectName === project!.name && typeof fileName === 'string') choices.fileName = exportFileBaseName(fileName);
+  if (projectName === project!.name && typeof copyName === 'string') choices.copyName = exportFileBaseName(copyName);
   const { side, width, height } = (size ?? {}) as Record<string, unknown>;
   if ((side === 'width' || side === 'height') && typeof width === 'number' && typeof height === 'number') choices.size = { side, width, height };
   if (leftOut === null || typeof leftOut === 'string') choices.leftOut = leftOut;
@@ -120,34 +128,34 @@ export function loadExportChoices(project: ExportProject | null): ExportChoices 
 }
 
 /** Remembers them. A file name that is the project's own, or none, isn't a choice. */
-export function saveExportChoices({ id, name }: ExportProject, { fileName, ...others }: ExportChoices) {
-  const all = loadAllChoices();
+export function saveExportChoices({ id, name }: ExportProject, { fileName, copyName, ...others }: ExportChoices) {
+  const all = loadAllChoices(), given: { fileName?: string; copyName?: string } = {};
   const typed = withoutExtension(fileName ?? '').trim();
-  all[id] = {
-    ...others,
-    ...(typed && exportFileBaseName(typed) !== exportFileBaseName(name) ? { projectName: name, fileName: exportFileBaseName(typed) } : {}),
-  };
+  const isOwn = (other: string) => exportFileBaseName(other) === exportFileBaseName(name);
+  if (typed && !isOwn(typed)) given.fileName = exportFileBaseName(typed);
+  if (copyName && !isOwn(copyName)) given.copyName = exportFileBaseName(copyName);
+  all[id] = { ...others, ...given, ...(Object.keys(given).length ? { projectName: name } : {}) };
   try {
     sessionStorage.setItem(CHOICES_KEY, JSON.stringify(all));
   } catch { /* blocked or full storage: next time starts from the defaults */ }
 }
 
-/** e.g. "840 KB": what a file manager would show. */
+/** e.g. "840 KB" or "2.1 GB": what a file manager would show. */
 export function formatFileSize(bytes: number): string {
   if (bytes < 1000) return `${bytes} bytes`;
   if (bytes < 999_500) return `${Math.round(bytes / 1000)} KB`;
-  const mb = bytes / 1e6;
-  return `${mb < 9.95 ? mb.toFixed(1) : Math.round(mb)} MB`;
+  const [n, unit] = bytes < 999_500_000 ? [bytes / 1e6, 'MB'] : [bytes / 1e9, 'GB'];
+  return `${n < 9.95 ? n.toFixed(1) : Math.round(n)} ${unit}`;
 }
 
 /**
- * The formats this browser can write. It answers a request for one it can't
+ * The formats this browser can encode. It answers a request for one it can't
  * with a PNG, so a single pixel tells.
  */
-export function supportedExportFormats(): ExportFormat[] {
+export function supportedExportFormats(): ImageFormat[] {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1;
-  return (Object.keys(EXPORT_FORMATS) as ExportFormat[]).filter((format) => {
+  return IMAGE_FORMATS.filter((format) => {
     if (format === 'png') return true;
     try {
       return canvas.toDataURL(EXPORT_FORMATS[format].mime).startsWith(`data:${EXPORT_FORMATS[format].mime}`);
@@ -307,7 +315,7 @@ export function createCanvas(width: number, height: number): HTMLCanvasElement {
 export interface EncodeOptions {
   width: number;
   height: number;
-  format: ExportFormat;
+  format: ImageFormat;
   /** Percent. */
   quality: number;
   /** For what scaling leaves see-through at the edges; `null` keeps transparency. */

@@ -25,7 +25,8 @@ import type {
   SerializedWholeMask,
 } from '../storage/types.js';
 import { StorageNotFoundError } from '../storage/errors.js';
-import { PixelDecodeError, blobToCanvas, imageDataToBlob, blobToImageData } from './canvas-helpers.js';
+import { PixelDecodeError, blobToCanvas, imageDataToBlob, blobToImageData, makeLayerCanvas } from './canvas-helpers.js';
+import { Decoding } from './decoding.js';
 import { decodeMask, encodeMask } from './mask-codec.js';
 
 const MAX_STORED_DIMENSION = 16384; // the app's largest canvas side
@@ -93,6 +94,9 @@ function checkMaskChange({ before, after }: Record<string, unknown>) {
 
 /** Whether a layer's record says that it has no pixels. */
 const isWithoutPixels = (s: { kind?: unknown }) => s.kind === 'group' || s.kind === 'adjustment';
+
+/** Whether a layer's record says neither what its pixels are nor what it is instead: a backend dropped that. */
+export const lacksImage = (record: SerializedLayer): boolean => !isWithoutPixels(record) && typeof record.imageBlobRef !== 'string';
 
 /** What a `stack` step added: layers, or copies of ones that were there before it. */
 function checkAddedList(list: unknown, before: string[]): asserts list is (SerializedLayerSnapshot | SerializedLayerCopy)[] {
@@ -255,7 +259,7 @@ function* imageBatches<T extends { width: number; height: number }>(images: T[])
 export async function serializeImages(images: ImageData[], blobs: BlobStore): Promise<SerializedImageData[]> {
   const result: SerializedImageData[] = [];
   for (const batch of imageBatches(images)) {
-    const encoded = await Promise.all(batch.map(imageDataToBlob));
+    const encoded = await Promise.all(batch.map(data => imageDataToBlob(data)));
     const refs = blobs.putMany ? await blobs.putMany(encoded) : await Promise.all(encoded.map(b => blobs.put(b)));
     batch.forEach(({ width, height }, i) => result.push({ width, height, blobRef: refs[i] }));
   }
@@ -444,31 +448,63 @@ export async function serializeLayerFromImageData(
 /** The record of a layer with pixels. */
 export type SerializedPixelLayer = SerializedLayer & { imageBlobRef: BlobRef };
 
+export interface LayersOptions {
+  /** Nothing is gone on without: what is `missing` or `maskLost` fails, too. */
+  strict?: boolean;
+  /** Calls the load off. */
+  signal?: AbortSignal;
+  /** Told of each layer that is in. */
+  onProgress?: (done: number, total: number) => void;
+}
+
 /**
  * The layers of a project's state, as a sound stack. `missing` says that
  * records of some hold neither pixels nor what they are instead (a backend
  * dropped it): those are left out, and what was in them is at the top level.
  * `maskLost` says that a part of a mask is gone, and shows what it does beyond
- * the document. Whatever else can't be read fails.
+ * the document. Whatever else can't be read fails, and then, or if it is
+ * called off, nothing is left of the canvases made.
  */
 export async function deserializeLayers(
-  records: SerializedLayer[], width: number, height: number, blobs: BlobStore,
+  records: SerializedLayer[], width: number, height: number, blobs: BlobStore, { strict = false, signal, onProgress }: LayersOptions = {},
 ): Promise<{ layers: Layer[]; missing: boolean; maskLost: boolean }> {
-  let missing = false, maskLost = false;
-  const layers = await Promise.all(records.map(async (record): Promise<Layer | null> => {
-    const { imageBlobRef, mask: storedMask } = record;
-    if (!isWithoutPixels(record) && typeof imageBlobRef !== 'string') {
+  let missing = false, maskLost = false, done = 0;
+  const decoding = new Decoding(signal);
+  const hasImage = (record: SerializedLayer): record is SerializedPixelLayer => !isWithoutPixels(record) && !lacksImage(record);
+  // An image that several layers name, such as a blank page, is decoded once.
+  const images = new Map<BlobRef, Promise<HTMLCanvasElement[]>>();
+  const canvasOf = async ({ imageBlobRef: ref }: SerializedPixelLayer) => {
+    let canvases = images.get(ref);
+    if (!canvases) {
+      const count = records.filter(record => hasImage(record) && record.imageBlobRef === ref).length;
+      images.set(ref, canvases = readImage(ref, count, width, height, blobs, decoding));
+    }
+    return (await canvases).shift()!;
+  };
+  const layers = await decoding.all(records.map(async (record): Promise<Layer | null> => {
+    if (lacksImage(record)) {
+      if (strict) malformed('layer without an image');
       missing = true;
       return null;
     }
     const [layer, mask] = await Promise.all([
-      isWithoutPixels(record) ? layerWithoutPixels(record) : deserializeLayer(record as SerializedPixelLayer, width, height, blobs),
-      storedMask && deserializeLayerMask(storedMask, width, height, blobs),
+      hasImage(record) ? deserializeLayer(record, width, height, blobs, decoding, canvasOf(record)) : layerWithoutPixels(record),
+      record.mask && deserializeLayerMask(record.mask, width, height, blobs, decoding, strict),
     ]);
     if (mask?.lost) maskLost = true;
+    onProgress?.(++done, records.length);
     return mask ? { ...layer, mask: mask.mask } : layer;
   }));
   return { layers: [...repairStack(layers.filter(layer => layer !== null))], missing, maskLost };
+}
+
+/** An image on as many new canvases as there are layers that name it. */
+function readImage(ref: BlobRef, count: number, width: number, height: number, blobs: BlobStore, decoding: Decoding): Promise<HTMLCanvasElement[]> {
+  return decoding.run(width * height * 4, async () => {
+    const blob = await blobs.get(ref);
+    const others = Array.from({ length: count - 1 }, () => decoding.keep(makeLayerCanvas(width, height)));
+    return [decoding.keep(await blobToCanvas(blob, width, height, others)), ...others];
+  });
 }
 
 export async function deserializeLayer(
@@ -476,9 +512,10 @@ export async function deserializeLayer(
   width: number,
   height: number,
   blobs: BlobStore,
+  decoding = new Decoding(),
+  image: Promise<HTMLCanvasElement> = readImage(sl.imageBlobRef, 1, width, height, blobs, decoding).then(([canvas]) => canvas),
 ): Promise<PixelLayer> {
-  const blob = await blobs.get(sl.imageBlobRef);
-  const canvas = await blobToCanvas(blob, width, height);
+  const canvas = await image;
   if (sl.patches !== undefined && !Array.isArray(sl.patches)) malformed('invalid layer patches');
   for (const patch of sl.patches ?? []) {
     checkImageDataRecord(patch);
@@ -488,9 +525,11 @@ export async function deserializeLayer(
   // Release each decoded batch before fetching the next. Overlapping overlays
   // must be applied in storage order even when their decodes finish out of order.
   for (const batch of imageBatches(sl.patches ?? [])) {
-    const images = await readImageBatch(batch, blobs);
-    const ctx = canvas.getContext('2d')!;
-    batch.forEach(({ x, y }, i) => ctx.putImageData(images[i], x, y));
+    await decoding.run(batch.reduce((bytes, image) => bytes + image.width * image.height * 4, 0), async () => {
+      const images = await readImageBatch(batch, blobs);
+      const ctx = canvas.getContext('2d')!;
+      batch.forEach(({ x, y }, i) => ctx.putImageData(images[i], x, y));
+    });
   }
   return { ...pixelMeta(sl), canvas };
 }
@@ -500,7 +539,7 @@ const MASK_BLOCK = 1024;
 const TILES_ALONG_BLOCK = MASK_BLOCK / MASK_TILE;
 
 /** The blocks of a mask, row by row: the size of each and which of the mask's tiles it holds. */
-function maskBlocks(width: number, height: number): { w: number; h: number; tiles: number[] }[] {
+export function maskBlocks(width: number, height: number): { w: number; h: number; tiles: number[] }[] {
   const cols = tilesAlong(width), rows = tilesAlong(height), blocks = [];
   for (let row = 0; row < rows; row += TILES_ALONG_BLOCK) {
     for (let col = 0; col < cols; col += TILES_ALONG_BLOCK) {
@@ -539,22 +578,23 @@ export async function serializeLayerMask(
   return { ...maskMeta(layerMask), width, height, blocks };
 }
 
-/** A layer's mask as it was stored; `lost` where a part of it is gone and as `outside` now. */
+/** A layer's mask as it was stored; `lost` where a part of it is gone and as `outside` now, which with `strict` fails. */
 async function deserializeLayerMask(
-  stored: SerializedLayerMask, width: number, height: number, blobs: BlobStore,
+  stored: SerializedLayerMask, width: number, height: number, blobs: BlobStore, decoding: Decoding, strict: boolean,
 ): Promise<{ mask: LayerMask; lost: boolean }> {
   const meta = readMaskMeta(stored), places = maskBlocks(width, height);
   const tiles: MaskTile[] = new Array(tilesAlong(width) * tilesAlong(height)).fill(meta.outside);
   const { blocks } = stored;
   let lost = stored.width !== width || stored.height !== height || !Array.isArray(blocks) || blocks.length !== places.length;
+  if (lost && strict) malformed('invalid layer mask');
   if (!lost) await Promise.all(places.map(async (place, i) => {
     if (blocks[i] === null) return;
     try {
-      const block = await deserializeMask(blocks[i]!, blobs, new Map());
+      const block = await decoding.run(place.w * place.h, () => deserializeMask(blocks[i]!, blobs, new Map()));
       if (block.width !== place.w || block.height !== place.h) malformed('invalid mask block');
       place.tiles.forEach((t, j) => { tiles[t] = block.tiles[j]; });
     } catch (err) {
-      if (!isGoneForGood(err)) throw err;
+      if (strict || !isGoneForGood(err)) throw err;
       console.error('Opening a layer without a part of its mask:', err);
       lost = true;
     }

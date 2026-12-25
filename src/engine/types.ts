@@ -17,6 +17,10 @@ export function isTipShape(v: unknown): v is TipShape {
  */
 export type OrientationMode = 'fixed' | 'direction' | 'tilt' | 'twist';
 
+export function isOrientationMode(v: unknown): v is OrientationMode {
+  return v === 'fixed' || v === 'direction' || v === 'tilt' || v === 'twist';
+}
+
 export interface TipDescriptor {
   shape: TipShape;
   aspect: number;
@@ -343,6 +347,10 @@ export const PRESSURE_CURVES: Record<PressureCurveName, (p: number) => number> =
   light: (p) => Math.pow(p, 0.5),
   heavy: (p) => Math.pow(p, 2.0),
 };
+
+export function isPressureCurve(v: unknown): v is PressureCurveName {
+  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(PRESSURE_CURVES, v);
+}
 
 /** Quantize diameter to nearest even pixel for cache stability under pressure variation. */
 export function quantizeDiameter(d: number): number {

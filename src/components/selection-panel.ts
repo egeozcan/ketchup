@@ -362,14 +362,14 @@ export const selectionStyles = css`
   }
 
   /* The wand has the most options, and leaves room for its hint only here. */
-  @media (max-width: 1499px) {
+  @media (max-width: 1699px) {
     :host(:not([mobile])) .select-hint.wide {
       display: none;
     }
   }
 
   /* No room for words: each option is a button that stays down. */
-  @media (max-width: 1199px) {
+  @media (max-width: 1260px) {
     :host(:not([mobile])) .select-hint {
       display: none;
     }

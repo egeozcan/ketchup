@@ -367,6 +367,9 @@ export class StackView {
   /** Whether this document's picture turned out to have no room, so that only a reduced one can be shown. */
   get cramped(): boolean { return this._noRoom; }
 
+  /** Whether there is nothing left to make of the picture, as it was when it was last drawn. */
+  get isWhole(): boolean { return this.active && (this._noRoom || this._full?.isDone === true); }
+
   // ── Showing it ────────────────────────────────────────────
 
   /**

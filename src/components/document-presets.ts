@@ -24,12 +24,3 @@ export function screenSize(view: DocumentSize | null | undefined, dpr = window.d
   const scale = Math.min(dpr, MAX_SCREEN_SIDE / Math.max(view.width, view.height));
   return { width: Math.max(1, Math.round(view.width * scale)), height: Math.max(1, Math.round(view.height * scale)) };
 }
-
-/** The first of "Untitled", "Untitled 2", … that no project has. */
-export function freeProjectName(taken: string[]): string {
-  const names = new Set(taken.map(name => name.trim().toLowerCase()));
-  for (let n = 1; ; n++) {
-    const name = n === 1 ? 'Untitled' : `Untitled ${n}`;
-    if (!names.has(name.toLowerCase())) return name;
-  }
-}

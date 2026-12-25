@@ -3,6 +3,21 @@ import type { PixelRect } from '../utils/image-diff.js';
 
 export const LINE_HEIGHT = 1.2;
 
+/** The fonts there are to choose from, and their names in the list. */
+export const FONT_FAMILIES: Record<string, string> = {
+  'sans-serif': 'Sans-serif',
+  'serif': 'Serif',
+  'monospace': 'Monospace',
+  'Arial': 'Arial',
+  'Georgia': 'Georgia',
+  'Courier New': 'Courier New',
+  'Verdana': 'Verdana',
+  'Times New Roman': 'Times New Roman',
+};
+
+export const MIN_FONT_SIZE = 8;
+export const MAX_FONT_SIZE = 200;
+
 export function buildFontString(
   fontSize: number,
   fontFamily: string,

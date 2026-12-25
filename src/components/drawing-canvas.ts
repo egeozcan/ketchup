@@ -33,6 +33,7 @@ import { goingWith, movedLive, prepareMove, shiftLayers } from '../utils/move-la
 import { contentBox } from '../utils/content-box.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
 import type { LiveContent, LivePart } from '../engine/stack-source.js';
+import type { PsdDrawing } from '../engine/psd/index.js';
 import { StackView } from './stack-view.js';
 import { DEFAULT_FILL_TOLERANCE, layerPixels } from '../tools/fill.js';
 import type { SelectMode } from '../tools/selection-options.js';
@@ -46,7 +47,7 @@ import { MaskCompanion, Together } from '../transform/companions.js';
 import { HANDLE_CONFIG_TOUCH, clickSlop, keepsFloat, type TransformModifiers, type TransformRect } from '../transform/transform-types.js';
 import { detectContentBounds } from '../transform/transform-math.js';
 import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
-import { createLayerCanvas } from '../utils/canvas-helpers.js';
+import { createLayerCanvas, freeCanvas, loadImage } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
 import { historyByteBudget, historyCost, historyThatFits } from '../utils/history-size.js';
 import { isUnseenStep } from '../utils/unseen-step.js';
@@ -56,6 +57,8 @@ import { takeDismissingPress } from '../utils/dismissing-press.js';
 import { allocateLayerCanvas, transformPoint, untransformPoint, type DocumentTransform } from '../utils/document-transform.js';
 import { symmetryChange, transformSymmetry } from '../utils/document-symmetry.js';
 import { exportFileBaseName } from '../utils/export-image.js';
+import { UNREADABLE_PICTURE } from '../files/file-problem.js';
+import { nameOfFile } from '../files/open-file.js';
 import { OPAQUE_VIEW, sizeViewCanvas, viewBackingSize, viewCanvasSize } from '../utils/view-canvas.js';
 import { MAX_ZOOM, fitZoom, minZoom } from '../utils/zoom.js';
 import './resize-dialog.js';
@@ -83,6 +86,20 @@ function replayPatch(layers: readonly Layer[], entry: PatchStep, side: 'before' 
     const ctx = layer.canvas.getContext('2d')!;
     for (const patch of patches) ctx.putImageData(patch[side], patch.x, patch.y);
   }
+}
+
+/** A layer as committing the work in progress would leave it (`committedLayers`). */
+export interface CommittedLayer {
+  /** With the mask it would have; its canvas is the live one. */
+  layer: Layer;
+  pixels: CommittedPixels | null;
+}
+
+export interface CommittedPixels {
+  /** Whether they are still what they were when this was asked for, and so what `read` gives. */
+  isCurrent(): boolean;
+  /** Reads them back whole. */
+  read(): ImageData;
 }
 
 /** What a step of undo or redo needs, made before anything is done. */
@@ -230,11 +247,6 @@ export class DrawingCanvas extends LitElement {
     #main {
       background: transparent;
       cursor: crosshair;
-    }
-
-    :host(.drop-target) #main {
-      outline: 3px dashed #4a90d9;
-      outline-offset: -3px;
     }
 
     /* A bitmap pixel for each CSS pixel, so that the dashes are that wide on any screen. */
@@ -784,6 +796,11 @@ export class DrawingCanvas extends LitElement {
 
   /** Whether that is of a group with all in it, or of masks alone: nothing floats then. */
   public get transformsGroup(): boolean { return this._together !== null; }
+
+  /** Has a transform of that kind done, or, without the memory for it, called off, as anything else that goes on to other work: `committedLayers` leaves it out. A float stays. */
+  public finishGroupTransform() {
+    if (this._together) this._endTransform();
+  }
 
   /**
    * While text is being edited, puts the keyboard back in it (a click on a
@@ -1584,8 +1601,24 @@ export class DrawingCanvas extends LitElement {
     this._composite(true);
   }
 
+  /**
+   * Settles once the drawing as it is now is on the screen: drawn, with
+   * nothing left to make of its picture, and two frames more, in which the
+   * browser gets the canvases there. Also where the canvas leaves the page.
+   */
+  public async whenShown(): Promise<void> {
+    const frame = () => new Promise<void>(resolve => { requestAnimationFrame(() => resolve()); });
+    await this.updateComplete;
+    do await frame(); while (this.isConnected && this._showsPicture && !this._stackView.isWhole);
+    await frame();
+    await frame();
+  }
+
+  /** Taken out of the page: it isn't told then of what changes, and the layers it knows of may be freed. A return draws it anew. */
+  private _isAway = false;
+
   private _composite(contentChanged: boolean) {
-    if (!this.mainCanvas) return;
+    if (!this.mainCanvas || this._isAway) return;
     this._compositeScheduler.cancel();
     this._compositeContentPending = false;
     const displayCtx = this.mainCanvas.getContext('2d', OPAQUE_VIEW)!;
@@ -1933,7 +1966,7 @@ export class DrawingCanvas extends LitElement {
    * into one document-size canvas. Source-over is associative, so drawing a
    * flattened group gives what drawing its layers one by one does (up to
    * rounding and resampling). One of fewer than two visible layers has no copy
-   * (null) and is drawn as it is.
+   * (null) and is drawn as it is, as is one that there is no canvas for.
    *
    * The copies are rebuilt when the layers array, the active layer, the
    * document size or the pixel revision of a layer in them changes. Gestures
@@ -1976,7 +2009,11 @@ export class DrawingCanvas extends LitElement {
       canvas.width = this._docWidth;
       canvas.height = this._docHeight;
     }
-    const ctx = canvas.getContext('2d')!;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      freeCanvas(canvas);
+      return null;
+    }
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -2249,10 +2286,10 @@ export class DrawingCanvas extends LitElement {
    */
   private _placeChip() {
     if (this._pointers.size > 0) return;
-    const chip = this.shadowRoot?.querySelector<HTMLElement>('.selection-chip');
-    let bottom = 0;
+    const chip = this.shadowRoot?.querySelector<HTMLElement>('.selection-chip'), down = this.ctx.isMobile;
+    let taken = 0;
     if (chip) {
-      const down = this.ctx.isMobile, { offsetWidth: w, offsetHeight: h } = chip;
+      const { offsetWidth: w, offsetHeight: h } = chip;
       const x = down ? (this._vw - this.covered - w) / 2 : CHIP_MARGIN, last = this._vh - CHIP_MARGIN - h, home = down ? CHIP_MARGIN : last;
       const grips = [...this._selectionTool.grips(), ...this._symmetryOverlay.grips(), ...(this._transformManager?.grips() ?? [])]
         .filter(at => at.x > x - at.r && at.x < x + w + at.r);
@@ -2260,12 +2297,16 @@ export class DrawingCanvas extends LitElement {
       for (let at; (at = grips.find(at => at.y > y - at.r && at.y < y + h + at.r)); ) y = down ? at.y + at.r + 1 : at.y - at.r - h - 1;
       if (y < CHIP_MARGIN || y > last) y = home;
       chip.style.translate = `0 ${y - home}px`;
-      bottom = y + h;
+      // One that had to go most of the way up leaves room below it.
+      taken = down ? y + h : y > this._vh / 2 ? this._vh - y : 0;
     }
-    if (bottom === this._chipBottom) return;
-    this._chipBottom = bottom;
-    // Heard by drawing-app, whose notices go below it on a phone; not part of the host API.
-    this.dispatchEvent(new CustomEvent('selection-chip', { detail: { bottom } }));
+    // On a phone these are at the other side.
+    const buttons = down ? null : this.shadowRoot?.querySelector<HTMLElement>('.crop-actions');
+    if (buttons) taken = Math.max(taken, this._vh - buttons.offsetTop);
+    if (taken === this._edgeTaken) return;
+    this._edgeTaken = taken;
+    // Heard by drawing-app, whose notices stand clear of it; not part of the host API.
+    this.dispatchEvent(new CustomEvent('edge-taken', { detail: { taken } }));
   }
 
   /** The cursor of the tool in use, where the pointer is, without a float. */
@@ -2688,8 +2729,8 @@ export class DrawingCanvas extends LitElement {
     const mask = this._maskChip;
     return mask !== null && +!!mask.alone + +mask.off + +(mask.back !== null) + +(this._shownSelection !== null) > 1;
   }
-  /** Where in the view it ends, as drawing-app knows; 0 without it. */
-  private _chipBottom = 0;
+  /** How much of the view it, or a crop's buttons, take at the side that has the notices, the phone's top and else the bottom, as drawing-app knows. */
+  private _edgeTaken = 0;
 
   /** Works out again what the chip says of text or a stamp outside the selection, after a change of either. */
   private _updateUnplaced() {
@@ -3130,6 +3171,78 @@ export class DrawingCanvas extends LitElement {
   public previewFloatMask(): { layerId: string; mask: LayerMask } | null {
     const edited = this._float && this._edited(), mask = edited?.mask ? this.previewFloatCommit()!.mask : this._maskAlong?.committed();
     return edited && mask ? { layerId: edited.layer.id, mask } : null;
+  }
+
+  /**
+   * The drawing's layers as committing what is in the works would leave them,
+   * for whoever takes the drawing away as a whole: a float is on its layer or
+   * mask, and a layer that is being dragged is where it was. The transform of
+   * a group is left out, as by a save, so it is to be finished first
+   * (`finishGroupTransform`). The masks are there at once, the pixels when they
+   * are asked for, so that only one layer's need be in memory at a time.
+   */
+  public committedLayers(): CommittedLayer[] {
+    const floatMask = this.previewFloatMask(), revisionOf = (id: string) => {
+      const float = this.getFloatKey();
+      return `${this.getLayerRevision(id)}|${float?.layerId === id && !float.onMask ? float.key : ''}`;
+    };
+    return this.ctx.state.layers.map((layer): CommittedLayer => {
+      const { id } = layer, mask = floatMask?.layerId === id ? floatMask.mask : layer.mask;
+      const committed = { ...layer, mask };
+      if (!isPixelLayer(layer)) return { layer: committed, pixels: null };
+      const { canvas } = layer, revision = revisionOf(id);
+      return {
+        layer: committed,
+        pixels: {
+          isCurrent: () => revisionOf(id) === revision && this.ctx.state.layers.some(l => isPixelLayer(l) && l.id === id && l.canvas === canvas),
+          read: () => this._readCommitted(id, canvas),
+        },
+      };
+    });
+  }
+
+  /**
+   * The drawing as it shows, for a file of another program: a float is on its
+   * layer or mask, and a transform of a group done (which `committedLayers`
+   * leaves out, as a save does). Its pixels are read from the layers' own
+   * canvases while the file is written, so that goes on only as long as it
+   * `isCurrent`. Throws where there is no memory for a float.
+   */
+  public drawingAsShown(): PsdDrawing {
+    this.finishPendingFill();
+    const { layers } = this.ctx.state, tm = this._transformManager, edited = this._edited(), floatMask = this.previewFloatMask();
+    const masks = this._together?.committedMasks() ?? new Map(floatMask && [[floatMask.layerId, floatMask.mask]]);
+    let live = this._together?.live(true) ?? null;
+    // (A drag that is under way isn't done: then the layer is what it was before.)
+    const before = this._beforeDrawCanvas, id = edited && !edited.mask ? edited.layer.id : null;
+    const part = this._together || id === null ? null
+      : tm ? this._liveFloat(tm, true)
+      : before && { key: 'before', region: [], replaces: true, draw: (ctx: CanvasRenderingContext2D) => ctx.drawImage(before, 0, 0) };
+    if (part) live = { of: layer => (layer.id === id ? { pixels: part } : null) };
+    const state = () => [!!this._beforeDrawCanvas, this._transformManager?.getStateKey(), ...layers.map(layer => this.getLayerRevision(layer.id))].join(' '), was = state();
+    return {
+      width: this._docWidth, height: this._docHeight,
+      layers: layers.map(layer => (masks.has(layer.id) ? { ...layer, mask: masks.get(layer.id) } : layer)),
+      live: live && { of: layer => {
+        const pixels = live.of(layer)?.pixels;
+        return pixels ? { pixels } : null;
+      } },
+      isCurrent: () => {
+        const now = this.ctx.state.layers;
+        return state() === was && layers.every(layer => !isPixelLayer(layer) || now.some(l => l.id === layer.id && isPixelLayer(l) && l.canvas === layer.canvas));
+      },
+    };
+  }
+
+  private _readCommitted(id: string, canvas: HTMLCanvasElement): ImageData {
+    const edited = this._edited();
+    if (edited?.layer.id === id && !edited.mask) {
+      const float = this.previewFloatCommit();
+      if (float?.imageData) return float.imageData;
+      // A drag may show it moved already, on its own canvas.
+      if (this._beforeDrawCanvas) canvas = this._beforeDrawCanvas;
+    }
+    return canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
   }
 
   /**
@@ -5929,6 +6042,18 @@ export class DrawingCanvas extends LitElement {
     } as unknown as PointerEvent, x, y));
   }
 
+  /** The frame of the crop being set up; null without one. */
+  public get cropFrame(): CropRect | null {
+    return this._cropRect && { ...this._cropRect };
+  }
+
+  /** Goes on with a crop that an opening cut short which came to nothing. */
+  public setCropFrame(frame: CropRect) {
+    if (this._ctx.value?.state.activeTool !== 'crop') return;
+    this._cropRect = { ...frame };
+    this._drawCropPreview();
+  }
+
   /** Cancel the active crop, clearing the overlay. */
   public cancelCrop() {
     if (!this._cropRect) return;
@@ -5988,9 +6113,14 @@ export class DrawingCanvas extends LitElement {
    * a dropped image, or a group that has been transformed.
    */
   public hasInteractionInProgress(): boolean {
-    return this._cropRect !== null || this._selectionTool.pressed || this._selectionTool.unfinished || this.hasUnplacedText() || !!this._resizeDialog?.asking
+    return this._cropRect !== null || this._selectionTool.pressed || this._selectionTool.unfinished || this.hasUnplacedText() || this.isAsking
       // (What was done to a float is stored with it.)
       || (this._together !== null && this._floatHoldsWork());
+  }
+
+  /** Whether a dropped or pasted image is too large, and how it is to come in is being asked. */
+  public get isAsking(): boolean {
+    return !!this._resizeDialog?.asking;
   }
 
   /** Closes a resize dialog still asking about a dropped image (the editor went inert). */
@@ -6276,20 +6406,8 @@ export class DrawingCanvas extends LitElement {
         const blob = await item.getType(imageType);
 
         // Decode the blob to check dimensions
-        const url = URL.createObjectURL(blob);
-        let img: HTMLImageElement;
-        try {
-          img = await new Promise<HTMLImageElement>((resolve, reject) => {
-            const el = new Image();
-            el.onload = () => resolve(el);
-            el.onerror = () => reject(new Error('Image load failed'));
-            el.src = url;
-          });
-          URL.revokeObjectURL(url);
-        } catch {
-          URL.revokeObjectURL(url);
-          continue;
-        }
+        const img = await loadImage(blob).catch(() => null);
+        if (!img) continue;
 
         // If we have an internal clipboard with matching dimensions,
         // use it to preserve selection state (rotation, position).
@@ -6760,48 +6878,22 @@ export class DrawingCanvas extends LitElement {
     return edited && { layerId: edited.layer.id, key: this._floatStateKey(), onMask: edited.mask !== null };
   }
 
-  private _onDragOver = (e: DragEvent) => {
-    e.preventDefault();
-  };
-
-  private _onDragEnter = (e: DragEvent) => {
-    e.preventDefault();
-    this.classList.add('drop-target');
-  };
-
-  private _onDragLeave = (e: DragEvent) => {
-    // Only remove if leaving the host element (not entering a child)
-    if (e.relatedTarget && this.contains(e.relatedTarget as Node)) return;
-    this.classList.remove('drop-target');
-  };
-
-  private _onDrop = async (e: DragEvent) => {
-    e.preventDefault();
-    this.classList.remove('drop-target');
-    if (!e.dataTransfer?.files.length) return;
-
-    for (const file of Array.from(e.dataTransfer.files)) {
-      if (!file.type.startsWith('image/')) continue;
-      const url = URL.createObjectURL(file);
-      const name = file.name.replace(/\.[^.]+$/, '') || 'Dropped Image';
-      try {
-        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const el = new Image();
-          el.onload = () => resolve(el);
-          el.onerror = () => reject(new Error('Image load failed'));
-          el.src = url;
-        });
-        URL.revokeObjectURL(url);
-        await this._handleExternalImage(img, name);
-      } catch {
-        URL.revokeObjectURL(url);
-      }
-      return; // Use first image file
+  /** Adds a picture from outside as a layer of its own, still to be moved into place. */
+  public async dropPicture(file: File): Promise<void> {
+    let image: HTMLImageElement;
+    try {
+      image = await loadImage(file);
+    } catch (err) {
+      console.warn('Could not read a dropped picture:', err);
+      this.say(UNREADABLE_PICTURE);
+      return;
     }
-  };
+    await this._handleExternalImage(image, nameOfFile(file));
+  }
 
   override connectedCallback() {
     super.connectedCallback();
+    this._isAway = false;
 
     // Create hidden textarea for text tool input
     const ta = document.createElement('textarea');
@@ -6833,10 +6925,6 @@ export class DrawingCanvas extends LitElement {
     this._textAreaEl = ta;
 
     this.addEventListener('wheel', this._onWheel, { passive: false });
-    this.addEventListener('dragover', this._onDragOver);
-    this.addEventListener('dragenter', this._onDragEnter);
-    this.addEventListener('dragleave', this._onDragLeave);
-    this.addEventListener('drop', this._onDrop);
     window.addEventListener('blur', this._onWindowBlur);
     this._heldPointers.connect();
     window.addEventListener('keydown', this._onModifierKey, true);
@@ -6866,6 +6954,7 @@ export class DrawingCanvas extends LitElement {
   override disconnectedCallback() {
     this.finishPendingFill();
     super.disconnectedCallback();
+    this._isAway = true;
     // Text that couldn't be put on its layer waits for a return.
     this._putTextAway();
     if (this._textCursorInterval) {
@@ -6909,10 +6998,6 @@ export class DrawingCanvas extends LitElement {
     this._panning = false;
     this._panPointerId = -1;
     this.removeEventListener('wheel', this._onWheel);
-    this.removeEventListener('dragover', this._onDragOver);
-    this.removeEventListener('dragenter', this._onDragEnter);
-    this.removeEventListener('dragleave', this._onDragLeave);
-    this.removeEventListener('drop', this._onDrop);
     window.removeEventListener('blur', this._onWindowBlur);
     this._heldPointers.disconnect();
     window.removeEventListener('keydown', this._onModifierKey, true);
