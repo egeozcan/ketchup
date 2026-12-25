@@ -344,6 +344,17 @@ describe('perspective corners', () => {
     expect(tm.onPointerUp(cancelCenter)).toBe('cancel-button');
   });
 
+  it('keeps ✓ and ✗ off what lies over the right part of the view, however far that reaches', () => {
+    let covered = 0;
+    // At 200%, right of the middle of the view.
+    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(600, 300), 2, { x: 250, y: 100 }, { covered: () => covered });
+    const right = () => { const { commitCenter, cancelCenter, buttonRadius } = tm.getButtons(); return 250 + 2 * (Math.max(commitCenter.x, cancelCenter.x) + buttonRadius); };
+    expect(right()).toBeGreaterThan(320);
+    for (covered of [280, 360]) expect(right()).toBeLessThanOrEqual(600 - covered);
+    covered = 0;
+    expect(right()).toBeGreaterThan(320);
+  });
+
   it('keeps ✓ and ✗ on screen and off the handles and middle, wherever the float is on screen', () => {
     for (const config of [HANDLE_CONFIG_DESKTOP, HANDLE_CONFIG_TOUCH]) {
       for (const size of [40, 60, 100, 160]) {

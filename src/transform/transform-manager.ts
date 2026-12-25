@@ -51,6 +51,7 @@ export class TransformManager {
   private _handleConfig: HandleConfig;
   private _underlay: ((ctx: CanvasRenderingContext2D, float: TransformManager) => void) | undefined;
   private _showHandles: boolean;
+  private _covered: () => number;
 
   // --- Rendering ---
   private _previewCanvas: HTMLCanvasElement;
@@ -71,13 +72,17 @@ export class TransformManager {
     /**
      * `touch`: laid out for a finger from the start; `handles`: see
      * `showHandles`; `underlay` draws, in document pixels, what goes under the
-     * box and handles (also as this is constructed).
+     * box and handles (also as this is constructed); `covered` is how much of
+     * the view lies under something else at its right edge, in CSS pixels.
      */
-    { touch = false, handles = true, underlay }: { touch?: boolean; handles?: boolean; underlay?: (ctx: CanvasRenderingContext2D, float: TransformManager) => void } = {},
+    { touch = false, handles = true, underlay, covered = () => 0 }: {
+      touch?: boolean; handles?: boolean; underlay?: (ctx: CanvasRenderingContext2D, float: TransformManager) => void; covered?: () => number;
+    } = {},
   ) {
     this._underlay = underlay;
     this._handleConfig = touch ? HANDLE_CONFIG_TOUCH : HANDLE_CONFIG_DESKTOP;
     this._showHandles = handles;
+    this._covered = covered;
     this._sourceImageData = source;
     this._sourceRect = sourceRect;
     this._previewCanvas = previewCanvas;
@@ -337,7 +342,7 @@ export class TransformManager {
     const r = outside[0].buttonRadius;
     const left = -this._pan.x / zoom, top = -this._pan.y / zoom;
     const view = viewCanvasSize(this._previewCanvas);
-    const right = (view.width - this._pan.x) / zoom;
+    const right = (view.width - this._covered() - this._pan.x) / zoom;
     const bottom = (view.height - this._pan.y) / zoom;
     // On touch, kept back from the screen's edges too where they can be: a
     // finger there is taken by the toolbar beside the canvas.

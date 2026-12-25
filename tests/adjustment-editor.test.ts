@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdjustmentEditor } from '../src/components/adjustment-editor.ts';
 import type { CurveEditor } from '../src/components/curve-editor.ts';
 import { DrawingApp } from '../src/components/drawing-app.ts';
+import { Mask } from '../src/engine/mask.ts';
 import type { AdjustmentLayer, Layer } from '../src/types.ts';
 import { makeAdjustment } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
@@ -214,6 +215,25 @@ describe('on a phone', () => {
     // Then a tap is a tap again.
     await touch(s, 21, 21);
     await vi.waitFor(() => expect(s.types()).toEqual([...before, 'patch', 'patch']));
+  });
+
+  it('makes room for what waits to be applied: a crop, and what floats', async () => {
+    const s = await mounted(['levels'], { mobile: true }), ctx = () => s.app._buildContextValue(), id = s.active().id;
+    ctx().setTool('crop');
+    await s.settled();
+    await touch(s, 45, 35);
+    expect([!!s.editor(), s.app.canvas._cropActionsVisible]).toEqual([false, true]);
+    // It can be opened again beside it, and one that is called off leaves it open.
+    ctx().editAdjustment(id);
+    s.app.canvas.cancelCrop();
+    await s.settled();
+    expect(s.editor()!.sheet).toBe(true);
+    ctx().setTool('select');
+    await s.settled();
+    s.app.canvas.setSelection(Mask.rect(60, 40, { x: 5, y: 5, w: 30, h: 20 }));
+    s.app.canvas._liftSelection();
+    await s.settled();
+    expect([!!s.editor(), s.app.canvas.isTransformActive()]).toEqual([false, true]);
   });
 
   it('is the box where the window is low, and stays open beside what is painted', async () => {

@@ -660,13 +660,20 @@ export class DrawingCanvas extends LitElement {
 
   /** Show the crop actions only for a usable rect that is not mid-drag. */
   private _updateCropActions() {
-    const rect = this._cropRectValue;
+    const rect = this._cropRectValue, visible = this._cropActionsVisible;
     this._cropActionsVisible =
       rect !== null &&
       !this._cropDragging &&
       this._cropHandle === null &&
       Math.abs(rect.w) >= 1 &&
       Math.abs(rect.h) >= 1;
+    if (this._cropActionsVisible && !visible) this._closeSheet();
+  }
+
+  /** What waits to be applied or called off isn't left behind the sheet with an adjustment, on an upright phone (beside its box there is room). */
+  private _closeSheet() {
+    const ctx = this._ctx.value;
+    if (ctx?.isMobile && ctx.adjusting && !this.covered) ctx.editAdjustment(null);
   }
 
   // --- Text tool state ---
@@ -973,7 +980,7 @@ export class DrawingCanvas extends LitElement {
     try {
       this._transformManager = new TransformManager(
         image, rect, this.previewCanvas, this._zoom, { x: this._panX, y: this._panY },
-        { touch: this._selectionTool.touchHandles, handles: this._ctx.value?.state.activeTool !== 'move', underlay: this._drawFloatCutOff },
+        { touch: this._selectionTool.touchHandles, handles: this._ctx.value?.state.activeTool !== 'move', underlay: this._drawFloatCutOff, covered: () => this.covered },
       );
       along?.(this._transformManager);
     } catch (err) {
@@ -987,6 +994,7 @@ export class DrawingCanvas extends LitElement {
       this._noMemory(err);
       return;
     }
+    this._closeSheet();
     this.composite();
     this.requestUpdate();
     this._dispatchTransformChange();
