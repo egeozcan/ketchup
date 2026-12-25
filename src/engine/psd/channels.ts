@@ -234,14 +234,23 @@ export async function openChannel(
   }
 }
 
-/** The first `count` channels of the file's own picture, which stand one behind the other in one piece of data. */
-export async function openPicture(file: Blob, picture: Span, { width, height, channels, depth, isLarge }: PsdHeader, count: number, slices: Slices): Promise<ChannelReader[]> {
+/** How much deflated data can grow. */
+const MOST_DEFLATED = 1032;
+
+/**
+ * The first `count` channels of the file's own picture, which stand one behind
+ * the other in one piece of data, and whether that ends before they do.
+ */
+export async function openPicture(
+  file: Blob, picture: Span, { width, height, channels, depth, isLarge }: PsdHeader, count: number, slices: Slices,
+): Promise<{ readers: ChannelReader[]; isCut: boolean }> {
   const { at, length } = picture, stride = rowBytes(width, depth), from = at + 2;
   const head = await new FileBytes(file, picture).read(at, 2), compression = length < 2 ? -1 : head[1];
   // One for each, as they are read side by side.
   const bytes = () => new FileBytes(file, picture), each = Array.from({ length: count }, (_, i) => i);
-  let rows: RowSource[] = [];
+  let rows: RowSource[] = [], needed = 0;
   if (compression === COMPRESSION.raw) {
+    needed = count * height * stride;
     rows = each.map(i => new RawRows(bytes(), from + i * height * stride, stride));
   } else if (compression === COMPRESSION.packed) {
     const size = isLarge ? 4 : 2, table = bytes();
@@ -250,10 +259,13 @@ export async function openPicture(file: Blob, picture: Span, { width, height, ch
       const counts = await readCounts(table, from + i * height * size, height, isLarge);
       rows.push(new PackedRows(bytes(), data, counts, stride));
       for (const packed of counts) data += packed;
+      if (counts.length < height) needed = Infinity;
     }
+    needed = Math.max(needed, data - from);
   } else if (compression === COMPRESSION.deflated || compression === COMPRESSION.predicted) {
     const predicts = compression === COMPRESSION.predicted ? depth : 0;
+    needed = count * height * stride / MOST_DEFLATED;
     rows = each.map(i => new DeflatedRows(bytes().blob(from), stride, height, i * height * stride, predicts, slices));
   }
-  return rows.map(source => new ChannelReader(source, width, depth));
+  return { readers: rows.map(source => new ChannelReader(source, width, depth)), isCut: needed > length - 2 };
 }

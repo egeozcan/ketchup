@@ -134,9 +134,10 @@ class PsdOpening {
   private _break!: (error: unknown) => void;
 
   constructor(private _plan: PsdPlan, private _fileName: string, private _options: PsdOptions) {
-    const { layerCount, hasPicture, whyFlat, scale, leastScale, flatScale, leastFlatScale } = _plan;
+    const { layerCount, hasPicture, isCut, whyFlat, scale, leastScale, flatScale, leastFlatScale } = _plan;
     this._can = { layers: layerCount > 0, flat: hasPicture };
-    this._whyOne = whyFlat ? `${whyFlat}, ${ONLY_FLAT}` : hasPicture ? null : `It was saved without a picture of its own, ${ONLY_LAYERS}`;
+    this._whyOne = whyFlat ? `${whyFlat}, ${ONLY_FLAT}` : hasPicture ? null
+      : `${isCut ? 'The picture in it is missing' : 'It was saved without a picture of its own'}, ${ONLY_LAYERS}`;
     this._usual = { layers: scale, flat: flatScale };
     this._least = { layers: leastScale, flat: leastFlatScale };
     this._broken = new Promise((_, reject) => { this._break = reject; });

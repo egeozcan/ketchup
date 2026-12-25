@@ -34,6 +34,7 @@ const cut = (name: string) => quoted(name).slice(1, -1);
 
 /** All there is to say, in the order it is said. */
 const SENTENCES = {
+  cut: looks(() => 'The file is incomplete, and its end is missing: copy or download it again'),
   damaged: looks(({ names, or }) => `The ${or('layer', 'layers')} ${names} ${or('is damaged, and part of it is', 'are damaged, and parts of them are')} missing`),
   pictureDamaged: looks(() => 'The picture in the file is damaged, and part of it is missing'),
   print: looks(() => 'Colours are approximate: this is a file for print'),

@@ -106,9 +106,27 @@ describe('a file that was cut short or changed', () => {
     await expect(readPsd(new Blob([none as BlobPart]))).rejects.toThrow(new FileProblem('The list of its layers is damaged.'));
   });
 
+  it('is called incomplete where it ends too early', async () => {
+    const cut = 'The file is incomplete, and its end is missing: copy or download it again', refused = new FileProblem('This file is incomplete. Copy or download it again.');
+    const layers = [plain('A', PAGE, [1, 2, 3]), plain('B', PAGE, [1, 2, 3])], whole = await writePsd({ ...page, layers, picture });
+    const records = Array.from(whole, c => String.fromCharCode(c)).join('').lastIndexOf('8BIMluni');
+    // In its header, its resources and its records there is nothing to open yet.
+    for (const length of [20, 28, 32, records - 60, records + 4]) await expect(readPsd(new Blob([whole.slice(0, length)])), `${length} bytes`).rejects.toEqual(refused);
+    const { looks, layers: [, last] } = await opened(new Blob([whole.slice(0, records + 200)]));
+    expect(last.name).toBe('B');
+    expect(looks).toEqual([cut, expect.stringMatching(/^The layer.+ damaged/)]);
+    for (const pictureCompression of [0, 1] as const) {
+      const flat = await writePsd({ ...page, picture, pictureCompression });
+      expect((await openedFlat(new Blob([flat.slice(0, -30)]))).looks).toEqual([cut]);
+    }
+  });
+
   it('is said of its picture', async () => {
-    const whole = await writePsd({ ...page, picture, pictureCompression: 0 }), file = await openedFlat(new Blob([whole.slice(0, -W * H)]));
-    expect(file.looks).toEqual(['The picture in the file is damaged, and part of it is missing']);
+    const whole = await writePsd({ ...page, picture, pictureCompression: 1 });
+    // To PackBits this is nothing at all, where its last rows were.
+    whole.fill(128, -W);
+    expect((await openedFlat(new Blob([whole as BlobPart]))).looks).toEqual(['The picture in the file is damaged, and part of it is missing']);
+    const raw = await writePsd({ ...page, picture, pictureCompression: 0 }), file = await openedFlat(new Blob([raw.slice(0, -W * H)]));
     expect(file.pixel('Test', 3, 3)).toEqual([36, 54, 0, 255]);
     expect(await file.plan.saved()).toBeNull();
     const layered = await opened(new Blob([(await writePsd(everything({ pictureCompression: 0 }))).slice(0, -50)]));
@@ -142,6 +160,13 @@ describe('a file made to do harm', () => {
     const file = await timed(() => opened({ ...page, layers: [{ ...plain('A', PAGE, [1, 2, 3], 200), data: { 0: [0, 2, ...bomb] } }] }));
     expect(file.pixel('A', 3, 3)).toEqual([0, 2, 3, 200]);
     expect(file.looks).toEqual([]);
+  });
+
+  it.each([0, 1, 2] as const)('of a page that is far larger than what there is of its picture (%s)', async pictureCompression => {
+    const bytes = await writePsd({ ...page, layers: [plain('A', PAGE, [1, 2, 3])], picture, pictureCompression, isLarge: true }), side = new Out().u32(200_000).u32(200_000).parts;
+    bytes.set(side, 14);
+    const plan = await readPsd(new Blob([bytes as BlobPart]));
+    expect(await timed(() => plan.saved(), 200)).toBeNull();
   });
 
   it('of more layers than there can be, in the file or here', async () => {

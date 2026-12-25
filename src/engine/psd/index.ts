@@ -2,7 +2,7 @@
 // becomes of it here, in a moment, then its picture or its layers. (How a PSD
 // is written is in `write.ts`.)
 
-import { FileProblem, LAYERS_DAMAGED, NOTHING_IN_PSD, noSuchColour, tooManyLayers } from '../../files/file-problem.js';
+import { FileProblem, LAYERS_DAMAGED, NOTHING_IN_PSD, incomplete, noSuchColour, tooManyLayers } from '../../files/file-problem.js';
 import { MAX_LAYERS } from '../../files/normalize-state.js';
 import type { SerializedLayer } from '../../storage/types.js';
 import { freeCanvas, imageDataToBlob, makeLayerCanvas, smallPicture } from '../../utils/canvas-helpers.js';
@@ -53,6 +53,8 @@ export interface PsdPlan {
   readonly whyFlat: string | null;
   /** Whether it can be opened as one picture, for which it has to have one of its own. */
   readonly hasPicture: boolean;
+  /** It ends too early. */
+  readonly isCut: boolean;
   /** What it opens at, with its layers if it has any: 1/scale. */
   readonly scale: number;
   /** The same if this device had room for as much as any project may take. `layers` can be asked for it, but may still give less. */
@@ -84,15 +86,16 @@ export async function readPsd(file: Blob, { name = 'Picture', signal }: { name?:
   const { list, notes, whyFlat } = await layersIn(structure, colours, flatNotes, slices), hasOwn = hasPicture(structure);
   // What was written with layers says so if its picture is none; without them it is all there is.
   const hasSaved = hasOwn || (!list.length && !whyFlat && structure.picture.length > 2);
-  if (!list.length && !hasSaved) throw new FileProblem(whyFlat ? `${whyFlat}.` : NOTHING_IN_PSD);
+  if (!list.length && !hasSaved) throw new FileProblem(structure.isCut ? incomplete(null) : whyFlat ? `${whyFlat}.` : NOTHING_IN_PSD);
   const scales = await scalesFor(list, header, slices);
   return new Plan(name, structure, colours, list, whyFlat, notes, flatNotes, scales, hasSaved ? new OwnPicture(structure, colours, extra.hasAlpha) : null);
 }
 
 /** What there is to say of the file itself, however it is opened. */
-function addDocumentNotes(notes: Notes, { header, resources }: PsdStructure, colours: FileColours, { spots, hasSelections }: ExtraChannels) {
+function addDocumentNotes(notes: Notes, { header, isCut, resources }: PsdStructure, colours: FileColours, { spots, hasSelections }: ExtraChannels) {
   const { profile, isLinear, space } = colours, has = (id: number) => resources.has(id), of = (id: number) => resources.get(id);
   const add = (name: string) => notes.add('document', { name, isHidden: false });
+  if (isCut) notes.add('cut');
   if (space === 'print') notes.add('print');
   if (isLinear) notes.add('linear');
   if (header.depth === 16) notes.add('depth');
@@ -140,6 +143,7 @@ class Plan implements PsdPlan {
   readonly height: number;
   readonly layerCount: number;
   readonly hasPicture: boolean;
+  readonly isCut: boolean;
   readonly scale: number;
   readonly leastScale: number;
   readonly flatScale: number;
@@ -159,6 +163,7 @@ class Plan implements PsdPlan {
     this.height = header.height;
     this.layerCount = _list.length;
     this.hasPicture = _own !== null;
+    this.isCut = _structure.isCut;
     this.scale = hasLayers ? layered : flat;
     this.leastScale = hasLayers ? least : leastFlat;
     this.flatScale = flat;
@@ -216,8 +221,8 @@ class Plan implements PsdPlan {
   async flat({ signal, onProgress, scale: asked = this.flatScale }: SliceOptions & { scale?: number } = {}): Promise<PsdResult> {
     if (!this._own) throw new Error('This file has no picture of its own.');
     const scale = Math.max(asked, this.leastFlatScale), page = this._page(scale), notes = this._flatNotes.copy(), blobs = new HeldBlobs();
-    const { image, small, isWhole } = await this._own.flat(page, this._grid, new Slices({ signal, onProgress }));
-    if (!isWhole) notes.add('pictureDamaged');
+    const { image, small, isWhole, isCut } = await this._own.flat(page, this._grid, new Slices({ signal, onProgress }));
+    if (!isWhole) notes.add(isCut ? 'cut' : 'pictureDamaged');
     const record: SerializedPixelLayer = {
       id: generateUUID(), name: this._name, visible: true, opacity: 1, blendMode: 'normal', alphaLocked: false,
       imageBlobRef: await blobs.put(await imageDataToBlob(image)),

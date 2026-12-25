@@ -216,6 +216,7 @@ describe('a PSD that loses something', () => {
   it('has only one way without a picture of its own, or with a damaged one', async () => {
     for (const [facts, whyOne] of [
       [{ hasPicture: false, saved: async () => null }, 'It was saved without a picture of its own, so it can only be opened with its layers.'],
+      [{ hasPicture: false, isCut: true, saved: async () => null }, 'The picture in it is missing, so it can only be opened with its layers.'],
       [{ saved: async () => null }, 'The picture in it is damaged, so it can only be opened with its layers.'],
     ] as const) {
       const { plan, runs } = lossy(facts), app = opening(plan);

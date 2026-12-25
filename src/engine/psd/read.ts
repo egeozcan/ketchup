@@ -2,7 +2,7 @@
 // layers that are of use here, and where its pixels are, but none of these.
 // Every length is checked against the section it is in before it is believed.
 
-import { DAMAGED, FileProblem } from '../../files/file-problem.js';
+import { DAMAGED, FileProblem, incomplete } from '../../files/file-problem.js';
 import type { Slices } from '../../utils/slices.js';
 import { AdobeParseError } from '../adobe/errors.js';
 import { ByteReader } from '../adobe/reader.js';
@@ -82,6 +82,8 @@ export interface PsdRecord extends PsdRect {
 export interface PsdStructure {
   file: Blob;
   header: PsdHeader;
+  /** The file ends before one of its sections does. */
+  isCut: boolean;
   /** Of an indexed file, 256 each of red, green and blue. */
   palette: Uint8Array;
   /** The image resources by their numbers: their bytes where those matter here, null if they are too many, and none of any other. */
@@ -203,18 +205,23 @@ function readHeader(r: ByteReader): PsdHeader {
 /** Reads the structure of `file`, whose first bytes are those of a PSD. What of it is damaged is left out. */
 export async function readStructure(file: Blob, slices: Slices): Promise<PsdStructure> {
   const cursor = new FileCursor(file, 0, file.size);
-  if (file.size < 26) throw new FileProblem(DAMAGED);
+  if (file.size < 26) throw new FileProblem(incomplete(null));
   const header = readHeader(await cursor.take(26));
   const structure: PsdStructure = {
-    file, header, palette: NOTHING, resources: new Map(), records: [], hasLostLayers: false, saysSeeThrough: false, picture: { at: file.size, length: 0 },
+    file, header, isCut: false, palette: NOTHING, resources: new Map(), records: [], hasLostLayers: false, saysSeeThrough: false, picture: { at: file.size, length: 0 },
   };
-  await isWhole(async () => {
-    const palette = cursor.section((await cursor.take(4)).u32());
+  const section = (length: number) => {
+    structure.isCut ||= length > cursor.remaining;
+    return cursor.section(length, true);
+  };
+  const hasAll = await isWhole(async () => {
+    const palette = section((await cursor.take(4)).u32());
     if (header.mode === 'indexed' && palette.remaining >= 768) structure.palette = (await palette.take(768)).bytes(768).slice();
-    structure.resources = await readResources(cursor.section((await cursor.take(4)).u32(), true), slices);
-    const { records, isLost, isSeeThrough } = await readLayers(cursor.section(await lengthAt(cursor, header.isLarge), true), header, slices);
+    structure.resources = await readResources(section((await cursor.take(4)).u32()), slices);
+    const { records, isLost, isSeeThrough } = await readLayers(section(await lengthAt(cursor, header.isLarge)), header, slices);
     Object.assign(structure, { records, hasLostLayers: isLost, saysSeeThrough: isSeeThrough, picture: { at: cursor.pos, length: cursor.remaining } });
   });
+  structure.isCut ||= !hasAll;
   return structure;
 }
 
