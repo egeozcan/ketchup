@@ -1,14 +1,44 @@
-import { html, css } from 'lit';
+import { html, css, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { live } from 'lit/directives/live.js';
+import { brushesAdded, countOf, sizeOfChoice, summaryOf, type RestoreChoice, type Restored } from '../files/backup.js';
+import { brushesNotRestored, cannotBeRestored, mayNotFit, withoutFeatures } from '../files/file-problem.js';
+import type { BackupProject, KetchupBackup } from '../files/ketchup-file.js';
 import type { FileQuestion } from '../files/open-file.js';
+import { dayAndMonth, timeOfDay } from '../utils/dates.js';
+import { formatFileSize } from '../utils/export-image.js';
+import { moveInMenu } from '../utils/menu-keys.js';
 import { EditorDialog } from './editor-dialog.js';
+import { copyIcon, toolIcons } from './tool-icons.js';
 
 /** Nobody needs to be shown the work on a small file. */
 const SHOWN_AFTER_MS = 400;
 /** How often at the most a screen reader is told how far it is. */
 const SPOKEN_EVERY_MS = 5000;
 
-/** Shows how far a file is read, asks what has to be asked about it, and says why it can't be opened. */
+/** A backup, and what is here already. */
+export interface BackupOffer {
+  backup: KetchupBackup;
+  /** When the projects here were changed last, by their ids. */
+  here: ReadonlyMap<string, number>;
+  /** Whether some of its brushes aren't here. */
+  lacksBrushes: boolean;
+  /** How many bytes there is room for, where the browser says. */
+  free: number | null;
+}
+
+/** Says that a project of a backup is here too, and how it is to the one there: of the same day, by the clock. */
+function changedHere(here: number, there: number): string {
+  if (here === there) return 'Here too, unchanged';
+  const day = dayAndMonth(here);
+  return `Here too, changed ${day}${day === dayAndMonth(there) ? `, ${timeOfDay(here)}` : ''}`;
+}
+
+/**
+ * Shows how far a file is read, asks what has to be asked about it, and says
+ * why it can't be opened. Of a backup it has the list to choose from, shows how
+ * far that is restored, and what came of it.
+ */
 @customElement('open-file-dialog')
 export class OpenFileDialog extends EditorDialog {
   static override styles = [EditorDialog.dialogStyles, css`
@@ -23,6 +53,9 @@ export class OpenFileDialog extends EditorDialog {
     p {
       margin: 0;
       overflow-wrap: anywhere;
+    }
+    .subtitle {
+      margin-top: 0.125rem;
     }
     p + p {
       margin-top: 0.75rem;
@@ -45,6 +78,117 @@ export class OpenFileDialog extends EditorDialog {
       font-size: 0.8125rem;
       font-variant-numeric: tabular-nums;
     }
+    .damaged {
+      color: #ffc46b;
+      font-size: 0.8125rem;
+    }
+    ul {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+    .row {
+      display: grid;
+      grid-template-columns: 1rem 3rem minmax(0, 1fr);
+      gap: 0.75rem;
+      align-items: center;
+      min-height: 3.5rem;
+      padding: 0.25rem 0.5rem;
+      border-radius: 6px;
+    }
+    /* A thousand of them are as quick to scroll as ten. */
+    li {
+      content-visibility: auto;
+      contain-intrinsic-size: auto 3.5rem;
+    }
+    label.row {
+      cursor: pointer;
+    }
+    label.row:hover {
+      background: #343434;
+    }
+    .row:has(input:focus-visible) {
+      outline: 2px solid #8bb0ff;
+      outline-offset: -2px;
+    }
+    .row input:focus-visible {
+      outline: none;
+    }
+    .done {
+      grid-template-columns: 3rem minmax(0, 1fr) auto;
+    }
+    /* Stays in view above the list. */
+    .all {
+      position: sticky;
+      top: -1rem;
+      z-index: 1;
+      grid-template-columns: 1rem minmax(0, 1fr) auto;
+      min-height: 2.5rem;
+      border-radius: 0;
+      border-bottom: 1px solid #3d3d3d;
+      background: #2a2a2a;
+    }
+    .picture {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 3rem;
+      height: 3rem;
+      overflow: hidden;
+      border-radius: 4px;
+      background: #1e1e1e;
+      color: #777;
+    }
+    .picture img {
+      max-width: 100%;
+      max-height: 100%;
+    }
+    .name {
+      display: block;
+      overflow: hidden;
+      color: #eee;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .facts {
+      display: block;
+      color: #aaa;
+      font-size: 0.75rem;
+      overflow-wrap: anywhere;
+    }
+    .facts.damaged {
+      color: #ffc46b;
+    }
+    .open {
+      min-height: 2rem;
+      padding: 0 0.75rem;
+      border: 1px solid #555;
+      border-radius: 6px;
+      background: #3a3a3a;
+      color: #e0e0e0;
+      font-size: 0.8125rem;
+      cursor: pointer;
+    }
+    .open:hover {
+      background: #4a4a4a;
+    }
+    footer:has(.room) {
+      flex-wrap: wrap;
+    }
+    .room {
+      flex: 1 0 100%;
+      margin-bottom: 0.25rem;
+    }
+    @media (max-width: 800px), (max-height: 500px), (pointer: coarse) {
+      .open, .all {
+        min-height: 2.75rem;
+      }
+    }
+    @media (max-height: 500px) {
+      .all {
+        top: -0.625rem;
+      }
+    }
     .spoken {
       position: absolute;
       width: 1px;
@@ -54,14 +198,29 @@ export class OpenFileDialog extends EditorDialog {
     }
   `];
 
-  /** Whatever it shows, that calls it off. */
-  protected override readonly _firstField = '.cancel';
+  /** Mostly what calls it off. In a list one begins at its top; Enter restores from there too. */
+  protected override get _firstField() {
+    return this._chosen ? '.stop' : '.cancel';
+  }
 
-  @state() private _name = '';
+  @state() private _title = '';
+  @state() private _subtitle: string | null = null;
+  private _fileName = '';
   @state() private _step = '';
   @state() private _share = 0;
   @state() private _spoken = '';
   @state() private _question: FileQuestion | null = null;
+  @state() private _offer: BackupOffer | null = null;
+  @state() private _ticked: ReadonlySet<BackupProject> = new Set();
+  @state() private _withBrushes = false;
+  /** The row of the list that Tab goes to; the arrow keys go to the others. */
+  @state() private _row = 0;
+  @state() private _isStopping = false;
+  @state() private _restored: Restored | null = null;
+  /** Resolves what is asked with the list, while that is shown. */
+  @state() private _chosen: ((choice: RestoreChoice | null) => void) | null = null;
+  private _openRestored: (id: string) => void = () => {};
+  private _pictures = new Map<Blob, string>();
   private _spokenAt = 0;
   private _answer: ((goOn: boolean) => void) | null = null;
   private _reading: AbortController | null = null;
@@ -76,7 +235,9 @@ export class OpenFileDialog extends EditorDialog {
   start(name: string): AbortSignal {
     this._close();
     this._reading = new AbortController();
-    this._name = name;
+    this._fileName = name;
+    this._title = `Opening ${name}`;
+    this._subtitle = null;
     this._step = this._spoken = '';
     this._share = this._spokenAt = 0;
     this._showTimer = setTimeout(() => this._show(), SHOWN_AFTER_MS);
@@ -106,6 +267,52 @@ export class OpenFileDialog extends EditorDialog {
         resolve(goOn);
       };
     });
+  }
+
+  /** Whether it is about a backup, which what becomes of the open project doesn't touch. */
+  get hasBackup(): boolean {
+    return this._offer !== null;
+  }
+
+  /** Shows what a backup has, with a box for each project that isn't here ticked. What it gives is to be restored, and `restored` told; null if nothing is. */
+  choose(offer: BackupOffer): Promise<RestoreChoice | null> {
+    if (!this._reading) return Promise.resolve(null);
+    const { backup, here, lacksBrushes } = offer;
+    this._offer = offer;
+    this._ticked = new Set(this._projects.filter(({ meta: { id } }) => id === undefined || !here.has(id)));
+    this._withBrushes = lacksBrushes && backup.brushes.presets.length > 0;
+    this._row = 0;
+    this._spoken = this._title = 'Restore from a backup';
+    this._subtitle = `${this._fileName}, saved ${dayAndMonth(backup.saved)}`;
+    return new Promise(resolve => {
+      this._chosen = choice => {
+        this._chosen = null;
+        resolve(choice);
+      };
+      this._showNow();
+      void this.updateComplete.then(() => { if (this._chosen) this._takeFocus(); });
+    });
+  }
+
+  /** Those that can be restored. */
+  private get _projects(): BackupProject[] {
+    return this._offer?.backup.projects.filter(({ isDamaged }) => !isDamaged) ?? [];
+  }
+
+  private get _choice(): RestoreChoice {
+    return { projects: this._projects.filter(project => this._ticked.has(project)), brushes: this._withBrushes };
+  }
+
+  /** Shows what was restored, each project with a button to `open` it. False if it was closed meanwhile, so nobody has been told. */
+  restored(result: Restored, open: (id: string) => void): boolean {
+    if (!this._reading) return false;
+    this._reading = null;
+    this._restored = result;
+    this._openRestored = open;
+    this._title = summaryOf(result);
+    this._spoken = [this._title, result.ended ?? ''].join(' ');
+    void this.updateComplete.then(() => { if (this.open) this._takeFocus(); });
+    return true;
   }
 
   /** For whatever else is about to be shown over it. */
@@ -139,33 +346,172 @@ export class OpenFileDialog extends EditorDialog {
     const reading = this._reading;
     this._reading = null;
     this._answer?.(false);
+    this._chosen?.(null);
     super._close();
+    this._offer = this._restored = null;
+    this._isStopping = false;
+    this._pictures.forEach(url => URL.revokeObjectURL(url));
+    this._pictures.clear();
     reading?.abort();
+  }
+
+  /** While projects are restored it says how many are by then. */
+  protected override _cancel() {
+    if (!this._reading || !this._offer || this._chosen) {
+      this._close();
+      return;
+    }
+    this._isStopping = true;
+    this._spoken = 'Stopping';
+    this._reading.abort();
   }
 
   protected override _apply() {
     if (this._answer) this._answer(true);
-    else if (this._failure) this._close();
+    else if (this._failure || this._restored) this._close();
+    else if (this._chosen) this._restore();
+  }
+
+  private _restore() {
+    const { projects, brushes } = this._choice;
+    if (!projects.length && !brushes) return;
+    this._subtitle = null;
+    this._title = `Restoring ${projects.length ? countOf(projects.length) : 'your brushes'}`;
+    this._step = '';
+    this._share = this._spokenAt = 0;
+    this._chosen!({ projects, brushes });
+    void this.updateComplete.then(() => this._takeFocus());
+  }
+
+  private _tick(projects: readonly BackupProject[], isOn: boolean) {
+    const ticked = new Set(this._ticked);
+    for (const project of projects) {
+      if (isOn) ticked.add(project);
+      else ticked.delete(project);
+    }
+    this._ticked = ticked;
+  }
+
+  /** The arrow keys go from box to box, or button to button. */
+  private _onListKeydown(e: KeyboardEvent) {
+    if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) moveInMenu(e, [...this.renderRoot.querySelectorAll<HTMLElement>('.stop')]);
+  }
+
+  private _renderPicture(picture: Blob | null) {
+    if (picture && !this._pictures.has(picture)) this._pictures.set(picture, URL.createObjectURL(picture));
+    return html`<span class="picture">${picture
+      ? html`<img src=${this._pictures.get(picture)!} alt="" loading="lazy" decoding="async" @error=${(e: Event) => (e.target as HTMLElement).remove()} />`
+      : copyIcon(20)}</span>`;
   }
 
   override render() {
-    const question = this._question;
+    const close = (label: string) => html`<button type="button" class="cancel" @click=${() => this._cancel()}>${label}</button>`;
+    const face = (body: TemplateResult, buttons: TemplateResult, title = this._title) => (
+      this._renderDialog(title, this._subtitle, html`<span class="spoken" role="status">${this._spoken}</span>${body}`, buttons));
     if (this._failure) {
-      return this._renderDialog(`Couldn't open ${this._name}`, null, html``, html`
-        <button type="button" class="primary cancel" @click=${() => this._close()}>Close</button>`);
+      return face(html``, html`<button type="button" class="primary cancel" @click=${() => this._close()}>Close</button>`, this._title.replace(/^Opening/, "Couldn't open"));
     }
-    return this._renderDialog(`Opening ${this._name}`, null, question ? html`
-      <div role="alert">${question.sentences.map(sentence => html`<p>${sentence}</p>`)}</div>
-    ` : html`
-      <div class="bar" role="progressbar" aria-label=${`Opening ${this._name}`} aria-valuemin="0" aria-valuemax="100" aria-valuenow=${Math.round(this._share * 100)}>
+    if (this._question) {
+      const { sentences, goOn } = this._question;
+      return face(html`<div role="alert">${sentences.map(sentence => html`<p>${sentence}</p>`)}</div>`, html`
+        ${close('Cancel')}
+        <button type="button" class="primary" @click=${() => this._apply()}>${goOn}</button>`);
+    }
+    if (this._chosen) return face(this._renderList(this._offer!), html`${this._renderRoom(this._offer!)} ${close('Cancel')} ${this._renderRestore()}`);
+    if (this._restored) {
+      return face(this._renderRestored(this._restored), html`<button type="button" class="primary cancel" @click=${() => this._close()}>Close</button>`);
+    }
+    return face(html`
+      <div class="bar" role="progressbar" aria-label=${this._title} aria-valuemin="0" aria-valuemax="100" aria-valuenow=${Math.round(this._share * 100)}>
         <div style="width: ${this._share * 100}%"></div>
       </div>
       <p class="step" aria-hidden="true">${this._step}</p>
-      <span class="spoken" role="status">${this._spoken}</span>
-    `, html`
-      <button type="button" class="cancel" @click=${() => this._close()}>Cancel</button>
-      ${question ? html`<button type="button" class="primary" @click=${() => this._apply()}>${question.goOn}</button>` : ''}
-    `);
+    `, html`<button type="button" class="cancel" aria-disabled=${this._isStopping} @click=${() => this._cancel()}>${this._isStopping ? 'Stopping\u2026' : 'Cancel'}</button>`);
+  }
+
+  private _renderList({ backup, here, lacksBrushes }: BackupOffer) {
+    const projects = this._projects, damaged = backup.projects.filter(({ isDamaged }) => isDamaged);
+    const brushes = backup.brushes.presets.length, ticked = projects.filter(project => this._ticked.has(project)).length;
+    return html`
+      ${backup.unknown.length ? html`<p>${withoutFeatures(backup.unknown)}</p>` : ''}
+      ${damaged.length ? html`<p class="damaged">${cannotBeRestored(damaged.map(({ meta: { name } }) => name))}</p>` : ''}
+      <div @keydown=${this._onListKeydown}>
+        ${brushes ? html`
+          <label class="row">
+            <input type="checkbox" class="stop" aria-labelledby="brushes" aria-describedby="brush-facts"
+              .checked=${live(this._withBrushes)} @change=${(e: Event) => { this._withBrushes = (e.target as HTMLInputElement).checked; }} />
+            <span class="picture">${toolIcons.pencil}</span>
+            <span>
+              <span class="name" id="brushes">Your brushes (${brushes})</span>
+              <span class="facts" id="brush-facts">${lacksBrushes ? 'Adds those that aren\u2019t here' : 'All of them are here'}</span>
+            </span>
+          </label>` : ''}
+        ${projects.length > 1 ? html`
+          <label class="row all">
+            <input type="checkbox" class="stop" aria-labelledby="all" aria-describedby="ticked"
+              .checked=${live(ticked === projects.length)} .indeterminate=${live(ticked > 0 && ticked < projects.length)}
+              @change=${() => this._tick(projects, ticked < projects.length)} />
+            <span id="all">All projects</span>
+            <span class="facts" id="ticked">${ticked} of ${projects.length}</span>
+          </label>` : ''}
+        <ul>${projects.map((project, i) => this._renderProject(project, i, here))}</ul>
+      </div>`;
+  }
+
+  private _renderProject(project: BackupProject, i: number, here: ReadonlyMap<string, number>) {
+    const { meta: { id, name, updatedAt }, size, thumbnail } = project, changed = id === undefined ? undefined : here.get(id);
+    return html`<li>
+      <label class="row">
+        <input type="checkbox" class="stop" tabindex=${i === this._row ? 0 : -1} aria-labelledby=${`name-${i}`} aria-describedby=${`facts-${i}`}
+          .checked=${live(this._ticked.has(project))} @focus=${() => { this._row = i; }}
+          @change=${(e: Event) => this._tick([project], (e.target as HTMLInputElement).checked)} />
+        ${this._renderPicture(thumbnail)}
+        <span>
+          <span class="name" id=${`name-${i}`} title=${name}>${name}</span>
+          <span class="facts" id=${`facts-${i}`}>
+            ${formatFileSize(size)} \u00b7 ${dayAndMonth(updatedAt)}${changed === undefined ? '' : html`<br>${changedHere(changed, updatedAt)}`}
+          </span>
+        </span>
+      </label>
+    </li>`;
+  }
+
+  /** Says if there may not be room for what is ticked, right above the button. */
+  private _renderRoom({ backup, free }: BackupOffer) {
+    const needed = sizeOfChoice(backup, this._choice);
+    return free !== null && needed > free ? html`<p class="room damaged" role="status">${mayNotFit(needed, free)}</p>` : '';
+  }
+
+  private _renderRestore() {
+    const { projects: { length }, brushes } = this._choice;
+    return html`<button type="button" class="primary" aria-disabled=${!length && !brushes} @click=${() => this._apply()}>
+      ${length ? `Restore ${countOf(length)}` : brushes ? 'Restore your brushes' : 'Restore'}
+    </button>`;
+  }
+
+  private _renderRestored({ projects, failed, wanted, brushes, brushesLeftOut, ended }: Restored) {
+    const row = (picture: Blob | null, name: string, note: string | null, button: TemplateResult | '') => html`
+      <li class="row done">
+        ${this._renderPicture(picture)}
+        <span>
+          <span class="name" title=${name}>${name}</span>
+          ${note ? html`<span class="facts damaged">${note}</span>` : ''}
+        </span>
+        ${button}
+      </li>`;
+    return html`
+      ${ended ? html`<p class="damaged">${ended}</p>` : ''}
+      ${brushes === null || !wanted ? '' : html`<p>${brushesAdded(brushes)}.</p>`}
+      ${brushesLeftOut.length ? html`<p class="damaged">${brushesNotRestored(brushesLeftOut)}</p>` : ''}
+      ${failed.length || projects.length ? html`<ul @keydown=${this._onListKeydown}>
+        ${failed.map(({ thumbnail, name, why }) => row(thumbnail, name, `Not restored. ${why}`, ''))}
+        ${projects.map(({ id, thumbnail, name, damage }) => row(thumbnail, name, damage && `Part of it was damaged. ${damage}`, html`
+          <button type="button" class="open stop" aria-label=${`Open ${name}`} @click=${() => {
+            const open = this._openRestored;
+            this._close();
+            open(id);
+          }}>Open</button>`))}
+      </ul>` : ''}`;
   }
 }
 

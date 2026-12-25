@@ -1,20 +1,24 @@
-// A project as a file of its own: a header, a manifest in JSON that is the
-// stored records with numbers in place of the names of blobs, and the blobs
-// themselves, end to end. `docs/plans/2026-12-25-project-files-plan.md`, §3.2,
-// has the format; what version 1 is has to stay readable for good.
+// A project as a file of its own, or all of them with the brush library as a
+// backup: a header, a manifest in JSON that is the stored records with numbers
+// in place of the names of blobs, and the blobs themselves, end to end.
+// `docs/plans/2026-12-25-project-files-plan.md`, §3.2, has the format; what
+// version 1 is has to stay readable for good.
 
 import { openingBudget } from '../utils/history-size.js';
 import { PixelDecodeError, decodePicture } from '../utils/canvas-helpers.js';
 import { MASK_TILE, MASK_TILE_BYTES, tilesAlong } from '../engine/mask.js';
 import { MASK_HEADER_BYTES, readMaskHeader } from '../utils/mask-codec.js';
-import { MAX_STAMPS, mapBlobRefs, newBlobRef, type BlobPlace, type ProjectContents, type ProjectParts } from '../utils/project-contents.js';
+import {
+  MAX_STAMPS, mapBlobRefs, newBlobRef, noBrushes,
+  type BlobPlace, type LibraryContents, type ProjectContents, type ProjectParts, type StoredBrushes,
+} from '../utils/project-contents.js';
 import { Slices, type SliceOptions } from '../utils/slices.js';
 import type { BlobRef } from '../storage/types.js';
 import {
   DAMAGED, FileProblem, IS_A_BACKUP, NEWER_VERSION, NOT_WRITTEN, TOO_LARGE_FOR_A_FILE, UNKNOWN_KIND, asFileProblem, incomplete, tooLarge,
 } from './file-problem.js';
 import {
-  MAX_LAYERS, nameOf, normalizeBrush, normalizeMeta, normalizeStamps, normalizeState, normalizeThumbnail, type FileFacts,
+  MAX_LAYERS, nameOf, normalizeBrushes, normalizeMeta, normalizeStamps, normalizeState, normalizeThumbnail, type FileFacts,
 } from './normalize-state.js';
 import { pictureSize, storedImageSize } from './sniff.js';
 
@@ -29,6 +33,9 @@ const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
 /** Beyond these the manifest would take gigabytes as objects, or can't be stored. The app's own are a fraction of it. */
 const MAX_VALUES = 2_000_000, MAX_DEPTH = 64;
 const MAX_NEEDS = 100, MAX_FEATURE_LENGTH = 64, MAX_SAYS_LENGTH = 200;
+const MAX_PROJECTS = 1000;
+/** More than what stands around the records of a manifest comes to, in values and in bytes. */
+const AROUND = 1000;
 
 const MAX_THUMBNAIL_SIDE = 1024;
 /** What the layers and masks of a project may take in memory at the most. */
@@ -54,12 +61,18 @@ const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
 /** How much of a manifest is gone through between pauses: a millisecond or two. */
 const SCANNED_AT_ONCE = 1 << 18;
 
+interface Scan {
+  crc: number;
+  values: number;
+  tooMuch: boolean;
+}
+
 /**
- * The CRC-32 of a manifest, and how much there is in it, found in the same
- * pass: values by the commas and opening brackets outside strings, and how
- * deep those go. It ends early at what is too much.
+ * The CRC-32 of a manifest, or of a part of one, and how much there is in it,
+ * found in the same pass: values by the commas and opening brackets outside
+ * strings, and how deep those go. It ends early at what is too much.
  */
-async function scan(bytes: Uint8Array, slices: Slices): Promise<{ crc: number; tooMuch: boolean }> {
+async function scan(bytes: Uint8Array, slices: Slices): Promise<Scan> {
   let crc = 0xffffffff, values = 0, depth = 0, inString = false, escaped = false;
   for (let from = 0; from < bytes.length; from += SCANNED_AT_ONCE) {
     const to = Math.min(bytes.length, from + SCANNED_AT_ONCE);
@@ -75,17 +88,93 @@ async function scan(bytes: Uint8Array, slices: Slices): Promise<{ crc: number; t
       else if (byte === 0x5b || byte === 0x7b) {
         values++;
         depth++;
-        if (depth > MAX_DEPTH) return { crc: 0, tooMuch: true };
+        if (depth > MAX_DEPTH) return { crc: 0, values, tooMuch: true };
       } else if (byte === 0x5d || byte === 0x7d) depth--;
     }
-    if (values > MAX_VALUES) return { crc: 0, tooMuch: true };
+    if (values > MAX_VALUES) return { crc: 0, values, tooMuch: true };
     await slices.pause();
   }
-  return { crc: (crc ^ 0xffffffff) >>> 0, tooMuch: false };
+  return { crc: (crc ^ 0xffffffff) >>> 0, values, tooMuch: false };
 }
 
 // ---------------------------------------------------------------------------
 // Writing
+
+/** What a file may hold of `MAX_VALUES` and `MAX_MANIFEST_BYTES`, filled record by record. */
+class Packing {
+  readonly blobs: Blob[] = [];
+  /** The JSON of their sizes and types. */
+  private _sizes: string[] = [];
+  private _values = AROUND;
+  private _bytes = AROUND;
+  private _saved = Date.now();
+
+  constructor(private _slices: Slices) {}
+
+  /**
+   * The JSON of what `make` gives, for which `numberOf` has the place in the
+   * file of each blob it names, all of which are in `blobs`. Null, and nothing
+   * is taken in, where there is no room for it.
+   */
+  async add(blobs: ReadonlyMap<BlobRef, Blob>, make: (numberOf: (ref: BlobRef) => number) => unknown): Promise<string | null> {
+    const numbers = new Map<BlobRef, number>();
+    const json = JSON.stringify(make(ref => {
+      if (!numbers.has(ref)) numbers.set(ref, this.blobs.length + numbers.size);
+      return numbers.get(ref)!;
+    }));
+    const own = [...numbers.keys()].map(ref => blobs.get(ref)!), sizes = JSON.stringify(own.map(({ size, type }) => [size, type]));
+    let values = this._values, bytes = this._bytes;
+    for (const part of [json, sizes]) {
+      const encoded = new TextEncoder().encode(part), { values: more, tooMuch } = await scan(encoded, this._slices);
+      values += more + 1; // the comma before the next one
+      bytes += encoded.length + 1;
+      if (tooMuch || values > MAX_VALUES || bytes > MAX_MANIFEST_BYTES) return null;
+    }
+    this._values = values;
+    this._bytes = bytes;
+    this.blobs.push(...own);
+    if (own.length) this._sizes.push(sizes.slice(1, -1));
+    return json;
+  }
+
+  /** The file, with these JSONs for its projects and its brushes. */
+  async file(kind: 'project' | 'backup', projects: readonly string[], brushes: string): Promise<Blob> {
+    const about = JSON.stringify({ app: 'Ketchup', saved: new Date(this._saved).toISOString(), kind, needs: [] });
+    const manifest = new TextEncoder().encode(
+      `${about.slice(0, -1)},"blobs":[${this._sizes.join()}],"projects":[${projects.join()}],"brushes":${brushes}}`);
+    const { crc } = await scan(manifest, this._slices), head = new DataView(new ArrayBuffer(HEAD_BYTES));
+    MAGIC.forEach((byte, i) => head.setUint8(i, byte));
+    [VERSION, manifest.length, crc].forEach((n, i) => head.setUint32(MAGIC.length + i * 4, n));
+    return new Blob([head.buffer, manifest, ...this.blobs], { type: KETCHUP_TYPE });
+  }
+}
+
+const named = <T extends { name: string }>(records: readonly T[]) => records.map(record => ({ ...record, name: nameOf(record.name, '') }));
+
+/** What a file has of a project beside its brush. */
+function projectInFile(contents: ProjectContents, numberOf: (ref: BlobRef) => number) {
+  const { state, stamps, thumbnailRef } = mapBlobRefs({
+    ...contents, brushes: noBrushes(),
+    stamps: [...contents.stamps].sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_STAMPS),
+  } as ProjectParts<BlobRef>, numberOf);
+  const now = Date.now(), { id, name, createdAt = now, updatedAt = now } = contents.meta;
+  return {
+    id, name: nameOf(name, ''), createdAt, updatedAt,
+    state: { ...state, layers: named(state.layers) },
+    stamps: stamps.map(({ blobRef: blob, createdAt }) => ({ blob, createdAt })), thumbnail: thumbnailRef,
+  };
+}
+
+/** Brushes alone, for what goes through the parts of a project. */
+const NO_PROJECT = { state: { layers: [] } as unknown as ProjectParts<never>['state'], stamps: [], thumbnailRef: null };
+
+const brushesWith = <From, To>(brushes: ProjectParts<From>['brushes'], rename: (ref: From) => To): ProjectParts<To>['brushes'] => (
+  mapBlobRefs<From, To>({ ...NO_PROJECT, brushes }, rename).brushes);
+
+function brushesInFile(all: StoredBrushes, numberOf: (ref: BlobRef) => number) {
+  const { tips, patterns, presets } = brushesWith(all as ProjectParts<BlobRef>['brushes'], numberOf);
+  return { tips: named(tips), patterns: named(patterns), presets: named(presets) };
+}
 
 /**
  * The project as a file. Its blobs go in as they are, so it takes no memory
@@ -94,39 +183,74 @@ async function scan(bytes: Uint8Array, slices: Slices): Promise<{ crc: number; t
  * `FileProblem` here.
  */
 export async function writeKetchupFile(contents: ProjectContents, options: SliceOptions = {}): Promise<Blob> {
-  const numbers = new Map<BlobRef, number>();
-  const { state, stamps, thumbnailRef, brushes } = mapBlobRefs({
-    ...contents,
-    stamps: [...contents.stamps].sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_STAMPS),
-  } as ProjectParts<BlobRef>, ref => {
-    if (!numbers.has(ref)) numbers.set(ref, numbers.size);
-    return numbers.get(ref)!;
-  });
-  const blobs = [...numbers.keys()].map(ref => contents.blobs.get(ref)!);
-  const now = Date.now(), { id, name, createdAt = now, updatedAt = now } = contents.meta;
-  const named = <T extends { name: string }>(records: readonly T[]) => records.map(record => ({ ...record, name: nameOf(record.name, '') }));
-  const manifest = new TextEncoder().encode(JSON.stringify({
-    app: 'Ketchup', saved: new Date(now).toISOString(), kind: 'project', needs: [],
-    blobs: blobs.map(({ size, type }) => [size, type]),
-    projects: [{
-      id, name: nameOf(name, ''), createdAt, updatedAt,
-      state: { ...state, layers: named(state.layers) },
-      stamps: stamps.map(({ blobRef: blob, createdAt }) => ({ blob, createdAt })), thumbnail: thumbnailRef,
-    }],
-    brushes: { tips: named(brushes.tips), patterns: named(brushes.patterns), presets: named(brushes.presets) },
-  }));
-  const { crc, tooMuch } = await scan(manifest, new Slices(options));
-  if (tooMuch || manifest.length > MAX_MANIFEST_BYTES || state.layers.length > MAX_LAYERS) throw new FileProblem(TOO_LARGE_FOR_A_FILE);
-  const head = new DataView(new ArrayBuffer(HEAD_BYTES));
-  MAGIC.forEach((byte, i) => head.setUint8(i, byte));
-  [VERSION, manifest.length, crc].forEach((n, i) => head.setUint32(MAGIC.length + i * 4, n));
-  const file = new Blob([head.buffer, manifest, ...blobs], { type: KETCHUP_TYPE });
+  const packing = new Packing(new Slices(options));
+  const project = contents.state.layers.length > MAX_LAYERS ? null : await packing.add(contents.blobs, numberOf => projectInFile(contents, numberOf));
+  const brushes = project && await packing.add(contents.blobs, numberOf => brushesInFile(contents.brushes, numberOf));
+  if (!project || !brushes) throw new FileProblem(TOO_LARGE_FOR_A_FILE);
+  const file = await packing.file('project', [project], brushes);
   try {
     await readKetchupFile(file, options);
   } catch (error) {
     throw error instanceof FileProblem && error.message === DAMAGED ? Object.assign(new FileProblem(NOT_WRITTEN), { cause: error }) : error;
   }
   return file;
+}
+
+export interface WrittenBackup {
+  file: Blob;
+  /** How many projects and brushes it has. */
+  projects: number;
+  brushes: number;
+  /** The names of what isn't in it: projects that nobody could restore, those there was no room for, and brushes. */
+  unread: string[];
+  noRoomFor: string[];
+  brushesLeftOut: string[];
+}
+
+/**
+ * Projects, those that matter most first, and the brush library as one file.
+ * It has been read again like that of a single project, and one that it
+ * couldn't give back isn't in it.
+ */
+export async function writeBackup(projects: readonly ProjectContents[], library: LibraryContents, options: SliceOptions = {}): Promise<WrittenBackup> {
+  const slices = new Slices(options), unread = new Set<ProjectContents>();
+  /** Whatever is wrong with a project keeps only that one out. */
+  const attempt = async <T>(contents: ProjectContents, run: () => Promise<T>): Promise<T | null> => {
+    try {
+      return await run();
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      console.error('A project can not go into a backup:', error);
+      unread.add(contents);
+      return null;
+    }
+  };
+  // By the rules of a reader, so that nothing goes in that it would leave out.
+  const refs = [...library.blobs.keys()], numbers = new Map(refs.map((ref, i) => [ref, i])), now = Date.now();
+  const { brushes, leftOut } = normalizeBrushes(
+    brushesInFile(library.brushes, ref => numbers.get(ref)!), 'backup', { blobs: refs.length, saved: now, now });
+  const own = brushesWith(brushes, n => refs[n]) as StoredBrushes;
+  for (;;) {
+    const packing = new Packing(slices), packed = new Map<ProjectContents, string>(), noRoomFor: ProjectContents[] = [];
+    // First, as there is a limit to brushes that leaves most of the file to projects.
+    const inFile = await packing.add(library.blobs, numberOf => brushesInFile(own, numberOf));
+    if (!inFile) throw new FileProblem(TOO_LARGE_FOR_A_FILE);
+    for (const contents of projects.filter(contents => !unread.has(contents))) {
+      const isSmall = packed.size < MAX_PROJECTS && contents.state.layers.length <= MAX_LAYERS;
+      const json = isSmall ? await attempt(contents, () => packing.add(contents.blobs, numberOf => projectInFile(contents, numberOf))) : null;
+      if (json) packed.set(contents, json);
+      else if (!unread.has(contents)) noRoomFor.push(contents);
+    }
+    const file = await packing.file('backup', [...packed.values()], inFile);
+    const { projects: found } = await openKetchupFile(file, options) as KetchupBackup, before = unread.size;
+    for (const [i, contents] of [...packed.keys()].entries()) await attempt(contents, () => found[i].read(options));
+    if (unread.size > before) continue;
+    const namesOf = (some: Iterable<ProjectContents>) => [...some].map(({ meta: { name } }) => name);
+    return {
+      file, projects: packed.size, unread: namesOf(unread), noRoomFor: namesOf(noRoomFor),
+      brushes: own.presets.length, brushesLeftOut: [...new Set([...library.unread, ...leftOut])],
+    };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -144,18 +268,51 @@ export interface KetchupProject {
   isLarge: boolean;
 }
 
+/** A project of a backup, of which only the records have been read. */
+export interface BackupProject {
+  /** An id that can't be one, or that another in the file has before it, is left out. */
+  meta: ProjectContents['meta'] & { createdAt: number; updatedAt: number };
+  /** What it takes in the file. */
+  size: number;
+  thumbnail: Blob | null;
+  /** Its records are none that Ketchup can have written, so it can't be restored. */
+  isDamaged: boolean;
+  /** Checks the rest like the project of a file of its own. */
+  read(options?: SliceOptions): Promise<ProjectContents>;
+}
+
+export interface KetchupBackup {
+  saved: number;
+  projects: BackupProject[];
+  /** The library. Whether its masks can be read shows as they are decoded. */
+  brushes: StoredBrushes;
+  blobs: Map<BlobRef, Blob>;
+  /** As for `KetchupProject`. */
+  unknown: string[];
+  leftOut: string[];
+}
+
 /**
  * The project of a file, checked for all that can be known without decoding
  * pixels, before anything large is made of it. Its blobs are parts of the file
  * itself. A `FileProblem` says why it can't be opened.
  */
 export async function readKetchupFile(file: Blob, options: SliceOptions = {}): Promise<KetchupProject> {
+  const found = await openKetchupFile(file, options);
+  if ('projects' in found) throw new FileProblem(IS_A_BACKUP);
+  return found;
+}
+
+/** The project of a file, or what a backup has to choose from. */
+export async function openKetchupFile(file: Blob, options: SliceOptions = {}): Promise<KetchupProject | KetchupBackup> {
   const slices = new Slices(options);
   try {
     const { manifest, blobAt, unknown, facts } = await open(file, slices);
-    if (manifest.kind === 'backup') throw new FileProblem(IS_A_BACKUP);
-    if (manifest.kind !== 'project' || !Array.isArray(manifest.projects) || manifest.projects.length !== 1) throw new FileProblem(DAMAGED);
-    return { ...await readProject(manifest.projects[0], manifest.brushes, blobAt, facts, slices), unknown };
+    if (!Array.isArray(manifest.projects)) throw new FileProblem(DAMAGED);
+    if (manifest.kind === 'backup') return { ...await readBackup(manifest, blobAt, facts, slices), unknown };
+    if (manifest.kind !== 'project' || manifest.projects.length !== 1) throw new FileProblem(DAMAGED);
+    const { brushes, leftOut } = normalizeBrushes(manifest.brushes, 'project', facts);
+    return { ...await readProject(partsOf(manifest.projects[0], facts), brushes, blobAt, slices), unknown, leftOut };
   } catch (error) {
     throw asFileProblem(error, options);
   }
@@ -223,17 +380,26 @@ function readNeeds(needs: unknown = []): string[] {
 /** What of a project may name a blob that something else names too. */
 const SHARED: ReadonlySet<BlobPlace['kind']> = new Set(['image', 'patch', 'mask', 'selection'] as const);
 
-async function readProject(value: unknown, brush: unknown, blobAt: BlobAt, facts: FileFacts, slices: Slices): Promise<Omit<KetchupProject, 'unknown'>> {
+interface PartsInFile extends Omit<ProjectParts<number>, 'brushes'> {
+  meta: ProjectContents['meta'];
+}
+
+/** The records of a project, rebuilt. */
+function partsOf(value: unknown, facts: FileFacts): PartsInFile {
   if (!isObject(value)) throw new FileProblem(DAMAGED);
-  const { brushes, leftOut } = normalizeBrush(brush, facts);
-  const parts: ProjectParts<number> = {
-    state: normalizeState(value.state, facts), stamps: normalizeStamps(value.stamps, facts), brushes,
+  return {
+    meta: normalizeMeta(value, facts), state: normalizeState(value.state, facts), stamps: normalizeStamps(value.stamps, facts),
     thumbnailRef: normalizeThumbnail(value.thumbnail, facts),
   };
-  if (parts.thumbnailRef !== null && !await isThumbnail(blobAt(parts.thumbnailRef))) parts.thumbnailRef = null;
-  const bytes = await memoryOf(parts.state, blobAt, slices);
+}
+
+async function readProject(
+  { meta, ...parts }: PartsInFile, brushes: ProjectParts<number>['brushes'], blobAt: BlobAt, slices: Slices,
+): Promise<Omit<KetchupProject, 'unknown' | 'leftOut'>> {
+  const { state, thumbnailRef } = parts, thumbnail = thumbnailRef !== null && await isThumbnail(blobAt(thumbnailRef)) ? thumbnailRef : null;
+  const bytes = await memoryOf(state, blobAt, slices);
   const own = new Map<BlobRef, Blob>(), shared = new Map<number, BlobRef>();
-  const contents = mapBlobRefs(parts, (n, { kind }) => {
+  const contents = mapBlobRefs({ ...parts, thumbnailRef: thumbnail, brushes }, (n, { kind }) => {
     // Layers can share an image. A stamp and a thumbnail take theirs along when they go, whoever else names it.
     const known = SHARED.has(kind) ? shared.get(n) : undefined;
     if (known) return known;
@@ -243,15 +409,64 @@ async function readProject(value: unknown, brush: unknown, blobAt: BlobAt, facts
     return ref;
   });
   return {
-    contents: { ...contents as ProjectContents, meta: normalizeMeta(value, facts), blobs: own },
-    leftOut, bytes, isLarge: bytes > openingBudget(parts.state.canvasWidth, parts.state.canvasHeight),
+    contents: { ...contents as ProjectContents, meta, blobs: own },
+    bytes, isLarge: bytes > openingBudget(state.canvasWidth, state.canvasHeight),
   };
+}
+
+async function readBackup(manifest: Given, blobAt: BlobAt, facts: FileFacts, slices: Slices): Promise<Omit<KetchupBackup, 'unknown'>> {
+  const given = manifest.projects as unknown[], ids = new Set<string>(), projects: BackupProject[] = [];
+  if (given.length > MAX_PROJECTS) throw new FileProblem(DAMAGED);
+  for (const value of given) {
+    projects.push(await projectOfBackup(value, ids, blobAt, facts, slices));
+    await slices.pause();
+  }
+  const { brushes, leftOut } = normalizeBrushes(manifest.brushes, 'backup', facts), blobs = new Map<BlobRef, Blob>();
+  const own = brushesWith(brushes, n => {
+    const ref = newBlobRef();
+    blobs.set(ref, blobAt(n));
+    return ref;
+  }) as StoredBrushes;
+  return { saved: facts.saved, projects, brushes: own, blobs, leftOut };
+}
+
+async function projectOfBackup(value: unknown, ids: Set<string>, blobAt: BlobAt, facts: FileFacts, slices: Slices): Promise<BackupProject> {
+  const { id, name, createdAt, updatedAt } = normalizeMeta(isObject(value) ? value : {}, facts), isNew = id !== undefined && !ids.has(id);
+  const meta = { ...(isNew ? { id } : {}), name, createdAt, updatedAt };
+  let parts: PartsInFile;
+  try {
+    parts = { ...partsOf(value, facts), meta };
+  } catch (error) {
+    if (!(error instanceof FileProblem)) throw error;
+    return { meta, size: 0, thumbnail: null, isDamaged: true, read: () => Promise.reject(error) };
+  }
+  if (isNew) ids.add(id);
+  const blobs = new Set<number>();
+  mapBlobRefs({ ...parts, brushes: noBrushes() as ProjectParts<number>['brushes'] }, n => blobs.add(n));
+  await slices.pause();
+  // A list shows them all, so what one says of its size is looked at first.
+  const picture = parts.thumbnailRef === null ? null : blobAt(parts.thumbnailRef);
+  return {
+    meta, size: [...blobs].reduce((sum, n) => sum + blobAt(n).size, 0),
+    thumbnail: picture && await isSmallPicture(picture) ? picture : null, isDamaged: false,
+    read: async (options = {}) => {
+      try {
+        return (await readProject(parts, noBrushes() as ProjectParts<number>['brushes'], blobAt, new Slices(options))).contents;
+      } catch (error) {
+        throw asFileProblem(error, options);
+      }
+    },
+  };
+}
+
+async function isSmallPicture(blob: Blob): Promise<boolean> {
+  const size = await pictureSize(blob);
+  return size !== null && Math.max(size.width, size.height) <= MAX_THUMBNAIL_SIDE;
 }
 
 /** Whether a file's thumbnail is one. It can be done without: the next save makes another. */
 async function isThumbnail(blob: Blob): Promise<boolean> {
-  const size = await pictureSize(blob);
-  if (!size || Math.max(size.width, size.height) > MAX_THUMBNAIL_SIDE) return false;
+  if (!await isSmallPicture(blob)) return false;
   return decodePicture(blob).then(picture => {
     picture.close();
     return true;
@@ -270,7 +485,7 @@ async function memoryOf(state: ProjectParts<number>['state'], blobAt: BlobAt, sl
   const { canvasWidth: width, canvasHeight: height } = state;
   const wanted: { n: number; kind: BlobPlace['kind'] }[] = [];
   let decoded = 0, stays = state.layers.filter(layer => layer.imageBlobRef !== undefined).length * width * height * 4;
-  mapBlobRefs({ state, stamps: [], thumbnailRef: null, brushes: { tips: [], patterns: [], presets: [] } }, (n, { kind, size }) => {
+  mapBlobRefs({ state, stamps: [], thumbnailRef: null, brushes: noBrushes() as ProjectParts<number>['brushes'] }, (n, { kind, size }) => {
     if (kind === 'patch') decoded += size!.width * size!.height * 4;
     else wanted.push({ n, kind });
   });

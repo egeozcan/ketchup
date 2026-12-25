@@ -179,7 +179,7 @@ export function normalizeState(value: unknown, facts: FileFacts): StateInFile {
   };
 }
 
-export function normalizeMeta(given: Given, facts: FileFacts): ProjectContents['meta'] {
+export function normalizeMeta(given: Given, facts: FileFacts): ProjectContents['meta'] & { createdAt: number; updatedAt: number } {
   return {
     ...(isId(given.id) ? { id: given.id } : {}), name: nameOf(given.name, 'Untitled'),
     createdAt: dateOf(given.createdAt, facts), updatedAt: dateOf(given.updatedAt, facts),
@@ -200,41 +200,56 @@ function greyOf(value: unknown, most: number, facts: FileFacts): MaskInFile | nu
   return maskOf(value, value.width, value.height, facts);
 }
 
+type BrushesInFile = ProjectParts<number>['brushes'];
+
+/** How many of each kind of record a file may have for the library, which is there for good: presets as many as tips. */
+const MOST_BRUSHES = { project: { tips: 1, patterns: 1 }, backup: { tips: 10_000, patterns: 2000 } };
+
 /**
- * The brush that a project was saved with: at most one tip, one pattern and
- * one preset of the two. What the library couldn't hold, or is one too many,
- * is left out, and its name is among those of `leftOut`.
+ * The brushes of a file: the one that a project was saved with, which is at
+ * most one tip, one pattern and one preset of the two, or the whole library of
+ * a backup. What the library couldn't hold, or is one too many, is left out,
+ * as is a preset without the tip or the pattern it needs, since it would be
+ * another brush under that one's name. Their names are those of `leftOut`.
  */
-export function normalizeBrush(value: unknown, facts: FileFacts): { brushes: ProjectParts<number>['brushes']; leftOut: string[] } {
-  const given = value === undefined ? {} : objectOf(value), leftOut = new Set<string>();
+export function normalizeBrushes(value: unknown, of: 'project' | 'backup', facts: FileFacts): { brushes: BrushesInFile; leftOut: string[] } {
+  const given = value === undefined ? {} : objectOf(value), leftOut = new Set<string>(), most = MOST_BRUSHES[of];
   const listOf = (list: unknown) => (list === undefined ? [] : Array.isArray(list) ? list.map(objectOf) : damaged());
   const group = ({ group: name }: Given) => (typeof name === 'string' ? { group: nameOf(name, '') } : {});
-  const one = <T>(list: Given[], read: (record: Given, name: string, createdAt: number) => T | null): T[] => {
-    const kept: T[] = [];
+  /** Those records that `read` can make something of, by their ids; it is told whether the one it is given is taken. */
+  const byId = <T extends { id: string }>(list: Given[], limit: number, read: (record: Given, name: string, createdAt: number, isTaken: boolean) => T | null) => {
+    const kept = new Map<string, T>();
     for (const record of list) {
-      const name = nameOf(record.name, 'Brush'), item = kept.length ? null : read(record, name, dateOf(record.createdAt, facts));
-      if (item) kept.push(item);
+      const name = nameOf(record.name, 'Brush');
+      const item = kept.size < limit ? read(record, name, dateOf(record.createdAt, facts), kept.has(record.id as string)) : null;
+      if (item) kept.set(item.id, item);
       else leftOut.add(name);
     }
     return kept;
   };
   const givenTips = listOf(given.tips), givenPatterns = listOf(given.patterns);
-  const tips = one(givenTips, (tip, name, createdAt) => {
+  const tips = byId(givenTips, most.tips, (tip, name, createdAt, isTaken): BrushesInFile['tips'][number] | null => {
     const mask = greyOf(tip.mask, MAX_TIP_SIZE, facts);
-    return mask && isId(tip.id, MAX_TIP_ID_LENGTH) ? {
+    return mask && !isTaken && isId(tip.id, MAX_TIP_ID_LENGTH) ? {
       id: tip.id, name, spacing: isIn(tip.spacing, MIN_SPACING, MAX_SPACING) ? tip.spacing : DEFAULT_TIP_SPACING, createdAt, ...group(tip), mask,
     } : null;
   });
-  const patterns = one(givenPatterns, (pattern, name, createdAt) => {
+  const patterns = byId(givenPatterns, most.patterns, (pattern, name, createdAt, isTaken): BrushesInFile['patterns'][number] | null => {
     const heights = greyOf(pattern.heights, MAX_PATTERN_SIDE, facts), { id } = pattern;
-    return heights && typeof id === 'string' && isCustomPatternId(id) ? { id, name, createdAt, heights } : null;
+    return heights && !isTaken && typeof id === 'string' && isCustomPatternId(id) ? { id, name, createdAt, heights } : null;
   });
-  const presets = one(listOf(given.presets), (preset, name, createdAt): UserBrushPreset | null => {
+  const presets = byId(listOf(given.presets), most.tips, (preset, name, createdAt, isTaken): UserBrushPreset | null => {
     const descriptor = normalizeBrushDescriptor(preset.descriptor as Partial<BrushDescriptor>);
-    const { tip, texture } = descriptor, tipId = tip.shape === 'image' ? tip.imageId : undefined;
-    // Without the tip and the pattern that came with it, it would be another brush under this one's name.
-    if ((givenTips.length && tipId !== tips[0]?.id) || (givenPatterns.length && texture.pattern !== patterns[0]?.id)) return null;
-    return { id: isId(preset.id) ? preset.id : generateUUID(), name, descriptor, ...(tips.length ? { tipId } : {}), createdAt, ...group(preset) };
+    const { tip, texture: { pattern } } = descriptor, tipId = tip.shape === 'image' ? tip.imageId : undefined;
+    const isWhole = of === 'project'
+      // It names the very two that came with it. (What didn't come couldn't be read where it was saved, and it painted without that there.)
+      ? (!givenTips.length || (tipId !== undefined && tips.has(tipId))) && (!givenPatterns.length || patterns.has(pattern))
+      : (tipId === undefined || tips.has(tipId)) && (!isCustomPatternId(pattern) || patterns.has(pattern));
+    if (!isWhole) return null;
+    return {
+      id: isId(preset.id) && !isTaken ? preset.id : generateUUID(), name, descriptor,
+      ...(tipId !== undefined && tips.has(tipId) ? { tipId } : {}), createdAt, ...group(preset),
+    };
   });
-  return { brushes: { tips, patterns, presets } as ProjectParts<number>['brushes'], leftOut: [...leftOut] };
+  return { brushes: { tips: [...tips.values()], patterns: [...patterns.values()], presets: [...presets.values()] } as BrushesInFile, leftOut: [...leftOut] };
 }

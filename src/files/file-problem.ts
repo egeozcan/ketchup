@@ -22,6 +22,11 @@ export const UNREADABLE_PICTURE = "This browser can't read this picture.";
 export const NOT_COPIED = "This project couldn't be read, so there is no file of it.";
 export const NOTHING_TO_COPY = "This project is damaged: none of its layers can be read.";
 export const NO_MEMORY_FOR_COPY = "There isn't enough memory to make the file.";
+export const NOTHING_TO_BACK_UP = 'None of your projects can be read, so there is no backup of them.';
+export const NO_BACKUP = "The backup couldn't be made.";
+export const BRUSHES_UNREAD = "Your brushes can't be read now, so they aren't in the file.";
+export const STORAGE_FULL = 'Storage is full.';
+export const PROJECT_DAMAGED = 'It is damaged: none of its layers can be read.';
 export const IS_A_BACKUP = 'This is a backup of several projects, not a single one.';
 
 /** Of a project that opened all the same: it paints round, or without its texture. */
@@ -29,6 +34,24 @@ export const BRUSH_NOT_ADDED = "This project's brush couldn't be added, so a pla
 
 export const brushUnread = (names: readonly string[]): string => (
   `The brush ${listed(names.map(quoted))} in this file couldn't be read, so a plain one takes its place.`);
+
+/** What of a backup can't be had: "The projects "Cat" and "Dog" are damaged and can't be restored." */
+export const cannotBeRestored = (names: readonly string[]): string => `The ${ofThese('project', names)} damaged and can't be restored.`;
+/** What isn't in a backup that is made. */
+export const notInFile = (what: 'project' | 'brush', names: readonly string[]): string => (
+  `The ${ofThese(what, names)} not in the file, as ${names.length > 1 ? 'they' : 'it'} can't be read.`);
+export const noRoomInFile = (names: readonly string[]): string => `A file holds no more than this. The ${ofThese('project', names)} not in it.`;
+export const brushesNotRestored = (names: readonly string[]): string => (
+  `The ${ofThese('brush', names)} not restored, as ${names.length > 1 ? 'their' : 'its'} tip or texture is damaged or takes too much room.`);
+
+/** "brushes "Dry ink" and "Chalk" are". */
+function ofThese(what: 'project' | 'brush', names: readonly string[]): string {
+  const several = names.length > 1;
+  return `${what}${several ? (what === 'brush' ? 'es' : 's') : ''} ${listed(names.map(quoted))} ${several ? 'are' : 'is'}`;
+}
+
+/** Says before it begins that there may not be room for a restore. */
+export const mayNotFit = (needed: number, free: number): string => `These need ${formatFileSize(needed)}; about ${formatFileSize(free)} are free.`;
 
 /** `parts` as `describeParts` lists them. */
 export const partsDamaged = (parts: string): string => `Part of this file is damaged: ${parts}.`;
@@ -96,9 +119,11 @@ export function asFileProblem(error: unknown, { signal, size = 0 }: { signal?: A
   return Object.assign(new FileProblem(message), { cause: error });
 }
 
-/** Why there is no file of a project, for people. */
-export function whyNotSaved(error: unknown): string {
-  if (error instanceof FileProblem) return error.message === DAMAGED ? NOTHING_TO_COPY : error.message;
-  console.error('Could not make a file of a project:', error);
-  return error instanceof RangeError ? NO_MEMORY_FOR_COPY : error instanceof StorageError || isReadError(error) ? NOT_COPIED : NOT_WRITTEN;
+/** Why there is no file of a project, or no backup, for people. */
+export function whyNotSaved(error: unknown, isBackup = false): string {
+  if (error instanceof FileProblem) return isBackup || error.message !== DAMAGED ? error.message : NOTHING_TO_COPY;
+  console.error('Could not make a file:', error);
+  return error instanceof RangeError ? NO_MEMORY_FOR_COPY
+    : isBackup ? NO_BACKUP
+    : error instanceof StorageError || isReadError(error) ? NOT_COPIED : NOT_WRITTEN;
 }

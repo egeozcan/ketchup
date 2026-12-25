@@ -2894,7 +2894,7 @@ export class ToolSettings extends LitElement {
                 <div class="project-dropdown-divider"></div>
                 ${PROJECT_COMMANDS.map(command => html`
                   <button class="project-command" aria-disabled=${this.ctx.betweenProjects} @click=${() => this._onProjectCommand(command.id)}>
-                    ${command.icon}<span>${command.label}</span><kbd>${shortcutOf(command)}</kbd>
+                    ${command.icon}<span>${command.label}</span>${command.key ? html`<kbd>${shortcutOf(command)}</kbd>` : ''}
                   </button>
                 `)}
               </div>

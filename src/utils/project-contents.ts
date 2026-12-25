@@ -17,6 +17,7 @@ import {
 import type { Layer } from '../types.js';
 import { imageDataToBlob } from './canvas-helpers.js';
 import { decodeMask, encodeMask } from './mask-codec.js';
+import { Slices, type SliceOptions } from './slices.js';
 import { brushOfRecord, freshTools, toolSettingsRecord } from './tool-settings-record.js';
 import { generateUUID } from './uuid.js';
 
@@ -178,14 +179,33 @@ export async function readBlobs(blobs: BlobStore, refs: Iterable<BlobRef>): Prom
 
 /** Where a brush's tip, pattern and preset are looked up: a `BrushLibrary`. */
 export interface BrushSource {
+  readonly tips: readonly BrushTipMeta[];
   readonly presets: readonly UserBrushPreset[];
+  /** The ids of its own patterns. */
+  readonly patterns: readonly string[];
   readTip(id: string): Promise<{ meta: BrushTipMeta; mask: TipMask } | null>;
   readPattern(id: string | undefined): StoredPattern | null;
+}
+
+/** All of a brush library, for a backup. */
+export interface LibraryContents {
+  brushes: StoredBrushes;
+  blobs: Map<BlobRef, Blob>;
+  /** The names of tips that can't be read. */
+  unread: string[];
 }
 
 async function storeGrey(bytes: Uint8Array, width: number, height: number, blobs: BlobStore): Promise<SerializedMask> {
   const { blob, ...record } = await encodeMask(greyMask(bytes, width, height));
   return blob ? { ...record, blobRef: await blobs.put(blob) } : record;
+}
+
+async function storeTip({ meta: { id, name, spacing, createdAt, group }, mask }: { meta: BrushTipMeta; mask: TipMask }, blobs: BlobStore): Promise<StoredTip> {
+  return { id, name, spacing, createdAt, ...(group === undefined ? {} : { group }), mask: await storeGrey(mask.alpha, mask.width, mask.height, blobs) };
+}
+
+async function storeTexture({ id, name, createdAt, width, height, data }: StoredPattern, blobs: BlobStore): Promise<StoredTexture> {
+  return { id, name, createdAt, heights: await storeGrey(data, width, height, blobs) };
 }
 
 /** Coverage or heights as they were stored with the brush of a project. */
@@ -209,21 +229,43 @@ export async function brushInUse(
   if (!pattern && !tip) return noBrushes();
   const active = library.presets.find(preset => preset.id === activePreset);
   const isOfThese = active && active.tipId === tip?.meta.id && library.readPattern(active.descriptor?.texture?.pattern)?.id === pattern?.id;
-  const { id, name, spacing, createdAt, group } = tip?.meta ?? {};
   return {
-    tips: tip ? [{
-      id: id!, name: name!, spacing: spacing!, createdAt: createdAt!, ...(group === undefined ? {} : { group }),
-      mask: await storeGrey(tip.mask.alpha, tip.mask.width, tip.mask.height, blobs),
-    }] : [],
-    patterns: pattern ? [{
-      id: pattern.id, name: pattern.name, createdAt: pattern.createdAt,
-      heights: await storeGrey(pattern.data, pattern.width, pattern.height, blobs),
-    }] : [],
+    tips: tip ? [await storeTip(tip, blobs)] : [],
+    patterns: pattern ? [await storeTexture(pattern, blobs)] : [],
     presets: [isOfThese ? active : {
       id: generateUUID(), name: active?.name ?? getPresetById(activePreset ?? '')?.name ?? 'Brush',
       descriptor: copyDescriptor(brush), ...(tip ? { tipId: tip.meta.id } : {}), createdAt: Date.now(),
     }],
   };
+}
+
+/** How many tips and patterns are packed at a time: most of that is waiting for the browser. */
+const PACKED_AT_ONCE = 8;
+
+/** The whole library, whose tips and patterns are read and packed a few at a time. */
+export async function libraryContents(library: BrushSource, options: SliceOptions = {}): Promise<LibraryContents> {
+  const slices = new Slices(options), held = new HeldBlobs(), unread: string[] = [];
+  const each = async <T, R>(items: readonly T[], store: (item: T) => Promise<R | null>): Promise<R[]> => {
+    const stored: (R | null)[] = [];
+    for (let at = 0; at < items.length; at += PACKED_AT_ONCE) {
+      stored.push(...await Promise.all(items.slice(at, at + PACKED_AT_ONCE).map(store)));
+      await slices.pause();
+    }
+    return stored.filter(item => item !== null) as R[];
+  };
+  const brushes = {
+    tips: await each(library.tips, async ({ id, name }) => {
+      const tip = await library.readTip(id);
+      if (!tip) unread.push(name);
+      return tip && storeTip(tip, held);
+    }),
+    patterns: await each(library.patterns, async id => {
+      const pattern = library.readPattern(id);
+      return pattern && storeTexture(pattern, held);
+    }),
+    presets: [...library.presets],
+  };
+  return { brushes, blobs: held.blobs, unread };
 }
 
 /**

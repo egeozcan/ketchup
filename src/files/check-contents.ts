@@ -125,12 +125,12 @@ export async function withoutParts(contents: ProjectContents, parts: readonly Da
 
 const namesOf = (parts: readonly DamagedPart[], kind: DamagedPart['kind']) => parts.filter(part => part.kind === kind).map(({ name }) => quoted(name));
 
-/** What a project is like without its damaged parts, as sentences: "The layer "Ink" will be empty, what was selected is missing." */
-export function whatIsLost(parts: readonly DamagedPart[]): string {
+/** What a project is, or `will` be, like without its damaged parts, as a sentence: "The layer "Ink" will be empty, what was selected is missing." */
+export function whatIsLost(parts: readonly DamagedPart[], tense: 'will' | 'is' = 'will'): string {
   const layers = namesOf(parts, 'layer'), others = parts.filter(({ kind }) => kind !== 'layer');
   const kinds = new Set(others.map(({ kind }) => kind)).size, stamps = namesOf(others, 'stamp').length;
   const said = [
-    ...(layers.length ? [`the ${layers.length > 1 ? 'layers' : 'layer'} ${listed(layers)} will be empty`] : []),
+    ...(layers.length ? [`the ${layers.length > 1 ? 'layers' : 'layer'} ${listed(layers)} ${tense === 'will' ? 'will be' : layers.length > 1 ? 'are' : 'is'} empty`] : []),
     ...(others.length ? [`${describeParts(others)} ${kinds > 1 || stamps > 1 ? 'are' : 'is'} missing`] : []),
   ].join(', ');
   return `${said[0].toUpperCase()}${said.slice(1)}.`;

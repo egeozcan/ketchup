@@ -106,6 +106,8 @@ Projects are stored in the browser, on the device they are made on. To take one 
 
 **Open a file…** (`Ctrl/Cmd+O`), or dropping it anywhere on the window, opens such a file as a new project and never replaces one. A file that is damaged is opened as far as it can be read, once you agree to what would be missing. A picture opens as a project of its own size, too; dropped on the window it becomes a layer of the open drawing instead.
 
+**Back up all projects…** in the same menu makes one file of every project, as last saved, and all your brushes, for a new device or for safe keeping: browsers can lose what they store. Opening that file shows what is in it. Tick the projects you want back and press **Restore**; those that aren't in your list are ticked already, and so are your brushes if some are missing. Nothing you have is replaced: a project that is still here comes back beside it as a copy. A project that can't be read, when backing up or restoring, is named and doesn't keep the others from it.
+
 If the browser's storage is full or a project can't be stored for another reason, the message that says so offers a copy in a file, with what is on screen in it.
 
 ## Exporting

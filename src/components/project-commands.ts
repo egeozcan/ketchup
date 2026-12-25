@@ -1,10 +1,10 @@
 import { svg, type SVGTemplateResult } from 'lit';
 import type { DrawingContextValue } from '../contexts/drawing-context.js';
 import { MOD_KEY } from '../utils/platform.js';
-import { copyIcon, folderIcon } from './tool-icons.js';
+import { backupIcon, copyIcon, folderIcon } from './tool-icons.js';
 
 /** What the menus offer for projects, below the list of them. */
-export type ProjectCommand = 'new' | 'open' | 'save-copy';
+export type ProjectCommand = 'new' | 'open' | 'save-copy' | 'back-up';
 
 export interface ProjectCommandInfo {
   id: ProjectCommand;
@@ -21,6 +21,7 @@ export const PROJECT_COMMANDS: readonly ProjectCommandInfo[] = [
   { id: 'new', label: 'New project', short: 'New project', icon: svg`<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>` },
   { id: 'open', label: 'Open a file\u2026', short: 'Open a file\u2026', key: 'O', icon: folderIcon },
   { id: 'save-copy', label: 'Save a copy to a file\u2026', short: 'Save a copy\u2026', key: 'Shift+S', icon: copyIcon(18) },
+  { id: 'back-up', label: 'Back up all projects\u2026', short: 'Back up all\u2026', icon: backupIcon },
 ];
 
 export const shortcutOf = ({ key }: ProjectCommandInfo): string | undefined => key && MOD_KEY + key;

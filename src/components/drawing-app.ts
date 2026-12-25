@@ -22,7 +22,8 @@ import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectM
 import { stateBlobRefs } from '../storage/types.js';
 import { createLayerCanvas, canvasToBlob, freeCanvas, hasPaper, imageDataToBlob, makeLayerCanvas } from '../utils/canvas-helpers.js';
 import { FIRST_PAGE, HeldBlobs, addProject, brushInUse, noBrushes, storedContents, withoutUnnamed, type ProjectContents, type StoredState } from '../utils/project-contents.js';
-import { readKetchupFile, writeKetchupFile } from '../files/ketchup-file.js';
+import { makeBackup, restoreBackup, roomInStorage, summaryOf } from '../files/backup.js';
+import { readKetchupFile, writeKetchupFile, type KetchupBackup } from '../files/ketchup-file.js';
 import { checkContents, describeParts } from '../files/check-contents.js';
 import { BRUSH_NOT_ADDED, FileProblem, NOT_READ, UNKNOWN_KIND, asFileProblem, brushUnread, partsDamaged, quoted, withoutFeatures } from '../files/file-problem.js';
 import { readPictureFile, readProjectFile, type ReadProject } from '../files/open-file.js';
@@ -34,6 +35,8 @@ import {
 } from '../utils/layer-ops.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
 import { freshTools, toolSettingsRecord, toolsFromRecord } from '../utils/tool-settings-record.js';
+import { sortableDay } from '../utils/dates.js';
+import { freeName, freeProjectName } from '../utils/free-name.js';
 import { ADJUSTMENTS, sameAdjustment, type Adjustment } from '../engine/adjustments.js';
 import { descendants, imagePlace, paintPlace, repairStack, stackTree, whiteAround, type Place } from '../engine/layer-tree.js';
 import { planLayerPatches } from '../utils/layer-patches.js';
@@ -69,7 +72,7 @@ import './new-project-dialog.js';
 import './resize-image-dialog.js';
 import './resize-canvas-dialog.js';
 import type { NewProjectDialog } from './new-project-dialog.js';
-import { freeName, freeProjectName, screenSize } from './document-presets.js';
+import { screenSize } from './document-presets.js';
 import type { ResizeImageDialog } from './resize-image-dialog.js';
 import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
 import { IMMEDIATE_TRANSFORMS, imageCommandForKey, type ImageCommand } from './image-commands.js';
@@ -716,11 +719,14 @@ export class DrawingApp extends LitElement {
   /**
    * Closes the editor's forms: what they were filled in for is going away. Not
    * the one that shows a file being opened by that very opening, nor, where a
-   * project came `in`, those that were opened while it was waited for.
+   * project came `in`, those that were opened while it was waited for. What
+   * restores from a backup has nothing to do with the open project, and only
+   * goes as storage closes.
    */
   private _dismissForms(isIn = false) {
+    const fileDialog = this._openFileDialog, isApart = this._openingFile !== null || (fileDialog?.hasBackup && !this._updateRequired);
     for (const form of this._forms) {
-      if (!form || (this._openingFile !== null && form === this._openFileDialog) || (isIn && this._waitedDuring.get(form) === this._enterGeneration)) continue;
+      if (!form || (isApart && form === fileDialog) || (isIn && this._waitedDuring.get(form) === this._enterGeneration)) continue;
       form.dismiss();
     }
   }
@@ -971,7 +977,7 @@ export class DrawingApp extends LitElement {
     if (id) void this._library?.ensureTip(id);
   }
 
-  /** Brush changes being stored: a reload for an update, or closing storage, waits for them. */
+  /** Brush changes being stored, and what is restored from a backup: a reload for an update, or closing storage, waits for them. */
   private _brushOps = new Set<Promise<unknown>>();
 
   private _trackBrushOp<T>(op: Promise<T>): Promise<T> {
@@ -1447,7 +1453,7 @@ export class DrawingApp extends LitElement {
    */
   private async _beginSwitch(request: number, dropText = false): Promise<boolean> {
     // A file being read or opened was for another moment, unless this is for it.
-    if (request !== this._openingFile) this._openFileDialog?.dismiss();
+    if (request !== this._openingFile && !this._openFileDialog?.hasBackup) this._openFileDialog?.dismiss();
     this._switching = true;
     // What happened to the last project isn't news about the next.
     this._notice = '';
@@ -4556,9 +4562,10 @@ export class DrawingApp extends LitElement {
   private _projectCommand(command: ProjectCommand, projectId?: string) {
     if (this.embedded || this._betweenProjects || (this._updateRequired && !this._storageClosed)) return;
     if (command === 'save-copy') this._saveCopy(projectId);
-    // The rest leaves the open project, which this tab may only show.
+    // The rest leaves the open project, which this tab may only show, or stores and reads all of them.
     else if (this._storageClosed) return;
     else if (this._stranded) this._say(KEEP_FIRST);
+    else if (command === 'back-up') this._backUpAll();
     else if (command === 'new') this._askForNewProject();
     else this._pickFile();
   }
@@ -4587,21 +4594,59 @@ export class DrawingApp extends LitElement {
     if (!dialog || !project || dialog.open) return;
     const isLive = isOpen && this._hasContent;
     if (!isLive && this._storageClosed) return;
-    if (isLive) {
-      // Text being typed is on screen, and so is a stroke another finger or the pen still draws.
-      this.canvas.finishStroke();
-      this.canvas.commitPendingText();
-    }
+    if (isLive) this._finishForFile();
     this._noteWait(dialog);
     dialog.show({
       project: { id: project.id, name: project.name },
       waitingFor: isLive ? 'Saving the project\u2026' : 'Reading the project\u2026',
       contents: async signal => {
         if (!isLive) return this._holdingSaveLock(project.id, async () => ({ contents: await storedContents(this._backend!, project.id, this._library) }));
-        // What is stored needn't be encoded again. (Not tried where that fails: nothing of it would be there for the copy.)
-        if (!this._saveError && this._ownsProject(project.id)) await this._flushPendingSaveAndWait();
+        // What is stored needn't be encoded again.
+        await this._storeForFile(project.id);
         signal.throwIfAborted();
         return this._liveContents();
+      },
+      downloaded: name => this._sayDownloaded('Saved', name),
+    });
+  }
+
+  /** Text being typed is on screen, and so is a stroke another finger or the pen still draws. */
+  private _finishForFile() {
+    this.canvas.finishStroke();
+    this.canvas.commitPendingText();
+  }
+
+  /** Not tried where that fails: nothing of it would be there for a file. */
+  private async _storeForFile(id: string) {
+    if (!this._saveError && this._ownsProject(id)) await this._flushPendingSaveAndWait();
+  }
+
+  /** Offers all projects and the brush library in one file: each project as it was stored last, once the open one is stored. */
+  private _backUpAll() {
+    const dialog = this._saveFileDialog, open = this._currentProject, isLive = this._hasContent;
+    if (!dialog || !this._backend || dialog.open) return;
+    const { _backend: backend, _library: library } = this;
+    if (isLive) this._finishForFile();
+    this._noteWait(dialog);
+    dialog.show({
+      fileName: `Ketchup backup ${sortableDay()}`,
+      waitingFor: 'Reading your projects\u2026',
+      backup: async options => {
+        if (isLive && open) await this._storeForFile(open.id);
+        let lacksStamps: boolean | undefined;
+        const backup = await makeBackup({
+          projects: await backend.projects.list(), library,
+          read: async ({ id }) => {
+            if (!isLive || id !== open?.id || id !== this._currentProject?.id || !this._hasUnsavedWork()) {
+              return this._holdingSaveLock(id, () => storedContents(backend, id));
+            }
+            // What storage hasn't taken of the open one is on screen, and only there.
+            const live = await this._liveContents();
+            lacksStamps = live.lacksStamps;
+            return live.contents;
+          },
+        }, options);
+        return { ...backup, lacksStamps };
       },
       downloaded: name => this._sayDownloaded('Saved', name),
     });
@@ -4710,6 +4755,11 @@ export class DrawingApp extends LitElement {
         dialog.dismiss();
         return;
       }
+      if ('projects' in read) {
+        await this._restoreFrom(read, signal);
+        if (only) this._say(only);
+        return;
+      }
       for (const blob of read.contents.blobs.values()) size += blob.size;
       const notes = await this._openContents(read, signal, (done, total) => (
         dialog.progress(`Opening layer ${Math.min(done + 1, total)} of ${total}`, READING_SHARE + (1 - READING_SHARE) * done / total)));
@@ -4720,6 +4770,27 @@ export class DrawingApp extends LitElement {
       if (signal.aborted) return;
       dialog.fail((asFileProblem(err, { signal, size }) as FileProblem).message);
     }
+  }
+
+  /** Restores what the person chooses of a backup, beside what is here, and says what came of it. */
+  private async _restoreFrom(backup: KetchupBackup, signal: AbortSignal) {
+    const dialog = this._openFileDialog!, { _backend: backend, _library: library } = this;
+    const [projects, free] = await Promise.all([backend!.projects.list(), roomInStorage()]);
+    const choice = await dialog.choose({
+      backup, free, here: new Map(projects.map(({ id, updatedAt }) => [id, updatedAt])), lacksBrushes: library?.lacksAnyOf(backup.brushes) ?? false,
+    });
+    if (!choice) return;
+    const result = await this._trackBrushOp(restoreBackup(backup, choice, { backend: backend!, library }, {
+      signal, onStep: (step, share) => dialog.progress(step, share),
+    }));
+    if (result.projects.length) {
+      this._announceProjects();
+      await this._refreshProjects();
+    }
+    const isNothing = result.isCancelled && !result.projects.length && !result.brushes;
+    if (isNothing) dialog.dismiss();
+    // Closed in the middle (storage is, for one), it can't say what there is now.
+    else if (!dialog.restored(result, id => this._buildContextValue().switchProject(id))) this._notice = `${summaryOf(result)}.`;
   }
 
   /** Opens the project of a file once the open one is stored. Gives what the person should know of it. */

@@ -1,0 +1,194 @@
+// All projects and the brush library in one file, and out of it again: each
+// project, and each brush, whole or not at all.
+
+import type { BrushLibrary } from '../engine/brush-library.js';
+import { StorageClosedError, StorageNotFoundError, StorageQuotaError } from '../storage/errors.js';
+import type { ProjectMeta, StorageBackend } from '../storage/types.js';
+import { freeName } from '../utils/free-name.js';
+import { addProject, libraryContents, noBrushes, type LibraryContents, type ProjectContents } from '../utils/project-contents.js';
+import { Slices, type SliceOptions } from '../utils/slices.js';
+import { checkContents, whatIsLost, withoutParts } from './check-contents.js';
+import {
+  DAMAGED, FileProblem, NOTHING_TO_BACK_UP, NOT_READ, NOT_STORED, PROJECT_DAMAGED, STORAGE_FULL, TOO_OLD_BROWSER, asFileProblem, quoted,
+} from './file-problem.js';
+import { writeBackup, type BackupProject, type KetchupBackup, type WrittenBackup } from './ketchup-file.js';
+
+export interface BackupSource {
+  /** All there are, the one changed last first. */
+  projects: readonly ProjectMeta[];
+  /** One of them as it was stored last. */
+  read: (project: ProjectMeta) => Promise<ProjectContents>;
+  library: BrushLibrary | undefined;
+}
+
+export interface Backup extends WrittenBackup {
+  /** The library couldn't be read at all, so whether there are brushes isn't known. */
+  lacksBrushes: boolean;
+}
+
+/** Everything in one file. What can't be read of it is left out and named; `onProgress` is told in projects. */
+export async function makeBackup({ projects, read, library }: BackupSource, options: SliceOptions = {}): Promise<Backup> {
+  const slices = new Slices(options), found: ProjectContents[] = [], unread: string[] = [];
+  /** Whether to go on without what couldn't be read. */
+  const goesOn = (error: unknown) => {
+    options.signal?.throwIfAborted();
+    if (error instanceof StorageClosedError) throw error;
+    console.error('Could not read something for a backup:', error);
+  };
+  for (const [i, project] of projects.entries()) {
+    slices.progress(i, projects.length);
+    await slices.pause();
+    try {
+      found.push(await read(project));
+    } catch (error) {
+      if (error instanceof StorageNotFoundError) continue; // deleted since
+      goesOn(error);
+      unread.push(project.name);
+    }
+  }
+  slices.progress(projects.length, projects.length);
+  let brushes: LibraryContents = { brushes: noBrushes(), blobs: new Map(), unread: [] }, lacksBrushes = false;
+  try {
+    // Anew, as it is empty here if it couldn't be read as the app started.
+    await library?.load();
+    if (library) brushes = await libraryContents(library, options);
+  } catch (error) {
+    goesOn(error);
+    lacksBrushes = true;
+  }
+  const written = await writeBackup(found, brushes, options);
+  if (written.projects + written.brushes === 0) throw new FileProblem(NOTHING_TO_BACK_UP);
+  return { ...written, unread: [...unread, ...written.unread], lacksBrushes };
+}
+
+export interface RestoreChoice {
+  projects: readonly BackupProject[];
+  brushes: boolean;
+}
+
+export interface RestoredProject {
+  id: string;
+  thumbnail: Blob | null;
+  /** The one it has here. */
+  name: string;
+  /** What of it was damaged, as a sentence. */
+  damage: string | null;
+}
+
+/** What came of restoring from a backup. */
+export interface Restored {
+  /** How many projects there were to be. */
+  wanted: number;
+  projects: RestoredProject[];
+  /** Those that can't be, and why. */
+  failed: { name: string; thumbnail: Blob | null; why: string }[];
+  /** How many brushes were added; null if they weren't to be. */
+  brushes: number | null;
+  brushesLeftOut: string[];
+  /** Why it ended before all was done. */
+  ended: string | null;
+  /** It was called off before all was done. */
+  isCancelled: boolean;
+}
+
+export const countOf = (projects: number): string => `${projects} ${projects === 1 ? 'project' : 'projects'}`;
+export const brushesAdded = (n: number): string => `${n || 'No'} ${n === 1 ? 'brush' : 'brushes'} added to yours`;
+
+/** What came of it, in a line. */
+export function summaryOf({ wanted, projects: { length }, brushes }: Restored): string {
+  return wanted ? `${length < wanted ? `${length} of ` : ''}${countOf(wanted)} restored` : brushesAdded(brushes ?? 0);
+}
+
+export interface RestoreOptions {
+  signal?: AbortSignal;
+  /** Told what is being done, and how much of all that is done, 0 to 1. */
+  onStep?: (what: string, share: number) => void;
+}
+
+/** What is to be restored takes in the file, and so about in storage. */
+export function sizeOfChoice({ blobs }: KetchupBackup, { projects, brushes }: RestoreChoice): number {
+  const own = brushes ? [...blobs.values()] : [];
+  return [...own, ...projects].reduce((sum, { size }) => sum + size, 0);
+}
+
+/** How many bytes the browser has room for by its own rough reckoning; null where it doesn't say. */
+export async function roomInStorage(): Promise<number | null> {
+  try {
+    const { quota, usage } = await navigator.storage.estimate();
+    return quota === undefined || usage === undefined ? null : Math.max(0, quota - usage);
+  } catch {
+    return null;
+  }
+}
+
+/** Problems that whatever comes next would have as well. */
+const ENDS_ALL: readonly string[] = [NOT_READ, NOT_STORED, TOO_OLD_BROWSER];
+
+/**
+ * Adds what was chosen of a backup: the brushes first, then one project after
+ * another, each checked like one that is opened and stored in one step. A
+ * project keeps its id and dates, unless there is one with that id here, which
+ * it then comes in beside, as a copy. Nothing that is here is changed. It
+ * never fails: what is done by the time it has to end stays, and is told.
+ */
+export async function restoreBackup(
+  backup: KetchupBackup, choice: RestoreChoice, { backend, library }: { backend: StorageBackend; library: BrushLibrary | undefined }, { signal, onStep }: RestoreOptions = {},
+): Promise<Restored> {
+  const { projects } = choice, all = sizeOfChoice(backup, choice) || 1;
+  const result: Restored = { wanted: projects.length, projects: [], failed: [], brushes: null, brushesLeftOut: [], ended: null, isCancelled: false };
+  let done = 0;
+  try {
+    if (choice.brushes && library) {
+      const step = 'Restoring your brushes', size = sizeOfChoice(backup, { projects: [], brushes: true });
+      result.brushes = 0;
+      onStep?.(step, 0);
+      // Anew, as it would take those that are here for missing if it couldn't be read before.
+      await library.load();
+      const leftOut = await library.restore(backup.brushes, backup.blobs, {
+        signal,
+        onProgress: (added, missing) => {
+          result.brushes = added;
+          onStep?.(step, size / all * added / missing);
+        },
+      });
+      result.brushesLeftOut = [...new Set([...backup.leftOut, ...leftOut])];
+      done = size;
+    }
+    const names = (await backend.projects.list()).map(({ name }) => name);
+    for (const [i, project] of projects.entries()) {
+      signal?.throwIfAborted();
+      const { name } = project.meta, step = `Restoring ${quoted(name)} (${i + 1} of ${projects.length})`;
+      const tell = (share: number) => onStep?.(step, (done + project.size * share) / all);
+      tell(0);
+      try {
+        result.projects.push(await restoreProject(project, backend, names, signal, tell));
+      } catch (error) {
+        signal?.throwIfAborted();
+        const { message, cause } = asFileProblem(error, { size: project.size }) as FileProblem;
+        if (cause instanceof StorageQuotaError || ENDS_ALL.includes(message)) throw error;
+        result.failed.push({ name, thumbnail: project.thumbnail, why: message === DAMAGED ? PROJECT_DAMAGED : message });
+      }
+      done += project.size;
+    }
+  } catch (error) {
+    result.isCancelled = signal?.aborted === true;
+    if (!result.isCancelled) result.ended = error instanceof StorageQuotaError ? STORAGE_FULL : (asFileProblem(error) as FileProblem).message;
+  }
+  return result;
+}
+
+/** How much of the work on a project is checking it. */
+const CHECKING_SHARE = 0.8;
+
+async function restoreProject(
+  project: BackupProject, backend: StorageBackend, names: string[], signal: AbortSignal | undefined, tell: (share: number) => void,
+): Promise<RestoredProject> {
+  const contents = await project.read({ signal });
+  const damaged = await checkContents(contents, { signal, onProgress: (done, total) => tell(CHECKING_SHARE * done / total) });
+  const sound = damaged.length ? await withoutParts(contents, damaged) : contents;
+  const { id } = sound.meta, isHere = id !== undefined && await backend.projects.get(id) !== null;
+  const name = isHere ? freeName(sound.meta.name, names) : sound.meta.name;
+  const added = await addProject(backend, { ...sound, meta: { ...sound.meta, name } }, signal);
+  names.push(name);
+  return { id: added.id, thumbnail: project.thumbnail, name, damage: damaged.length ? whatIsLost(damaged, 'is') : null };
+}

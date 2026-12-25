@@ -8,7 +8,8 @@ import type { ResizeImageDialog } from '../src/components/resize-image-dialog.ts
 import { describeSides, type ResizeCanvasDialog } from '../src/components/resize-canvas-dialog.ts';
 import type { NewProjectDialog } from '../src/components/new-project-dialog.ts';
 import { drawingContext, type DrawingContextValue } from '../src/contexts/drawing-context.ts';
-import { freeProjectName, screenSize } from '../src/components/document-presets.ts';
+import { screenSize } from '../src/components/document-presets.ts';
+import { freeProjectName } from '../src/utils/free-name.ts';
 import { makeAppCanvasStub, makeCanvas, makeState, polyfillModalDialogs } from './helpers.ts';
 
 beforeAll(async () => {

@@ -425,7 +425,7 @@ describe('a project there isn\u2019t enough memory for', () => {
     // As at a start: no project before it.
     await s.app._enterProject(a.meta, () => s.app._loadProject(a.meta.id), true);
     await s.app.updateComplete;
-    expect(s.buttons().map(b => b.textContent!.trim())).toEqual(['Try again', 'New project', 'Open a file\u2026', 'Save a copy\u2026']);
+    expect(s.buttons().map(b => b.textContent!.trim())).toEqual(['Try again', 'New project', 'Open a file\u2026', 'Save a copy\u2026', 'Back up all\u2026']);
     s.buttons()[1].click();
     const dialog = s.app.shadowRoot.querySelector('new-project-dialog');
     await vi.waitFor(() => expect(dialog.open).toBe(true));
@@ -446,7 +446,7 @@ describe('a project there isn\u2019t enough memory for', () => {
       await s.app.updateComplete;
       return s.buttons().map(b => b.textContent!.trim());
     };
-    expect(await labels({})).toEqual(['Try again', 'New project', 'Open a file\u2026', 'Save a copy\u2026']);
+    expect(await labels({})).toEqual(['Try again', 'New project', 'Open a file\u2026', 'Save a copy\u2026', 'Back up all\u2026']);
     expect(await labels({ _state: { ...s.app._state, childMode: true } })).toEqual(['Try again']);
     expect(await labels({ _state: { ...s.app._state, childMode: false }, embedded: true })).toEqual(['Try again']);
     s.app.embedded = false;

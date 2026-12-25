@@ -10,7 +10,7 @@ import { Slices } from '../utils/slices.js';
 import { generateUUID } from '../utils/uuid.js';
 import { checkContents, whatIsLost, withoutParts } from './check-contents.js';
 import { FileProblem, UNREADABLE_PICTURE, pictureTooLarge, veryLarge, withoutFeatures } from './file-problem.js';
-import { readKetchupFile } from './ketchup-file.js';
+import { openKetchupFile, type KetchupBackup } from './ketchup-file.js';
 import { pictureSize } from './sniff.js';
 
 /** What the person is asked before a file is opened that won't be all it was, or may be too much. */
@@ -34,9 +34,11 @@ export interface ReadProject {
   leftOut: string[];
 }
 
-/** The project of a Ketchup file; null if the person left it at a question. */
-export async function readProjectFile(file: Blob, { signal, onStep, ask }: ReadingOptions): Promise<ReadProject | null> {
-  const { contents, unknown, leftOut, isLarge } = await readKetchupFile(file, { signal });
+/** The project of a Ketchup file, or the backup that it is, of which only the list has been read; null if the person left it at a question. */
+export async function readProjectFile(file: Blob, { signal, onStep, ask }: ReadingOptions): Promise<ReadProject | KetchupBackup | null> {
+  const found = await openKetchupFile(file, { signal });
+  if ('projects' in found) return found;
+  const { contents, unknown, leftOut, isLarge } = found;
   const { layers, canvasWidth, canvasHeight } = contents.state;
   if (unknown.length || isLarge) {
     const sentences = [

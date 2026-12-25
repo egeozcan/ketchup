@@ -1304,7 +1304,7 @@ describe('one tab edits a project at a time', () => {
     const build = (app as any)._buildContextValue.bind(app);
     vi.spyOn(app as any, '_buildContextValue').mockImplementation(() => ({ ...build(), switchProject }));
     const buttons = () => [...app.shadowRoot!.querySelectorAll<HTMLButtonElement>('.read-only button')];
-    const texts = () => buttons().map(b => b.textContent!.trim()), commands = ['New project', 'Open a file\u2026', 'Save a copy\u2026'];
+    const texts = () => buttons().map(b => b.textContent!.trim()), commands = ['New project', 'Open a file\u2026', 'Save a copy\u2026', 'Back up all\u2026'];
     Object.assign(app as any, {
       _projectList: [current, other], _isMobile: true, _readOnly: true, _opening: true, _switching: true,
     });

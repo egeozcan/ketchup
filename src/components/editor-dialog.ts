@@ -366,6 +366,11 @@ export abstract class EditorDialog extends LitElement {
     }
   }
 
+  /** Escape was pressed. */
+  protected _cancel() {
+    this._close();
+  }
+
   protected _close() {
     if (!this._open) return;
     this._open = false;
@@ -442,7 +447,7 @@ export abstract class EditorDialog extends LitElement {
         tabindex="-1"
         aria-labelledby="title"
         aria-describedby=${subtitle ? 'subtitle' : 'title'}
-        @cancel=${(e: Event) => { e.preventDefault(); this._close(); }}
+        @cancel=${(e: Event) => { e.preventDefault(); this._cancel(); }}
         @close=${(e: Event) => { if (this._open && !(e.target as HTMLDialogElement).open) this._close(); }}
         @keydown=${this._onKeydown}
       >

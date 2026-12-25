@@ -1,12 +1,14 @@
 import { html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
+import type { Backup } from '../files/backup.js';
 import { checkContents, describeParts, withoutParts } from '../files/check-contents.js';
-import { DAMAGED, FileProblem, quoted, whyNotSaved } from '../files/file-problem.js';
+import { BRUSHES_UNREAD, DAMAGED, FileProblem, noRoomInFile, notInFile, quoted, whyNotSaved } from '../files/file-problem.js';
 import { KETCHUP_TYPE, writeKetchupFile } from '../files/ketchup-file.js';
 import { canShareFile, downloadFile, shareFile } from '../utils/download.js';
 import { exportFileBaseName, formatFileSize, loadExportChoices, saveExportChoices, type ExportProject } from '../utils/export-image.js';
 import type { ProjectContents } from '../utils/project-contents.js';
+import type { SliceOptions } from '../utils/slices.js';
 import { EditorDialog } from './editor-dialog.js';
 import { copyIcon } from './tool-icons.js';
 
@@ -27,6 +29,18 @@ export interface CopySource {
   downloaded: (fileName: string) => void;
 }
 
+/** Those of the open project, where that is taken as it is on screen, may be what can't be read. */
+type OfferedBackup = Backup & { lacksStamps?: boolean };
+
+/** All projects, in one file. */
+export interface BackupRequest {
+  /** What it is called unless another name is typed. */
+  fileName: string;
+  waitingFor: string;
+  backup: (options: SliceOptions) => Promise<OfferedBackup>;
+  downloaded: (fileName: string) => void;
+}
+
 interface Copy extends CopyContents {
   file: Blob;
   /** The parts that are left out because they can't be read, as a sentence lists them. */
@@ -39,9 +53,10 @@ const EXTENSION = '.ketchup';
 export const copyFileName = (typed: string): string => `${exportFileBaseName(withoutExtension(typed))}${EXTENSION}`;
 const withoutExtension = (typed: string) => typed.replace(/\.ketchup\s*$/i, '');
 
+const count = (n: number, what: string, several = `${what}s`) => `${n} ${n === 1 ? what : several}`;
+
 /** Says how much goes along, and which of it people may not expect in it: "8 layers, 3 recent stamps, brush "Dry ink"". */
 export function describeContents({ state: { layers }, stamps, brushes }: ProjectContents): string {
-  const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
   const [brush] = brushes.presets;
   return [
     count(layers.filter(layer => layer.kind !== 'group').length, 'layer'),
@@ -50,7 +65,16 @@ export function describeContents({ state: { layers }, stamps, brushes }: Project
   ].join(', ');
 }
 
-/** Makes a file of a project, and says what is in it before it is downloaded or shared. */
+const describeBackup = ({ projects, brushes }: Backup) => (
+  [...(projects ? [count(projects, 'project')] : []), ...(brushes ? [count(brushes, 'brush', 'brushes')] : [])].join(', '));
+
+/** What people would look for in a backup and not find, in sentences. */
+const missingFrom = ({ unread, noRoomFor, brushesLeftOut, lacksBrushes }: Backup) => [
+  ...(unread.length ? [notInFile('project', unread)] : []), ...(noRoomFor.length ? [noRoomInFile(noRoomFor)] : []),
+  ...(lacksBrushes ? [BRUSHES_UNREAD] : brushesLeftOut.length ? [notInFile('brush', brushesLeftOut)] : []),
+];
+
+/** Makes a file of a project, or of all of them, and says what is in it before it is downloaded or shared. */
 @customElement('save-file-dialog')
 export class SaveFileDialog extends EditorDialog {
   static override styles = [EditorDialog.dialogStyles, css`
@@ -59,6 +83,10 @@ export class SaveFileDialog extends EditorDialog {
       grid-template-columns: 6rem minmax(0, 1fr);
       gap: 1rem;
       align-items: center;
+    }
+    /* No picture: the name has the date at its end, which needs the room. */
+    .copy.backup {
+      grid-template-columns: minmax(0, 1fr);
     }
     .picture {
       display: flex;
@@ -148,30 +176,39 @@ export class SaveFileDialog extends EditorDialog {
       font-size: 0.8125rem;
       overflow-wrap: anywhere;
     }
+    .damaged p {
+      margin: 0;
+    }
+    .damaged p + p {
+      margin-top: 0.5rem;
+    }
   `];
 
   protected override readonly _firstField = '.primary';
 
   @state() private _name = '';
   @state() private _copy: Copy | null = null;
+  @state() private _backup: OfferedBackup | null = null;
+  /** How far a backup is, once there is something to say. */
+  @state() private _progress = '';
   @state() private _failed = false;
   @state() private _sharing = false;
   @state() private _picture: string | null = null;
-  private _source: CopySource | null = null;
+  private _source: CopySource | BackupRequest | null = null;
   private _making: AbortController | null = null;
 
-  /** Opens for a project and makes the file, which nothing is lost of by closing it. */
-  show(source: CopySource) {
+  /** Opens for a project, or for all of them, and makes the file, which nothing is lost of by closing it. */
+  show(source: CopySource | BackupRequest) {
     this._close();
     this._source = source;
-    this._name = loadExportChoices(source.project).copyName ?? exportFileBaseName(source.project.name);
+    this._name = 'backup' in source ? source.fileName : loadExportChoices(source.project).copyName ?? exportFileBaseName(source.project.name);
     this._show();
     void this._make(source);
   }
 
   protected override _close() {
     this._making?.abort();
-    this._making = this._source = this._copy = null;
+    this._making = this._source = this._copy = this._backup = null;
     this._sharing = false;
     this._setPicture(null);
     super._close();
@@ -182,11 +219,21 @@ export class SaveFileDialog extends EditorDialog {
     this._picture = picture ? URL.createObjectURL(picture) : null;
   }
 
-  private async _make(source: CopySource) {
+  private get _file(): Blob | undefined {
+    return (this._copy ?? this._backup)?.file;
+  }
+
+  private async _make(source: CopySource | BackupRequest) {
     const { signal } = this._making = new AbortController();
-    this._copy = this._failure = null;
+    this._copy = this._backup = this._failure = null;
     this._failed = false;
+    this._progress = '';
     try {
+      if ('backup' in source) {
+        const backup = await source.backup({ signal, onProgress: (done, total) => { if (!signal.aborted) this._progress = `${done} of ${total}`; } });
+        if (!signal.aborted) this._backup = backup;
+        return;
+      }
       const { contents, lacksStamps } = await source.contents(signal);
       const file = await writeKetchupFile(contents, { signal });
       if (signal.aborted) return;
@@ -197,7 +244,7 @@ export class SaveFileDialog extends EditorDialog {
       if (signal.aborted) return;
       this._copy = null;
       this._failed = true;
-      this._failure = whyNotSaved(err);
+      this._failure = whyNotSaved(err, 'backup' in source);
     }
   }
 
@@ -224,28 +271,31 @@ export class SaveFileDialog extends EditorDialog {
   protected override _apply() {
     const source = this._source;
     if (this._failed) void this._make(source!);
-    if (!source || !this._copy || this._sharing) return;
-    const file = this._file(this._copy);
+    if (!source || !this._file || this._sharing) return;
+    const file = this._named(source, this._file);
     downloadFile(file);
     this._remember(source);
     this._close();
     source.downloaded(file.name);
   }
 
-  private _file({ file }: Copy): File {
-    return new File([file], copyFileName(this._name), { type: KETCHUP_TYPE });
+  private _named(source: CopySource | BackupRequest, file: Blob): File {
+    const name = 'backup' in source && !withoutExtension(this._name).trim() ? source.fileName : this._name;
+    return new File([file], copyFileName(name), { type: KETCHUP_TYPE });
   }
 
-  private _remember({ project }: CopySource) {
+  private _remember(source: CopySource | BackupRequest) {
+    if ('backup' in source) return; // the next one has another date
+    const { project } = source;
     saveExportChoices(project, { ...loadExportChoices(project), copyName: withoutExtension(this._name).trim() });
   }
 
   private async _share() {
-    const source = this._source, copy = this._copy;
-    if (!source || !copy || this._sharing) return;
+    const source = this._source, file = this._file;
+    if (!source || !file || this._sharing) return;
     this._failure = null;
     this._sharing = true;
-    const came = await shareFile(this._file(copy));
+    const came = await shareFile(this._named(source, file));
     if (came === 'shared') this._remember(source);
     if (this._source !== source) return;
     this._sharing = false;
@@ -254,10 +304,11 @@ export class SaveFileDialog extends EditorDialog {
   }
 
   override render() {
-    const copy = this._copy, waiting = !copy || this._sharing;
-    return this._renderDialog('Save a copy to a file', null, html`
-      <div class="copy">
-        <div class="picture">${this._picture ? html`<img src=${this._picture} alt="" />` : copyIcon(28)}</div>
+    const source = this._source, copy = this._copy, backup = this._backup, file = this._file, waiting = !file || this._sharing;
+    const isBackup = source !== null && 'backup' in source;
+    return this._renderDialog(isBackup ? 'Back up all projects' : 'Save a copy to a file', null, html`
+      <div class="copy ${isBackup ? 'backup' : ''}">
+        ${isBackup ? '' : html`<div class="picture">${this._picture ? html`<img src=${this._picture} alt="" />` : copyIcon(28)}</div>`}
         <div>
           <label for="name" class="field-label">File name</label>
           <label class="name">
@@ -266,17 +317,19 @@ export class SaveFileDialog extends EditorDialog {
             <span>${EXTENSION}</span>
           </label>
           <div class="facts" role="status">
-            ${copy ? html`<strong>${formatFileSize(copy.file.size)}</strong><br>${describeContents(copy.contents)}`
-              : this._failed ? '' : html`<span class="waiting">${this._source?.waitingFor}</span>`}
+            ${file ? html`<strong>${formatFileSize(file.size)}</strong><br>${copy ? describeContents(copy.contents) : describeBackup(backup!)}`
+              : this._failed ? '' : html`<span class="waiting">${source?.waitingFor} <span aria-hidden="true">${this._progress}</span></span>`}
           </div>
         </div>
       </div>
       ${copy?.without ? html`<p class="damaged" role="alert">Part of this project can't be read: ${copy.without}.</p>` : ''}
-      ${copy?.lacksStamps ? html`<p class="note">Its recent stamps can't be read now, so they aren't in the file.</p>` : ''}
+      ${(copy ?? backup)?.lacksStamps ? html`
+        <p class="note">${copy ? 'Its' : "The open project's"} recent stamps can't be read now, so they aren't in the file.</p>` : ''}
+      ${backup && missingFrom(backup).length ? html`<div class="damaged" role="alert">${missingFrom(backup).map(sentence => html`<p>${sentence}</p>`)}</div>` : ''}
       <p class="note">Undo steps stay on this device.</p>
     `, html`
       <button type="button" class="cancel" @click=${() => this._close()}>Cancel</button>
-      ${copy && canShareFile(this._file(copy)) ? html`
+      ${file && canShareFile(this._named(source!, file)) ? html`
         <button type="button" class="share" aria-disabled=${waiting} @click=${() => this._share()}>Share…</button>` : ''}
       <button type="button" class="primary" aria-disabled=${waiting && !this._failed} @click=${() => this._apply()}>
         ${this._failed ? 'Try again' : copy?.without ? 'Save what can be read' : 'Download'}
