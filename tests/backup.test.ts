@@ -301,7 +301,7 @@ describe('a restore that ends before all is done', () => {
     fail(4, new DOMException('gone', 'NotReadableError'));
     const result = await to.restore(backup);
     expect(result.projects.map(({ name }) => name)).toEqual(['G', 'E', 'D']);
-    expect(result.failed).toMatchObject([{ name: 'F', why: 'This project is too large for this device' }]);
+    expect(result.failed).toMatchObject([{ name: 'F', why: 'This project is too large for this device.' }]);
     expect(result.ended).toBe("The file couldn't be read to the end. Is it still there?");
   });
 

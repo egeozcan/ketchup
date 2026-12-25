@@ -14,7 +14,7 @@ import type { PlannedLayer } from './layers.js';
 import { bytesOf, makeMask } from './masks.js';
 import type { Notes } from './notes.js';
 import type { Grid, Page } from './page.js';
-import { pixelsOf, type Pixels } from './pixels.js';
+import { pixelsOf } from './pixels.js';
 import type { PsdStructure } from './read.js';
 
 /** A layer and the group it is in. */

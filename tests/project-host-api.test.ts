@@ -248,7 +248,7 @@ describe('what can\u2019t be opened', () => {
       };
       return other();
     }],
-    ['no memory for its layers', 'This project is too large for this device', async s => {
+    ['no memory for its layers', 'This project is too large for this device.', async s => {
       // Beside the open one, nor alone.
       vi.spyOn(s.app, '_readStored').mockRejectedValueOnce(new RangeError('no canvas')).mockRejectedValueOnce(new RangeError('no canvas'));
       return other();

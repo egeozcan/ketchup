@@ -6,7 +6,6 @@ import type { Slices } from '../../utils/slices.js';
 import { Mask, MASK_TILE, MASK_TILE_BYTES, greyMask, normaliseTile, tilesAlong, type MaskTile } from '../mask.js';
 import { areaInside, multiply, soften, softenKernel } from '../mask-ops.js';
 import { FileBytes, openChannel } from './channels.js';
-import type { Plane } from './colour.js';
 import { PSD_LIMITS } from './limits.js';
 import type { NoteKind } from './notes.js';
 import { drawOutline, flattened, isWholeBeyond, isWholePage, type Outline } from './outline.js';

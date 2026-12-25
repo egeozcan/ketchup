@@ -63,8 +63,10 @@ describe('a save that fails for want of space', () => {
     await failingSave(app, new StorageQuotaError('full'));
     Object.assign(app, { _isMobile: isMobile, _notice: 'Exported.' });
     await app.updateComplete;
-    const shown = [...app.shadowRoot!.querySelector('.notices')!.children].map(el => el.className);
-    expect(shown).toEqual(['save-banner actionable', 'notice']);
+    const notices = app.shadowRoot!.querySelector('.notices')!;
+    expect([...notices.children].map(el => el.className)).toEqual(['save-banner actionable', 'notice']);
+    // As wide as the canvas at the most: a long one would lie on the layers panel's buttons.
+    expect(notices.parentElement!.className).toBe('canvas-area');
     expect(app.shadowRoot!.querySelectorAll('.save-banner')).toHaveLength(1);
     (app as any)._clearSaveError();
   });

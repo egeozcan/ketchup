@@ -348,12 +348,12 @@ describe('a PSD that is too large', () => {
       await app.choose(0);
       await runs.flat[i].fail(none());
     }
-    await expect(app.result).rejects.toThrow('This project is too large for this device');
+    await expect(app.result).rejects.toThrow('This project is too large for this device.');
 
     const other = file({ scale: 2, leastScale: 2, hasPicture: false, saved: async () => null, certain: true }), asked = opening(other.plan);
     await settle();
     for (let i = 0; i < 7; i++) await other.runs.layers[i].fail(none());
-    await expect(asked.result).rejects.toThrow('This project is too large for this device');
+    await expect(asked.result).rejects.toThrow('This project is too large for this device.');
     expect(other.runs.layers.at(-1)!.scale).toBe(8);
   });
 

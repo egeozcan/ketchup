@@ -4,7 +4,7 @@ import type { PixelRect } from '../../utils/image-diff.js';
 import type { Slices } from '../../utils/slices.js';
 import type { Mask } from '../mask.js';
 import { FileBytes, openChannel, type ChannelReader } from './channels.js';
-import type { FileColours, Plane, Rgb } from './colour.js';
+import type { FileColours, Plane } from './colour.js';
 import type { Content } from './layers.js';
 import { withLook } from './masks.js';
 import { drawOutline, flattened } from './outline.js';

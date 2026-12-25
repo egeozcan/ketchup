@@ -6099,30 +6099,30 @@ export class DrawingApp extends LitElement {
             `}
           </div>
         ` : ''}
-        ${this._notice || this._showUpdateNotice || this._saveError ? html`
-          <div class="notices" style=${this._isMobile && this._chipBottom ? `top: ${this._chipBottom + 8}px` : ''}>
-            ${this._renderSaveBanner()}
-            ${this._showUpdateNotice ? html`
-              <div class="notice" role="status">
-                <span>A new version of Ketchup is ready.</span>
-                <button class="notice-action" @click=${() => { void this._reloadForUpdate(); }}>Reload</button>
-                <button aria-label="Dismiss" @click=${() => { this._updateNoticeDismissed = true; }}>×</button>
-              </div>
-            ` : ''}
-            ${this._notice ? html`
-              <div class="notice" role="status">
-                <span>${this._notice}</span>
-                ${this._noticeButton?.of === this._notice ? html`
-                  <button class="notice-action" @click=${() => this._pressNotice()}>${this._noticeButton.label}</button>
-                ` : ''}
-                <button aria-label="Dismiss" @click=${() => { this._notice = ''; }}>×</button>
-              </div>
-            ` : ''}
-          </div>
-        ` : ''}
         ${this._drops.offered !== null ? html`<div class="drop-frame">${this._drops.offered ? html`<span>${this._drops.offered}</span>` : ''}</div>` : ''}
         <app-toolbar ?inert=${this._readOnly || this._switching || this._replacing}></app-toolbar>
         <div class="canvas-area">
+          ${this._notice || this._showUpdateNotice || this._saveError ? html`
+            <div class="notices" style=${this._isMobile && this._chipBottom ? `top: ${this._chipBottom + 8}px` : ''}>
+              ${this._renderSaveBanner()}
+              ${this._showUpdateNotice ? html`
+                <div class="notice" role="status">
+                  <span>A new version of Ketchup is ready.</span>
+                  <button class="notice-action" @click=${() => { void this._reloadForUpdate(); }}>Reload</button>
+                  <button aria-label="Dismiss" @click=${() => { this._updateNoticeDismissed = true; }}>×</button>
+                </div>
+              ` : ''}
+              ${this._notice ? html`
+                <div class="notice" role="status">
+                  <span>${this._notice}</span>
+                  ${this._noticeButton?.of === this._notice ? html`
+                    <button class="notice-action" @click=${() => this._pressNotice()}>${this._noticeButton.label}</button>
+                  ` : ''}
+                  <button aria-label="Dismiss" @click=${() => { this._notice = ''; }}>×</button>
+                </div>
+              ` : ''}
+            </div>
+          ` : ''}
           <drawing-canvas
             .covered=${adjusted && !isSheet ? AdjustmentEditor.COVERS : 0}
             ?inert=${this._readOnly || this._switching || this._replacing}
