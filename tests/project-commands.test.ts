@@ -46,6 +46,26 @@ describe('the desktop\u2019s project menu', () => {
     expect(root.querySelector('.project-dropdown')).toBeNull();
   });
 
+  it('is there with every tool, also while something is transformed, but not embedded', async () => {
+    const s = await app(), settings = s.app.shadowRoot.querySelector('tool-settings'), bar = settings.shadowRoot as ShadowRoot;
+    s.draw(1);
+    for (const tool of ['pencil', 'move', 'crop', 'text', 'fill', 'rectangle', 'stamp', 'select'] as const) {
+      s.app._buildContextValue().setTool(tool);
+      await s.app.updateComplete;
+      await settings.updateComplete;
+      expect([tool, bar.querySelector('.project-name-btn')?.getAttribute('aria-label')]).toEqual([tool, 'Project Untitled']);
+    }
+    press(s.app, 't');
+    expect(s.app._buildContextValue().transformActive).toBe(true);
+    const { commands } = await menu(s);
+    expect(commands()).toHaveLength(PROJECT_COMMANDS.length);
+    s.app.embedded = true;
+    s.app.requestUpdate();
+    await s.app.updateComplete;
+    await settings.updateComplete;
+    expect(bar.querySelector('.project-name-btn')).toBeNull();
+  });
+
   it('has a copy, a new name and the bin for each project', async () => {
     const s = await app();
     await s.create('Dragon');

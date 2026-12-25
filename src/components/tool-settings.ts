@@ -20,7 +20,7 @@ import { MAX_STAMP_SIZE, MIN_STAMP_SIZE } from '../tools/stamp-size.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { CROP_RATIOS } from '../tools/crop.js';
 import { FONT_FAMILIES, MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
-import { copyIcon, toolIcons, toolLabels, toolShortcuts, trashIcon } from './tool-icons.js';
+import { copyIcon, projectsIcon, toolIcons, toolLabels, toolShortcuts, trashIcon } from './tool-icons.js';
 import { PROJECT_COMMANDS, askToDelete, shortcutOf, type ProjectCommand } from './project-commands.js';
 import { usesSymmetry } from './symmetry-overlay.js';
 import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
@@ -373,6 +373,11 @@ export class ToolSettings extends LitElement {
 
     .project-name-btn:hover {
       background: #555;
+    }
+
+    /* In place of the name where there is no room for that. */
+    .project-name-btn > svg {
+      display: none;
     }
 
     .project-name,
@@ -1225,6 +1230,23 @@ export class ToolSettings extends LitElement {
       }
     }
 
+    /* What there is to select with, or the numbers of a transform, need more room than other tools' settings. */
+    @media (max-width: 1460px) {
+      :host(:not([mobile])) .tight .project-name-btn {
+        max-width: 6.5rem;
+      }
+    }
+
+    @media (max-width: 1380px) {
+      .tight .project-name {
+        display: none;
+      }
+
+      .tight .project-name-btn > svg {
+        display: block;
+      }
+    }
+
     @media (max-width: 1400px) {
       :host(:not([mobile])) .brush-trigger-label {
         display: none;
@@ -1254,6 +1276,11 @@ export class ToolSettings extends LitElement {
 
       :host(:not([mobile])) .project-name-btn {
         max-width: 6.5rem;
+      }
+
+      /* Each group has its heading. */
+      :host(:not([mobile])) .transform-section + .separator {
+        display: none;
       }
     }
 
@@ -2810,46 +2837,16 @@ export class ToolSettings extends LitElement {
     `;
   }
 
-  override render() {
-    if (!this._ctx.value) return html``;
-
-    const state = this.ctx.state;
-    const { strokeColor, fillColor, useFill, activeTool, stampImage, stampSize, brush } = state;
-    const userPresets = this.ctx.userPresets ?? [];
-    const knownPreset = BRUSH_PRESETS.find(p => p.id === state.activePreset)
-      ?? userPresets.find(p => p.id === state.activePreset);
-    const activePreset = knownPreset ?? BRUSH_PRESETS[0];
-    // A custom preset deleted (here or in another tab) leaves its settings in use, as a brush of no preset.
-    const presetModified = state.isPresetModified || (!knownPreset && state.activePreset !== 'round');
-    if (this._brushDropdownOpen) this.ctx.loadUserTips?.(['', ...this._openGroups]);
-
-    // Select tool: a float's values, or what to select with
-    if (activeTool === 'select') {
-      const imageMenu = this.ctx.isMobile ? nothing : html`
-        <image-menu class="document-size"></image-menu>
-        <div class="separator"></div>
-      `;
-      if (this._ctx.value.transformActive) {
-        return html`${imageMenu}${this._renderTransformSettings()}`;
-      }
-      return html`
-        ${imageMenu}
-        ${renderSelectionControls(this.ctx)}
-        ${this._renderSelection()}
-        ${this.ctx.isMobile ? nothing : renderSelectionHint(this.ctx)}
-      `;
-    }
-    const brushSize = brush.size;
-
-    const isMobile = this.ctx.isMobile, onMask = editedMask(state) !== null;
-
+  /** The first of the bar with every tool: the project's menu, but not embedded, and the image's. */
+  private _renderDocumentMenus() {
+    const name = this.ctx.currentProject?.name ?? 'Untitled';
     return html`
-      ${!isMobile ? html`
-        ${!this.ctx.embedded ? html`
-        <div class="section project-section">
+      ${this.ctx.embedded ? nothing : html`
+        <div class="section project-section ${this.ctx.state.activeTool === 'select' ? 'tight' : ''}">
           <div class="project-dropdown-wrap">
-            <button class="project-name-btn" aria-expanded=${this._projectDropdownOpen} title=${this.ctx.currentProject?.name ?? 'Untitled'} @click=${this._toggleProjectDropdown}>
-              <span class="project-name">${this.ctx.currentProject?.name ?? 'Untitled'}</span>
+            <button class="project-name-btn" aria-label=${`Project ${name}`} aria-expanded=${this._projectDropdownOpen} title=${name} @click=${this._toggleProjectDropdown}>
+              ${projectsIcon}
+              <span class="project-name">${name}</span>
               <span class="dropdown-arrow">&#9662;</span>
             </button>
             ${this._projectDropdownOpen ? html`
@@ -2901,9 +2898,45 @@ export class ToolSettings extends LitElement {
             ` : ''}
           </div>
         </div>
-        ` : nothing}
-        <image-menu class="document-size"></image-menu>
-        <div class="separator"></div>
+      `}
+      <image-menu class="document-size"></image-menu>
+      <div class="separator"></div>
+    `;
+  }
+
+  override render() {
+    if (!this._ctx.value) return html``;
+
+    const state = this.ctx.state;
+    const { strokeColor, fillColor, useFill, activeTool, stampImage, stampSize, brush } = state;
+    const userPresets = this.ctx.userPresets ?? [];
+    const knownPreset = BRUSH_PRESETS.find(p => p.id === state.activePreset)
+      ?? userPresets.find(p => p.id === state.activePreset);
+    const activePreset = knownPreset ?? BRUSH_PRESETS[0];
+    // A custom preset deleted (here or in another tab) leaves its settings in use, as a brush of no preset.
+    const presetModified = state.isPresetModified || (!knownPreset && state.activePreset !== 'round');
+    if (this._brushDropdownOpen) this.ctx.loadUserTips?.(['', ...this._openGroups]);
+
+    // Select tool: a float's values, or what to select with
+    if (activeTool === 'select') {
+      const menus = this.ctx.isMobile ? nothing : this._renderDocumentMenus();
+      if (this._ctx.value.transformActive) {
+        return html`${menus}${this._renderTransformSettings()}`;
+      }
+      return html`
+        ${menus}
+        ${renderSelectionControls(this.ctx)}
+        ${this._renderSelection()}
+        ${this.ctx.isMobile ? nothing : renderSelectionHint(this.ctx)}
+      `;
+    }
+    const brushSize = brush.size;
+
+    const isMobile = this.ctx.isMobile, onMask = editedMask(state) !== null;
+
+    return html`
+      ${!isMobile ? html`
+        ${this._renderDocumentMenus()}
       ` : ''}
 
       ${isShapeTool(activeTool) ? html`

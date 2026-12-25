@@ -204,6 +204,12 @@ export const shapesIcon = svg`
     <rect x="13" y="13" width="8" height="8" rx="1"/>
   </svg>`;
 
+/** A closed folder: the projects, where there is no room for the name of the open one. */
+export const projectsIcon = svg`
+  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2z"/>
+  </svg>`;
+
 /** A folder with an arrow out of it: opens a file. */
 export const folderIcon = svg`
   <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

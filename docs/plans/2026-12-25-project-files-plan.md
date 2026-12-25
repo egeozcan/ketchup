@@ -74,7 +74,7 @@ It opens as a project with its layers: names, order, groups (open or closed, pas
 
 ### 2.1 Menus
 
-**Desktop**, the project menu at the top left: the list scrolls, and below it, always in view (today "+ New Project" scrolls away with the list), stand
+**Desktop**, the project menu at the top left, with every tool (before there were files the select tool's bar and that of a transform had none; they need more room, so up to 1380 px its button is a folder without the project's name there): the list scrolls, and below it, always in view (today "+ New Project" scrolls away with the list), stand
 
 - *New project* (plus)
 - *Open a file…* `Ctrl+O` (folder with an arrow out)
