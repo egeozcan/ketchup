@@ -90,6 +90,8 @@ function compose(layers: readonly Layer[], { width, height }: Size, background: 
       ctx.globalAlpha = layer.opacity;
       ctx.drawImage(layer.canvas, 0, 0);
     }
+    // It becomes a layer's own, and every tool that draws on that takes its context as new.
+    ctx.globalAlpha = 1;
   } else {
     renderStack(ctx, stackTree(layers), { x: 0, y: 0, w: width, h: height }, liveSource(width, height, null, layers));
   }

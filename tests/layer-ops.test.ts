@@ -63,6 +63,8 @@ function roundTrip(before: Layer[], made: StackChange | null, wasActive = before
   const { layers, entry, activeLayerId } = made!, was = whole(before), is = whole(layers);
   expect(repairStack(layers)).toBe(layers);
   expect(layers.some(layer => layer.id === activeLayerId)).toBe(true);
+  // Tools draw on a layer's canvas from there on, and take its context for one as new.
+  for (const layer of layers) if (!layer.kind) expect(layer.canvas.getContext('2d')).toMatchObject({ globalAlpha: 1, globalCompositeOperation: 'source-over' });
   if (entry.type === 'stack') {
     const undone = restoreStack(layers, entry, 'before', remakeLayers([entry], 'before', layers).get(entry)!);
     expect(whole(undone)).toEqual(was);
@@ -425,6 +427,18 @@ describe('merging', () => {
     // Where only hidden ones are left it merges down, and releases them.
     expect(mergeOf(made.layers, ['a'])).toMatchObject({ kind: 'down', refusal: null });
     expect(textOf(merge(made.layers, ['a']).layers)).toBe('x c');
+  });
+
+  it.each([
+    ['merged down', (layers: Layer[]) => mergeLayers(layers, 'b', ['b'], SIZE)],
+    ['merged with all that shows', (layers: Layer[]) => mergeVisible(layers, 'b', SIZE)],
+    ['flattened', (layers: Layer[]) => flattenLayers(layers, 'b', SIZE)],
+  ])('paints in full on what a see-through layer was %s into', (_, merge) => {
+    const layers = stack('a b', { b: { opacity: 0.5 } }), [made] = roundTrip(layers, merge(layers), 'b').layers as PixelLayer[];
+    const ctx = made.canvas.getContext('2d')!;
+    ctx.fillStyle = '#ff0000';
+    ctx.fillRect(2, 2, 1, 1);
+    expect([...ctx.getImageData(2, 2, 1, 1).data]).toEqual([255, 0, 0, 255]);
   });
 
   it('makes one layer of a group, with its settings and place', () => {
