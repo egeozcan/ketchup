@@ -170,13 +170,29 @@ describe('restoring beside what is here', () => {
     expect([copy.createdAt, copy.updatedAt]).toEqual([cat.createdAt, cat.updatedAt]);
   });
 
-  it('brings back only the project that is gone, and those of one name under that name', async () => {
-    const from = await having('Untitled', { ...await small('Other'), meta: { ...(await small('Other')).meta, name: 'Untitled' } });
-    const backup = await opened((await from.backUp()).file), [first] = await from.list();
+  it('brings back only the project that is gone, under its own name', async () => {
+    const from = await having('Cat', 'Untitled'), backup = await opened((await from.backUp()).file), [first] = await from.list();
+    expect(first.name).toBe('Untitled');
     await from.backend.projects.delete(first.id);
     const { projects } = await from.restore(backup, { projects: backup.projects.filter(({ meta }) => meta.id === first.id) });
     expect(projects).toMatchObject([{ id: first.id, name: 'Untitled' }]);
-    expect(await from.names()).toEqual(['Untitled', 'Untitled']);
+    expect(await from.list()).toMatchObject([{ id: first.id, name: 'Untitled', createdAt: first.createdAt, updatedAt: first.updatedAt }, { name: 'Cat' }]);
+  });
+
+  // The menus have only the names to tell them apart by.
+  it('gives one another name only where there is one of that name by now, here or in the backup', async () => {
+    const named = async (id: string, name: string, n: number) => { const made = await small(id, n); return { ...made, meta: { ...made.meta, name } }; };
+    // (The one changed last is the first.)
+    const from = await having(await named('d', 'Cat', 1), await named('c', 'Untitled 2', 2), await named('b', 'Untitled', 3), await named('a', 'Untitled', 4));
+    const backup = await opened((await from.backUp()).file), names = async (to: Browser) => Object.fromEntries((await to.list()).map(({ id, name }) => [id.replace('id of ', ''), name]));
+    expect(namesIn(backup)).toEqual(['Untitled', 'Untitled', 'Untitled 2', 'Cat']);
+    const empty = await browser();
+    expect((await empty.restore(backup)).projects.map(({ name }) => name)).toEqual(['Untitled', 'Untitled 3', 'Untitled 2', 'Cat']);
+    expect(await names(empty)).toEqual({ a: 'Untitled', b: 'Untitled 3', c: 'Untitled 2', d: 'Cat' });
+    // A new browser has one from the start.
+    const fresh = await having(await named('new', 'untitled', 9));
+    await fresh.restore(backup, { projects: backup.projects.slice(1) });
+    expect(await names(fresh)).toEqual({ new: 'untitled', b: 'Untitled 3', c: 'Untitled 2', d: 'Cat' });
   });
 
   it('adds the brushes that are missing, by their ids, and changes none', async () => {

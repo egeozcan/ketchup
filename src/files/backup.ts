@@ -128,8 +128,9 @@ const ENDS_ALL: readonly string[] = [NOT_READ, NOT_STORED, TOO_OLD_BROWSER];
  * Adds what was chosen of a backup: the brushes first, then one project after
  * another, each checked like one that is opened and stored in one step. A
  * project keeps its id and dates, unless there is one with that id here, which
- * it then comes in beside, as a copy. Nothing that is here is changed. It
- * never fails: what is done by the time it has to end stays, and is told.
+ * it then comes in beside, as a copy, and its name, if none here has that.
+ * Nothing that is here is changed. It never fails: what is done by the time it
+ * has to end stays, and is told.
  */
 export async function restoreBackup(
   backup: KetchupBackup, choice: RestoreChoice, { backend, library }: { backend: StorageBackend; library: BrushLibrary | undefined }, { signal, onStep }: RestoreOptions = {},
@@ -161,7 +162,8 @@ export async function restoreBackup(
       const tell = (share: number) => onStep?.(step, (done + project.size * share) / all);
       tell(0);
       try {
-        result.projects.push(await restoreProject(project, backend, names, signal, tell));
+        const toCome = projects.slice(i + 1).map(({ meta }) => meta.name);
+        result.projects.push(await restoreProject(project, backend, { names, toCome }, signal, tell));
       } catch (error) {
         signal?.throwIfAborted();
         const { message, cause } = asFileProblem(error, { size: project.size }) as FileProblem;
@@ -181,13 +183,15 @@ export async function restoreBackup(
 const CHECKING_SHARE = 0.8;
 
 async function restoreProject(
-  project: BackupProject, backend: StorageBackend, names: string[], signal: AbortSignal | undefined, tell: (share: number) => void,
+  project: BackupProject, backend: StorageBackend, { names, toCome }: { names: string[]; toCome: readonly string[] }, signal: AbortSignal | undefined,
+  tell: (share: number) => void,
 ): Promise<RestoredProject> {
   const contents = await project.read({ signal });
   const damaged = await checkContents(contents, { signal, onProgress: (done, total) => tell(CHECKING_SHARE * done / total) });
   const sound = damaged.length ? await withoutParts(contents, damaged) : contents;
-  const { id, updatedAt } = sound.meta, isHere = id !== undefined && await backend.projects.get(id) !== null;
-  const name = isHere ? freeName(sound.meta.name, names) : sound.meta.name;
+  const { name: own, updatedAt } = sound.meta;
+  // The lists have only the name to tell projects apart by. It mustn't get one that the next would lose by that.
+  const name = freeName(own, names) === own ? own : freeName(own, [...names, ...toCome]);
   // Without a part it isn't the one in the file any more, and that list tells them apart by when they were changed.
   const meta = { ...sound.meta, name, updatedAt: damaged.length ? Date.now() : updatedAt };
   const added = await addProject(backend, { ...sound, meta }, signal);
