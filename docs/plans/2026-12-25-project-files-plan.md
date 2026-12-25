@@ -105,6 +105,8 @@ Icons are 24-unit line icons in `tool-icons.ts` like the others. Shortcut names 
 - *Backup*: the list (§1.3), then the bar ("Restoring 7 projects", below it "Restoring 'Dragon' (3 of 7)"), then what was restored. The focus starts at the first box; Enter restores from any of them, the arrow keys, Home and End go from box to box, and Tab takes the projects as one stop. It has nothing to do with the open project, so it stays, and goes on restoring, whatever becomes of that; only storage that a newer Ketchup closes ends it, and a notice then says how many were restored.
 - *Failure*: one sentence and *Close*, e.g. "This file is incomplete: 12 MB of it are missing. Copy or download it again."; also *Reload* or *Try again* where part of the app couldn't be loaded (§3.8).
 
+On an upright phone the buttons of the next face stand where those of the one before did, so the second tap of a double tap on *Open* or *Restore* would press *Cancel*, or *Close* where all is restored in a moment. It counts for nothing (`DoublePresses`, within 400 ms and 30 px, 6 px with a mouse), and neither does that on any other dialog's button, once it has closed, on what was under it: no dot on the drawing, no tool pressed.
+
 It takes the focus, gives it back to the editor, keeps its keys, and is in `_dismissForms` and `_reloadIfIdle` like every other dialog, but not dismissed by the opening it is there for, nor by one it was opened during (§2.1); dismissing it cancels its own. A second file while one is being read, or a backup's list is up, is ignored.
 
 ### 2.4 The PSD report

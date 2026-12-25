@@ -61,6 +61,7 @@ import { normalizeFillTolerance } from '../tools/fill.js';
 import { normalizeSelectOptions, type SelectMode, type SelectOptions } from '../tools/selection-options.js';
 import { NO_SYMMETRY, normalizeSymmetry, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
 import { restoreSymmetry, symmetryChange, transformSymmetry, turnedMode } from '../utils/document-symmetry.js';
+import { DoublePresses } from '../utils/double-press.js';
 import { SYMMETRY_SHORTCUT, usesSymmetry } from './symmetry-overlay.js';
 import './app-toolbar.js';
 import './tool-settings.js';
@@ -323,8 +324,8 @@ export class DrawingApp extends LitElement {
       color: #eee;
       font-size: 14px;
       text-align: center;
-    }
       overflow-wrap: anywhere;
+    }
 
     /* Round all that takes a file, while one is dragged over it. */
     .drop-frame {
@@ -371,13 +372,13 @@ export class DrawingApp extends LitElement {
       font-size: 13px;
     }
 
-    .notice .notice-action {
     /* A long file name without a space in it would push the buttons, and itself, off a phone's screen. */
     .notices span {
       min-width: 0;
       overflow-wrap: anywhere;
     }
 
+    .notice .notice-action {
       padding: 4px 10px;
       border-radius: 4px;
       background: #4a90d9;
@@ -4668,6 +4669,7 @@ export class DrawingApp extends LitElement {
   private _finishForFile() {
     this.canvas.finishStroke();
     this.canvas.commitPendingText();
+    this.canvas.finishGroupTransform();
   }
 
   /** Not tried where that fails: nothing of it would be there for a file. */
@@ -4676,7 +4678,6 @@ export class DrawingApp extends LitElement {
   }
 
   /** Offers all projects and the brush library in one file: each project as it was stored last, once the open one is stored. */
-    this.canvas.finishGroupTransform();
   private _backUpAll() {
     const dialog = this._saveFileDialog, open = this._currentProject, isLive = this._hasContent;
     if (!dialog || !this._backend || dialog.open) return;
@@ -4719,6 +4720,8 @@ export class DrawingApp extends LitElement {
   private _onFilePicked(e: Event) {
     void this.openFiles((e.target as HTMLInputElement).files!);
   }
+
+  private _doublePresses = new DoublePresses(this);
 
   private _drops = new FileDrops({
     offer: isPicture => {
@@ -5679,6 +5682,7 @@ export class DrawingApp extends LitElement {
     document.addEventListener('visibilitychange', this._onVisibilityChange);
     // A host's page keeps what is dropped beside the editor.
     this._drops.listen(this.embedded ? this : window);
+    this._doublePresses.listen();
   }
 
   /**
@@ -5820,6 +5824,7 @@ export class DrawingApp extends LitElement {
     window.removeEventListener('beforeunload', this._onBeforeUnload);
     window.removeEventListener('online', this._onOnline);
     this._drops.stop();
+    this._doublePresses.stop();
     this._cancelSaveRetry();
     window.removeEventListener('pagehide', this._onPageHide);
     document.removeEventListener('visibilitychange', this._onVisibilityChange);
