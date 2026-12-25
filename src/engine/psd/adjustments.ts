@@ -199,7 +199,10 @@ export function brightnessAsLevels(brightness: number, contrast: number): Levels
   return { ...NO_LEVELS, rgb: lineAsLevels(slope * (b < 0 ? 1 + b : 1 - b), ((b < 0 ? 0 : b) - 0.5) * slope * 255 + 127.5) };
 }
 
-/** The numbers that Ketchup wrote beside levels it made of its brightness and contrast, in a name that Photoshop keeps for its presets. */
+/** What says in a file of ours that levels were these numbers: a name that Photoshop keeps for its presets. */
+export const nameOfBrightness = (brightness: number, contrast: number) => `Ketchup brightness ${brightness}, contrast ${contrast}`;
+
+/** The numbers that Ketchup wrote beside levels it made of its brightness and contrast, by that name. */
 function ownBrightness(block: Uint8Array | null | undefined): { brightness: number; contrast: number } | null {
   if (!block) return null;
   try {

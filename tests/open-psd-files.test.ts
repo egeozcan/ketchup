@@ -7,7 +7,7 @@ import { limitCanvases } from './pixel-canvas.ts';
 import { channelsOf, painted, plain, psdFile, type LayerSpec, type PsdSpec, type Rect } from './psd-writer.ts';
 import { PAGE as PAGE_BYTES, SIDE, backendOf, installWholeApp, settle, start } from './whole-app.ts';
 
-// PSDs in the whole app: opened by a person, and by a host.
+// PSDs in the whole app: opened by a person, and by a host, and exported.
 
 vi.mock(import('../src/utils/load-part.ts'), async load => ({ ...await load() }));
 
@@ -318,5 +318,61 @@ describe('`openProject` with a PSD', () => {
     vi.spyOn(loading, 'loadPart').mockRejectedValueOnce(new loading.NotLoaded('Gone', false, null));
     await expect(s.app.openProject(await called(clean))).rejects.toMatchObject({ name: 'FileProblem', message: 'Gone' });
     expect([s.looks(), s.app.modified, s.name()]).toEqual(before);
+  });
+});
+
+describe('a PSD that is exported', () => {
+  /** The export dialog of a drawing that was opened, on PSD; and what is downloaded. */
+  async function exporting(spec: PsdSpec) {
+    const { s, files } = await app(), downloads: File[] = [];
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: (file: File) => { downloads.push(file); return 'blob:x'; }, revokeObjectURL: () => {} }));
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    await files.pick(await called(spec));
+    s.context().saveCanvas();
+    const shown = dialogOf(s, 'export-dialog'), root = shown.dialog.shadowRoot as ShadowRoot;
+    await shown.dialog.updateComplete;
+    root.querySelector<HTMLInputElement>('[value=psd]')!.click();
+    return { s, files, ...shown, root, downloads, sized: () => vi.waitFor(() => expect(root.querySelector('.file-size')!.textContent).toMatch(/\d/)) };
+  }
+  const group: PsdSpec = { ...clean, layers: [paper, { name: 'Things', children: [red('Ink')] }] };
+
+  it('opens again as the same drawing', async () => {
+    const { s, files, button, downloads, sized, root } = await exporting(group);
+    await sized();
+    const steps = s.app.canvas.getHistory().length;
+    button('Download').click();
+    await vi.waitFor(() => expect(downloads).toHaveLength(1));
+    await s.app.updateComplete;
+    expect([downloads[0].name, downloads[0].type]).toEqual(['poster.psd', 'image/vnd.adobe.photoshop']);
+    expect(noticeText(s)).toBe('Exported \u201cposter.psd\u201d. Look in your downloads.');
+    expect([root.querySelector('dialog')!.open, s.app.canvas.getHistory().length]).toEqual([false, steps]);
+    await files.pick(new File([downloads[0]], 'again.psd'));
+    expect([s.name(), names(s)]).toEqual(['again', ['Paper', 'Ink', 'Things']]);
+    expect(s.layers()[1].parent).toBe(s.layers()[2].id);
+    expect([pixel(s.layers()[0], 0, 0), pixel(s.layers()[1], 10, 10), pixel(s.layers()[1], 9, 9)]).toEqual([[250, 240, 230, 255], [200, 30, 20, 255], [0, 0, 0, 0]]);
+  });
+
+  it('leads to a copy that Ketchup can go on with', async () => {
+    const { s, dialog, button } = await exporting(clean);
+    button('save a copy to a file').click();
+    const copy = dialogOf(s, 'save-file-dialog');
+    await vi.waitFor(() => expect(copy.dialog._copy).toBeTruthy());
+    expect([dialog.open, copy.dialog.open]).toEqual([false, true]);
+  });
+
+  it('needs a part that may not be there, and the images don\u2019t', async () => {
+    const s = await start(await backendOf()), reload = vi.spyOn(s.app, '_reloadForUpdate').mockResolvedValue(undefined);
+    s.context().saveCanvas();
+    const { dialog, text, button } = dialogOf(s, 'export-dialog'), root = dialog.shadowRoot as ShadowRoot;
+    await dialog.updateComplete;
+    vi.spyOn(loading, 'loadPart').mockRejectedValueOnce(new loading.NotLoaded('Ketchup was updated. Reload it to export as PSD.', true, null));
+    root.querySelector<HTMLInputElement>('[value=psd]')!.click();
+    await vi.waitFor(() => expect(text()).toContain('Reload it to export as PSD.'));
+    expect(button('Download').getAttribute('aria-disabled')).toBe('true');
+    button('Reload').click();
+    expect(reload).toHaveBeenCalledTimes(1);
+    root.querySelector<HTMLInputElement>('[value=png]')!.click();
+    await dialog.updateComplete;
+    expect([text().includes('Reload'), button('Download').getAttribute('aria-disabled')]).toEqual([false, 'false']);
   });
 });

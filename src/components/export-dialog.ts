@@ -2,6 +2,7 @@ import { LitElement, html, css } from 'lit';
 import { customElement, query, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import { deepActiveElement, returnFocus } from '../utils/focus-editor.js';
+import { FileProblem } from '../files/file-problem.js';
 import { MAX_DOCUMENT_SIDE, parseSide, sideError } from '../utils/document-transform.js';
 import { canShareFile, downloadFile, shareFile } from '../utils/download.js';
 import {
@@ -9,8 +10,10 @@ import {
   clearWhite, createCanvas, drawScaled, encodeImage, exportFileBaseName, exportFileName, exportSizeProblem, formatFileSize,
   loadExportChoices, loadExportSettings, saveExportChoices, saveExportSettings, scaledSize, summarizePixels, supportedExportFormats,
   unblendWhite,
-  type EncodeJob, type ExportChoices, type ExportFormat, type ExportProject, type ExportScale, type ExportSettings, type PixelSummary,
+  type EncodeJob, type ExportChoices, type ExportFormat, type ExportProject, type ExportScale, type ExportSettings, type ImageFormat, type PixelSummary,
 } from '../utils/export-image.js';
+import { NotLoaded } from '../utils/load-part.js';
+import type { SliceOptions } from '../utils/slices.js';
 
 /** The document an export is of. It is read when a setting needs it, and never changed. */
 export interface ExportSource {
@@ -22,14 +25,27 @@ export interface ExportSource {
   layers: readonly { id: string; name: string; compound?: boolean }[];
   /** Flattens them onto a new canvas at document size (or reduced to `maxSide`), but for the ones in `leaveOut`. */
   render: (background: string | null, leaveOut: ReadonlySet<string>, maxSide?: number) => HTMLCanvasElement;
+  /** Loads what makes a PSD of it, with all its layers. Fails with a `NotLoaded` where that can't be had. */
+  psd: () => Promise<PsdExport>;
+  /** Offers the project as a file of its own, which keeps everything. */
+  saveCopy: () => void;
+  /** Reloads the app, once its work is stored. */
+  reload: () => void;
   /** Told the file's name once it has been handed to the browser, as the dialog closes. */
   downloaded?: (fileName: string) => void;
+}
+
+export interface PsdExport {
+  /** What of the drawing isn't kept, or looks different in other programs. */
+  notes: readonly string[];
+  write: (options: SliceOptions) => Promise<Blob>;
 }
 
 const FORMAT_LABELS: Record<ExportFormat, { name: string; hint: string }> = {
   png: { name: 'PNG', hint: 'Best for drawings' },
   jpeg: { name: 'JPG', hint: 'Smaller, for photos' },
   webp: { name: 'WebP', hint: 'Small, for the web' },
+  psd: { name: 'PSD', hint: 'With layers, for Photoshop, Krita and others' },
 };
 
 const SCALE_LABELS: Record<ExportScale, string> = { 0.5: '0.5×', 1: '1×', 2: '2×', 3: '3×' };
@@ -286,6 +302,12 @@ export class ExportDialog extends LitElement {
       text-align: center;
       cursor: pointer;
     }
+    .choice.wide {
+      flex-direction: row;
+      gap: 10px;
+      min-height: var(--control-height);
+      margin-top: 6px;
+    }
     .choice:hover {
       background: #3e3e3e;
     }
@@ -378,6 +400,26 @@ export class ExportDialog extends LitElement {
       color: #aaa;
       overflow-wrap: anywhere;
     }
+    .notes {
+      margin: 8px 0 0;
+      padding: 0 0 0 16px;
+      font-size: 12.5px;
+      line-height: 1.4;
+      color: #ccc;
+      overflow-wrap: anywhere;
+    }
+    .notes li + li {
+      margin-top: 4px;
+    }
+    .problem {
+      margin-top: 8px;
+      font-size: 13px;
+      line-height: 1.4;
+      color: #ffb0a8;
+    }
+    .problem p {
+      margin: 0 0 8px;
+    }
     .check + .hint {
       margin-top: 0;
       padding-left: 28px;
@@ -415,6 +457,19 @@ export class ExportDialog extends LitElement {
     }
     button:hover {
       background: #4a4a4a;
+    }
+    .link {
+      min-height: 0;
+      padding: 0;
+      border: none;
+      background: none;
+      color: #8bbcf0;
+      font-size: inherit;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    .link:hover {
+      background: none;
     }
     button:focus-visible, .check input:focus-visible, .quality input:focus-visible {
       outline: 2px solid #8bbcf0;
@@ -553,11 +608,17 @@ export class ExportDialog extends LitElement {
   /** Encoded size of the image as set, null until known. */
   @state() private _fileSize: number | null = null;
   @state() private _error = '';
+  /** Of the PSD there would be; null until what makes it is loaded. */
+  @state() private _psdNotes: readonly string[] | null = null;
+  /** Why there can't be one. */
+  @state() private _psdProblem: FileProblem | null = null;
+  /** How far it is while it is being made, in percent. */
+  @state() private _progress: number | null = null;
   @state() private _busy: 'download' | 'copy' | 'share' | null = null;
   @state() private _copied = false;
   @query('dialog') private _dialog!: HTMLDialogElement | null;
 
-  private _formats: ExportFormat[] = ['png'];
+  private _formats: ImageFormat[] = ['png'];
   /** The document flattened as set, kept while the settings that change it don't. */
   private _flat: { key: string; canvas: HTMLCanvasElement } | null = null;
   /** What was set by hand for this project, now or in an export before. */
@@ -580,7 +641,8 @@ export class ExportDialog extends LitElement {
     this._source = source;
     this._settings = loadExportSettings();
     this._formats = supportedExportFormats();
-    if (!this._formats.includes(this._settings.format)) this._settings.format = 'png';
+    const { format } = this._settings;
+    if (format !== 'psd' && !this._formats.includes(format)) this._settings.format = 'png';
     this._choices = loadExportChoices(source.project);
     this._name = this._choices.fileName ?? exportFileBaseName(source.project?.name);
     this._restoreCustom();
@@ -634,6 +696,7 @@ export class ExportDialog extends LitElement {
     this._leaveOut = this._clearWhite = false;
     this._previewBlob = null;
     this._error = '';
+    this._psdNotes = this._psdProblem = null;
     this._busy = null;
     this._copied = false;
     window.removeEventListener('resize', this._onResize);
@@ -653,6 +716,11 @@ export class ExportDialog extends LitElement {
 
   // ── What is exported ──────────────────────────────────────────────
 
+  /** The drawing itself, with its layers: nothing of the picture is to be chosen. */
+  private get _isPsd(): boolean {
+    return this._settings.format === 'psd';
+  }
+
   /**
    * Transparent as exported: JPG has none, whatever is remembered for the
    * others. What is remembered is so for each kind of drawing apart: one
@@ -660,6 +728,7 @@ export class ExportDialog extends LitElement {
    * (either way) doesn't touch the next one drawn on paper.
    */
   private get _transparent(): boolean {
+    if (this._isPsd) return true;
     if (this._settings.format === 'jpeg' || this._cannot) return false;
     return this._seeThrough ? this._settings.keepSeeThrough : this._settings.transparent && !this._startsOpaque;
   }
@@ -729,12 +798,13 @@ export class ExportDialog extends LitElement {
 
   /** Pixels of the exported image, null while the size typed can't be used. */
   private get _size(): { width: number; height: number } | null {
+    if (this._isPsd) return this._sizeAt(1);
     if (!this._custom) return this._sizeAt(this._scale);
     return this._customProblem ? null : this._customSize;
   }
 
   private get _clearsWhite(): boolean {
-    return this._transparent && this._clearWhite;
+    return this._transparent && this._clearWhite && !this._isPsd;
   }
 
   private get _background(): string | null {
@@ -760,7 +830,7 @@ export class ExportDialog extends LitElement {
   }
 
   private _flattened(): HTMLCanvasElement {
-    const left = this._transparent && this._leaveOut ? [this._ways!.cover!.id] : [];
+    const left = this._transparent && this._leaveOut && !this._isPsd ? [this._ways!.cover!.id] : [];
     const key = JSON.stringify([this._background, left]);
     if (this._flat?.key !== key) this._setFlat({ key, canvas: this._render(this._background, left) });
     return this._flat!.canvas;
@@ -810,10 +880,11 @@ export class ExportDialog extends LitElement {
   private _changed(atOnce = false) {
     this._stopEncoding();
     this._error = '';
+    this._psdProblem = null;
     this._copied = false;
     this._previewBlob = null;
     try {
-      if (this._transparent) this._examineWays();
+      if (this._transparent && !this._isPsd) this._examineWays();
       this._flattened();
     } catch (err) {
       this._failed(err);
@@ -830,14 +901,26 @@ export class ExportDialog extends LitElement {
     this._encodeTimer = null;
     this._job?.cancel();
     this._job = null;
-    this._fileSize = null;
+    this._fileSize = this._progress = null;
   }
 
-  private _startJob(format: ExportFormat): EncodeJob {
+  private _startJob(format: ImageFormat): EncodeJob {
     return encodeImage(this._flattened(), {
       ...this._size!, format, quality: this._settings.quality, clearWhite: this._clearsWhite,
       background: this._clearsWhite ? '#ffffff' : this._background,
     });
+  }
+
+  /** Writes the drawing as a PSD, once what does that is there and has said what will be different. */
+  private _startPsd(): EncodeJob {
+    const source = this._source!, stop = new AbortController(), { signal } = stop;
+    const make = async () => {
+      const { notes, write } = await source.psd();
+      signal.throwIfAborted();
+      this._psdNotes = notes;
+      return write({ signal, onProgress: (done, total) => { this._progress = Math.floor(done / total * 100); } });
+    };
+    return { blob: make(), cancel: () => stop.abort() };
   }
 
   /** The image as set: the encoding under way or done, or a new one. */
@@ -845,11 +928,11 @@ export class ExportDialog extends LitElement {
     if (this._encodeTimer !== null) clearTimeout(this._encodeTimer);
     this._encodeTimer = null;
     if (this._job) return this._job;
-    const job = this._job = this._startJob(this._settings.format);
+    const { format } = this._settings, job = this._job = format === 'psd' ? this._startPsd() : this._startJob(format);
     job.blob.then((blob) => {
       if (this._job !== job) return;
       this._fileSize = blob.size;
-      if (this._settings.format === 'png') return;
+      if (format === 'png' || format === 'psd') return;
       this._previewBlob = blob;
       this._drawPreview();
     }, (err) => {
@@ -861,8 +944,16 @@ export class ExportDialog extends LitElement {
     return job;
   }
 
-  private _failed(err: unknown) {
+  private _failed(err: unknown, format = this._settings.format) {
+    if (err instanceof FileProblem) {
+      this._psdProblem = err;
+      return;
+    }
     console.error('Could not export the image:', err);
+    if (format === 'psd') {
+      this._error = err instanceof RangeError ? "There isn't enough memory to make the PSD." : "Couldn't make the PSD. Try again, or choose another format.";
+      return;
+    }
     this._error = "Couldn't make this image. Try a smaller size or another format.";
   }
 
@@ -928,7 +1019,7 @@ export class ExportDialog extends LitElement {
   /** Runs an action on the image as set, unless the dialog closes or the settings change under it. */
   private async _withImage(action: 'download' | 'share', use: (file: File) => void | Promise<void>) {
     const source = this._source;
-    if (!source || this._busy || !this._sized()) return;
+    if (!source || this._busy || !this._sized() || this._psdProblem) return;
     this._error = '';
     this._busy = action;
     try {
@@ -937,14 +1028,16 @@ export class ExportDialog extends LitElement {
       await use(new File([blob], exportFileName(this._name, this._settings.format), { type: blob.type }));
     } catch (err) {
       // An encoding that failed has said so (see _encode).
-      if (this._source === source && !this._error) this._failed(err);
+      if (this._source === source && !this._error && !this._psdProblem) this._failed(err);
     } finally {
       if (this._source === source) this._busy = null;
     }
   }
 
   private _chosen(): ExportChoices {
-    const size = this._custom ? { side: this._custom.side, ...this._customSize! } : undefined;
+    // (A PSD goes by none of it, so a size may still be there that can't be used.)
+    const typed = this._custom && !this._customProblem ? this._customSize : null;
+    const size = typed ? { side: this._custom!.side, ...typed } : undefined;
     const clearWhite = this._clearsWhite ? { on: true, kind: this._kind } : this._choices.clearWhite;
     return { ...this._choices, fileName: this._name, size, clearWhite };
   }
@@ -1019,7 +1112,7 @@ export class ExportDialog extends LitElement {
       this._copiedTimer = setTimeout(() => { this._copied = false; }, COPIED_MS);
     } catch (err) {
       if (this._source !== source) return;
-      if (encodingFailed) this._failed(err);
+      if (encodingFailed) this._failed(err, 'png');
       else {
         this._error = (err as { name?: string } | null)?.name === 'NotAllowedError'
           ? "The browser didn't allow copying. Allow this page to use the clipboard, or download the image instead."
@@ -1090,7 +1183,7 @@ export class ExportDialog extends LitElement {
   private _renderContent() {
     const { format, quality } = this._settings;
     const size = this._size;
-    const busy = this._busy !== null;
+    const busy = this._busy !== null, percent = this._progress === null ? '' : ` ${this._progress}%`;
     return html`
       <h2 id="title">Export image</h2>
       <div class="body">
@@ -1098,7 +1191,7 @@ export class ExportDialog extends LitElement {
           <div class="preview"><canvas role="img" aria-label="Preview of the exported image"></canvas></div>
           <p class="facts">
             <span>${size ? `${size.width} × ${size.height} px` : ''}</span>
-            <span class="file-size" title="File size">${this._fileSize === null ? (this._error || !size ? '' : '…') : formatFileSize(this._fileSize)}</span>
+            <span class="file-size" title="File size">${this._fileSize === null ? (this._error || this._psdProblem || !size ? '' : '…') : formatFileSize(this._fileSize)}</span>
           </p>
         </div>
         <fieldset class="settings" ?disabled=${busy} aria-label="Export settings">
@@ -1129,8 +1222,14 @@ export class ExportDialog extends LitElement {
                 </label>
               `)}
             </div>
+            <label class="choice wide">
+              <input type="radio" name="format" value="psd" .checked=${format === 'psd'} @change=${() => this._set({ format: 'psd' })} />
+              <strong>${FORMAT_LABELS.psd.name}</strong>
+              <small>${FORMAT_LABELS.psd.hint}</small>
+            </label>
+            ${format === 'psd' ? this._renderPsd() : ''}
           </fieldset>
-          ${format === 'png' ? '' : html`
+          ${format === 'png' || format === 'psd' ? '' : html`
             <div class="quality">
               <label class="label" for="quality">Quality</label>
               <input
@@ -1144,8 +1243,7 @@ export class ExportDialog extends LitElement {
               <output for="quality">${quality}</output>
             </div>
           `}
-          ${this._renderSizes()}
-          ${this._renderTransparency()}
+          ${format === 'psd' ? '' : [this._renderSizes(), this._renderTransparency()]}
         </fieldset>
       </div>
       ${this._error ? html`<p class="error" role="alert">${this._error}</p>` : ''}
@@ -1156,10 +1254,33 @@ export class ExportDialog extends LitElement {
         </button>
         <button class="cancel" @click=${() => this._close()}>Cancel</button>
         ${this._canShare ? html`
-          <button class="share" aria-disabled=${busy} @click=${() => this._share()}>${this._busy === 'share' ? 'Sharing…' : 'Share…'}</button>
+          <button class="share" aria-disabled=${busy || this._psdProblem !== null} @click=${() => this._share()}>${this._busy === 'share' ? `Sharing…${percent}` : 'Share…'}</button>
         ` : ''}
-        <button class="primary" aria-disabled=${busy} @click=${() => this._download()}>${this._busy === 'download' ? 'Exporting…' : 'Download'}</button>
+        <button class="primary" aria-disabled=${busy || this._psdProblem !== null} @click=${() => this._download()}>${this._busy === 'download' ? `Exporting…${percent}` : 'Download'}</button>
       </div>
+    `;
+  }
+
+  /** What there is to say of a drawing as a PSD, or why there is none. */
+  private _renderPsd() {
+    const problem = this._psdProblem;
+    if (problem) {
+      return html`
+        <div class="problem" role="alert">
+          <p>${problem.message}</p>
+          ${!(problem instanceof NotLoaded) ? '' : problem.isUpdated
+            ? html`<button type="button" @click=${() => this._source!.reload()}>Reload</button>`
+            : html`<button type="button" @click=${() => this._changed(true)}>Try again</button>`}
+        </div>
+      `;
+    }
+    return html`
+      <ul class="notes" aria-label="What other programs show differently" ?hidden=${!this._psdNotes?.length}>${this._psdNotes?.map(note => html`<li>${note}</li>`)}</ul>
+      <p class="hint">To go on in Ketchup, <button type="button" class="link" @click=${() => {
+        const { saveCopy } = this._source!;
+        this._close();
+        saveCopy();
+      }}>save a copy to a file</button>: that keeps everything.</p>
     `;
   }
 

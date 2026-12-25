@@ -6,7 +6,7 @@ import { isBrushBlendMode, type BlendMode, type BrushDescriptor, type GroupBlend
 import { copyDescriptor, getPresetById, MAX_BRUSH_SIZE, MIN_BRUSH_SIZE } from '../engine/brush-presets.js';
 import { BrushLibrary, toBrushPreset } from '../engine/brush-library.js';
 import { AbrParseError } from '../engine/abr/errors.js';
-import type { PsdPlan } from '../engine/psd/index.js';
+import type * as Psd from '../engine/psd/index.js';
 import type { TipMask } from '../engine/tip-mask.js';
 import type { Mask } from '../engine/mask.js';
 import { transformSelection } from '../engine/mask-ops.js';
@@ -38,6 +38,8 @@ import {
 import { snapshotLayer } from '../utils/layer-snapshot.js';
 import { freshTools, toolSettingsRecord, toolsFromRecord } from '../utils/tool-settings-record.js';
 import { sortableDay } from '../utils/dates.js';
+import { EXPORT_FORMATS } from '../utils/export-image.js';
+import type { SliceOptions } from '../utils/slices.js';
 import { freeName, freeProjectName } from '../utils/free-name.js';
 import { ADJUSTMENTS, sameAdjustment, type Adjustment } from '../engine/adjustments.js';
 import { descendants, imagePlace, paintPlace, repairStack, stackTree, whiteAround, type Place } from '../engine/layer-tree.js';
@@ -4794,11 +4796,23 @@ export class DrawingApp extends LitElement {
     }
   }
 
-  /** What is in a PSD. Few files are one, so what reads them is loaded for it. */
-  private async _planPsd(file: Blob, name: string, signal?: AbortSignal): Promise<PsdPlan> {
-    const { readPsd } = await loadPart(
-      () => import('../engine/psd/index.js'), { purpose: 'open Photoshop files', isUpdated: this._updateReady || this._updateRequired });
+  /** What reads and writes PSDs, which few people do, so it isn't there from the start. */
+  private _loadPsd(purpose: string) {
+    return loadPart(() => import('../engine/psd/index.js'), { purpose, isUpdated: this._updateReady || this._updateRequired });
+  }
+
+  private async _planPsd(file: Blob, name: string, signal?: AbortSignal): Promise<Psd.PsdPlan> {
+    const { readPsd } = await this._loadPsd('open Photoshop files');
     return readPsd(file, { name, signal });
+  }
+
+  /**
+   * Writes a PSD of what `take` gives, a few milliseconds at a time. If that
+   * is changed on the way it is taken anew and read in one go, or whoever goes
+   * on drawing would never have one, or one of two moments.
+   */
+  private async _writePsd({ writePsd }: typeof Psd, take: () => Psd.PsdDrawing, options?: SliceOptions): Promise<Blob> {
+    return await writePsd(take(), options) ?? (await writePsd(take(), { ...options, inOneGo: true }))!;
   }
 
   /** Says that a PSD is open, and `notes`; until it is dismissed if something of it was lost, with the report for whoever wonders what. */
@@ -4966,9 +4980,13 @@ export class DrawingApp extends LitElement {
    * order with `openImage`, `newDocument` and `openProject`: after the ones
    * called before it, and never the document of one called after. The rendered
    * state is what a later `markSaved()` records.
+   *
+   * As `image/vnd.adobe.photoshop` it has its layers, and neither a quality
+   * nor a background.
    */
   async exportImage(options: { type?: string; quality?: number; background?: string | null } = {}): Promise<Blob> {
     const type = options.type ?? 'image/png';
+    if (type === EXPORT_FORMATS.psd.mime) return this._exportPsd();
     const background = options.background !== undefined
       ? options.background
       : (type === 'image/jpeg' ? '#ffffff' : null);
@@ -4986,6 +5004,23 @@ export class DrawingApp extends LitElement {
         resolve(blob);
       }, type, options.quality);
     });
+  }
+
+  private async _exportPsd(): Promise<Blob> {
+    const loading = this._loadPsd('export as PSD');
+    const { file, mark } = await this._exportInTurn(async () => {
+      const part = await loading;
+      // (What was begun meanwhile.)
+      this.canvas.finishWork({ keepCrop: true });
+      let mark!: DocumentMark;
+      const file = await this._writePsd(part, () => {
+        mark = this._markDocument();
+        return this.canvas.drawingAsShown();
+      });
+      return { file, mark };
+    });
+    this._markExported(file, mark);
+    return file;
   }
 
   /**
@@ -5173,6 +5208,12 @@ export class DrawingApp extends LitElement {
         id: layer.id, name: layer.name, compound: !isPixelLayer(layer) || clipped.some(over => over.layer.visible),
       })),
       render: (background, leaveOut, maxSide) => this.canvas.renderFlattened(background, leaveOut, maxSide),
+      psd: async () => {
+        const part = await this._loadPsd('export as PSD');
+        return { notes: part.psdNotes(this._state.layers), write: options => this._writePsd(part, () => this.canvas.drawingAsShown(), options) };
+      },
+      saveCopy: () => this._saveCopy(),
+      reload: () => { void this._reloadForUpdate(); },
       downloaded: name => this._sayDownloaded('Exported', name),
     });
   }

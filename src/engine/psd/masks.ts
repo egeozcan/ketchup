@@ -27,7 +27,8 @@ export interface MaskParts {
 }
 
 /** Bits of a mask's flags. */
-const UNLINKED = 1, OFF = 2, OF_OUTLINE = 8;
+export const UNLINKED = 1, OFF = 2;
+const OF_OUTLINE = 8;
 
 /** Whether something is set for a mask's edge. */
 export const isSoft = ({ density, feather }: MaskLook) => density < 255 || feather > 0;

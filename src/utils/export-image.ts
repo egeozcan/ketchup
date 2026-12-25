@@ -5,13 +5,18 @@
 
 import { MAX_DOCUMENT_SIDE } from './document-transform.js';
 
-export type ExportFormat = 'png' | 'jpeg' | 'webp';
+/** What the browser encodes. */
+export type ImageFormat = 'png' | 'jpeg' | 'webp';
+/** All that an export can be: a PSD, which has the layers, is written by `engine/psd`. */
+export type ExportFormat = ImageFormat | 'psd';
 
 export const EXPORT_FORMATS: Record<ExportFormat, { mime: string; extension: string }> = {
   png: { mime: 'image/png', extension: 'png' },
   jpeg: { mime: 'image/jpeg', extension: 'jpg' },
   webp: { mime: 'image/webp', extension: 'webp' },
+  psd: { mime: 'image/vnd.adobe.photoshop', extension: 'psd' },
 };
+const IMAGE_FORMATS: readonly ImageFormat[] = ['png', 'jpeg', 'webp'];
 
 export const EXPORT_SCALES = [0.5, 1, 2, 3] as const;
 export type ExportScale = typeof EXPORT_SCALES[number];
@@ -65,9 +70,9 @@ export function exportFileBaseName(projectName: string | undefined): string {
   return cleaned || 'drawing';
 }
 
-/** What was typed as a file name, without an image extension of its own: the format's takes its place. */
+/** What was typed as a file name, without an extension of its own that is a format's: the format's takes its place. */
 function withoutExtension(typed: string): string {
-  return typed.replace(/\.(png|jpe?g|webp)\s*$/i, '');
+  return typed.replace(/\.(png|jpe?g|webp|psd)\s*$/i, '');
 }
 
 /** The file name for what was typed. */
@@ -144,13 +149,13 @@ export function formatFileSize(bytes: number): string {
 }
 
 /**
- * The formats this browser can write. It answers a request for one it can't
+ * The formats this browser can encode. It answers a request for one it can't
  * with a PNG, so a single pixel tells.
  */
-export function supportedExportFormats(): ExportFormat[] {
+export function supportedExportFormats(): ImageFormat[] {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1;
-  return (Object.keys(EXPORT_FORMATS) as ExportFormat[]).filter((format) => {
+  return IMAGE_FORMATS.filter((format) => {
     if (format === 'png') return true;
     try {
       return canvas.toDataURL(EXPORT_FORMATS[format].mime).startsWith(`data:${EXPORT_FORMATS[format].mime}`);
@@ -310,7 +315,7 @@ export function createCanvas(width: number, height: number): HTMLCanvasElement {
 export interface EncodeOptions {
   width: number;
   height: number;
-  format: ExportFormat;
+  format: ImageFormat;
   /** Percent. */
   quality: number;
   /** For what scaling leaves see-through at the edges; `null` keeps transparency. */

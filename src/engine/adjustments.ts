@@ -9,7 +9,7 @@ export interface Adjustment {
   readonly settings: Readonly<Record<string, unknown>>;
 }
 
-type Settings = Adjustment['settings'];
+export type Settings = Adjustment['settings'];
 /** Changes the colours of straight RGBA in place, and leaves its alpha alone. */
 type Run = (rgba: Uint8ClampedArray) => void;
 

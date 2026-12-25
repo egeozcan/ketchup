@@ -33,6 +33,7 @@ import { goingWith, movedLive, prepareMove, shiftLayers } from '../utils/move-la
 import { contentBox } from '../utils/content-box.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
 import type { LiveContent, LivePart } from '../engine/stack-source.js';
+import type { PsdDrawing } from '../engine/psd/index.js';
 import { StackView } from './stack-view.js';
 import { DEFAULT_FILL_TOLERANCE, layerPixels } from '../tools/fill.js';
 import type { SelectMode } from '../tools/selection-options.js';
@@ -3188,6 +3189,39 @@ export class DrawingCanvas extends LitElement {
         },
       };
     });
+  }
+
+  /**
+   * The drawing as it shows, for a file of another program: a float is on its
+   * layer or mask, and a transform of a group done (which `committedLayers`
+   * leaves out, as a save does). Its pixels are read from the layers' own
+   * canvases while the file is written, so that goes on only as long as it
+   * `isCurrent`. Throws where there is no memory for a float.
+   */
+  public drawingAsShown(): PsdDrawing {
+    this.finishPendingFill();
+    const { layers } = this.ctx.state, tm = this._transformManager, edited = this._edited(), floatMask = this.previewFloatMask();
+    const masks = this._together?.committedMasks() ?? new Map(floatMask && [[floatMask.layerId, floatMask.mask]]);
+    let live = this._together?.live(true) ?? null;
+    // (A drag that is under way isn't done: then the layer is what it was before.)
+    const before = this._beforeDrawCanvas, id = edited && !edited.mask ? edited.layer.id : null;
+    const part = this._together || id === null ? null
+      : tm ? this._liveFloat(tm, true)
+      : before && { key: 'before', region: [], replaces: true, draw: (ctx: CanvasRenderingContext2D) => ctx.drawImage(before, 0, 0) };
+    if (part) live = { of: layer => (layer.id === id ? { pixels: part } : null) };
+    const state = () => [!!this._beforeDrawCanvas, this._transformManager?.getStateKey(), ...layers.map(layer => this.getLayerRevision(layer.id))].join(' '), was = state();
+    return {
+      width: this._docWidth, height: this._docHeight,
+      layers: layers.map(layer => (masks.has(layer.id) ? { ...layer, mask: masks.get(layer.id) } : layer)),
+      live: live && { of: layer => {
+        const pixels = live.of(layer)?.pixels;
+        return pixels ? { pixels } : null;
+      } },
+      isCurrent: () => {
+        const now = this.ctx.state.layers;
+        return state() === was && layers.every(layer => !isPixelLayer(layer) || now.some(l => l.id === layer.id && isPixelLayer(l) && l.canvas === layer.canvas));
+      },
+    };
   }
 
   private _readCommitted(id: string, canvas: HTMLCanvasElement): ImageData {

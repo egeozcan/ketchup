@@ -1,5 +1,6 @@
 // Reads PSD and PSB files into projects: first only what is in one and what
-// becomes of it here, in a moment, then its picture or its layers.
+// becomes of it here, in a moment, then its picture or its layers. (How a PSD
+// is written is in `write.ts`.)
 
 import { FileProblem, LAYERS_DAMAGED, NOTHING_IN_PSD, noSuchColour, tooManyLayers } from '../../files/file-problem.js';
 import { MAX_LAYERS } from '../../files/normalize-state.js';
@@ -23,6 +24,8 @@ import { RESOURCE, readStructure, type PsdHeader, type PsdStructure } from './re
 import { canvasesOf, leastForSides, roomForMasks, scalesFor, type Scales } from './scale.js';
 
 export type { PsdNotes } from './notes.js';
+export { psdNotes } from './outgoing.js';
+export { writePsd, type PsdDrawing } from './write.js';
 
 export interface PsdResult {
   /** The project, named as `readPsd` was told. */

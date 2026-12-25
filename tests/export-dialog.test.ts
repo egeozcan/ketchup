@@ -3,6 +3,8 @@ import { ExportDialog, type ExportSource } from '../src/components/export-dialog
 import { AppToolbar } from '../src/components/app-toolbar.ts';
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { encodeImage, summarizePixels, type PixelSummary } from '../src/utils/export-image.ts';
+import { FileProblem, TOO_LARGE_FOR_PSD } from '../src/files/file-problem.ts';
+import { loadPart } from '../src/utils/load-part.ts';
 import type { PixelLayer } from '../src/types.ts';
 import { makeAppCanvasStub, makeCanvas, makeGroup } from './helpers.ts';
 
@@ -76,6 +78,9 @@ function source(overrides: Partial<ExportSource> = {}) {
     height: 600,
     layers: [{ id: 'l1', name: 'Layer 1' }, { id: 'l2', name: 'Layer 2' }],
     render: vi.fn(() => makeCanvas(800, 600)),
+    psd: vi.fn(async () => ({ notes: [], write: async () => new Blob([new Uint8Array(99)], { type: 'image/vnd.adobe.photoshop' }) })),
+    saveCopy: vi.fn(),
+    reload: vi.fn(),
     ...overrides,
   };
 }
@@ -240,7 +245,205 @@ describe('export-dialog', () => {
     expect(src.render).toHaveBeenLastCalledWith(null, new Set());
   });
 
-  describe('Make white see-through', () => {
+  describe('a drawing as a PSD', () => {
+  /** What makes a PSD, and is told by the test how far it is. */
+  function psd(notes: string[] = []) {
+    const files: { signal: AbortSignal; at: (done: number, total: number) => void; done: (size?: number) => void; fail: (err: unknown) => void }[] = [];
+    const load = vi.fn<ExportSource['psd']>(async () => ({
+      notes,
+      write: ({ signal, onProgress }) => new Promise((resolve, reject) => {
+        signal!.addEventListener('abort', () => reject(signal!.reason));
+        files.push({ signal: signal!, at: onProgress!, done: (size = 2_100_000) => resolve(new Blob([new Uint8Array(size)], { type: 'image/vnd.adobe.photoshop' })), fail: reject });
+      }),
+    }));
+    return { files, load };
+  }
+  const missing = (isUpdated: boolean) => loadPart<never>(() => Promise.reject(new TypeError('no')), { purpose: 'export as PSD', isUpdated });
+  const PSD = 'input[value="psd"]';
+  const hint = 'To go on in Ketchup, save a copy to a file: that keeps everything.';
+  const text = (el: Element | null) => el?.textContent!.replace(/\s+/g, ' ').trim();
+  const update = async (dialog: ExportDialog) => {
+    await settle();
+    await dialog.updateComplete;
+  };
+
+  it('has nothing to choose but its name, says what will be different, and downloads the file whose size it shows', async () => {
+    const { files, load } = psd(['“Hair” becomes one layer.', 'Another.']);
+    const { dialog, $, pick, size, src } = await open(source({ psd: load }));
+    expect([load.mock.calls.length, $('.notes')]).toEqual([0, null]);
+    await pick(PSD);
+    expect(jobs[0].cancel).toHaveBeenCalled();
+    expect([$('#quality'), $('.sizes'), $('#transparent')]).toEqual([null, null, null]);
+    expect([text($('.name span')), size(), text($('.facts span'))]).toEqual(['.psd', '…', '800 × 600 px']);
+    // As the drawing is, with what shows through where it does.
+    expect(src.render).toHaveBeenLastCalledWith(null, new Set());
+    await vi.waitFor(() => expect(files).toHaveLength(1));
+    await dialog.updateComplete;
+    expect([...$('.notes').children].map(text)).toEqual(['“Hair” becomes one layer.', 'Another.']);
+    expect(text($('.notes + .hint'))).toBe(hint);
+    files[0].done();
+    await update(dialog);
+    expect(size()).toBe('2.1 MB');
+    $('button.primary').click();
+    await settle();
+    expect(downloads).toEqual([{ name: 'My sketch.psd', href: 'blob:x' }]);
+    expect(vi.mocked(URL.createObjectURL).mock.lastCall![0]).toHaveProperty('size', 2_100_000);
+    expect([files.length, jobs.length]).toEqual([1, 1]);
+    // It is the format the next time, and nothing else is.
+    dialog.show(source({ psd: load }));
+    await dialog.updateComplete;
+    expect($<HTMLInputElement>(PSD).checked).toBe(true);
+    await vi.waitFor(() => expect(files).toHaveLength(2));
+    expect(jobs).toHaveLength(1);
+  });
+
+  it('goes by none of what was chosen for an image, which is there again with that', async () => {
+    const { files, load } = psd();
+    const { dialog, $, pick } = await open(source({ psd: load }));
+    await pick('input[value="2"]');
+    $<HTMLButtonElement>('.custom-size').click();
+    await dialog.updateComplete;
+    $<HTMLInputElement>('#width').value = '';
+    $('#width').dispatchEvent(new Event('input'));
+    await pick(PSD);
+    await vi.waitFor(() => expect(files).toHaveLength(1));
+    files[0].done(10);
+    await update(dialog);
+    expect([text($('.facts span')), $('.file-size').textContent]).toEqual(['800 × 600 px', '10 bytes']);
+    $('button.primary').click();
+    await settle();
+    expect(downloads).toHaveLength(1);
+    dialog.show(source({ psd: load }));
+    await dialog.updateComplete;
+    await pick('input[value="png"]');
+    expect(text($('.facts span'))).toBe('1600 × 1200 px');
+  });
+
+  it('is written on Enter, once, telling how far it is while that is waited for', async () => {
+    const { files, load } = psd();
+    const { dialog, $, pick, key } = await open(source({ psd: load }));
+    await pick(PSD);
+    await vi.waitFor(() => expect(files).toHaveLength(1));
+    files[0].at(1, 4);
+    await dialog.updateComplete;
+    expect(text($('button.primary'))).toBe('Download');
+    key($('#name'), 'Enter');
+    await dialog.updateComplete;
+    expect(text($('button.primary'))).toBe('Exporting… 25%');
+    files[0].at(3, 4);
+    await dialog.updateComplete;
+    expect(text($('button.primary'))).toBe('Exporting… 75%');
+    files[0].done();
+    await settle();
+    expect(downloads.map(d => d.name)).toEqual(['My sketch.psd']);
+    expect(files).toHaveLength(1);
+  });
+
+  it.each([
+    ['closed', async ({ $ }: Awaited<ReturnType<typeof open>>) => { $('button.cancel').click(); }],
+    ['another format is chosen', async ({ pick }: Awaited<ReturnType<typeof open>>) => { await pick('input[value="webp"]'); }],
+  ])('is no longer written once the dialog is %s', async (_, away) => {
+    const { files, load } = psd(), shown = await open(source({ psd: load }));
+    await shown.pick(PSD);
+    await vi.waitFor(() => expect(files).toHaveLength(1));
+    expect(files[0].signal.aborted).toBe(false);
+    await away(shown);
+    expect(files[0].signal.aborted).toBe(true);
+    await update(shown.dialog);
+    expect(shown.$('.error')).toBeNull();
+    expect(downloads).toEqual([]);
+  });
+
+  it('is copied as a PNG', async () => {
+    vi.stubGlobal('ClipboardItem', class { constructor(readonly items: Record<string, Promise<Blob>>) {} });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      write: async ([item]: { items: Record<string, Promise<Blob>> }[]) => { await item.items['image/png']; },
+    } });
+    const { load } = psd();
+    const { $, pick, dialog } = await open(source({ psd: load }));
+    await pick(PSD);
+    $('button.copy').click();
+    expect(jobs.at(-1)!.options).toMatchObject({ format: 'png', width: 800, height: 600, clearWhite: false });
+    jobs.at(-1)!.done();
+    await update(dialog);
+    expect(text($('button.copy'))).toContain('Copied');
+  });
+
+  it('leads to a copy that keeps everything', async () => {
+    const { load } = psd(), src = source({ psd: load }), { dialog, $, pick } = await open(src);
+    await pick(PSD);
+    $<HTMLButtonElement>('.link').click();
+    expect(dialog.open).toBe(false);
+    expect(src.saveCopy).toHaveBeenCalledTimes(1);
+  });
+
+  it('says so where what makes it can\u2019t be loaded, and tries again; the others are still to be had', async () => {
+    const { files, load } = psd();
+    load.mockImplementationOnce(() => missing(false));
+    const { dialog, $, pick, size, key } = await open(source({ psd: load }));
+    await pick(PSD);
+    await vi.waitFor(() => expect($('.problem')).not.toBeNull());
+    expect(text($('.problem p'))).toBe("This part of Ketchup couldn't be loaded. Check your connection and try again, or reload Ketchup.");
+    expect([size(), $('.notes'), $('.link'), $('button.primary').getAttribute('aria-disabled')]).toEqual(['', null, null, 'true']);
+    $('button.primary').click();
+    key($('#name'), 'Enter');
+    await update(dialog);
+    expect([downloads.length, load.mock.calls.length, dialog.open]).toEqual([0, 1, true]);
+    await pick('input[value="jpeg"]');
+    expect([$('.problem'), $('button.primary').getAttribute('aria-disabled')]).toEqual([null, 'false']);
+    await vi.waitFor(() => expect(jobs.at(-1)!.options.format).toBe('jpeg'));
+    load.mockImplementationOnce(() => missing(false));
+    await pick(PSD);
+    await vi.waitFor(() => expect($('.problem')).not.toBeNull());
+    expect(text($('.problem button'))).toBe('Try again');
+    $('.problem button').click();
+    await vi.waitFor(() => expect(files).toHaveLength(1));
+    await dialog.updateComplete;
+    expect([$('.problem'), text($('.hint'))]).toEqual([null, hint]);
+    files[0].done();
+    await update(dialog);
+    expect(size()).toBe('2.1 MB');
+  });
+
+  it('asks for a reload where Ketchup has been updated meanwhile', async () => {
+    const { load } = psd();
+    load.mockImplementation(() => missing(true));
+    const src = source({ psd: load }), { $, pick } = await open(src);
+    await pick(PSD);
+    await vi.waitFor(() => expect($('.problem')).not.toBeNull());
+    expect(text($('.problem'))).toBe('Ketchup was updated. Reload it to export as PSD. Reload');
+    $('.problem button').click();
+    expect(src.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('says that a drawing is too large for one, with nothing to download', async () => {
+    const { files, load } = psd(), { dialog, $, pick } = await open(source({ psd: load }));
+    await pick(PSD);
+    await vi.waitFor(() => expect(files).toHaveLength(1));
+    files[0].fail(new FileProblem(TOO_LARGE_FOR_PSD));
+    await update(dialog);
+    expect([text($('.problem')), $('.problem button'), $('button.primary').getAttribute('aria-disabled')]).toEqual(['This drawing is too large for a PSD.', null, 'true']);
+  });
+
+  it.each([
+    [new RangeError('no'), "There isn't enough memory to make the PSD."],
+    [new Error('no'), "Couldn't make the PSD. Try again, or choose another format."],
+  ])('says why it failed (%s), and is made afresh on another press', async (err, message) => {
+    const { files, load } = psd(), { dialog, $, pick, size } = await open(source({ psd: load }));
+    await pick(PSD);
+    await vi.waitFor(() => expect(files).toHaveLength(1));
+    files[0].fail(err);
+    await update(dialog);
+    expect([text($('.error')), size()]).toEqual([message, '']);
+    $('button.primary').click();
+    await vi.waitFor(() => expect(files).toHaveLength(2));
+    files[1].done();
+    await settle();
+    expect(downloads).toHaveLength(1);
+  });
+});
+
+describe('Make white see-through', () => {
     const box = ($: Awaited<ReturnType<typeof open>>['$']) => $<HTMLInputElement>('[name=clear-white]');
     const last = () => jobs.at(-1)!.options.clearWhite;
 

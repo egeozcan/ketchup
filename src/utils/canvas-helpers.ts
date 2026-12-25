@@ -1,11 +1,11 @@
 // src/utils/canvas-helpers.ts
 
-export async function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+export async function canvasToBlob(canvas: HTMLCanvasElement, type = 'image/png', quality?: number): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (blob) resolve(blob);
       else reject(new Error('canvas.toBlob returned null'));
-    }, 'image/png');
+    }, type, quality);
   });
 }
 

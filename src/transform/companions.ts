@@ -157,6 +157,11 @@ export class Together {
     };
   }
 
+  /** The masks that go along as committing it leaves them, by their layers. */
+  committedMasks(): ReadonlyMap<string, LayerMask> {
+    return new Map([...this._masks].map(([id, companion]) => [id, companion.committed()]));
+  }
+
   dispose() {
     for (const companion of this._masks.values()) companion.dispose();
   }

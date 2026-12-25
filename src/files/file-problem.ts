@@ -15,6 +15,7 @@ export const NOT_READ = "The file couldn't be read to the end. Is it still there
 export const TOO_OLD_BROWSER = 'This browser is too old to open this file.';
 export const TOO_LARGE_HERE = 'This project is too large for this device';
 export const TOO_LARGE_FOR_A_FILE = 'This project is too large for a file.';
+export const TOO_LARGE_FOR_PSD = 'This drawing is too large for a PSD.';
 export const NOT_WRITTEN = "This project couldn't be saved as a file.";
 export const NOT_STORED = "The project couldn't be stored in this browser.";
 export const NOT_OPENED = "This file couldn't be opened.";

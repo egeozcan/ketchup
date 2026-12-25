@@ -57,7 +57,7 @@ export function drag(type: string, on: EventTarget, files: File[], types = files
   return event as Event & { dataTransfer: typeof dataTransfer };
 }
 
-export const dialogOf = ({ app }: App, name: 'open-file-dialog' | 'save-file-dialog' | 'new-project-dialog') => {
+export const dialogOf = ({ app }: App, name: 'open-file-dialog' | 'save-file-dialog' | 'new-project-dialog' | 'export-dialog') => {
   const dialog = app.shadowRoot.querySelector(name), root = dialog.shadowRoot as ShadowRoot;
   return {
     dialog,

@@ -4,6 +4,7 @@
 
 import { ByteReader } from '../adobe/reader.js';
 import { AdobeParseError } from '../adobe/errors.js';
+import { ByteWriter } from '../adobe/writer.js';
 
 export interface CurveProfile {
   kind: 'curves';
@@ -152,4 +153,60 @@ function isSrgb(profile: CurveProfile): boolean {
     }
   }
   return true;
+}
+
+// ── The one that is written ───────────────────────────────
+
+/** The light of D50, and that of sRGB's three colours in it, as XYZ. */
+const D50 = [0.9642, 1, 0.8249], PRIMARIES = [[0.43607, 0.22249, 0.01392], [0.38515, 0.71687, 0.09708], [0.14307, 0.06061, 0.7141]];
+/** From sRGB's number, 0 to 1, to light. */
+const decoded = (v: number): number => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+
+/** sRGB as a profile, which says what the colours of a file are to programs that go by such. */
+export function srgbProfile(): Uint8Array {
+  const tag = (type: string, write: (w: ByteWriter) => void) => {
+    const w = new ByteWriter();
+    w.text(type);
+    w.u32(0);
+    write(w);
+    w.pad(4);
+    return w.done();
+  };
+  const xyz = (values: readonly number[]) => tag('XYZ ', w => w.i32(...values.map(v => Math.round(v * 65536))));
+  const [red, green, blue] = PRIMARIES.map(xyz);
+  const curve = tag('curv', w => {
+    w.u32(1024);
+    for (let i = 0; i < 1024; i++) w.u16(Math.round(decoded(i / 1023) * 65535));
+  });
+  const name = tag('desc', w => {
+    w.u32(5);
+    w.text('sRGB\0');
+    // The same in Unicode and for old Macs: not given.
+    w.bytes(new Uint8Array(78));
+  });
+  const tags: readonly [string, Uint8Array][] = [
+    ['desc', name], ['cprt', tag('text', w => w.text('Public domain\0'))], ['wtpt', xyz(D50)],
+    ['rXYZ', red], ['gXYZ', green], ['bXYZ', blue], ['rTRC', curve], ['gTRC', curve], ['bTRC', curve],
+  ];
+  const w = new ByteWriter(), data = [...new Set(tags.map(([, bytes]) => bytes))], places = new Map<Uint8Array, number>();
+  let end = 128 + 4 + 12 * tags.length;
+  for (const bytes of data) {
+    places.set(bytes, end);
+    end += bytes.length;
+  }
+  w.u32(end, 0, 0x02100000);
+  w.text('mntrRGB XYZ ');
+  // When it was made, and by what, which is nobody's business.
+  w.u16(2025, 1, 1, 0, 0, 0);
+  w.text('acsp');
+  w.bytes(new Uint8Array(28));
+  w.i32(...D50.map(v => Math.round(v * 65536)));
+  w.bytes(new Uint8Array(48));
+  w.u32(tags.length);
+  for (const [key, bytes] of tags) {
+    w.text(key);
+    w.u32(places.get(bytes)!, bytes.length);
+  }
+  data.forEach(bytes => w.bytes(bytes));
+  return w.done();
 }

@@ -17,7 +17,7 @@ import type { FileColours, Rgb } from './colour.js';
 import { effectsOf } from './effects.js';
 import { artboardColour, fillOf, settingsOf } from './fills.js';
 import { hidesNothing, isSoft, maskPartsOf, type GivenOutline, type MaskParts } from './masks.js';
-import { modeOf } from './modes.js';
+import { PASSED, modeOf } from './modes.js';
 import type { NoteKind, NotedLayer, Notes } from './notes.js';
 import { flattened, readOutline, type Outline } from './outline.js';
 import type { Page } from './page.js';
@@ -65,7 +65,7 @@ const u32Of = (block: Uint8Array | null | undefined): number | undefined => (
 
 /** What a record is of a group, as newer versions write it where they nest them deeper, or else as all do. */
 const dividerOf = ({ blocks }: PsdRecord) => blocks.get('lsdk') ?? blocks.get('lsct');
-const DIVIDER = { open: 1, closed: 2, end: 3 };
+export const DIVIDER = { open: 1, closed: 2, end: 3 };
 
 /** The groups, whose lower ends are records of their own. One that lacks either end is none, and what would be in it stays where it is. */
 function treeOf(records: readonly PsdRecord[]): Node[] {
@@ -96,7 +96,8 @@ function nameOf({ blocks, name }: PsdRecord, otherwise: string): string {
 }
 
 /** Bits of a record's flags, and of `lspf`, of which the highest stands for all. */
-const LOCKS_ALPHA = 1, HIDDEN = 2, LOCK_ALPHA = 1, LOCK_ALL = 0x80000000;
+export const LOCKS_ALPHA = 1, HIDDEN = 2, LOCK_ALPHA = 1;
+const LOCK_ALL = 0x80000000;
 
 /** Percent where those give the same byte back, else what it is. */
 function opacityOf(byte: number, fill: number): number {
@@ -173,7 +174,7 @@ export class LayerPlanner {
     const { blocks, blendsIf } = record, divider = isGroup ? dividerOf(record) : null;
     // That a group is passed through stands only there, while the record says Normal.
     const key = divider && divider.length >= 12 ? String.fromCharCode(...divider.subarray(8, 12)) : record.mode;
-    const isPassed = key === 'pass', { mode, label, isOther, isFillApart } = modeOf(isPassed ? 'norm' : key);
+    const isPassed = key === PASSED, { mode, label, isOther, isFillApart } = modeOf(isPassed ? 'norm' : key);
     if (isOther) say('mode', `${label}, shown as ${BLEND_MODE_LABELS[mode]}`);
     if (isFillApart && (fillOpacityOf(record) < 255 || blocks.get('tsly')?.[0] === 0)) say('fillApart', label);
     const effects = effectsOf(blocks);

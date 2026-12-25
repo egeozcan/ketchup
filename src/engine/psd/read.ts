@@ -97,7 +97,7 @@ export interface PsdStructure {
 }
 
 export const RESOURCE = {
-  resolution: 1005, alphaNames: 1006, workingPath: 1025, guides: 1032, icc: 1039, unicodeAlphaNames: 1045, transparentIndex: 1047, alphaIds: 1053,
+  resolution: 1005, alphaNames: 1006, workingPath: 1025, guides: 1032, thumbnail: 1036, icc: 1039, unicodeAlphaNames: 1045, transparentIndex: 1047, alphaIds: 1053,
   version: 1057, layerComps: 1065, timeline: 1075, displayInfo: 1077, firstPath: 2000, lastPath: 2997,
 } as const;
 
