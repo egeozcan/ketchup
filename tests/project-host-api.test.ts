@@ -7,6 +7,7 @@ import type { ProjectMeta } from '../src/storage/types.ts';
 import { isPixelLayer, type Layer, type PixelLayer } from '../src/types.ts';
 import * as canvasHelpers from '../src/utils/canvas-helpers.ts';
 import * as historySize from '../src/utils/history-size.ts';
+import * as ownBlobs from '../src/utils/own-blob.ts';
 import { withoutUnnamed, type ProjectContents } from '../src/utils/project-contents.ts';
 import { covers } from './editor.ts';
 import { installPictures, png } from './pictures.ts';
@@ -231,6 +232,14 @@ describe('what can\u2019t be opened', () => {
       const ref = state.layers[1].imageBlobRef!, blob = blobs.get(ref)!;
       blobs.set(ref, new Blob([blob.slice(0, blob.size / 2)], { type: blob.type }));
     })],
+    ['one that goes while it is looked through', "The file couldn't be read to the end. Is it still there?", async () => {
+      vi.spyOn(canvasHelpers, 'checkImage').mockRejectedValueOnce(new DOMException('gone', 'NotFoundError'));
+      return other();
+    }],
+    ['one that goes while it is stored', "The file couldn't be read to the end. Is it still there?", async () => {
+      vi.spyOn(ownBlobs, 'ownBlob').mockRejectedValueOnce(new DOMException('gone', 'NotFoundError'));
+      return other();
+    }],
     ['no room in storage', "There isn't enough room in this browser for this project", async s => {
       const add = s.app._backend.addProject.bind(s.app._backend);
       s.app._backend.addProject = async () => {

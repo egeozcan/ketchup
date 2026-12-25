@@ -1,5 +1,6 @@
 // src/storage/project-service.ts
 import { stateBlobRefs } from './types.js';
+import { ownBlob } from '../utils/own-blob.js';
 import { MAX_STAMPS } from '../utils/project-contents.js';
 import type {
   BlobRef,
@@ -59,7 +60,7 @@ export class ProjectService {
   }
 
   async addStamp(projectId: string, data: Blob | ArrayBuffer): Promise<StampEntry> {
-    const entry = await this._storage.stamps.add(projectId, data);
+    const entry = await this._storage.stamps.add(projectId, data instanceof Blob ? await ownBlob(data) : data);
     const all = await this._storage.stamps.list(projectId);
     if (all.length > this._maxStamps) {
       const toDelete = all

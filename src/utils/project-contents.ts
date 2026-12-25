@@ -17,6 +17,7 @@ import {
 import type { Layer } from '../types.js';
 import { imageDataToBlob } from './canvas-helpers.js';
 import { decodeMask, encodeMask } from './mask-codec.js';
+import { ownBlob } from './own-blob.js';
 import { Slices, type SliceOptions } from './slices.js';
 import { brushOfRecord, freshTools, toolSettingsRecord } from './tool-settings-record.js';
 import { generateUUID } from './uuid.js';
@@ -347,8 +348,15 @@ export function recordsOf(contents: ProjectContents, id: string, newId: () => st
 }
 
 /** Stores contents as a project of its own, whole or not at all, in one step where the backend can. */
-export function addProject(backend: StorageBackend, contents: ProjectContents, signal?: AbortSignal): Promise<ProjectMeta> {
-  return backend.addProject ? backend.addProject(contents, signal) : addProjectInSteps(backend, contents, signal);
+export async function addProject(backend: StorageBackend, contents: ProjectContents, signal?: AbortSignal): Promise<ProjectMeta> {
+  const blobs = new Map<BlobRef, Blob>();
+  // One by one: they are mostly parts of a file.
+  for (const [ref, blob] of contents.blobs) {
+    blobs.set(ref, await ownBlob(blob));
+    signal?.throwIfAborted();
+  }
+  const own = { ...contents, blobs };
+  return backend.addProject ? backend.addProject(own, signal) : addProjectInSteps(backend, own, signal);
 }
 
 /**

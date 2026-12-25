@@ -2,7 +2,7 @@ import { LitElement, html, css, type PropertyValues } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { ContextProvider } from '@lit/context';
 import { drawingContext, viewportContext, type AddLayerOptions, type DrawingContextValue, type ViewportValue } from '../contexts/drawing-context.js';
-import { isBrushBlendMode, type BlendMode, type BrushDescriptor, type GroupBlendMode, type TipDescriptor, type InkDescriptor, type BrushDynamics, type BrushJitter, type BrushScatter, type BrushColorDynamics, type BrushFade, type BrushTexture } from '../engine/types.js';
+import type { BlendMode, BrushDescriptor, GroupBlendMode, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture } from '../engine/types.js';
 import { copyDescriptor, getPresetById, MAX_BRUSH_SIZE, MIN_BRUSH_SIZE } from '../engine/brush-presets.js';
 import { BrushLibrary, toBrushPreset } from '../engine/brush-library.js';
 import { AbrParseError } from '../engine/abr/errors.js';
@@ -10,7 +10,6 @@ import type * as Psd from '../engine/psd/index.js';
 import type { TipMask } from '../engine/tip-mask.js';
 import type { Mask } from '../engine/mask.js';
 import { transformSelection } from '../engine/mask-ops.js';
-import { hasTipMask } from '../engine/tip-images.js';
 import { getDefaultTipDescriptor } from '../engine/brush-capabilities.js';
 import { maskFromImageData, maskFromImageFile } from '../utils/tip-from-image.js';
 import {
@@ -4943,9 +4942,9 @@ export class DrawingApp extends LitElement {
         }
       }
       const { contents, unknown, leftOut, bytes } = await readKetchupFile(source, { signal });
-      const damaged = await checkContents(contents, { signal });
-      if (damaged.length > 0) throw new FileProblem(partsDamaged(describeParts(damaged)));
       try {
+        const damaged = await checkContents(contents, { signal });
+        if (damaged.length > 0) throw new FileProblem(partsDamaged(describeParts(damaged)));
         const { notes } = await open(contents);
         return { notes: [...unknown.length ? [withoutFeatures(unknown)] : [], ...leftOut.length ? [brushUnread(leftOut)] : [], ...notes] };
       } catch (err) {

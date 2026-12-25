@@ -28,6 +28,23 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** A part of a file on the person's disk, which can be read until that is saved over or deleted. */
+class PartOfFile extends Blob {
+  static isGone = false;
+  constructor(private _blob: Blob) {
+    super([], { type: _blob.type });
+  }
+  override get size() {
+    return this._blob.size;
+  }
+  override arrayBuffer() {
+    return PartOfFile.isGone ? Promise.reject(new DOMException('gone', 'NotFoundError')) : this._blob.arrayBuffer();
+  }
+  override slice(...range: Parameters<Blob['slice']>) {
+    return new PartOfFile(this._blob.slice(...range));
+  }
+}
+
 /** A backend that a host may have made before there was `addProject`. */
 class OlderBackend extends MemoryBackend {
   override addProject = undefined as never;
@@ -95,6 +112,35 @@ describe.each(backends)('a project into %s', (what, make) => {
     const backend = await started(make), stop = new AbortController();
     stop.abort();
     await expect(addProject(backend, await everything(), stop.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(await held(backend)).toEqual(NOTHING);
+  });
+});
+
+// What is in memory keeps a blob as it is given, and a host saves over the very file that it opened.
+describe.each(backends.slice(1))('what came from a file, in %s', (_what, make) => {
+  afterEach(() => { PartOfFile.isGone = false; });
+
+  it('is all there when the file is not any more', async () => {
+    const backend = await started(make), contents = await everything();
+    const blobs = new Map([...contents.blobs].map(([ref, blob]) => [ref, new PartOfFile(blob)]));
+    const { id } = await addProject(backend, { ...contents, blobs });
+    const stamp = await new ProjectService(backend).addStamp(id, new PartOfFile(new Blob(['a stamp'], { type: 'image/png' })));
+    PartOfFile.isGone = true;
+    const kept = await backend.blobs.get(stamp.blobRef);
+    expect([kept.type, new TextDecoder().decode(await readBlob(kept))]).toEqual(['image/png', 'a stamp']);
+    await backend.stamps.delete(stamp.id);
+    const out = await storedContents(backend, id);
+    expect(out.stamps.length).toBeGreaterThan(0);
+    // (The oldest stamp made room for that one.)
+    const { stamps, ...rest } = withoutUnnamed({ ...contents, brushes: noBrushes() });
+    await expectSame(out, withoutUnnamed({ ...rest, stamps: stamps.slice(0, out.stamps.length) }));
+  });
+
+  it('leaves nothing where the file goes meanwhile', async () => {
+    const backend = await started(make), contents = await everything(), blobs = new Map([...contents.blobs].map(([ref, blob]) => [ref, new PartOfFile(blob)]));
+    const last = [...blobs.values()].at(-1)!;
+    vi.spyOn(last, 'arrayBuffer').mockRejectedValue(new DOMException('gone', 'NotFoundError'));
+    await expect(addProject(backend, { ...contents, blobs })).rejects.toMatchObject({ name: 'NotFoundError' });
     expect(await held(backend)).toEqual(NOTHING);
   });
 });
