@@ -155,6 +155,18 @@ describe('backing up', () => {
     expect(failed.text()).toContain('3 projects');
   });
 
+  it('names one of which a part is gone, which restoring it would be too late for', async () => {
+    const s = await app();
+    await s.create('Cat');
+    const { state } = s.app._backend, { id } = s.app._currentProject;
+    await s.create('Dog');
+    const record = await state.get(id);
+    await state.save({ ...record, layers: [...record.layers, { ...record.layers[0], id: 'gone', imageBlobRef: 'gone' }] });
+    const shown = await backUp(s);
+    expect(shown.alert()).toBe('Part of the project \u201cCat\u201d can\'t be read. The file has the rest.');
+    expect(shown.text()).toContain('3 projects');
+  });
+
   it('is called off by closing, and has its own name again where none is typed', async () => {
     const s = await app(), list = vi.spyOn(s.app._backend.projects, 'list');
     s.context().projectCommand('back-up');

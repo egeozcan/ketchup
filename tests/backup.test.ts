@@ -330,6 +330,24 @@ describe('what goes into a backup', () => {
     await expect(from.backUp(() => { throw new StorageClosedError('closed'); })).rejects.toThrow(StorageClosedError);
   });
 
+  it('names the projects of which storage has lost a part, and leaves out one that is lost altogether', async () => {
+    const from = await having('A', await small('B', 2, 2), await small('C', 3, 3), await small('D', 4, 2)), { state, blobs } = from.backend;
+    const layersOf = async (name: string) => (await state.get(`id of ${name}`))!.layers;
+    await blobs.delete((await layersOf('A'))[0].imageBlobRef!);
+    await blobs.delete((await layersOf('B'))[1].imageBlobRef!);
+    // A layer whose record has no image, which a load of the project does without.
+    const c = (await state.get('id of C'))!, { imageBlobRef: _lost, ...bare } = c.layers[1];
+    await state.save({ ...c, layers: [c.layers[0], bare as never, c.layers[2]] });
+    const made = await from.backUp();
+    expect(made).toMatchObject({ projects: 3, incomplete: ['C', 'B'], unread: ['A'] });
+
+    const to = await browser(), { projects } = await to.restore(await opened(made.file));
+    expect(projects.map(({ name, damage }) => [name, damage])).toEqual([
+      ['D', null], ['C', 'The layer \u201cC 1\u201d is empty.'], ['B', 'The layer \u201cB 1\u201d is empty.'],
+    ]);
+    expect((await to.backend.state.get('id of C'))!.layers.map(({ name }) => name)).toEqual(['C 0', 'C 1', 'C 2']);
+  });
+
   it('goes without one that is deleted meanwhile, and without a library that can not be read', async () => {
     const from = await having('A', 'B');
     vi.spyOn(from.backend.brushes!, 'list').mockRejectedValue(new Error('unreadable'));

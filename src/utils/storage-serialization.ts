@@ -95,6 +95,9 @@ function checkMaskChange({ before, after }: Record<string, unknown>) {
 /** Whether a layer's record says that it has no pixels. */
 const isWithoutPixels = (s: { kind?: unknown }) => s.kind === 'group' || s.kind === 'adjustment';
 
+/** Whether a layer's record says neither what its pixels are nor what it is instead: a backend dropped that. */
+export const lacksImage = (record: SerializedLayer): boolean => !isWithoutPixels(record) && typeof record.imageBlobRef !== 'string';
+
 /** What a `stack` step added: layers, or copies of ones that were there before it. */
 function checkAddedList(list: unknown, before: string[]): asserts list is (SerializedLayerSnapshot | SerializedLayerCopy)[] {
   if (!Array.isArray(list)) malformed('missing layer list');
@@ -467,8 +470,7 @@ export async function deserializeLayers(
 ): Promise<{ layers: Layer[]; missing: boolean; maskLost: boolean }> {
   let missing = false, maskLost = false, done = 0;
   const decoding = new Decoding(signal);
-  const hasImage = (record: SerializedLayer): record is SerializedPixelLayer => (
-    !isWithoutPixels(record) && typeof record.imageBlobRef === 'string');
+  const hasImage = (record: SerializedLayer): record is SerializedPixelLayer => !isWithoutPixels(record) && !lacksImage(record);
   // An image that several layers name, such as a blank page, is decoded once.
   const images = new Map<BlobRef, Promise<HTMLCanvasElement[]>>();
   const canvasOf = async ({ imageBlobRef: ref }: SerializedPixelLayer) => {
@@ -480,7 +482,7 @@ export async function deserializeLayers(
     return (await canvases).shift()!;
   };
   const layers = await decoding.all(records.map(async (record): Promise<Layer | null> => {
-    if (!isWithoutPixels(record) && !hasImage(record)) {
+    if (lacksImage(record)) {
       if (strict) malformed('layer without an image');
       missing = true;
       return null;

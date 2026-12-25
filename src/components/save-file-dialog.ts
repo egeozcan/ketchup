@@ -3,7 +3,7 @@ import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import type { Backup } from '../files/backup.js';
 import { checkContents, describeParts, withoutParts } from '../files/check-contents.js';
-import { BRUSHES_UNREAD, DAMAGED, FileProblem, noRoomInFile, notInFile, quoted, whyNotSaved } from '../files/file-problem.js';
+import { BRUSHES_UNREAD, DAMAGED, FileProblem, incompleteInFile, noRoomInFile, notInFile, quoted, whyNotSaved } from '../files/file-problem.js';
 import { KETCHUP_TYPE, writeKetchupFile } from '../files/ketchup-file.js';
 import { canShareFile, downloadFile, shareFile } from '../utils/download.js';
 import { exportFileBaseName, formatFileSize, loadExportChoices, saveExportChoices, type ExportProject } from '../utils/export-image.js';
@@ -69,7 +69,8 @@ const describeBackup = ({ projects, brushes }: Backup) => (
   [...(projects ? [count(projects, 'project')] : []), ...(brushes ? [count(brushes, 'brush', 'brushes')] : [])].join(', '));
 
 /** What people would look for in a backup and not find, in sentences. */
-const missingFrom = ({ unread, noRoomFor, brushesLeftOut, lacksBrushes }: Backup) => [
+const missingFrom = ({ incomplete, unread, noRoomFor, brushesLeftOut, lacksBrushes }: Backup) => [
+  ...(incomplete.length ? [incompleteInFile(incomplete)] : []),
   ...(unread.length ? [notInFile('project', unread)] : []), ...(noRoomFor.length ? [noRoomInFile(noRoomFor)] : []),
   ...(lacksBrushes ? [BRUSHES_UNREAD] : brushesLeftOut.length ? [notInFile('brush', brushesLeftOut)] : []),
 ];

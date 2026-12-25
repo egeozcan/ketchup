@@ -19,6 +19,7 @@ import { imageDataToBlob } from './canvas-helpers.js';
 import { decodeMask, encodeMask } from './mask-codec.js';
 import { ownBlob } from './own-blob.js';
 import { Slices, type SliceOptions } from './slices.js';
+import { lacksImage } from './storage-serialization.js';
 import { brushOfRecord, freshTools, toolSettingsRecord } from './tool-settings-record.js';
 import { generateUUID } from './uuid.js';
 
@@ -66,7 +67,7 @@ export interface ProjectContents extends ProjectParts<BlobRef> {
   state: StoredState;
   brushes: StoredBrushes;
   /**
-   * Everything the above names, and no more. A blob of the layers that storage
+   * Everything the above names, and no more. A blob of the drawing that storage
    * has lost is there without a byte, so that it counts as damaged like one
    * that can't be made sense of. The names are of this project alone, so it
    * can be stored beside the one it is a copy of.
@@ -282,7 +283,7 @@ export async function libraryContents(library: BrushSource, options: SliceOption
 export async function storedContents(backend: StorageBackend, id: string, library: BrushSource | null = null): Promise<ProjectContents> {
   const [project, record, stamps] = await Promise.all([backend.projects.get(id), backend.state.get(id), backend.stamps.list(id)]);
   if (!project) throw new StorageNotFoundError(`Project not found: ${id}`);
-  const own = new HeldBlobs(), state = record ? stateOf(record) : await newPage(own);
+  const own = new HeldBlobs(), state = record ? withImages(stateOf(record)) : await newPage(own);
   const { activePreset } = state.toolSettings;
   const brushes = library ? await brushInUse({ brush: brushOfRecord(state.toolSettings), activePreset }, library, own) : noBrushes();
   const parts = { state, stamps, thumbnailRef: project.thumbnailRef ?? null, brushes: noBrushes() } as ProjectParts<BlobRef>;
@@ -307,6 +308,14 @@ export async function storedContents(backend: StorageBackend, id: string, librar
 }
 
 const stateOf = ({ projectId: _id, historyIndex: _index, historyKeys: _keys, ...state }: ProjectStateRecord): StoredState => state;
+
+/**
+ * A layer whose record lacks its image, which a load leaves out, is one whose
+ * blob is gone: else it would cost a file the whole project.
+ */
+const withImages = (state: StoredState): StoredState => ({
+  ...state, layers: state.layers.map(layer => (lacksImage(layer) ? { ...layer, imageBlobRef: newBlobRef() } : layer)),
+});
 
 async function newPage(blobs: BlobStore): Promise<StoredState> {
   const { width, height } = FIRST_PAGE, paper = new ImageData(width, height);

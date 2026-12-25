@@ -165,6 +165,13 @@ function projectInFile(contents: ProjectContents, numberOf: (ref: BlobRef) => nu
   };
 }
 
+/** What storage has lost of a project, as far as that shows without decoding: null for nothing, `all` for every layer's pixels. */
+function lostParts({ blobs, state: { layers } }: ProjectContents): 'some' | 'all' | null {
+  const isLost = (ref: BlobRef | undefined) => ref !== undefined && blobs.get(ref)?.size === 0;
+  if (![...blobs.keys()].some(isLost)) return null;
+  return layers.every(({ imageBlobRef: ref }) => ref === undefined || isLost(ref)) ? 'all' : 'some';
+}
+
 /** Brushes alone, for what goes through the parts of a project. */
 const NO_PROJECT = { state: { layers: [] } as unknown as ProjectParts<never>['state'], stamps: [], thumbnailRef: null };
 
@@ -201,6 +208,8 @@ export interface WrittenBackup {
   /** How many projects and brushes it has. */
   projects: number;
   brushes: number;
+  /** The names of projects in it that lack a part which storage has lost. */
+  incomplete: string[];
   /** The names of what isn't in it: projects that nobody could restore, those there was no room for, and brushes. */
   unread: string[];
   noRoomFor: string[];
@@ -237,7 +246,10 @@ export async function writeBackup(projects: readonly ProjectContents[], library:
     if (!inFile) throw new FileProblem(TOO_LARGE_FOR_A_FILE);
     for (const contents of projects.filter(contents => !unread.has(contents))) {
       const isSmall = packed.size < MAX_PROJECTS && contents.state.layers.length <= MAX_LAYERS;
-      const json = isSmall ? await attempt(contents, () => packing.add(contents.blobs, numberOf => projectInFile(contents, numberOf))) : null;
+      const json = isSmall ? await attempt(contents, () => {
+        if (lostParts(contents) === 'all') throw new FileProblem(DAMAGED);
+        return packing.add(contents.blobs, numberOf => projectInFile(contents, numberOf));
+      }) : null;
       if (json) packed.set(contents, json);
       else if (!unread.has(contents)) noRoomFor.push(contents);
     }
@@ -247,7 +259,7 @@ export async function writeBackup(projects: readonly ProjectContents[], library:
     if (unread.size > before) continue;
     const namesOf = (some: Iterable<ProjectContents>) => [...some].map(({ meta: { name } }) => name);
     return {
-      file, projects: packed.size, unread: namesOf(unread), noRoomFor: namesOf(noRoomFor),
+      file, projects: packed.size, incomplete: namesOf([...packed.keys()].filter(lostParts)), unread: namesOf(unread), noRoomFor: namesOf(noRoomFor),
       brushes: own.presets.length, brushesLeftOut: [...new Set([...library.unread, ...leftOut])],
     };
   }

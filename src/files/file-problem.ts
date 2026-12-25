@@ -49,15 +49,17 @@ export const cannotBeRestored = (names: readonly string[]): string => `The ${ofT
 /** What isn't in a backup that is made. */
 export const notInFile = (what: 'project' | 'brush', names: readonly string[]): string => (
   `The ${ofThese(what, names)} not in the file, as ${names.length > 1 ? 'they' : 'it'} can't be read.`);
+export const incompleteInFile = (names: readonly string[]): string => (
+  `Part of the ${these('project', names)} can't be read. The file has the rest.`);
 export const noRoomInFile = (names: readonly string[]): string => `A file holds no more than this. The ${ofThese('project', names)} not in it.`;
 export const brushesNotRestored = (names: readonly string[]): string => (
   `The ${ofThese('brush', names)} not restored, as ${names.length > 1 ? 'their' : 'its'} tip or texture is damaged or takes too much room.`);
 
+/** "brushes "Dry ink" and "Chalk"". */
+const these = (what: 'project' | 'brush', names: readonly string[]): string => (
+  `${what}${names.length > 1 ? (what === 'brush' ? 'es' : 's') : ''} ${listed(names.map(quoted))}`);
 /** "brushes "Dry ink" and "Chalk" are". */
-function ofThese(what: 'project' | 'brush', names: readonly string[]): string {
-  const several = names.length > 1;
-  return `${what}${several ? (what === 'brush' ? 'es' : 's') : ''} ${listed(names.map(quoted))} ${several ? 'are' : 'is'}`;
-}
+const ofThese = (what: 'project' | 'brush', names: readonly string[]): string => `${these(what, names)} ${names.length > 1 ? 'are' : 'is'}`;
 
 /** Says before it begins that there may not be room for a restore. */
 export const mayNotFit = (needed: number, free: number): string => `These need ${formatFileSize(needed)}; about ${formatFileSize(free)} are free.`;
