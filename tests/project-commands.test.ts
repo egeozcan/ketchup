@@ -100,6 +100,37 @@ describe('the desktop\u2019s project menu', () => {
     expect(root.querySelector('.project-dropdown')).toBeNull();
   });
 
+  it('is reached from its button by arrow keys, which Escape gives the focus back to', async () => {
+    const s = await app();
+    await s.create('Dragon');
+    const settings = s.app.shadowRoot.querySelector('tool-settings'), root: ShadowRoot = settings.shadowRoot;
+    const button = root.querySelector<HTMLElement>('.project-name-btn')!, nudge = vi.spyOn(s.app.canvas, 'nudgeSelection');
+    const go = async (key: string, init: KeyboardEventInit = {}) => {
+      root.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true, ...init }));
+      await settings.updateComplete;
+      await settings.updateComplete;
+      return [root.activeElement!.textContent!.replace(/\s+/g, ' ').trim(), !!root.querySelector('.project-dropdown')];
+    };
+    const own = button.textContent!.replace(/\s+/g, ' ').trim(), last = 'Back up all projects\u2026';
+    button.focus();
+    // Shut, it has only those that open it.
+    expect(await go('End')).toEqual([own, false]);
+    expect(await go('ArrowDown', { ctrlKey: true })).toEqual([own, false]);
+    expect(await go('ArrowDown')).toEqual(['Dragon', true]);
+    expect(await go('ArrowDown')).toEqual(['Untitled', true]);
+    expect(await go('Escape')).toEqual([own, false]);
+    expect(await go('ArrowUp')).toEqual([last, true]);
+    expect(await go('Escape')).toEqual([own, false]);
+    // Opened by Enter or a click, which leaves the focus on it.
+    for (const [key, to] of [['ArrowDown', 'Dragon'], ['Home', 'Dragon'], ['ArrowUp', last], ['End', last]]) {
+      button.click();
+      await settings.updateComplete;
+      expect(await go(key)).toEqual([to, true]);
+      expect(await go('Escape')).toEqual([own, false]);
+    }
+    expect(nudge).not.toHaveBeenCalled();
+  });
+
   it('refuses while between projects', async () => {
     const s = await app();
     const { root, commands, settings } = await menu(s);

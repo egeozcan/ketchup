@@ -1673,6 +1673,9 @@ export class ToolSettings extends LitElement {
     // Nor (preventDefault) a host dialog's close request.
     e.stopPropagation();
     e.preventDefault();
+    const root = this.shadowRoot!, wrap = root.querySelector(this._projectDropdownOpen ? '.project-dropdown-wrap' : '.brush-dropdown-wrap');
+    // What has the focus in it goes: on from the button.
+    if (wrap?.contains(root.activeElement)) wrap.querySelector('button')!.focus();
     this._closeDropdown();
     this._closeBrushDropdown();
   };
@@ -1690,10 +1693,24 @@ export class ToolSettings extends LitElement {
 
   /** Arrow keys go from name to name and on to the commands, past the buttons of each row, which Tab is for. */
   private _onProjectKeydown(e: KeyboardEvent) {
+    moveInMenu(e, this._projectMenuItems);
+  }
+
+  private get _projectMenuItems(): HTMLElement[] {
     const root = this.shadowRoot!, focused = root.activeElement as HTMLElement | null;
     const rows = [...root.querySelectorAll('.project-item')].map(row => (
       row.contains(focused) ? focused! : row.querySelector<HTMLElement>('.project-item-name')!));
-    moveInMenu(e, [...rows, ...root.querySelectorAll<HTMLElement>('.project-command')]);
+    return [...rows, ...root.querySelectorAll<HTMLElement>('.project-command')];
+  }
+
+  /** They go into it from the button too, and open it for that, as those of the Image menu do. */
+  private _onProjectButtonKeydown(e: KeyboardEvent) {
+    const isOpen = this._projectDropdownOpen, isLast = e.key === 'ArrowUp' || (isOpen && e.key === 'End');
+    if (e.ctrlKey || e.metaKey || e.altKey || !(isLast || e.key === 'ArrowDown' || (isOpen && e.key === 'Home'))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isOpen) this._toggleProjectDropdown();
+    void this.updateComplete.then(() => this._projectMenuItems.at(isLast ? -1 : 0)?.focus());
   }
 
   private async _onDeleteProject(e: Event, id: string) {
@@ -2844,7 +2861,8 @@ export class ToolSettings extends LitElement {
       ${this.ctx.embedded ? nothing : html`
         <div class="section project-section ${this.ctx.state.activeTool === 'select' ? 'tight' : ''}">
           <div class="project-dropdown-wrap">
-            <button class="project-name-btn" aria-label=${`Project ${name}`} aria-expanded=${this._projectDropdownOpen} title=${name} @click=${this._toggleProjectDropdown}>
+            <button class="project-name-btn" aria-label=${`Project ${name}`} aria-expanded=${this._projectDropdownOpen} title=${name}
+              @click=${this._toggleProjectDropdown} @keydown=${this._onProjectButtonKeydown}>
               ${projectsIcon}
               <span class="project-name">${name}</span>
               <span class="dropdown-arrow">&#9662;</span>

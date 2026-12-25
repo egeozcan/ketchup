@@ -81,7 +81,7 @@ It opens as a project with its layers: names, order, groups (open or closed, pas
 - *Save a copy to a file…* `Ctrl+Shift+S` (sheet with an arrow down)
 - *Back up all projects…* (box)
 
-Each project's row gets the sheet button before rename and delete ("Save a copy of Dragon to a file"); the menu grows from 14 to 17 rem so that names keep their room. The arrow keys go from name to name and on to the commands (`moveInMenu`), past the buttons of the rows, which Tab is for. On a tablet with the desktop layout it is the same menu.
+Each project's row gets the sheet button before rename and delete ("Save a copy of Dragon to a file"); the menu grows from 14 to 17 rem so that names keep their room. The arrow keys go from name to name and on to the commands (`moveInMenu`), past the buttons of the rows, which Tab is for; from the button they go into the menu, which opens for them, and Escape gives the focus back to it, as in the Image menu. On a tablet with the desktop layout it is the same menu.
 
 **Phone**, More menu, "Projects": below the list, in two columns as the "Whole image" group has them, *New project*, *Open a file…*, *Save a copy…*, *Back up all…*. That adds one row (46 px) to a menu that is 578 px high with one project; as now it scrolls where it doesn't fit. Each project's row gets a trash button (40 px, "Delete Dragon"), which asks as the desktop's does: a phone can't delete a project at all today, and opening files only ever adds some. Copies of projects that aren't open are for the desktop list and the backup.
 
