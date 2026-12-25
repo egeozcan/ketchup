@@ -411,6 +411,21 @@ describe('a host with room for only so many canvases', () => {
     expect(await s.names()).toHaveLength(1);
   });
 
+  // It would be told that the document is unchanged.
+  it('gets no error once the new document is open, as only the list can\u2019t be read', async () => {
+    const all = await calls(2), s = await start(), warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const { open, check } of all) {
+      const list = vi.spyOn(s.app._backend.projects, 'list').mockRejectedValue(new Error('Just now not'));
+      await open(s);
+      expect(list).toHaveBeenCalled();
+      list.mockRestore();
+      check(s);
+      expect(s.app._projectList[0]).toEqual(s.app._currentProject);
+      expect(await s.names()).toEqual([s.name()]);
+    }
+    warn.mockRestore();
+  });
+
   it('decodes no image that its header says is too large', async () => {
     installPictures();
     const s = await drawn(1), before = everythingOf(s), decode = vi.mocked(createImageBitmap);

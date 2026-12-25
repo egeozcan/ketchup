@@ -4920,7 +4920,7 @@ export class DrawingApp extends LitElement {
       signal.throwIfAborted();
       const name = freeName(contents.meta.name, this._projectList.map(p => p.name));
       const { notes, added } = await this._storeAndEnter({ ...contents, meta: { ...contents.meta, name } }, { signal, onProgress });
-      this._projectList = await this._backend!.projects.list();
+      await this._listOpened();
       return [
         ...(added ? [`Opened ${quoted(name)}. Its brush ${quoted(added)} was added to your brushes.`] : []),
         ...(leftOut.length ? [brushUnread(leftOut)] : []), ...notes,
@@ -5362,13 +5362,22 @@ export class DrawingApp extends LitElement {
           console.warn('Could not discard the previous document:', err);
         }
       }
-      this._projectList = await this._backend!.projects.list();
+      await this._listOpened();
       return result;
     } finally {
       // Never reached the point of replacing it.
       if (this._kept && !this._noCanvas) this._kept = null;
       this._replacing = false;
     }
+  }
+
+  /** Reads the list with the project that has just been opened. That is done, so it mustn't seem to have failed if only this does. */
+  private async _listOpened() {
+    const { id } = this._currentProject!;
+    this._projectList = await this._backend!.projects.list().catch(err => {
+      console.warn('Could not read the list of projects:', err);
+      return [this._currentProject!, ...this._projectList.filter(p => p.id !== id)];
+    });
   }
 
   private _keepDocument(project: StorageProjectMeta): KeptDocument {

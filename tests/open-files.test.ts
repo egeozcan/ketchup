@@ -56,6 +56,18 @@ it.each([
   expect(cssText.slice(at, cssText.indexOf('}', at))).toContain('overflow-wrap: anywhere;');
 });
 
+it('is open once it is on the canvas, though the list can\u2019t be read then', async () => {
+  const { s, files } = await app(), dialog = s.app.shadowRoot.querySelector('open-file-dialog'), fail = vi.spyOn(dialog, 'fail'), warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const file = await fileOf(await project('Dragon', 2)), list = vi.spyOn(s.app._backend.projects, 'list').mockRejectedValue(new Error('Just now not'));
+  await files.pick(file);
+  expect(list).toHaveBeenCalled();
+  list.mockRestore();
+  expect([s.name(), s.layers().length, s.notice()!.querySelector('span')!.textContent]).toEqual(['Dragon', 2, 'Opened \u201cDragon\u201d.']);
+  expect(fail).not.toHaveBeenCalled();
+  expect(s.app._projectList.map(({ name }: { name: string }) => name)).toEqual(['Dragon', 'Untitled']);
+  warn.mockRestore();
+});
+
 describe('what a file is, whatever its name and type say', () => {
   const brushes = new File([of(big(6, 2), big(2, 2), text('8BIMsamp'))], 'Leaves.abr');
 
