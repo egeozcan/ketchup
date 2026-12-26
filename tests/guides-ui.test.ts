@@ -88,6 +88,17 @@ describe('the panel', () => {
     expect(at.guides().placed.three!.points[2].y).toBe(1e6);
   });
 
+  it.each([false, true])('keeps the keyboard in a field after Enter, as the panel would close without it, but not on the phone (phone: %s)', async isMobile => {
+    const at = await mount(ToolSettings, { on: true, kind: 'two' }, { isMobile });
+    await at.open();
+    const input = at.find<HTMLInputElement>('input[aria-label="Point 2, X"]')!;
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true, cancelable: true }));
+    await at.el.updateComplete;
+    expect(at.root.activeElement === input).toBe(!isMobile);
+    expect(at.find('input[aria-label="Point 2, X"]')).toBe(input);
+  });
+
   it('has the lean of the horizon with one point, and no number for one', async () => {
     const at = await mount(ToolSettings, { on: true, kind: 'one' });
     await at.open();

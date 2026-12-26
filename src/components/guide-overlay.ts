@@ -8,8 +8,14 @@ import type { SymmetryView } from './symmetry-overlay.js';
 const APART = 24;
 /** So long the view has to rest before the lines are drawn for where it is. */
 const REST_MS = 120;
-/** While it is zoomed or turned, drawing them takes at most one part in this many of the time. */
+/**
+ * While it is zoomed or turned, drawing them takes at most one part in this
+ * many of the time, and is at least so many milliseconds apart: what the
+ * browser does for it later, on its own, is the greater part and can't be
+ * measured (up to 17 ms, with as many lines as there can be).
+ */
 const DRAW_SHARE = 10;
+const APART_MS = 125;
 /** In a pan they are drawn anew once a strip as wide as this share of the view has none. */
 const BARE_SHARE = 1 / 4;
 /** A frame at the usual 60 a second. */
@@ -114,7 +120,7 @@ export class GuideOverlay {
     if (from.zoom === to.zoom && from.angle === to.angle && from.mirrored === to.mirrored) {
       return Math.abs(to.panX - from.panX) > to.width * BARE_SHARE || Math.abs(to.panY - from.panY) > to.height * BARE_SHARE;
     }
-    return performance.now() - this._drawnAt >= DRAW_SHARE * this._took;
+    return performance.now() - this._drawnAt >= Math.max(APART_MS, DRAW_SHARE * this._took);
   }
 
   private _drawNow() {

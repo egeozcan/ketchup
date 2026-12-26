@@ -132,6 +132,16 @@ describe('the lines of the guides', () => {
     expect(overlay.drawings).toBe(begun + 1);
   });
 
+  it('are drawn eight times a second at most while it is zoomed, however quick that seems', () => {
+    const { overlay, see } = setup('isometric');
+    overlay.update();
+    wait(20);
+    const begun = overlay.drawings;
+    for (let i = 1; i <= 63; i++) { see({ zoom: 1 + i / 50 }); wait(16); }
+    expect(overlay.drawings - begun).toBeGreaterThanOrEqual(7);
+    expect(overlay.drawings - begun).toBeLessThanOrEqual(8);
+  });
+
   it('are hidden for other tools, keep their picture, and go for good with their guides', () => {
     const { overlay, host, canvas, see } = setup();
     overlay.update();

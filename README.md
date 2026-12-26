@@ -75,7 +75,16 @@ With the shape tools, Shift makes a square, a circle or another regular shape, a
 
 ## Symmetry drawing
 
-With the brush, the eraser, a shape or the fill, open **Symmetry** in the top bar (on a phone, in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show guides* hides the lines while the mirroring carries on. The guides are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
+With the brush, the eraser, a shape or the fill, open **Guides** in the top bar (on a phone, *Symmetry* in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show symmetry lines* hides the lines while the mirroring carries on. They are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
+
+## Perspective and grids
+
+Below symmetry, **Guides** also has 1-, 2- and 3-point perspective, a grid and an isometric one. `Shift+Y` turns the one you chose on and off. Their lines are never part of the image, and turning, flipping, cropping or resizing the image takes them along.
+
+- **Strokes follow them.** With the brush or the eraser a stroke runs along the nearest line of the guides from where you begin; so does the line tool. Hold Shift as you begin to draw one freely, or untick *Follow* and hold Shift for those that should follow.
+- **Rectangles and ellipses lie in the scene.** With 2- or 3-point perspective drag about level for one on the floor (above the horizon, on the ceiling) and slanted for one on a wall; with 1-point, along a line to the point for the floor or a side wall, and across it for the wall in front. The canvas names the side while you drag. Shift, pressed after that, makes a square or a circle in a grid, on an isometric side or on the wall in front.
+- **Put the points where you need them.** *Edit points* lets you drag them and the horizon. A point beside the view has a handle at its edge, which says how far off it is; zoom out as far as 2% to reach it. Arrow keys move the handle you used last, and the fields in the panel take exact positions, also far beside the page.
+- Grids have a *Spacing* and an *Angle*. *Show lines* hides the lines while strokes go on following them.
 
 ## Selections
 
