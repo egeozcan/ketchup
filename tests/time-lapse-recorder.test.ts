@@ -7,6 +7,8 @@ import { bytesOf, framesIn, readFrame } from '../src/time-lapse/frame.ts';
 import { TimeLapseRecorder } from '../src/time-lapse/recorder.ts';
 import type { HistoryEntry, Layer } from '../src/types.ts';
 import * as historySize from '../src/utils/history-size.ts';
+import type { PixelRect } from '../src/utils/image-diff.ts';
+import { Slices, inNextTask } from '../src/utils/slices.ts';
 import { storedEditor } from './editor.ts';
 import { installStreams, makeLayer } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
@@ -1117,11 +1119,8 @@ describe('a film of what is recorded', () => {
     expect(recorder.source().records).toEqual([]);
   });
 
-  it.each([
-    ['whose picture isn’t made yet', 'multiply', false],
-    ['whose picture has no room', 'multiply', true],
-    ['of flat layers', 'normal', false],
-  ] as const)('ends in the drawing as that is recorded, of a page that is reduced for it and %s', async (_, blendMode, cramped) => {
+  /** A wide drawing of thin lines, which is reduced for its recording. */
+  async function wide(blendMode: 'normal' | 'multiply') {
     switchRecording(true);
     const lines = (id: string, colours: number[]) => {
       const layer = makeLayer(3840, 16, { id, name: id }), image = new ImageData(3840, 16);
@@ -1134,6 +1133,15 @@ describe('a film of what is recorded', () => {
     const s = inHand(await storedEditor(layers), { tool: 'pencil', live: true }) as unknown as RecordedEditor;
     open.push(s);
     s.app._state = { ...s.app._state, activeLayerId: 'b' };
+    return s;
+  }
+
+  it.each([
+    ['whose picture isn’t made yet', 'multiply', false],
+    ['whose picture has no room', 'multiply', true],
+    ['of flat layers', 'normal', false],
+  ] as const)('ends in the drawing as that is recorded, of a page that is reduced for it and %s', async (_, blendMode, cramped) => {
+    const s = await wide(blendMode);
     const recorder = recorderOf(s), statics = s.app.constructor, patience = statics.PICTURE_PATIENCE;
     await settled(s);
     s.fill(0, 0, 5, 5, [9, 9, 9, 255]);
@@ -1150,6 +1158,30 @@ describe('a film of what is recorded', () => {
     const at = ({ data }: { data: Uint8ClampedArray }) => [...data.slice(4 * (3 * 1920 + 55)).slice(0, 4)], put = at(await end());
     expect([put[1], put[3]]).toEqual([0, 255]);
     expect(put).not.toEqual(at(last));
+  });
+
+  it('lets the page have its turn while the drawing is made for its end, and begins again if somebody draws meanwhile', async () => {
+    const s = await wide('normal'), recorder = recorderOf(s);
+    await settled(s);
+    s.fill(0, 0, 5, 5, [9, 9, 9, 255]);
+    await settled(s);
+    // Each part takes long, and there are several.
+    vi.spyOn(Slices.prototype, 'isOver', 'get').mockReturnValue(true);
+    const real = s.c.drawnAsShown.bind(s.c), drawn: number[] = [];
+    const taken = vi.spyOn(s.c, 'drawnAsShown').mockImplementation(() => {
+      const shown = real(), isFirst = drawn.push(0) === 1;
+      return { ...shown, draw: (ctx: CanvasRenderingContext2D, rect: PixelRect) => {
+        if (drawn[drawn.length - 1]++ === 0 && isFirst) inNextTask(() => { s.fill(9, 0, 40, 9, [0, 255, 0, 255]); });
+        shown.draw(ctx, rect);
+      } };
+    });
+    const { source, last } = await s.app._filmOf(s.project.id, recorder, 1000);
+    expect(taken).toHaveBeenCalledTimes(2);
+    expect(drawn).toEqual([1, expect.any(Number)]);
+    expect(drawn[1]).toBeGreaterThan(1);
+    expect(source.records.at(-1)!.frames).toBe(recorder.source().records.at(-1)!.frames);
+    expect(apart(last.data, recorder._last.data)).toBeLessThanOrEqual(2);
+    expect([...last.data.slice(4 * 10, 4 * 10 + 4)]).toEqual([0, 255, 0, 255]);
   });
 
   it('waits for what is being stored as it is made', async () => {

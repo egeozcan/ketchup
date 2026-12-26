@@ -1920,29 +1920,32 @@ export class DrawingCanvas extends LitElement {
   }
 
   /**
-   * Has `take` draw parts of the drawing as it is on screen, see-through and
-   * with what isn't committed yet, each with its corner at the origin of a
-   * context: from the picture of its stack where that is made, else anew.
+   * The drawing as it is on screen, see-through and with what isn't committed
+   * yet: `draw` draws a part of it with its corner at the origin of a context,
+   * from the picture of its stack where that is made, else anew. That may be
+   * done bit by bit for as long as it `isCurrent`; `done` ends it.
    */
-  public drawnAsShown(take: (draw: (ctx: CanvasRenderingContext2D, rect: PixelRect) => void) => void) {
+  public drawnAsShown(): { draw(ctx: CanvasRenderingContext2D, rect: PixelRect): void; isCurrent(): boolean; done(): void } {
     this.finishPendingFill();
-    const flat = this._flat();
-    if (!flat) {
-      take((ctx, rect) => {
+    const { layers, activeLayerId } = this.ctx.state, flat = this._flat();
+    const state = () => [this.ctx.state.layers, this._beforeDrawCanvas, this._transformManager?.getStateKey(), ...layers.flatMap(({ id, mask }) => [this.getLayerRevision(id), mask?.mask])];
+    const was = state(), isCurrent = () => state().every((part, i) => part === was[i]);
+    if (!flat) return {
+      draw: (ctx, rect) => {
         if (this._stackView.drawMade(ctx, rect)) return;
         ctx.save();
         ctx.translate(-rect.x, -rect.y);
         this._stackView.drawPart(ctx, rect);
         ctx.restore();
-      });
-      return;
-    }
-    const { activeLayerId } = this.ctx.state, active = flat.find(({ id }) => id === activeLayerId), canvas = active && this._layerWithTransform(active, activeLayerId);
-    try {
-      take((ctx, rect) => this._drawFlat(ctx, rect, flat, canvas));
-    } finally {
-      if (canvas && canvas !== active.canvas && canvas !== this._beforeDrawCanvas) freeCanvas(canvas);
-    }
+      },
+      isCurrent, done: () => {},
+    };
+    const active = flat.find(({ id }) => id === activeLayerId), canvas = active && this._layerWithTransform(active, activeLayerId);
+    const isOwn = !!canvas && canvas !== active.canvas && canvas !== this._beforeDrawCanvas;
+    return {
+      draw: (ctx, rect) => this._drawFlat(ctx, rect, flat, canvas),
+      isCurrent, done: () => { if (isOwn) freeCanvas(canvas); },
+    };
   }
 
   /** Lets go of the canvases that only drawing flat layers takes. */

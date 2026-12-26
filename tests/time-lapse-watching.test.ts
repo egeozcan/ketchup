@@ -132,6 +132,25 @@ describe('the first notice', () => {
     await rests();
   });
 
+  it('is answered by pressing its button again where the first press was too soon, however soon the next one comes', async () => {
+    const s = await start(await backendOf()), passes = () => told(s)!.classList.contains('passes');
+    await drawnAndTold(s);
+    vi.spyOn(told(s)!.querySelector('button')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 50, 60, 40));
+    const tap = async (clientX: number) => {
+      for (const type of ['pointerdown', 'pointerup']) {
+        s.app.canvas.dispatchEvent(Object.assign(new Event(type, { bubbles: true, composed: true }), { pointerId: 5, pointerType: 'touch', isPrimary: true, buttons: 0, clientX, clientY: 60 }));
+      }
+      await later(300);
+    };
+    expect(passes()).toBe(true);
+    for (let i = 0; i < 3; i++) await tap(120);
+    expect(passes()).toBe(false);
+    // Those beside it are the drawing's.
+    for (let i = 0; i < 3; i++) await tap(170);
+    expect(passes()).toBe(true);
+    await vi.waitFor(() => expect(passes()).toBe(false));
+  });
+
   it('comes the next time where the page was closed before: nothing of that time is stored but the drawing, and what follows is recorded', async () => {
     const backend = await backendOf(), s = await start(backend);
     await firstPicture(s);

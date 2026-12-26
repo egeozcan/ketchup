@@ -418,12 +418,18 @@ export class DrawingApp extends LitElement {
       max-width: 42rem;
     }
 
+    .telling .notice-action {
+      min-height: 32px;
+      transition: opacity 0.15s;
+    }
+
+    /* Presses go through it: its buttons don't look as if they took one. */
     .telling.passes {
       pointer-events: none;
     }
 
-    .telling .notice-action {
-      min-height: 32px;
+    .telling.passes .notice-action {
+      opacity: 0.4;
     }
 
     @media (pointer: coarse) {
@@ -4830,9 +4836,11 @@ export class DrawingApp extends LitElement {
   private static readonly READ_AFTER = 10;
   /** It comes once nothing has been pressed for so long: between two strokes of hatching or writing it would be in the way. */
   private static readonly TELLS_AFTER = 2000;
-  /** For so long after it came or moved, and after each press on the canvas, presses go through it. */
-  private static readonly PASSES_FOR = 1000;
+  /** For so long after it came or moved, and after each press on the canvas, presses go through it: nobody has read it sooner, and strokes that belong together follow sooner. */
+  private static readonly PASSES_FOR = 700;
   private _passingTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The press under way on the canvas is on one of its buttons. */
+  private _isForTelling = false;
   /** Where it was last. */
   private _toldAt = '';
 
@@ -4874,16 +4882,29 @@ export class DrawingApp extends LitElement {
    * draws while it comes, moves or stands there means the drawing, and must
    * neither answer it with a dot nor lose that.
    */
-  private _letThrough = () => {
+  private _letThrough(lasts = DrawingApp.PASSES_FOR) {
     const notice = this._isTelling ? this.renderRoot.querySelector('.telling') : null;
     if (!notice) return;
     clearTimeout(this._passingTimer);
     notice.classList.add('passes');
     this._passingTimer = setTimeout(() => {
       // (A palm may come down beside a pen.)
-      if (this.canvas?.isHeld) this._letThrough();
+      if (this.canvas?.isHeld) this._letThrough(100);
       else notice.classList.remove('passes');
-    }, DrawingApp.PASSES_FOR);
+    }, lasts);
+  }
+
+  /**
+   * A press on the canvas begins or ends. One on a button of that notice went
+   * through it, but may well have been meant for it, by somebody who was too
+   * quick. It doesn't put the time off, or pressing again would only draw again.
+   */
+  private _onCanvasPress = ({ type, clientX: x, clientY: y }: PointerEvent) => {
+    if (type === 'pointerdown') this._isForTelling = [...this.renderRoot.querySelectorAll('.telling button')].some(button => {
+      const { left, right, top, bottom } = button.getBoundingClientRect();
+      return x >= left && x <= right && y >= top && y <= bottom;
+    });
+    if (!this._isForTelling) this._letThrough();
   };
 
   /** Finds out whether that notice has come or moved, or its buttons have. */
@@ -4993,7 +5014,7 @@ export class DrawingApp extends LitElement {
 
   /** How long the viewer waits for what is still to be recorded, at the most. */
   private static readonly TIME_LAPSE_PATIENCE = 10_000;
-  /** How long a film waits for the picture of the drawing's stack. Made for the film alone it takes as long, but in one go. */
+  /** How long a film waits for the picture of the drawing's stack before it has the drawing made for itself, which takes as long. */
   private static readonly PICTURE_PATIENCE = 2000;
 
   /** Shows how the open drawing came about, up to what is on screen: a float or a crop being set up stays. A tab that only shows a drawing which another edits plays what is stored of it. */
@@ -5029,10 +5050,12 @@ export class DrawingApp extends LitElement {
   /** What there is to play of the open drawing, once what is still to be recorded is, or so many milliseconds have gone by. */
   private async _filmOf(id: string, recorder: TimeLapseRecorder | null, patience: number): Promise<FilmParts> {
     if (recorder && !this.canvas.isPictureMade) await Promise.race([this.canvas.whenShown(), new Promise(resolve => { setTimeout(resolve, DrawingApp.PICTURE_PATIENCE); })]);
-    await recorder?.settle(patience);
-    if (!recorder?.isOpen) return { source: await this._storedTimeLapse(id), isStored: () => true, last: null };
-    const source = recorder.source();
-    return { source, isStored: () => recorder.isStored, last: hasSteps(source.records) ? this._finishedPicture() : null };
+    for (let tries = 1; ; tries++) {
+      await recorder?.settle(patience);
+      if (!recorder?.isOpen) return { source: await this._storedTimeLapse(id), isStored: () => true, last: null };
+      const source = recorder.source(), last = hasSteps(source.records) ? await this._finishedPicture(new Slices({ inOneGo: tries >= 3 })) : null;
+      if (last !== 'changed') return { source, isStored: () => recorder.isStored, last };
+    }
   }
 
   /** The recording as far as the drawing goes that is stored beside it. */
@@ -5049,23 +5072,25 @@ export class DrawingApp extends LitElement {
    * The drawing as it is on screen, see-through where it is that, taken as it
    * is recorded. What is reduced in another way, like a small copy of the
    * drawing, differs from what was recorded of it: it would be seen to change
-   * as the film ends.
+   * as the film ends. 'changed' if somebody drew meanwhile, as beside a
+   * host's export: what it ends in has to be what was recorded until then.
    */
-  private _finishedPicture(): Picture {
+  private async _finishedPicture(slices: Slices): Promise<Picture | 'changed'> {
     const page = { width: this._state.documentWidth, height: this._state.documentHeight }, { width, height } = recordingSize(page.width, page.height);
-    const picture = newPicture(width, height), blocks = new Blocks(page, picture), capture = new Capture(page, picture);
+    const picture = newPicture(width, height), blocks = new Blocks(page, picture), capture = new Capture(page, picture), shown = this.canvas.drawnAsShown();
     try {
-      this.canvas.drawnAsShown(draw => {
-        for (let i = 0; i < blocks.count; i++) {
-          const rect = blocks.rect(i);
-          paste(picture, rect, capture.take(rect, (ctx, part) => {
-            draw(ctx, part);
-            return true;
-          })!);
-        }
-      });
+      for (let i = 0; i < blocks.count; i++) {
+        await slices.pause();
+        if (!shown.isCurrent()) return 'changed';
+        const rect = blocks.rect(i);
+        paste(picture, rect, capture.take(rect, (ctx, part) => {
+          shown.draw(ctx, part);
+          return true;
+        })!);
+      }
     } finally {
       capture.dispose();
+      shown.done();
     }
     return picture;
   }
@@ -6915,8 +6940,8 @@ export class DrawingApp extends LitElement {
             .covered=${adjusted && !isSheet ? AdjustmentEditor.COVERS : 0}
             .newTrace=${this._newTrace}
             ?inert=${this._readOnly || this._switching || this._replacing}
-            @pointerdown=${this._letThrough}
-            @pointerup=${this._letThrough}
+            @pointerdown=${this._onCanvasPress}
+            @pointerup=${this._onCanvasPress}
             @history-change=${this._onHistoryChange}
             @picture-whole=${() => this._recorder?.pictureIsWhole()}
             @selection-change=${this._onSelectionChange}
