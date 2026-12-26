@@ -1,0 +1,96 @@
+import { expect } from 'vitest';
+import type { StorageBackend } from '../src/storage/types.ts';
+import { bytesOf, framesIn, readFrame, type Frame } from '../src/time-lapse/frame.ts';
+import { applyPatch, newPicture, type Picture } from '../src/time-lapse/picture-codec.ts';
+import type { TimeLapseRecorder } from '../src/time-lapse/recorder.ts';
+import { Slices } from '../src/utils/slices.ts';
+import { apart, picture, stackEditor } from './stack-editor.ts';
+import { finish } from './time-lapse-recording.ts';
+
+// The real app and canvas with a recorder, whose recording is played from what
+// is stored.
+
+type Recorded = { app: any; canvas: any };
+
+/** What the settings would say of recording; nothing in the app says so yet. */
+export const switchRecording = (record: boolean) => localStorage.setItem('ketchup-time-lapse', JSON.stringify({ record }));
+
+/** The recorder of an editor that isn't on a page, where updates and openings see to it. */
+export function recorderOf({ app, canvas }: Recorded): any {
+  canvas.newTrace = app._newTrace;
+  app._syncRecorder();
+  return app._recorder as TimeLapseRecorder;
+}
+
+/** An editor with a stack of layers (`stackEditor`) that is stored and recorded. */
+export async function recordedEditor(...args: Parameters<typeof stackEditor>) {
+  switchRecording(true);
+  const s = await stackEditor(...args);
+  recorderOf(s);
+  return s;
+}
+
+export type RecordedEditor = Awaited<ReturnType<typeof recordedEditor>>;
+
+/** Everything there is to record, recorded. */
+export async function settled(s: Recorded) {
+  const recorder = recorderOf(s);
+  await recorder._opened;
+  // Longer than half a second only where the machine is busy.
+  for (let i = 0; i < 20 && recorder._waits; i++) {
+    recorder._isTouched ||= recorder._waits;
+    await recorder.settle();
+  }
+  expect(recorder._waits).toBe(false);
+  // (It plays what is stored only once there is something to compare with that.)
+  if (!recorder._last && recorder._newest) await recorder._findLast(new Slices());
+  return recorder;
+}
+
+/** How far the recorded picture is from the drawing in the value that is furthest off. The page is small enough to be recorded as it is. */
+export function offBy(s: Recorded): number {
+  return apart(seen(recorderOf(s)._last.data), seen(picture(s)));
+}
+
+/** A picture's values as much as there is to see of them. */
+export function seen(data: Uint8ClampedArray): Uint8ClampedArray {
+  return data.map((value, i) => (i % 4 === 3 ? value : value * data[i | 3] / 255));
+}
+
+export interface Played extends Frame {
+  n: number;
+  frame: number;
+  ms: number;
+  /** The picture with it, and how large that is. */
+  data: Uint8ClampedArray;
+  width: number;
+  height: number;
+}
+
+/** All frames that are stored of a project's recording, with the picture after each. */
+export async function stored(backend: StorageBackend, projectId: string): Promise<Played[]> {
+  const store = backend.timeLapses!, header = await store.header(projectId), played: Played[] = [];
+  let picture: Picture | null = null;
+  for (const { n, w, h, begins, frames } of header?.records ?? []) {
+    const { rows } = (await store.record(projectId, n))!, before = picture;
+    picture = newPicture(w, h);
+    const packed = [];
+    for (const row of rows) packed.push(...framesIn(await bytesOf(row)).frames);
+    expect(packed.length, `frames of record ${n}`).toBe(frames);
+    for (const [i, one] of packed.entries()) {
+      const frame: Frame = await readFrame(one, picture);
+      for (const patch of frame.patches) finish(applyPatch(picture, patch));
+      if (i === 0 && begins === 'on') expect(picture.data).toEqual(before!.data);
+      played.push({ ...frame, n, frame: i, ms: one.ms, data: picture.data.slice(), width: w, height: h });
+    }
+  }
+  return played;
+}
+
+/** Whether a pixel of about this colour is anywhere in a picture. */
+export const hasColour = ({ data }: { data: Uint8ClampedArray }, [r, g, b]: number[], off = 12) => {
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] > 40 && Math.abs(data[i] - r) <= off && Math.abs(data[i + 1] - g) <= off && Math.abs(data[i + 2] - b) <= off) return true;
+  }
+  return false;
+};

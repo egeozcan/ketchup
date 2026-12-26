@@ -1,0 +1,878 @@
+// Records how a drawing comes about. After each step it looks at the blocks of
+// the page that this can have changed, a few milliseconds at a time, and what
+// is another there becomes a frame. The frames are stored after the drawing,
+// never ahead of it. What is undone leaves the recording again
+// (`history-place.ts`), so that what it ends with is always the drawing.
+//
+// `docs/plans/2026-12-25-time-lapse-plan.md` says why things are as they are
+// (§3.2, §3.4, §3.5).
+
+import { giveSurface, takeSurface, tilesOf } from '../engine/stack-renderer.js';
+import type { FramePlace, RecordHead, StepMark, TimeLapseHeader, TimeLapseRow, TimeLapseStore } from '../storage/types.js';
+import type { HistoryEntry, Layer } from '../types.js';
+import { canCompress } from '../utils/canvas-helpers.js';
+import type { PixelRect } from '../utils/image-diff.js';
+import { Slices, inNextTask } from '../utils/slices.js';
+import { Blocks, markChanged, markTouched, type Size } from './blocks.js';
+import { Capture } from './capture.js';
+import { bytesOf, framesIn, packFrame, readFrame, sizeOf, type PackedFrame } from './frame.js';
+import { NO_STEP, placeOf, stepName } from './history-place.js';
+import { applyPatch, encodePatch, newPicture, paste, putBack, recordingSize, type Coding, type Encoded, type Patch, type Picture } from './picture-codec.js';
+import { StrokeTrace, strokePaths, type StrokePath } from './stroke-path.js';
+
+/** How long the page is kept from other things at a time: half a frame at the most, and nobody waits for this. */
+const SLICE_MS = 4;
+/** A stroke is recorded at once, any other step once no more have come for so long, as Redo goes on while its key is held. */
+const QUIET_MS = 150;
+/** How long it waits before it looks again whether the drawing is let go of, and at the most after it was not. */
+const RETRY_MS = 100, MOST_RETRY_MS = 1000;
+/** What leaves a project waits so long at the most for what is still to be recorded. */
+const SETTLE_MS = 500;
+/** A record ends when its frames come to twice its first picture, but not before or after so many bytes, or to so many. */
+const FULL_SHARE = 2, LEAST_FULL = 256 * 1024, MOST_FULL = 2 * 1024 * 1024, MOST_FRAMES = 400;
+/** How many steps are marked: more than twice as many as history holds. */
+const MOST_MARKS = 120;
+/** What the values may take that the newest frames wrote over, for undo. */
+const UNDO_BYTES = 8 * 1024 * 1024;
+/** What frames may take that nobody has stored. */
+const UNSTORED_BYTES = 32 * 1024 * 1024;
+/** What a step takes in the film that isn't a stroke, and what was missed. */
+const STEP_MS = 300, MISSED_MS = 600;
+/** The side of what is taken at a time where all of it has to be made for that. */
+const SMALL_PART = 64;
+
+const NOTHING: Uint8Array = new Uint8Array(0);
+
+export interface RecorderHost {
+  readonly projectId: string;
+  readonly store: TimeLapseStore;
+  /** The document's size. */
+  page(): Size;
+  layers(): readonly Layer[];
+  /** `trimmed`: how many steps have fallen out at its bottom so far, those that only selected something not counted. */
+  history(): { entries: readonly HistoryEntry[]; index: number; trimmed: number };
+  /** What an entry's record is stored under. */
+  keyOf(entry: HistoryEntry): string;
+  /** Whether the layers hold all there is to see, and nobody is about to change them. */
+  isSettled(): boolean;
+  /** Whether `draw` has to make all that it draws. */
+  makesParts(): boolean;
+  /** Draws a part of the drawing as it is committed; false if that can't be had yet, which it always can be `now`. */
+  draw(ctx: CanvasRenderingContext2D, rect: PixelRect, now: boolean): boolean;
+  /** There may be something to store. */
+  recorded(): void;
+}
+
+export interface RecorderOptions {
+  /** Whether a drawing is recorded that hasn't its own switch. */
+  records: boolean;
+  isPaused: boolean;
+  /** The page is one that nobody has painted on, of this colour (null: see-through), and history begins with it. */
+  blank?: { background: string | null };
+}
+
+/** A step that is still to be recorded. */
+interface Waiting {
+  step: string;
+  /** Null once it has fallen out of history. */
+  entry: HistoryEntry | null;
+  path: StrokePath | null;
+  /** The blocks it can have changed; null as long as nobody has looked. */
+  blocks: Uint8Array | null;
+  /** Whether they are among those to be looked at. */
+  isIn: boolean;
+  /** It was made while nothing was recorded. */
+  isMissed: boolean;
+}
+
+/** A frame that this session has made. */
+interface Made {
+  n: number;
+  frame: number;
+  ms: number;
+  /** Whose work is in it: it is stored once they are. */
+  steps: string[];
+  /** What is still to be packed: a first picture, or what changed. */
+  content: { picture: Picture; coding: Coding } | { strokes: StrokePath[]; patches: Patch[] } | null;
+  /** Null until it is packed, and once it is stored. */
+  data: ArrayBuffer | null;
+  /** What it wrote over, the last first to be put back; null once that is let go of, and of a first picture. */
+  undo: Pick<Encoded, 'patch' | 'before'>[] | null;
+}
+
+/** What came of a job: `waits`, as the drawing isn't let go of or its picture isn't there. */
+type Outcome = 'done' | 'too soon' | 'waits' | 'failed';
+
+export class TimeLapseRecorder {
+  private _isEnded = false;
+  private _isPaused: boolean;
+  /** Settles once the recording that is there has been read. */
+  private _opened: Promise<void>;
+  /** Whether it has, and history is followed. */
+  private _isOpen = false;
+  /** The drawing's own switch, as stored. */
+  private _own: boolean | undefined;
+  /** The revision of the header that is stored; null without one. */
+  private _revision: number | null = null;
+  private _storedSteps = '[]';
+
+  // What the recording is, stored or not.
+  private _records: RecordHead[] = [];
+  private _marks: StepMark[] = [];
+  /** What the frames of a record take, and how long, where that is known: of those made here, and of one that was read. */
+  private _sizes = new Map<number, { bytes: number; ms: number }[]>();
+  /** Records that nothing is added to, as they came from a file, and those whose last picture can't be had. */
+  private _closed = new Set<number>();
+  private _lost = new Set<number>();
+  /** The recorded picture as whoever plays the recording has it at its end; null if it has to be found first. */
+  private _last: Picture | null = null;
+  /** The newest frames, unbroken: all that aren't stored, and those that can be put back. */
+  private _made: Made[] = [];
+  /** How many frames of a record storage has, or is about to have, and what is to be cut off there. */
+  private _stored = new Map<number, number>();
+  private _cuts = new Map<number, number>();
+  /** The frames of a record, just read. */
+  private _tape: { n: number; frames: PackedFrame[] } | null = null;
+
+  // What is still to be recorded.
+  private _waiting: Waiting[] = [];
+  private _comparesWhole = false;
+  /** The steps on both sides of where history stood last, and how many had fallen out. */
+  private _applied: string[] = [];
+  private _redo: string[] = [];
+  private _trimmed = 0;
+  private _isStarting = true;
+  /** Whether anything was done since it was opened: only looking at a drawing stores nothing. */
+  private _isTouched = false;
+
+  // The frame that is being made.
+  private _blocks: Blocks | null = null;
+  private _capture: Capture | null = null;
+  /** The blocks that are still to be looked at, and whether all were put there. */
+  private _todo = NOTHING;
+  private _allAreIn = false;
+  private _making: Encoded[] = [];
+  /** A record's first picture, as far as it has been taken. */
+  private _picture: Picture | null = null;
+  /** Another one whenever something that is under way comes to nothing. */
+  private _version = 0;
+
+  // When.
+  private _job: Promise<void> | null = null;
+  private _dueAt = 0;
+  private _timer: ReturnType<typeof setTimeout> | null = null;
+  private _frame = 0;
+  private _callOff: (() => void) | null = null;
+  private _retryMs = RETRY_MS;
+  /** Until when something waits for all of it to be recorded. */
+  private _settlesUntil: number | null = null;
+  private _writing: Promise<void> = Promise.resolve();
+  /** The steps that the stored drawing has, or had. */
+  private _covered: ReadonlySet<string> = new Set();
+
+  constructor(private _host: RecorderHost, private _options: RecorderOptions) {
+    this._isPaused = _options.isPaused;
+    this._opened = this._open();
+  }
+
+  // ── For the app ───────────────────────────────────────────
+
+  get projectId(): string {
+    return this._host.projectId;
+  }
+
+  /** The drawing's own switch, if it has one, as far as is known. */
+  get ownSwitch(): boolean | undefined {
+    return this._own;
+  }
+
+  /** Whether the drawing's steps are recorded now. */
+  get isRecording(): boolean {
+    return !this._isEnded && !this._isPaused && (this._own ?? this._options.records);
+  }
+
+  /** Whether something isn't stored yet, or isn't recorded, of what was done to the drawing. */
+  get hasWork(): boolean {
+    return !this._isEnded && this._isTouched && (this._waits || this._cuts.size > 0 || this._made.some(made => !this._isStored(made)));
+  }
+
+  /** Whether it only follows history for the time being, as in Child Mode. */
+  set isPaused(isPaused: boolean) {
+    if (this._isPaused === isPaused) return;
+    this._isPaused = isPaused;
+    if (!this._isOpen) return;
+    if (this.isRecording) {
+      // (Without a recording there was nothing to follow history for.)
+      if (this._records.length === 0) this._start(true);
+      this._arm(QUIET_MS);
+    } else {
+      this._letGoOfPictures();
+    }
+  }
+
+  /** What follows a stroke that begins now; null if it isn't recorded. */
+  newTrace(): StrokeTrace | null {
+    if (!this.isRecording) return null;
+    const page = this._host.page(), picture = recordingSize(page.width, page.height);
+    return new StrokeTrace(picture.width / page.width, picture.height / page.height);
+  }
+
+  /** History is another now. Within the change that made it, so nothing is looked at here. */
+  historyChanged() {
+    if (!this._isOpen || this._isEnded) return;
+    const { trimmed, entries, applied, redo } = this._history(), last = applied[applied.length - 1];
+    if (isSame(applied, this._applied) && isSame(redo, this._redo)) return;
+    const isNew = last !== undefined && !this._applied.includes(last) && !this._redo.includes(last), fell = trimmed - this._trimmed;
+    this._isTouched = true;
+    this._place(fell);
+    this._arm(isNew && strokePaths.has(entries.get(last)!) ? 0 : QUIET_MS);
+  }
+
+  /** The canvas has a picture again that parts can be taken from. */
+  pictureIsWhole() {
+    if (this._waits) this._armUntilDue();
+  }
+
+  /** Records what there is, or as much of it as can be now, for half a second at the most. (A drawing to which nothing was done is left as it is.) */
+  async settle(): Promise<void> {
+    if (this._isEnded || (this._isOpen && !(this._isTouched && this._waits))) return;
+    this._settlesUntil = performance.now() + SETTLE_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const all = async () => {
+      await this._opened;
+      this._dueAt = 0;
+      // One may be at its end already.
+      await this._job;
+      await this._work();
+    };
+    try {
+      await Promise.race([all(), new Promise(resolve => { timer = setTimeout(resolve, SETTLE_MS); })]);
+    } finally {
+      clearTimeout(timer);
+      this._settlesUntil = null;
+    }
+  }
+
+  /** The steps that stand now, all of which are in the drawing as it is, still in history or not: what a save of it covers. */
+  standing(): ReadonlySet<string> {
+    return new Set([...this._applied, ...this._marks.map(({ step }) => step), ...this._waiting.map(({ step }) => step), ...this._made.flatMap(({ steps }) => steps)]);
+  }
+
+  /** Stores the recording as far as the drawing goes that has just been stored, with these steps. It doesn't throw: what fails waits for the next time. */
+  store(covered: ReadonlySet<string> = this._covered): Promise<void> {
+    this._covered = covered;
+    return this._writing = this._writing.then(async () => {
+      try {
+        await this._opened;
+        await this._write(covered);
+      } catch (error) {
+        console.warn('A time-lapse couldn\'t be stored:', error);
+      }
+    });
+  }
+
+  /** Ends it. What isn't stored is dropped. */
+  end() {
+    this._isEnded = true;
+    this._disarm();
+    this._letGoOfPictures();
+    this._made = [];
+    this._waiting = [];
+  }
+
+  // ── Where history stands ──────────────────────────────────
+
+  private async _open() {
+    try {
+      const header = await this._host.store.header(this._host.projectId);
+      // (Nothing can be stored without that: `packFrame`.)
+      if ((header?.on ?? this._options.records) && !await canCompress()) this._isEnded = true;
+      if (this._isEnded) return;
+      this._start(false, header);
+    } catch (error) {
+      // As good as a drawing that isn't recorded: what is there stays as it is.
+      this._isEnded = true;
+      console.warn('A time-lapse can\'t be read:', error);
+    }
+  }
+
+  /** Begins to follow history, from what there is of a recording. */
+  private _start(isLate: boolean, header: TimeLapseHeader | null = null) {
+    if (!isLate) {
+      this._own = header?.on;
+      this._revision = header?.revision ?? null;
+      this._records = (header?.records ?? []).map(record => ({ ...record }));
+      this._marks = header?.steps ?? [];
+      this._storedSteps = JSON.stringify(this._marks);
+      this._stored = new Map(this._records.map(({ n, frames }) => [n, frames]));
+      this._isOpen = true;
+    }
+    this._isStarting = true;
+    const { blank } = this._options, { applied, redo, trimmed } = this._history();
+    this._options.blank = undefined;
+    this._trimmed = trimmed;
+    if (this._records.length === 0 && !this.isRecording) return;
+    if (this._records.length === 0 && blank) {
+      const { width, height } = this._host.page(), size = recordingSize(width, height);
+      this._begin('start', plain(size, blank.background), 'whole', []);
+      this._marks = [{ step: NO_STEP, n: 1, first: 0, last: 0 }];
+      // History began with this page: nothing of it can be lost, and any step came since.
+      this._isStarting = false;
+      this._isTouched = applied.length + redo.length > 0;
+    } else if (!this._isTouched) {
+      this._covered = new Set(applied);
+    }
+    this._place(0);
+    if (this.isRecording) this._arm(QUIET_MS);
+  }
+
+  /** The names of the steps on both sides of where it stands, without those that only select something, and the entries by those. */
+  private _history() {
+    const { entries, index, trimmed } = this._host.history(), byName = new Map<string, HistoryEntry>(), applied: string[] = [], redo: string[] = [];
+    entries.forEach((entry, i) => {
+      if (entry.type === 'selection') return;
+      const step = stepName(this._host.keyOf(entry));
+      byName.set(step, entry);
+      (i <= index ? applied : redo).push(step);
+    });
+    return { applied, redo, trimmed, entries: byName };
+  }
+
+  /** Finds out what the recording has to do for history to be where it is (`placeOf`): cut off what was undone, and record what came. `fell`: how many steps have just fallen out at the bottom. */
+  private _place(fell: number) {
+    const { applied, redo, trimmed, entries } = this._history(), fallen = this._applied.slice(0, fell), before = this._waiting;
+    this._applied = applied;
+    this._redo = redo;
+    this._trimmed = trimmed;
+    if (this._records.length === 0 && !this.isRecording) return;
+    const { cut, marks, add, whole } = placeOf(this._marks, { applied, redo, starting: this._isStarting });
+    this._isStarting = false;
+    const waited = new Map(before.map(waiting => [waiting.step, waiting]));
+    // What falls out while it waits goes on waiting, and so does what fell out
+    // before and is to be recorded again. Anything else that is gone was
+    // called off, a picture that was pasted, say: nothing is left of that.
+    const gone = [...new Set([...waited.keys(), ...add])].filter(step => !entries.has(step)
+      && (!waited.has(step) || fallen.includes(step) || waited.get(step)!.entry === null));
+    const steps = whole ? add : [...gone, ...add.filter(step => !gone.includes(step))];
+    const next = steps.map((step): Waiting => waited.get(step) ?? {
+      step, entry: entries.get(step) ?? null, path: strokePaths.get(entries.get(step)!) ?? null, blocks: null, isIn: false, isMissed: !this.isRecording || !this._isTouched,
+    });
+    if (whole) this._comparesWhole = true;
+    // What was taken so far stays where more comes on top of it.
+    const goesOn = before.every(({ step }, i) => next[i]?.step === step);
+    if (!goesOn) this._takeBack();
+    if (cut) this._cut(cut);
+    this._marks = marks;
+    this._waiting = next;
+    for (const waiting of next) if (waiting.entry && !entries.has(waiting.step)) this._letGoOf(waiting);
+  }
+
+  /** The entry of a step that has fallen out isn't held on to, but for where it can have changed something. */
+  private _letGoOf(waiting: Waiting) {
+    if (!waiting.blocks && this._blocks) {
+      waiting.blocks = this._blocks.none();
+      markTouched(waiting.blocks, this._blocks, waiting.entry!, this._host.layers());
+    }
+    waiting.entry = null;
+  }
+
+  /** Cuts frames off the end, and puts the picture back that was there before them if it can. */
+  private _cut({ n, frame }: FramePlace) {
+    const isGone = (record: number, at: number) => record > n || (record === n && at >= frame);
+    let count = 0;
+    for (const record of this._records) for (let i = record.frames - 1; i >= 0 && isGone(record.n, i); i--) count++;
+    if (count === 0) return;
+    this._takeBack();
+    while (this._made.length > 0) {
+      const made = this._made[this._made.length - 1];
+      if (!isGone(made.n, made.frame)) break;
+      this._made.pop();
+      count--;
+      // (One that began with the last picture of the record before ends with that as well.)
+      if (made.frame === 0 && this._head(made.n).begins === 'on') continue;
+      if (this._last && made.undo) for (const { patch, before } of [...made.undo].reverse()) putBack(this._last, patch, before!);
+      else this._last = null;
+    }
+    if (count > 0) this._last = null;
+    for (const record of [...this._records].reverse()) {
+      if (record.n < n) break;
+      const stays = record.n > n ? 0 : frame;
+      if (stays >= record.frames) continue;
+      if (stays < (this._stored.get(record.n) ?? 0)) {
+        this._cuts.set(record.n, Math.min(this._cuts.get(record.n) ?? Infinity, stays));
+        this._stored.set(record.n, stays);
+      }
+      if (stays === 0) {
+        this._records.pop();
+        this._forget(record.n);
+        continue;
+      }
+      record.frames = stays;
+      const sizes = this._sizes.get(record.n);
+      if (sizes) this._measure(record, sizes.slice(0, stays));
+    }
+  }
+
+  private _forget(n: number) {
+    if (this._tape?.n === n) this._tape = null;
+    this._stored.delete(n);
+    this._sizes.delete(n);
+    this._closed.delete(n);
+    this._lost.delete(n);
+  }
+
+  // ── The frame that is being made ──────────────────────────
+
+  /** Puts back what the frame that is being made has changed so far, as some of it was undone. What still waits is looked at again. */
+  private _takeBack() {
+    this._version++;
+    if (this._last) for (const { patch, before } of this._making.reverse()) putBack(this._last, patch, before!);
+    this._making = [];
+    this._picture = null;
+    this._todo.fill(0);
+    this._allAreIn = false;
+    for (const waiting of this._waiting) waiting.isIn = false;
+  }
+
+  private _letGoOfPictures() {
+    this._takeBack();
+    this._last = this._tape = null;
+    this._capture?.dispose();
+    this._capture = this._blocks = null;
+    for (const made of this._made) made.undo = null;
+  }
+
+  /** Whether there is anything to do: to record, or to pack of what was. */
+  private get _waits(): boolean {
+    return !this._isEnded && (this._made.some(({ content }) => content !== null)
+      || (this.isRecording && (this._waiting.length > 0 || this._comparesWhole || this._records.length === 0)));
+  }
+
+  private get _newest(): RecordHead | undefined {
+    return this._records[this._records.length - 1];
+  }
+
+  private _head(n: number): RecordHead {
+    return this._records.find(record => record.n === n)!;
+  }
+
+  /** Has the next job begin in so many ms. */
+  private _arm(ms: number) {
+    this._retryMs = RETRY_MS;
+    this._dueAt = performance.now() + ms;
+    this._armUntilDue();
+  }
+
+  private _armUntilDue(least = 0) {
+    this._disarm();
+    if (this._isEnded || this._job) return;
+    const ms = Math.max(least, this._dueAt - performance.now());
+    if (ms > 0) this._timer = setTimeout(this._onTimer, ms);
+    else this._onTimer();
+  }
+
+  private _disarm() {
+    if (this._timer !== null) clearTimeout(this._timer);
+    cancelAnimationFrame(this._frame);
+    this._callOff?.();
+    this._timer = this._callOff = null;
+    this._frame = 0;
+  }
+
+  /** The next frame shows what has changed; the job begins once that is on the screen. */
+  private _onTimer = () => {
+    this._timer = null;
+    this._frame = requestAnimationFrame(() => {
+      this._frame = 0;
+      this._callOff = inNextTask(() => {
+        this._callOff = null;
+        void this._work();
+      });
+    });
+  };
+
+  /** Runs a job, unless one is running, in which case it is that one. */
+  private _work(): Promise<void> {
+    this._disarm();
+    if (this._job) return this._job;
+    return this._job = (async () => {
+      let outcome: Outcome = 'done';
+      try {
+        outcome = await this._record(new Slices({ ms: SLICE_MS }));
+      } catch (error) {
+        // There isn't the memory for a picture, say. The next step tries again.
+        console.warn('A time-lapse can\'t be recorded:', error);
+        this._takeBack();
+        outcome = 'failed';
+      }
+      this._job = null;
+      if (outcome === 'failed' || !this._waits) return;
+      const least = outcome === 'too soon' ? 0 : this._retryMs;
+      if (outcome === 'waits') this._retryMs = Math.min(MOST_RETRY_MS, 2 * this._retryMs);
+      this._armUntilDue(least);
+    })();
+  }
+
+  /** Records all that waits, or as much of it as can be now. After each pause everything may be otherwise, so it only ever does the next thing. */
+  private async _record(slices: Slices): Promise<Outcome> {
+    for (;;) {
+      await slices.pause();
+      if (this._isEnded || (this._settlesUntil !== null && performance.now() > this._settlesUntil)) return 'done';
+      if (!this._isOpen) {
+        await this._opened;
+        continue;
+      }
+      const packs = this._made.find(({ content }) => content !== null);
+      if (packs) {
+        await this._pack(packs, slices);
+        continue;
+      }
+      if (!this._waits) return 'done';
+      if (this._settlesUntil === null && performance.now() < this._dueAt) return 'too soon';
+      if (!this._host.isSettled()) return 'waits';
+      const newest = this._newest;
+      if (newest && !this._sizes.has(newest.n)) {
+        await this._readNewest();
+        continue;
+      }
+      this._fitPage();
+      const version = this._version;
+      if (!await this._findBlocks(slices) || version !== this._version) continue;
+      const block = this._todo.indexOf(1);
+      if (block < 0) {
+        this._finish();
+        continue;
+      }
+      if (!this._beginsAnew && !this._last) {
+        await this._findLast(slices);
+        continue;
+      }
+      if (!this._look(block)) return 'waits';
+    }
+  }
+
+  /** Runs `work` to its end in slices; null if what it is for came to nothing meanwhile. */
+  private async _drive<T>(work: Generator<void, T>, slices: Slices): Promise<{ value: T } | null> {
+    const version = this._version;
+    let step = work.next();
+    while (!step.done) {
+      await slices.pause();
+      if (version !== this._version) return null;
+      step = work.next();
+    }
+    return { value: step.value };
+  }
+
+  /** The page may have another size than when it was last looked at. */
+  private _fitPage() {
+    const { width, height } = this._host.page();
+    if (this._blocks?.page.width === width && this._blocks.page.height === height) return;
+    const size = recordingSize(width, height), newest = this._newest;
+    this._takeBack();
+    this._capture?.dispose();
+    this._blocks = new Blocks({ width, height }, size);
+    this._capture = new Capture({ width, height }, size);
+    this._todo = this._blocks.none();
+    for (const waiting of this._waiting) waiting.blocks = null;
+    if (newest?.detail === 'full' && (newest.w !== size.width || newest.h !== size.height)) this._comparesWhole = true;
+  }
+
+  /** Whether the next frame is a record's first picture, since none can go on from what there is. */
+  private get _beginsAnew(): boolean {
+    const newest = this._newest, size = this._blocks!.picture;
+    return !newest || newest.detail !== 'full' || newest.w !== size.width || newest.h !== size.height || this._lost.has(newest.n);
+  }
+
+  /** Puts the blocks that waiting steps can have changed among those to be looked at. False if something else came meanwhile. */
+  private async _findBlocks(slices: Slices): Promise<boolean> {
+    const blocks = this._blocks!;
+    for (const waiting of [...this._waiting]) {
+      if (waiting.isIn) continue;
+      if (!waiting.blocks) {
+        const marks = blocks.none();
+        if (!waiting.entry) marks.fill(1);
+        else if (!await this._drive(markChanged(marks, blocks, waiting.entry, this._host.layers()), slices)) return false;
+        waiting.blocks ??= marks;
+      }
+      waiting.blocks.forEach((isMarked, i) => { if (isMarked) this._todo[i] = 1; });
+      waiting.isIn = true;
+    }
+    if ((this._comparesWhole || !this._newest) && !this._allAreIn) {
+      this._allAreIn = true;
+      this._todo.fill(1);
+    }
+    if (this._beginsAnew && !this._picture && this._todo.includes(1)) {
+      this._todo.fill(1);
+      this._picture = newPicture(blocks.picture.width, blocks.picture.height);
+    }
+    return true;
+  }
+
+  /** Compares a block with the recorded picture, which has it from then on. False if the drawing can't be had there yet. */
+  private _look(block: number): boolean {
+    const rect = this._blocks!.rect(block), isNow = this._settlesUntil !== null;
+    const parts = this._host.makesParts() ? tilesOf(rect, SMALL_PART, SMALL_PART) : [rect];
+    for (const part of parts) {
+      const pixels = this._capture!.take(part, (ctx, rect) => this._host.draw(ctx, rect, isNow));
+      if (!pixels) return false;
+      if (this._picture) {
+        paste(this._picture, part, pixels);
+        continue;
+      }
+      const code = () => atOnce(encodePatch(this._last!, part, pixels, 'changed'));
+      let encoded = code();
+      if (encoded && this._isFull(this._newest!)) {
+        // The next record begins with the picture as it was.
+        putBack(this._last!, encoded.patch, encoded.before!);
+        this._begin('on', { ...this._last!, data: this._last!.data.slice() }, 'exact', []);
+        encoded = code();
+      }
+      if (encoded) this._making.push(encoded);
+    }
+    this._todo[block] = 0;
+    return true;
+  }
+
+  private _isFull({ n, frames }: RecordHead): boolean {
+    if (this._closed.has(n) || frames > MOST_FRAMES) return true;
+    const [first, ...others] = this._sizes.get(n)!;
+    if (!first) return false;
+    return others.reduce((sum, { bytes }) => sum + bytes, 0) >= Math.max(LEAST_FULL, Math.min(MOST_FULL, FULL_SHARE * first.bytes));
+  }
+
+  private _begin(begins: RecordHead['begins'], picture: Picture, coding: Coding, steps: string[]) {
+    const n = (this._newest?.n ?? 0) + 1;
+    this._records.push({ n, w: picture.width, h: picture.height, begins, frames: 1, bytes: 0, ms: 0, detail: 'full' });
+    this._sizes.set(n, []);
+    this._made.push({ n, frame: 0, ms: 0, steps, content: { picture, coding }, data: null, undo: null });
+    if (coding === 'whole') this._last = null;
+  }
+
+  /** All there is to see has been looked at: what differed is a frame, and the steps get their marks. */
+  private _finish() {
+    const waiting = this._waiting, steps = waiting.map(({ step }) => step);
+    let first: number | null = null;
+    if (this._picture) {
+      const newest = this._newest, { width, height } = this._picture;
+      this._begin(newest?.detail === 'full' && (newest.w !== width || newest.h !== height) ? 'page' : 'start', this._picture, 'whole', steps);
+      first = 0;
+    } else if (this._making.length > 0) {
+      const { n } = this._newest!, strokes = waiting.map(({ path }) => path).filter(path => path !== null);
+      const isMissed = this._comparesWhole || waiting.some(({ isMissed }) => isMissed);
+      const others = isMissed ? MISSED_MS : waiting.some(({ path, blocks }) => !path && blocks!.includes(1)) ? STEP_MS : 0;
+      first = this._newest!.frames++;
+      this._made.push({
+        n, frame: first, ms: strokes.reduce((sum, { ms }) => sum + ms, others), steps,
+        content: { strokes, patches: this._making.map(({ patch }) => patch) }, data: null, undo: this._making,
+      });
+    }
+    const { n, frames } = this._newest!, last = frames - 1;
+    // Without a step it is the picture of those before, or of none.
+    if (this._marks.length === 0 && steps.length === 0) this._marks.push({ step: this._applied[this._applied.length - 1] ?? NO_STEP, n, first: first ?? frames, last });
+    steps.forEach((step, i) => this._marks.push({ step, n, first: first ?? frames, ...(i === steps.length - 1 ? { last } : {}) }));
+    this._marks = this._marks.slice(-MOST_MARKS);
+    this._waiting = [];
+    this._making = [];
+    this._picture = this._tape = null;
+    this._comparesWhole = this._allAreIn = false;
+    if (first === null) this._host.recorded();
+  }
+
+  /** Codes a first picture, and turns what is in a frame into its bytes. */
+  private async _pack(made: Made, slices: Slices) {
+    let content = made.content!;
+    if ('picture' in content) {
+      const { picture, coding } = content, { width, height } = picture, recorded = newPicture(width, height);
+      const coded = await this._drive(encodePatch(recorded, { x: 0, y: 0, w: width, h: height }, picture.data, coding), slices);
+      if (!coded || !this._made.includes(made)) return;
+      if (coding === 'whole' && this.isRecording) this._last = recorded;
+      content = made.content = { strokes: [], patches: [coded.value!.patch] };
+    }
+    const data = await packFrame(content, made.ms);
+    if (!this._made.includes(made)) return;
+    made.data = data;
+    made.content = null;
+    if (made.undo) made.undo = made.undo.map(({ patch, before }) => ({ patch: { ...patch, values: NOTHING }, before }));
+    this._measure(this._head(made.n), [...this._sizes.get(made.n)!, { bytes: data.byteLength, ms: made.ms }]);
+    this._keepWithin();
+    this._host.recorded();
+  }
+
+  private _measure(record: RecordHead, sizes: { bytes: number; ms: number }[]) {
+    this._sizes.set(record.n, sizes);
+    Object.assign(record, sumOf(sizes));
+  }
+
+  private _isStored = ({ n, frame }: Made) => frame < (this._stored.get(n) ?? 0);
+
+  /** Lets go of what the oldest frames wrote over, and of all that nobody stores, where it comes to too much. */
+  private _keepWithin() {
+    let room = UNDO_BYTES;
+    for (const made of [...this._made].reverse()) {
+      if (!made.undo) continue;
+      room -= made.undo.reduce((sum, { patch, before }) => sum + patch.runs.length + before!.length, 0);
+      if (room < 0) made.undo = null;
+    }
+    const unstored = this._made.filter(made => !this._isStored(made));
+    if (unstored.reduce((sum, { data }) => sum + (data?.byteLength ?? 0), 0) <= UNSTORED_BYTES) return;
+    const { n, frame } = unstored[0], from = this._marks.findIndex(({ n: record, first, last }) => record > n || (record === n && (last ?? first) >= frame));
+    const { entries } = this._history(), steps = from < 0 ? [] : this._marks.splice(from).map(({ step }) => step);
+    this._cut({ n, frame });
+    this._waiting = [...steps.map((step): Waiting => ({ step, entry: entries.get(step) ?? null, path: null, blocks: null, isIn: false, isMissed: true })), ...this._waiting];
+    this._comparesWhole = true;
+  }
+
+  // ── What is stored ────────────────────────────────────────
+
+  /**
+   * Reads the newest record, of which more or less may be there than is said
+   * of it: records without a row are left out, and the marks in them. Those
+   * would have an undone step cut off where there is nothing.
+   */
+  private async _readNewest() {
+    const { n } = this._newest!, version = this._version, found = await this._host.store.record(this._host.projectId, n), rows: PackedFrame[][] = [];
+    for (const row of found?.rows ?? []) rows.push(framesIn(await bytesOf(row)).frames);
+    if (this._isEnded || version !== this._version || this._newest?.n !== n || this._sizes.has(n)) return;
+    const newest = this._newest, frames = rows.flat().slice(0, newest.frames);
+    if (frames.length < newest.frames) {
+      const stood = this._marks.length;
+      if (frames.length === 0) {
+        this._records.pop();
+        this._forget(n);
+      } else {
+        newest.frames = frames.length;
+        this._stored.set(n, frames.length);
+      }
+      const lacking = this._marks.findIndex(mark => mark.n > n || (mark.n === n && (mark.last ?? mark.first) >= frames.length));
+      if (lacking >= 0) this._marks = this._marks.slice(0, lacking);
+      if (this._marks.length < stood || this._records.length === 0) {
+        this._isStarting = true;
+        this._place(0);
+      }
+      if (frames.length === 0) return;
+    }
+    // More would only be on top of what this puts back.
+    if (this._newest?.n !== n || newest.frames < frames.length) return;
+    if (found!.rows.some(row => row instanceof Blob) || rows.slice(1).some(({ length }) => length > 1)) this._closed.add(n);
+    this._measure(newest, frames.map(frame => ({ bytes: sizeOf([frame]), ms: frame.ms })));
+    if (this.isRecording) this._tape = { n, frames };
+  }
+
+  /** Finds the last picture by playing its record. */
+  private async _findLast(slices: Slices) {
+    const { n, w, h, frames: count } = this._newest!, version = this._version;
+    // What is stored just now is there once that is done.
+    const own = new Map(this._made.filter(made => made.n === n && made.data).map(({ frame, data }) => [frame, framesIn(new Uint8Array(data!)).frames[0]]));
+    let tape = this._tape?.n === n ? this._tape.frames : null;
+    this._tape = null;
+    if (!tape) {
+      await this._writing;
+      const rows = (await this._host.store.record(this._host.projectId, n))?.rows ?? [];
+      tape = [];
+      for (const row of rows) tape.push(...framesIn(await bytesOf(row)).frames);
+    }
+    const picture = newPicture(w, h);
+    for (let i = 0; i < count; i++) {
+      const packed = own.get(i) ?? tape[i], frame = packed && await readFrame(packed, picture).catch(() => null);
+      if (version !== this._version) return;
+      if (!frame) {
+        // The next record begins with the page as it is.
+        console.warn('A record of a time-lapse can\'t be read on');
+        this._lost.add(n);
+        return;
+      }
+      for (const patch of frame.patches) if (!await this._drive(applyPatch(picture, patch), slices)) return;
+    }
+    if (version === this._version) this._last = picture;
+  }
+
+  /** Writes what the steps in `covered` have made, as far as it is finished, and cuts off what was undone. */
+  private async _write(covered: ReadonlySet<string>) {
+    // (What was cut has to be measured before its header can say how much is left.)
+    while (this._newest && !this._isEnded && !this._sizes.has(this._newest.n) && this._isTouched) await this._readNewest();
+    if (this._isEnded || !this._isTouched) return;
+    const add: { n: number; frame: number; data: TimeLapseRow }[] = [], stored = new Map(this._stored), cuts = this._cuts;
+    for (const made of this._made) {
+      if (this._isStored(made)) continue;
+      if (!made.data || !made.steps.every(step => covered.has(step))) break;
+      add.push({ n: made.n, frame: made.frame, data: made.data });
+      stored.set(made.n, made.frame + 1);
+    }
+    const records = this._records.filter(({ n }) => stored.get(n)).map((record): RecordHead => {
+      const frames = stored.get(record.n)!;
+      return frames === record.frames ? { ...record } : { ...record, frames, ...sumOf(this._sizes.get(record.n)!.slice(0, frames)) };
+    });
+    // The marks up to the last frame that is stored then.
+    const end = this._marks.findIndex(({ step, n, first, last }) => (last ?? first) >= (stored.get(n) ?? 0) || (step !== NO_STEP && !covered.has(step)));
+    const steps = this._marks.slice(0, end < 0 ? undefined : end), said = JSON.stringify(steps);
+    if (add.length === 0 && cuts.size === 0 && said === this._storedSteps) return;
+    const { projectId, store } = this._host, from = this._revision, on = this._own ?? (this.isRecording ? true : undefined);
+    const header: TimeLapseHeader = {
+      projectId, version: 1, revision: (from ?? 0) + 1, bytes: records.reduce((sum, { bytes }) => sum + bytes, 0), ...(on === undefined ? {} : { on }), records, steps,
+    };
+    // Whatever is undone meanwhile is cut off what will be there then.
+    const before = this._stored;
+    this._stored = stored;
+    this._cuts = new Map();
+    let isWritten: boolean;
+    try {
+      isWritten = await store.write({ header, from, cut: [...cuts].map(([n, frame]) => ({ n, frame })), add });
+    } catch (error) {
+      for (const [n, frame] of cuts) this._cuts.set(n, Math.min(this._cuts.get(n) ?? Infinity, frame));
+      this._stored = new Map([...before].map(([n, frames]) => [n, Math.min(frames, this._stored.get(n) ?? 0)]));
+      throw error;
+    }
+    if (this._isEnded) return;
+    if (!isWritten) {
+      this._startAgain();
+      return;
+    }
+    this._revision = header.revision;
+    this._own = on;
+    this._storedSteps = said;
+    const written = new Set(add.map(({ data }) => data));
+    for (const made of this._made) if (made.data && written.has(made.data)) made.data = null;
+    // What can neither be put back nor has to be stored is of no more use.
+    while (this._made.length > 0 && !this._made[0].undo && !this._made[0].content && !this._made[0].data) this._made.shift();
+  }
+
+  /** Someone else has changed what is stored: it is read again, and history placed in it as when a project opens. */
+  private _startAgain() {
+    this._letGoOfPictures();
+    this._isOpen = false;
+    this._made = [];
+    this._waiting = [];
+    this._comparesWhole = false;
+    for (const map of [this._sizes, this._cuts, this._stored]) map.clear();
+    this._closed.clear();
+    this._lost.clear();
+    this._opened = this._open();
+  }
+}
+
+const isSame = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((step, i) => step === b[i]);
+
+/** What a record's head says of its frames: the first picture's time isn't one that was drawn. */
+const sumOf = (sizes: readonly { bytes: number; ms: number }[]): Pick<RecordHead, 'bytes' | 'ms'> => ({
+  bytes: sizes.reduce((sum, { bytes }) => sum + bytes, 0), ms: sizes.slice(1).reduce((sum, { ms }) => sum + ms, 0),
+});
+
+/** For what is so small that it has no pauses. */
+function atOnce<T>(work: Generator<void, T>): T {
+  let step = work.next();
+  while (!step.done) step = work.next();
+  return step.value;
+}
+
+/** A page of one colour. */
+function plain({ width, height }: Size, background: string | null): Picture {
+  const picture = newPicture(width, height);
+  if (background === null) return picture;
+  const surface = takeSurface({ w: 1, h: 1 }, 'read'), { ctx } = surface;
+  ctx.fillStyle = background;
+  ctx.fillRect(0, 0, 1, 1);
+  const { data } = ctx.getImageData(0, 0, 1, 1);
+  giveSurface(surface);
+  new Uint32Array(picture.data.buffer).fill(new Uint32Array(data.buffer, data.byteOffset, 1)[0]);
+  return picture;
+}
