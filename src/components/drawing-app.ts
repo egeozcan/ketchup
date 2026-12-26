@@ -78,10 +78,13 @@ import './tool-settings.js';
 import { generateUUID } from '../utils/uuid.js';
 import { containsAcrossShadows, deepActiveElement, focusEditor } from '../utils/focus-editor.js';
 import { FocusOrigin, isForFocused } from '../utils/focus-origin.js';
+import { COLOUR_SETTINGS_KEY, loadColourSettings, NO_COLOUR_SETTINGS, storeColourSettings, withPainted, type ColourSettings } from '../utils/colour-settings.js';
 import { GESTURES_KEY, loadGestures, storeGestures, type GestureSettings } from '../utils/gesture-settings.js';
 import './drawing-canvas.js';
 import './layers-panel.js';
 import type { LayersPanel } from './layers-panel.js';
+import type { AppToolbar } from './app-toolbar.js';
+import type { ToolSettings } from './tool-settings.js';
 import { AdjustmentEditor } from './adjustment-editor.js';
 import './navigator-panel.js';
 import './confirm-dialog.js';
@@ -102,6 +105,7 @@ import {
   MAX_DOCUMENT_SIDE, canAllocateCanvas, documentSizeError, transformLayers, transformedSize,
   type DocumentTransform,
 } from '../utils/document-transform.js';
+import type { ColourUse } from './colour-pick.js';
 import type { ConfirmDialog, ConfirmOptions } from './confirm-dialog.js';
 import './export-dialog.js';
 import type { ExportDialog } from './export-dialog.js';
@@ -772,6 +776,9 @@ export class DrawingApp extends LitElement {
   private _onLowWindow = () => { this._isLow = this._lowWindow!.matches; };
 
   @query('drawing-canvas') canvas!: DrawingCanvas;
+  /** The desktop's bar, and what has it in a sheet on the phone. */
+  @query('tool-settings') private _toolSettings!: ToolSettings | null;
+  @query('app-toolbar') private _toolbar!: AppToolbar | null;
   @query('layers-panel') private _layersPanel!: LayersPanel | null;
   @query('confirm-dialog') private _confirmDialog!: ConfirmDialog | null;
   @query('new-project-dialog') private _newProjectDialog!: NewProjectDialog | null;
@@ -3080,10 +3087,10 @@ export class DrawingApp extends LitElement {
   /** Tells which keys are for what has the focus, and the canvas of Space. */
   private _focusOrigin = new FocusOrigin(this, e => this._takesSpace(e), held => this.canvas?.holdSpace?.(held));
 
-  /** Whether Space is the canvas's, to pan with. While text is typed there it is a character, whatever was pressed since. */
+  /** Whether Space is the canvas's, to pan with. While text is typed there it is a character, whatever was pressed since, unless a colour is being picked. */
   private _takesSpace(e: KeyboardEvent): boolean {
     const path = e.composedPath(), at = path.indexOf(this);
-    return (at >= 0 || this._isStrayKey(e)) && this._viewTurns && !this._isTextEntryTarget(e) && !this.canvas.isTextEditing?.()
+    return (at >= 0 || this._isStrayKey(e)) && this._viewTurns && !this._isTextEntryTarget(e) && (!this.canvas.isTextEditing?.() || this.canvas.isPicking)
       && !path.slice(0, Math.max(0, at)).some(node => node instanceof HTMLElement && node.matches('[role=menu]'));
   }
 
@@ -3119,6 +3126,30 @@ export class DrawingApp extends LitElement {
   /** Another tab has set something. (No key: all of it was cleared.) */
   private _onGestureSettings = (e: StorageEvent) => {
     if (e.key === null || e.key === GESTURES_KEY) this._gestures = loadGestures();
+  };
+
+  /** Embedded they are kept for as long as the page is open: what this site stores is the host's to say. */
+  @state() private _colours = NO_COLOUR_SETTINGS;
+
+  private _setColours(change: Partial<ColourSettings>) {
+    this._colours = { ...this._colours, ...change };
+    if (!this.embedded) storeColourSettings(this._colours);
+  }
+
+  private _onColourSettings = (e: StorageEvent) => {
+    if (!this.embedded && (e.key === null || e.key === COLOUR_SETTINGS_KEY)) this._colours = loadColourSettings();
+  };
+
+  private _onPainted(e: CustomEvent<string[]>) {
+    const recent = withPainted(this._colours.recent, e.detail);
+    if (recent !== this._colours.recent) this._setColours({ recent });
+  }
+
+  /** What is pressed anywhere but on the canvas and in the navigator, which only move the view, calls off a colour being picked, and does what it does. */
+  private _onPressWhilePicking = (e: Event) => {
+    if (!this.canvas?.isPicking) return;
+    const path = e.composedPath();
+    if (!path.slice(0, path.indexOf(this)).some(node => node instanceof Element && node.matches('navigator-panel, #main, .selection-chip, view-badge'))) this.canvas.callOffPick();
   };
 
   private _imageCommand(command: ImageCommand) {
@@ -3281,6 +3312,11 @@ export class DrawingApp extends LitElement {
     // otherwise ignored below).
     const saveKey = isSaveKey(e);
     if (this._isKeptFromBrowser(e)) e.preventDefault();
+    // A colour that is being picked comes before all else.
+    if (!this._isTextEntryTarget(e) && this.canvas?.onPickKey?.(e)) {
+      e.preventDefault();
+      return;
+    }
     const projectCommand = this.embedded ? undefined : projectCommandForKey(e);
     if (projectCommand) {
       // These need no document that can be edited. A held key is one press.
@@ -3321,7 +3357,7 @@ export class DrawingApp extends LitElement {
     const plain = !e.altKey || e.key === 'Backspace' || e.key === 'Delete';
     // A button that Tab or the like went to has Enter and Space, or Bold couldn't be had by key.
     const presses = isForFocused(e) && (e.key === 'Enter' || e.key === ' ');
-    if (!e.ctrlKey && !e.metaKey && plain && !presses && (typing || (moving && !usesKeys))
+    if (!e.ctrlKey && !e.metaKey && plain && !presses && (typing || (moving && !usesKeys)) && !this.canvas?.isPicking
       && this.canvas?.focusText?.()) {
       return;
     }
@@ -3449,6 +3485,10 @@ export class DrawingApp extends LitElement {
       if (!usesSymmetry(this._state.activeTool) || this._state.childMode || e.repeat || this.canvas?.isGestureActive?.()) return;
       e.preventDefault();
       this._toggleGuides();
+    } else if (!ctrl && !e.altKey && !e.shiftKey && key === 'o') {
+      if (e.repeat || this._state.childMode || this.canvas?.isGestureActive?.()) return;
+      // Not taken where the tool has no colour.
+      if ((this._isMobile ? this._toolbar : this._toolSettings)?.toggleColour()) e.preventDefault();
     } else if (viewCommandForKey(e)) {
       const turn = viewCommandForKey(e)!;
       if (!this._viewTurns) return;
@@ -4331,6 +4371,9 @@ export class DrawingApp extends LitElement {
         this._state = { ...this._state, fillColor: color };
         this._markDirty('setting');
       },
+      colours: this._colours,
+      setColours: (change: Partial<ColourSettings>) => this._setColours(change),
+      pickFromDrawing: (of: ColourUse) => this.canvas?.pickColour(of),
       setUseFill: (useFill: boolean) => {
         this._state = { ...this._state, useFill };
         this._markDirty('setting');
@@ -6486,6 +6529,12 @@ export class DrawingApp extends LitElement {
     window.addEventListener('pagehide', this._onPageHide);
     window.addEventListener('storage', this._onTimeLapseSettings);
     window.addEventListener('storage', this._onGestureSettings);
+    window.addEventListener('storage', this._onColourSettings);
+    // (Where nothing can be stored they are what they were as it was moved in the page.)
+    const colours = this.embedded ? NO_COLOUR_SETTINGS : loadColourSettings();
+    if (colours !== NO_COLOUR_SETTINGS) this._colours = colours;
+    // (A screen reader presses without a pointer.)
+    for (const type of ['pointerdown', 'click']) this.addEventListener(type, this._onPressWhilePicking, true);
     this._focusOrigin.listen();
     this._onTimeLapseSettings();
     document.addEventListener('visibilitychange', this._onVisibilityChange);
@@ -6645,6 +6694,8 @@ export class DrawingApp extends LitElement {
     window.removeEventListener('pagehide', this._onPageHide);
     window.removeEventListener('storage', this._onTimeLapseSettings);
     window.removeEventListener('storage', this._onGestureSettings);
+    window.removeEventListener('storage', this._onColourSettings);
+    for (const type of ['pointerdown', 'click']) this.removeEventListener(type, this._onPressWhilePicking, true);
     this._focusOrigin.unlisten();
     this._stopTellingTimer();
     document.removeEventListener('visibilitychange', this._onVisibilityChange);
@@ -7014,6 +7065,7 @@ export class DrawingApp extends LitElement {
             @selection-change=${this._onSelectionChange}
             @edge-taken=${(e: CustomEvent<{ taken: number }>) => { this._edgeTaken = e.detail.taken; }}
             @layer-undo=${this._onLayerUndo}
+            @painted=${this._onPainted}
             @change-failed=${(e: CustomEvent<unknown>) => this._onChangeFailed(e.detail)}
             @crop-commit=${this._onCropCommit}
             @transform-change=${this._onTransformChange}

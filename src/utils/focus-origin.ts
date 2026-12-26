@@ -1,4 +1,4 @@
-import { deepActiveElement } from './focus-editor.js';
+import { containsAcrossShadows, deepActiveElement } from './focus-editor.js';
 
 const forFocused = new WeakSet<Event>();
 
@@ -81,7 +81,8 @@ export class FocusOrigin {
     this._settle();
     const focused = deepActiveElement();
     if (e.key === 'Tab' || this._given !== focused) this._given = null;
-    if (this._given === null && focused?.matches(CONTROLS)) forFocused.add(e);
+    // (What another editor on the page has the focus on is for that one to say.)
+    if (this._given === null && focused?.matches(CONTROLS) && containsAcrossShadows(this._editor, focused)) forFocused.add(e);
     if (!isSpace(e) || e.ctrlKey || e.metaKey || e.altKey || !this._isForCanvas(e)) return;
     if (!isForFocused(e)) {
       e.preventDefault();

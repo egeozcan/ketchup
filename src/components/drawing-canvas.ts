@@ -15,6 +15,8 @@ import { stabilizerTimeConstant } from '../engine/stabilizer.js';
 import { symmetryTransforms, NO_SYMMETRY, type SymmetryTransform } from '../engine/symmetry.js';
 import { guideOf, NO_GUIDES, type Guide, type Quad } from '../engine/guides.js';
 import { drawGuidedShape, drawSymmetricShape, guidedShapeBoxes, shapeRegion, symmetricShapeBoxes, type GuidedShape } from '../tools/symmetric-shapes.js';
+import { ColourPick, type ColourUse } from './colour-pick.js';
+import { drawLoupe, loupeBeside, loupePixels, LOUPE_HEIGHT, LOUPE_SIZE } from './loupe.js';
 import { GuideOverlay } from './guide-overlay.js';
 import { GuidePoints } from './guide-points.js';
 import { GuidedFigure, GuidedStroke, PlaneName, followsGuides } from './guide-following.js';
@@ -49,7 +51,7 @@ import type { SelectMode } from '../tools/selection-options.js';
 import { flattenedPixels } from '../tools/wand.js';
 import { whatHidesLayer, whatHidesPaint, type PaintedPatch } from '../tools/unseen-paint.js';
 import { planSymmetricFill } from '../tools/symmetric-fill.js';
-import { drawCropOverlay, hitTestCropHandle, parseAspectRatio, constrainCropToRatio, type CropRect, type CropHandle } from '../tools/crop.js';
+import { cropGrips, drawCropOverlay, hitTestCropHandle, parseAspectRatio, constrainCropToRatio, type CropRect, type CropHandle } from '../tools/crop.js';
 import { drawText, isBlankText, measureTextBlock, buildFontString, textBounds, textLineBoxes, LINE_HEIGHT } from '../tools/text.js';
 import { TransformManager } from '../transform/transform-manager.js';
 import { MaskCompanion, Together } from '../transform/companions.js';
@@ -60,6 +62,8 @@ import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
 import { createLayerCanvas, freeCanvas, loadImage } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
 import { historyByteBudget, historyCost, historyThatFits } from '../utils/history-size.js';
+import { hexOf } from '../utils/colour.js';
+import { isForFocused } from '../utils/focus-origin.js';
 import { heardOfFollowing, heardOfSnapping } from '../utils/gesture-settings.js';
 import { isUnseenStep } from '../utils/unseen-step.js';
 import { focusEditor } from '../utils/focus-editor.js';
@@ -79,7 +83,7 @@ import {
 import { DragTurn, FingerTurn, nextStep, viewText } from '../utils/view-turning.js';
 import { MAX_ZOOM, fitZoom, minZoom } from '../utils/zoom.js';
 import { beginParts, TurnedFrames, type Frame, type UnderWay } from './turned-frames.js';
-import { TURN_CURSOR, type ViewCommand } from './view-commands.js';
+import { TURN_CURSOR, viewCommandForKey, type ViewCommand } from './view-commands.js';
 import './resize-dialog.js';
 import './view-badge.js';
 import type { ResizeDialog } from './resize-dialog.js';
@@ -161,6 +165,10 @@ interface StrokeStart {
   options: StrokeOptions;
 }
 
+/** The colours a stroke has painted, if it has. */
+const coloursOf = ({ brush, color, eraser, options }: StrokeStart): string[] =>
+  (eraser || brush.blendMode === 'clear' ? [] : [color, ...(brush.color.fgBg > 0 && options.secondaryColor ? [options.secondaryColor] : [])]);
+
 /** How bright a colour picked is, as the grey that a mask takes it for. */
 function greyOf(r: number, g: number, b: number): string {
   const [grey] = greyCoverage({ data: new Uint8ClampedArray([r, g, b, 255]) } as ImageData);
@@ -172,8 +180,6 @@ const oppositeGrey = (grey: string) => {
   const opposite = 255 - parseInt(grey.slice(1, 3), 16);
   return hexOf(opposite, opposite, opposite);
 };
-
-const hexOf = (...rgb: [number, number, number]) => `#${rgb.map(v => v.toString(16).padStart(2, '0')).join('')}`;
 
 /** A layer's name as the chip has room for it. */
 const inShort = (name: string) => (name.length > 24 ? `${name.slice(0, 23).trimEnd()}\u2026` : name);
@@ -230,11 +236,6 @@ const MAX_STAMPED = 64;
 
 const NOWHERE: PixelRect = { x: 0, y: 0, w: 0, h: 0 };
 
-/** The part of the document round a pixel that the loupe shows. */
-const LOUPE_PIXELS = 11;
-/** So many it takes to fill the loupe's square at any angle. */
-const LOUPE_PIXELS_TURNED = 17;
-
 /** One box round all of a region. */
 const around = (region: PixelRect | PixelRect[]): PixelRect => (Array.isArray(region) ? region.reduce(unionRect) : region);
 
@@ -265,6 +266,10 @@ const whenIdle = (task: () => void) => {
   if (typeof requestIdleCallback === 'function') requestIdleCallback(task, { timeout: 500 });
   else setTimeout(task, 50);
 };
+
+/** Whether a press is the second of a double click that began with one that ended so. */
+const repeats = (ended: { time: number; x: number; y: number } | null, e: PointerEvent): boolean =>
+  ended !== null && e.timeStamp - ended.time < 400 && Math.hypot(e.clientX - ended.x, e.clientY - ended.y) < 6;
 
 /** A pointer release at (clientX, clientY), standing in for one that was missed. */
 function releasedAt(e: PointerEvent, clientX: number, clientY: number): PointerEvent {
@@ -335,6 +340,15 @@ export class DrawingCanvas extends LitElement {
       pointer-events: none;
     }
 
+    /* Of a colour that is picked while something else is under way, which stays as it is. */
+    #loupe {
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 2;
+      pointer-events: none;
+    }
+
     .selection-chip {
       position: absolute;
       left: 12px;
@@ -364,6 +378,15 @@ export class DrawingCanvas extends LitElement {
     .selection-chip .buttons {
       display: flex;
       align-self: stretch;
+    }
+
+    .selection-chip .swatch {
+      flex: none;
+      width: 1.125rem;
+      height: 1.125rem;
+      border-radius: 0.1875rem;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3);
+      forced-color-adjust: none;
     }
 
     .selection-chip .mark {
@@ -727,6 +750,29 @@ export class DrawingCanvas extends LitElement {
     marching: () => !this._drawing && !this._move && this._ctx.value?.imageEditable !== false,
     shaded: () => this._shadesSelection,
   });
+  private _pick = new ColourPick({
+    view: () => this._pageInView,
+    colourAt: p => this._sampleColor(p.x, p.y),
+    show: loupe => this._showLoupe(loupe),
+    centreOn: p => this.centreOn(p),
+    taken: (of, colour) => {
+      const name = this._pickFor(of);
+      if (of === 'fill') this.ctx.setFillColor(colour);
+      else this.ctx.setStrokeColor(colour);
+      this._selectionTool.say(`${name[0].toUpperCase()}${name.slice(1)}: ${colour}`, { swatch: colour });
+      // The keyboard goes back to where it was.
+      if (!this.focusText()) focusEditor(this);
+    },
+    tell: text => this.announce(text),
+    changed: () => {
+      if (!this.mainCanvas || !this._ctx.value) return;
+      const text = this._pickText;
+      this.announce(text ? `${text}. Or go there with the arrow keys and press Enter` : '');
+      if (!this.isGestureActive()) this._showCursor();
+      this._renderPreview();
+      this.requestUpdate();
+    },
+  });
   private _shadesSelection = false;
   private _heldPointers = new HeldPointers();
   /** The picture where the layers make more than one laid on the other (`_flat`). */
@@ -784,6 +830,8 @@ export class DrawingCanvas extends LitElement {
 
   /** When and where ✓/✗ last ended a float, to ignore the second press of a double-click. */
   private _floatButtonEnd: { time: number; x: number; y: number } | null = null;
+  /** Likewise of the press that picked a colour. */
+  private _pickEnd: { time: number; x: number; y: number } | null = null;
   /**
    * A touch on a tool that acts on a tap (stamp, fill, eyedropper, a new text
    * box), held until the finger lifts: a second finger first makes it a
@@ -881,7 +929,7 @@ export class DrawingCanvas extends LitElement {
   public getWidth() { return this._docWidth; }
   public getHeight() { return this._docHeight; }
   public invalidateSamplingBuffer() { this._samplingDirty = true; }
-  private _fill: { plan: ReturnType<typeof planSymmetricFill>; target: Target } | null = null;
+  private _fill: { plan: ReturnType<typeof planSymmetricFill>; target: Target; colour: string } | null = null;
   private _fillTimer?: ReturnType<typeof setTimeout>;
   get fillPending() { return this._fill !== null; }
 
@@ -912,7 +960,7 @@ export class DrawingCanvas extends LitElement {
             this._takeDrawn(job.target, step.value.map(({ x, y, after }) => ({ x, y, w: after.width, h: after.height })));
             this._pushPatches(job.target, step.value);
             this.composite();
-            this._sayIfUnseen(job.target);
+            this._hasPainted(job.target, job.colour);
           } else {
             this.dispatchEvent(new Event('fill-pending-change', { bubbles: true, composed: true }));
           }
@@ -1651,6 +1699,13 @@ export class DrawingCanvas extends LitElement {
     const why = (placed ? whatHidesLayer(layers, layer.id) : null)
       ?? whatHidesPaint(layers, layer, patches, this._docWidth, this._docHeight, placed ? 'placed' : 'painted');
     if (why) this._selectionTool.say(why);
+  }
+
+  /** Paint of these colours has just got onto a target. */
+  private _hasPainted(target: Pick<Target, 'layer' | 'mask'>, ...colours: string[]) {
+    this._sayIfUnseen(target);
+    // Heard by drawing-app on this element; not part of the host API.
+    if (!target.mask && !this.ctx.state.childMode && colours.length) this.dispatchEvent(new CustomEvent('painted', { detail: colours }));
   }
 
   /**
@@ -2569,6 +2624,7 @@ export class DrawingCanvas extends LitElement {
     this._placeOnView();
     this._ants.update();
     this._guideOverlay.update();
+    this._pick.update();
   }
 
   /** The symmetry's centre goes where the next press on the canvas is let go (the settings panel's "Move centre"). */
@@ -2745,6 +2801,7 @@ export class DrawingCanvas extends LitElement {
       this._notifyHistory(false);
     }
 
+    if (this._ctx.value && (childMode || this._ctx.value.imageEditable === false)) this._pick.callOff();
     // Not to be edited here any more: what is only half selected is dropped.
     if (this._ctx.value?.imageEditable === false) {
       this._selectionTool.cancel();
@@ -2767,6 +2824,8 @@ export class DrawingCanvas extends LitElement {
   override updated() {
     this._ants.update();
     this._guideOverlay.update();
+    // (Its canvas is there only now.)
+    this._pick.update();
     // The bar with their buttons, which they keep off, is there only now.
     if (this._guidePoints.editing && this._overlayKey !== this._guidesKey) this._renderPreview();
     this._placeOnView();
@@ -2786,7 +2845,8 @@ export class DrawingCanvas extends LitElement {
 
   /** What can be pressed on the canvas. */
   private _grips(): PixelRect[] {
-    return [...this._selectionTool.grips(), ...this._symmetryOverlay.grips(), ...(this._transformManager?.grips() ?? [])]
+    const crop = this._cropRect ? cropGrips(this._cropRect, this._view, this._selectionTool.touchHandles ? HANDLE_CONFIG_TOUCH.hitRadius : undefined) : [];
+    return [...this._selectionTool.grips(), ...this._symmetryOverlay.grips(), ...(this._transformManager?.grips() ?? []), ...crop]
       .map(({ x, y, r }) => ({ x: x - r, y: y - r, w: 2 * r, h: 2 * r })).concat(this._guidePoints.boxes());
   }
 
@@ -2808,7 +2868,9 @@ export class DrawingCanvas extends LitElement {
   /** On a phone from the top down, else from the bottom up. */
   private _placeChip(): PixelRect | null {
     const chip = this.shadowRoot?.querySelector<HTMLElement>('.selection-chip'), down = this.ctx.isMobile;
-    const at = chip ? this._placeAlong(chip, down ? (this._vw - this.covered - chip.offsetWidth) / 2 : CHIP_MARGIN, down, this._grips()) : null;
+    // (The buttons of a crop are there with it only as a colour is picked.)
+    const room = () => this._grips().concat(this._actionsBox ?? []);
+    const at = chip ? this._placeAlong(chip, down ? (this._vw - this.covered - chip.offsetWidth) / 2 : CHIP_MARGIN, down, room()) : null;
     // One that had to go most of the way up leaves room below it.
     let taken = !at ? 0 : down ? at.y + at.h : at.y > this._vh / 2 ? this._vh - at.y : 0;
     // On a phone these are at the other side.
@@ -2845,6 +2907,7 @@ export class DrawingCanvas extends LitElement {
   /** The cursor of the tool in use, where the pointer is, without a float. */
   private _toolCursor(): string {
     if (this._spaceHeld && !this._panning) return this._modifiers.shift ? TURN_CURSOR : 'grab';
+    if (this._pick.on && !this._panning) return 'crosshair';
     if (this._selectionTool.jobs.busy && !this._panning) return 'progress';
     if (this._guidePoints.editing && !this._panning) return this._guidePoints.cursorAt({ x: this._lastPointerScreenX, y: this._lastPointerScreenY });
     switch (this.ctx.state.activeTool) {
@@ -3273,6 +3336,7 @@ export class DrawingCanvas extends LitElement {
    */
   private get _chipShown(): boolean {
     if (!this._ctx.value || this._ctx.value.state.childMode || this._ctx.value.imageEditable === false) return false;
+    if (this._pick.on || this._selectionTool.swatch) return true;
     if (this._cropRect || this._symmetryOverlay.placing || this._guidePoints.editing) return false;
     if (this._heldText !== null || this._planeName.text !== null) return true;
     const { message, corners, jobs } = this._selectionTool;
@@ -3281,6 +3345,7 @@ export class DrawingCanvas extends LitElement {
   }
   /** Whether the chip has more than one button beside what it says, which on a phone go on a line of their own. */
   private get _chipIsLong(): boolean {
+    if (this._pick.on) return false;
     const { message, offer, corners, moving, jobs } = this._selectionTool;
     if (offer) return this._shownSelection !== null || message!.length > 40;
     if (message !== null || corners || moving || jobs.busy) return false;
@@ -3396,6 +3461,7 @@ export class DrawingCanvas extends LitElement {
     // The view that was before isn't one of this document.
     this._beforeGuidePoints = null;
     this._guidePoints.finish();
+    this._pick.callOff();
     this._history = entries;
     this._historyIndex = Math.max(-1, Math.min(index, entries.length - 1));
     this._replaceSelection(selection);
@@ -3563,7 +3629,7 @@ export class DrawingCanvas extends LitElement {
     this._strokePath = null;
     // The picture has all of it but the last dabs.
     if (recorded && target) this._settle(target, { redo: this._takeStamped('picture') });
-    if (recorded && region && target) this._sayIfUnseen(target);
+    if (recorded && region && target) this._hasPainted(target, ...coloursOf(stroke!));
     if (limit && region && !recorded && !this._engine.landed()) this._selectionTool.say(ONLY_SELECTED);
     // (That it can't be seen comes first.)
     if (snapped && recorded && this._selectionTool.message === null) this._offerAsDrawn(snapped, stroke!, hold!.samples);
@@ -4613,6 +4679,7 @@ export class DrawingCanvas extends LitElement {
     if (!this.mainCanvas || !this._ctx.value || this.isGestureActive()) return;
     if (held) {
       this._selectionTool.hover(null);
+      this._pick.leave();
       this._clearEyedropperPreview();
     }
     this._showCursor();
@@ -4623,7 +4690,7 @@ export class DrawingCanvas extends LitElement {
   /** The cursor where the pointer is, for what a press would do there now. */
   private _showCursor() {
     const at = { x: this._lastPointerScreenX, y: this._lastPointerScreenY };
-    this.mainCanvas.style.cursor = this._transformManager && !this._spaceHeld ? this._transformCursor(toDocument(this._view, at)) : this._toolCursor();
+    this.mainCanvas.style.cursor = this._transformManager && !this._spaceHeld && !this._pick.on ? this._transformCursor(toDocument(this._view, at)) : this._toolCursor();
   }
 
   private _onWheel = (e: WheelEvent) => {
@@ -4870,10 +4937,77 @@ export class DrawingCanvas extends LitElement {
     return { ctx, left: -rect.x, top: -rect.y };
   }
 
+  /** What a colour that is being picked is for, as whoever paints with it calls it. */
+  private _pickFor(of: ColourUse): string {
+    const { activeTool } = this.ctx.state;
+    return of === 'fill' || activeTool === 'fill' ? 'fill' : activeTool === 'text' ? 'text' : 'stroke';
+  }
+
+  /** What the chip says while a colour is being picked. */
+  private get _pickText(): string | null {
+    const { of } = this._pick;
+    return of && `${this._selectionTool.touchHandles ? 'Tap' : 'Click'} the colour for the ${this._pickFor(of)}`;
+  }
+
+  /** The next press on the canvas gives the stroke or the fill its colour, whatever is under way. */
+  public pickColour(of: ColourUse) {
+    if (this.isGestureActive() || this.ctx.state.childMode || this.ctx.imageEditable === false) return;
+    this._pick.start(of);
+    // Its keys are heard there, and the button that asked is going away.
+    focusEditor(this);
+  }
+
+  public get isPicking(): boolean { return this._pick.on; }
+
+  public callOffPick() { this._pick.callOff(); }
+
+  /**
+   * A key while a colour is being picked. Arrows show the loupe and move it,
+   * Enter takes what it shows, and Escape calls the picking off, as does any
+   * other key, which then does what it does. Modifiers and the keys of the
+   * view leave it waiting. Returns whether the key was the pick's.
+   */
+  public onPickKey(e: KeyboardEvent): boolean {
+    if (!this._pick.on) return false;
+    const from = e.composedPath()[0], command = e.ctrlKey || e.metaKey;
+    // A button that somebody went to by other ways than a press has them.
+    if (isForFocused(e) && (e.key === 'Enter' || e.key === ' ')) return false;
+    if (!command && !e.altKey) {
+      if (e.key === 'Enter') {
+        // (Still held from pressing the button that asked.)
+        if (!e.repeat) this._pick.confirm();
+        return true;
+      }
+      const step = this.stepOf(e.key), by = e.shiftKey ? 10 : 1;
+      if (step) {
+        // A slider of the navigator has them for the view.
+        if (from instanceof HTMLInputElement) return false;
+        this._pick.nudge({ x: step.x * by, y: step.y * by });
+        return true;
+      }
+    }
+    const isOfView = viewCommandForKey(e) || e.key === ' ' || (command && ['0', '=', '+', '-'].includes(e.key));
+    if (isOfView || ['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock'].includes(e.key)) return false;
+    this._pick.callOff();
+    return e.key === 'Escape';
+  }
+
+  /** The loupe of a pick has a small canvas of its own, so that what is on the preview canvas stays there: typed text, a float's box, a crop. */
+  private _showLoupe(loupe: { p: Point; at: Point } | null) {
+    const canvas = this.shadowRoot?.querySelector<HTMLCanvasElement>('#loupe');
+    if (!canvas) return;
+    canvas.hidden = !loupe;
+    if (!loupe) return;
+    // With its border.
+    sizeViewCanvas(canvas, LOUPE_SIZE + 2, LOUPE_HEIGHT + 2, this._density);
+    this._drawLoupe(canvas.getContext('2d')!, loupe.p, { x: 1, y: 1 });
+    canvas.style.translate = `${Math.round(loupe.at.x) - 1}px ${Math.round(loupe.at.y) - 1}px`;
+  }
+
   /** An empty canvas for what the loupe shows round a document pixel: `rect` of the document, of which `page` is on it. */
   private _loupeAround(x: number, y: number): { ctx: CanvasRenderingContext2D; rect: PixelRect; page: PixelRect | null } {
     const ctx = (this._loupe ??= document.createElement('canvas')).getContext('2d', { willReadFrequently: true })!;
-    const cells = isSquare(this._view) ? LOUPE_PIXELS : LOUPE_PIXELS_TURNED;
+    const cells = loupePixels(this._view);
     ctx.canvas.width = ctx.canvas.height = cells;
     const rect = { x: x - (cells - 1) / 2, y: y - (cells - 1) / 2, w: cells, h: cells };
     return { ctx, rect, page: intersectRect(rect, { x: 0, y: 0, w: this._docWidth, h: this._docHeight }) };
@@ -4960,84 +5094,19 @@ export class DrawingCanvas extends LitElement {
     const previewCtx = this.previewCanvas.getContext('2d')!;
     previewCtx.clearRect(0, 0, this._vw, this._vh);
     this._guidesKey = '';
+    this._drawLoupe(previewCtx, this._getDocPoint(e), loupeBeside(this._clientToView(e.clientX, e.clientY), this._vw));
+  }
 
-    const docPoint = this._getDocPoint(e);
-    const color = this._sampleColor(docPoint.x, docPoint.y);
-
-    // The loupe's cells are document pixels, read from what is picked from:
-    // the flattened document or the active layer (not the display canvas,
-    // whose device pixels differ from them by zoom and devicePixelRatio).
-    const srcX = Math.floor(docPoint.x), srcY = Math.floor(docPoint.y);
-    const { ctx: source, left, top } = this._sampledAround(srcX, srcY);
-
-    const GRID_SIZE = 88;
-    const SWATCH_HEIGHT = 24;
-    const TOTAL_HEIGHT = GRID_SIZE + SWATCH_HEIGHT + 4;
-    const OFFSET = 20;
-
-    const view = this._clientToView(e.clientX, e.clientY);
-    let destX = view.x + OFFSET;
-    let destY = view.y - OFFSET - TOTAL_HEIGHT;
-
-    if (destX + GRID_SIZE > this._vw) destX = destX - GRID_SIZE - 2 * OFFSET;
-    if (destY < 0) destY = destY + TOTAL_HEIGHT + 2 * OFFSET;
-
-    // They lie as they do in the view: the middle one in the middle, and at an
-    // angle more of them, for the corners.
-    const cellSize = GRID_SIZE / LOUPE_PIXELS, cells = isSquare(this._view) ? LOUPE_PIXELS : LOUPE_PIXELS_TURNED, half = (cells - 1) / 2;
-    const gridSize = cells * cellSize, gridX = destX + (GRID_SIZE - gridSize) / 2, gridY = destY + (GRID_SIZE - gridSize) / 2;
-    previewCtx.save();
-    if (!isUpright(this._view)) {
-      previewCtx.beginPath();
-      previewCtx.rect(destX, destY, GRID_SIZE, GRID_SIZE);
-      previewCtx.clip();
-      const { a, b, c, d } = viewLinear(this._view), middle = { x: destX + GRID_SIZE / 2, y: destY + GRID_SIZE / 2 };
-      previewCtx.transform(a, b, c, d, middle.x - a * middle.x - c * middle.y, middle.y - b * middle.x - d * middle.y);
-    }
-    previewCtx.save();
-    previewCtx.imageSmoothingEnabled = false;
-    previewCtx.drawImage(source.canvas, srcX + left - half, srcY + top - half, cells, cells, gridX, gridY, gridSize, gridSize);
-    previewCtx.restore();
-
-    // Grid lines
-    previewCtx.strokeStyle = 'rgba(255,255,255,0.3)';
-    previewCtx.lineWidth = 0.5;
-    for (let i = 0; i <= cells; i++) {
-      const x = gridX + i * cellSize;
-      const y = gridY + i * cellSize;
-      previewCtx.beginPath();
-      previewCtx.moveTo(x, gridY);
-      previewCtx.lineTo(x, gridY + gridSize);
-      previewCtx.stroke();
-      previewCtx.beginPath();
-      previewCtx.moveTo(gridX, y);
-      previewCtx.lineTo(gridX + gridSize, y);
-      previewCtx.stroke();
-    }
-
-    // Center crosshair
-    const cx = gridX + half * cellSize;
-    const cy = gridY + half * cellSize;
-    previewCtx.strokeStyle = '#fff';
-    previewCtx.lineWidth = 1.5;
-    previewCtx.strokeRect(cx, cy, cellSize, cellSize);
-    previewCtx.restore();
-
-    // Border
-    previewCtx.strokeStyle = '#555';
-    previewCtx.lineWidth = 1;
-    previewCtx.strokeRect(destX - 0.5, destY - 0.5, GRID_SIZE + 1, TOTAL_HEIGHT + 1);
-
-    // Color swatch and hex label, on a dark strip: white on white paper, or a mask, it couldn't be read.
-    previewCtx.fillStyle = '#333';
-    previewCtx.fillRect(destX, destY + GRID_SIZE, GRID_SIZE, SWATCH_HEIGHT + 4);
-    if (color) {
-      previewCtx.fillStyle = color;
-      previewCtx.fillRect(destX, destY + GRID_SIZE + 2, SWATCH_HEIGHT, SWATCH_HEIGHT);
-      previewCtx.fillStyle = '#fff';
-      previewCtx.font = '11px monospace';
-      previewCtx.fillText(color.toUpperCase(), destX + SWATCH_HEIGHT + 6, destY + GRID_SIZE + 16);
-    }
+  /**
+   * Draws the loupe at `at` for a point of the document. Its cells are
+   * document pixels, read from what is picked from: the flattened document or
+   * the active layer (not the display canvas, whose device pixels differ from
+   * them by zoom and devicePixelRatio).
+   */
+  private _drawLoupe(ctx: CanvasRenderingContext2D, p: Point, at: Point) {
+    const colour = this._sampleColor(p.x, p.y), pixel = { x: Math.floor(p.x), y: Math.floor(p.y) };
+    const { ctx: source, left, top } = this._sampledAround(pixel.x, pixel.y);
+    drawLoupe(ctx, at, pixel, this._view, { canvas: source.canvas, left, top }, colour);
   }
 
   private _clearEyedropperPreview() {
@@ -5065,7 +5134,7 @@ export class DrawingCanvas extends LitElement {
 
   /** On macOS Ctrl+click opens it, and a transform and the selection's handles and outline use Ctrl+drag. */
   private _onContextMenu = (e: Event) => {
-    if (this._transformManager
+    if (this._transformManager || this._pick.on
       || (this._ctx.value?.state.activeTool === 'select' && (this._shownSelection || this._selectionTool.corners))) e.preventDefault();
   };
 
@@ -5209,7 +5278,7 @@ export class DrawingCanvas extends LitElement {
     if (activeTool === 'pencil' || activeTool === 'eraser' || activeTool === 'eyedropper' || activeTool === 'stamp') {
       this._clearPreview();
 
-      if (this._altSampling || this._spaceHeld || activeTool === 'eyedropper') {
+      if (this._altSampling || this._spaceHeld || this._pick.on || activeTool === 'eyedropper') {
         return;
       }
 
@@ -5230,7 +5299,7 @@ export class DrawingCanvas extends LitElement {
       // Text that was put away is back just as the handles of the selection go.
       if (this._textEditing) this._renderTextPreview();
       const at = { x: this._lastPointerScreenX, y: this._lastPointerScreenY };
-      if (activeTool === 'fill' && this._pointerOnCanvas && !this._spaceHeld && !this._guidePoints.editing && !this._symmetryOverlay.cursorAt(at)) {
+      if (activeTool === 'fill' && this._pointerOnCanvas && !this._spaceHeld && !this._pick.on && !this._guidePoints.editing && !this._symmetryOverlay.cursorAt(at)) {
         this._renderCopyRings(previewCtx, this._symmetryOverlay.copiesOf(at), 4);
       }
     }
@@ -5478,8 +5547,19 @@ export class DrawingCanvas extends LitElement {
       return;
     }
 
+    // A colour is being picked: whatever lies here, the press is for that.
+    if (this._pick.on && !this._replayingTap && !this._pressDecided && !this._playingBack) {
+      // Text being typed gets its keyboard back as the finger lifts, which what the browser makes of the tap would take away.
+      e.preventDefault();
+      this._capture(e);
+      this._pick.press(e.pointerId, this._clientToView(e.clientX, e.clientY));
+      return;
+    }
+
     // The press that closes a popover would paint where it lands. (A float's ✓/✗ is meant all the same.)
-    if (!this._replayingTap && !this._pressDecided && takeDismissingPress(e) && !this._transformManager?.hitTestButton(this._getDocPoint(e))) {
+    // So would the second of a double click that picked a colour, wherever that is.
+    const picks = repeats(this._pickEnd, e);
+    if (!this._replayingTap && !this._pressDecided && (picks || (takeDismissingPress(e) && !this._transformManager?.hitTestButton(this._getDocPoint(e))))) {
       this._undecidedPress = { down: e, moves: [], taps: false };
       this._capture(e);
       // Text being typed keeps its field, as below.
@@ -5639,6 +5719,7 @@ export class DrawingCanvas extends LitElement {
               childMode ? DEFAULT_FILL_TOLERANCE : fillTolerance, target.alphaLocked, selection,
               childMode ? this._pictureAround(target.layer as PixelLayer, fx, fy) : undefined),
             target,
+            colour: this._paint.stroke,
           };
           this._advanceFill(false);
           if (this._fill) this.dispatchEvent(new Event('fill-pending-change', { bubbles: true, composed: true }));
@@ -5856,8 +5937,7 @@ export class DrawingCanvas extends LitElement {
   private _repeatsFloatButton(e: PointerEvent): boolean {
     const ended = this._floatButtonEnd;
     this._floatButtonEnd = null;
-    return ended !== null && e.timeStamp - ended.time < 400
-      && Math.hypot(e.clientX - ended.x, e.clientY - ended.y) < 6;
+    return repeats(ended, e);
   }
 
   private _onPointerMove(e: PointerEvent) {
@@ -5927,6 +6007,11 @@ export class DrawingCanvas extends LitElement {
     // Nothing that shows what a tool would do here.
     if (this._spaceHeld && !tracked) {
       this._showCursor();
+      return;
+    }
+
+    if (!this._playingBack && (this._pick.on || this._pick.has(e.pointerId))) {
+      this._pick.move(e.pointerId, view, e.pointerType === 'touch');
       return;
     }
 
@@ -6133,6 +6218,11 @@ export class DrawingCanvas extends LitElement {
     }
 
     if (!this._ctx.value) return;
+
+    if (!this._playingBack && this._pick.release(e.pointerId, this._clientToView(e.clientX, e.clientY))) {
+      if (!this._pick.on) this._pickEnd = { time: e.timeStamp, x: e.clientX, y: e.clientY };
+      return;
+    }
 
     if (this._heldPress?.pointerId === e.pointerId) {
       this._recordHeld('up', e);
@@ -6354,7 +6444,8 @@ export class DrawingCanvas extends LitElement {
     }
     if (target && this._pushDrawHistory(false, region)) {
       this._settle(target, { key, rough: true });
-      this._sayIfUnseen(target);
+      const { stroke, fill } = this._paint;
+      this._hasPainted(target, stroke, ...(this.ctx.state.useFill && tool !== 'line' ? [fill] : []));
     } else if (missed()) {
       this._selectionTool.say(ONLY_SELECTED);
     }
@@ -6376,6 +6467,7 @@ export class DrawingCanvas extends LitElement {
 
   private _onPointerLeave(e: PointerEvent) {
     this._pointerOnCanvas = false;
+    if (!this._pointers.has(e.pointerId)) this._pick.leave();
     this._selectionTool.hover(null);
     this._renderPreview();
     if (this._pinching) {
@@ -6425,6 +6517,7 @@ export class DrawingCanvas extends LitElement {
     // Release pointer capture if held
     try { this.mainCanvas.releasePointerCapture(pointerId); } catch { /* not captured */ }
 
+    this._pick.letGo();
     if (this._heldPress?.pointerId === pointerId) this._dropHeld(this._heldPress);
 
     // Cancel brush/shape strokes
@@ -7564,7 +7657,7 @@ export class DrawingCanvas extends LitElement {
     }, target.alphaLocked ? 'source-atop' : 'source-over');
     if (this._pushDrawHistory(false, { x, y, w, h })) {
       this.composite();
-      this._sayIfUnseen(target);
+      this._hasPainted(target, stroke);
     } else if (target.alphaLocked) {
       // Of that colour already, or nothing there that the lock would let it colour, which this says.
       this._takeSelected(target.ctx, selection);
@@ -7636,7 +7729,10 @@ export class DrawingCanvas extends LitElement {
     this.finishPendingFill();
     this.recordOpenStep();
     this._symmetryOverlay.cancel(true);
-    if (!keepCrop || final) this._guidePoints.finish();
+    if (!keepCrop || final) {
+      this._pick.callOff();
+      this._guidePoints.finish();
+    }
     if (this._textEditing) {
       this._commitText();
     }
@@ -7829,6 +7925,7 @@ export class DrawingCanvas extends LitElement {
     this._unwatchDevicePixelRatio();
     this._stopAirbrush();
     this._dropHold();
+    this._pick.callOff();
     this._selectionTool.dropOffer();
     this._compositeScheduler.cancel();
     this._releaseLayerStacks();
@@ -8130,7 +8227,7 @@ export class DrawingCanvas extends LitElement {
       const { key } = this._liveText();
       this._pushPatches(target, [patch]);
       this._settle(target, { key, rough: true });
-      this._sayIfUnseen(target);
+      this._hasPainted(target, stroke);
     } else if (limit && !lands(inked, limit, draw)) {
       this._textMissed = this._textKey();
       this._updateUnplaced();
@@ -8214,7 +8311,14 @@ export class DrawingCanvas extends LitElement {
    * selected or moved is finished or called off here.
    */
   private _renderChip() {
-    const held = this._heldText ?? this._planeName.text, { offer, corners, moving, jobs: { busy } } = this._selectionTool, message = held ?? this._selectionTool.message;
+    const picking = this._pickText;
+    if (picking) return html`
+      <div class="selection-chip ${this.ctx.isMobile ? 'top' : ''}" role="group" aria-label="Colour">
+        <span class="text">${picking}</span>
+        <span class="buttons"><button type="button" title="Cancel (Esc)" @mousedown=${this._keepFocus} @click=${this._onPickCancel}>Cancel</button></span>
+      </div>
+    `;
+    const held = this._heldText ?? this._planeName.text, { offer, swatch, corners, moving, jobs: { busy } } = this._selectionTool, message = held ?? this._selectionTool.message;
     const unplaced = message || corners || moving || busy ? null : this._unplaced;
     const mask = message || corners || moving || busy || unplaced ? null : this._maskChip;
     const text = busy ? WORKING
@@ -8235,15 +8339,15 @@ export class DrawingCanvas extends LitElement {
       mask?.alone ? button('Show drawing', '', this._onChipShowDrawing) : nothing,
       mask?.off ? button('Turn on', 'Turn mask on', this._onChipTurnOn) : nothing,
       mask?.back ? button(mask.back, `${mask.back} (Shift+M)`, this._onChipEditLayer) : nothing,
-      this._shownSelection && !this._floatHidesSelection ? button('Deselect', 'Deselect (Esc)', this._onChipDeselect, !unplaced && !mask && !offer) : nothing,
+      this._shownSelection && !this._floatHidesSelection && !this._cropRect ? button('Deselect', 'Deselect (Esc)', this._onChipDeselect, !unplaced && !mask && !offer) : nothing,
       unplaced === 'text' || unplaced === 'away' ? button('Discard text', '', this._onChipDiscardText) : nothing,
     ].filter(b => b !== nothing);
     return html`
       <div
         class="selection-chip ${this.ctx.isMobile ? 'top' : ''} ${this._chipIsLong ? 'long' : ''} ${held ? 'held' : ''}"
-        role="group" aria-label=${held ? 'Shape' : offer ? offer.of : mask ? 'Mask' : 'Selection'}
+        role="group" aria-label=${held ? 'Shape' : offer ? offer.of : swatch ? 'Colour' : mask ? 'Mask' : 'Selection'}
       >
-        ${held || offer ? nothing : html`<span class="mark ${mask ? 'mask' : ''}" aria-hidden="true"></span>`}
+        ${held || offer ? nothing : swatch ? html`<span class="swatch" style="background:${swatch}" aria-hidden="true"></span>` : html`<span class="mark ${mask ? 'mask' : ''}" aria-hidden="true"></span>`}
         <span class="text">${text}</span>
         ${buttons.length ? html`<span class="buttons">${buttons}</span>` : nothing}
       </div>
@@ -8252,6 +8356,11 @@ export class DrawingCanvas extends LitElement {
 
   /** A press on the chip leaves the keyboard where it is: in text being typed, say. */
   private _keepFocus = (e: Event) => e.preventDefault();
+
+  private _onPickCancel = (e: Event) => {
+    this._pick.callOff();
+    this._fromChip(e, () => this.focusText());
+  };
 
   private _onChipDeselect = (e: Event) => this._fromChip(e, () => this.ctx.selectionCommand('deselect'));
 
@@ -8345,6 +8454,7 @@ export class DrawingCanvas extends LitElement {
           <button type="button" title="Where they were at first" @click=${this._onPointsReset}>Reset</button>
         </div>
       ` : ''}
+      ${this._pick.on ? html`<canvas id="loupe" hidden></canvas>` : nothing}
       ${this._chipShown ? this._renderChip() : nothing}
       <view-badge class=${this._ctx.value?.isMobile ? 'bottom' : ''} @upright=${this._onBadge}></view-badge>
       <span class="visually-hidden" role="status">${this._selectionTool.status}</span>

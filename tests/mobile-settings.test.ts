@@ -65,7 +65,11 @@ describe('Mobile tool settings access', () => {
       input.value = value;
       input.dispatchEvent(new Event('input', { bubbles: true }));
     };
-    edit('Stroke color', '#0099ff');
+    const swatches = settings.shadowRoot!.querySelector('colour-swatches')!;
+    await swatches.updateComplete;
+    // The eighteen colours are only a press away.
+    expect(swatches.shadowRoot!.querySelectorAll('button')).toHaveLength(18);
+    swatches.shadowRoot!.querySelector<HTMLButtonElement>('button[title="#0099ff"]')!.click();
     edit('Brush size', '24');
     edit('Brush opacity', '60');
     edit('Brush flow', '40');

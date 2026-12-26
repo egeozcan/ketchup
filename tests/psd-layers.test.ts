@@ -76,7 +76,7 @@ describe('what is set for a layer', () => {
     ['diss', 'normal', 'Dissolve, shown as Normal'], ['lbrn', 'multiply', 'Linear burn, shown as Multiply'], ['dkCl', 'darken', 'Darker colour, shown as Darken'],
     ['lddg', 'screen', 'Linear dodge (Add), shown as Screen'], ['lgCl', 'lighten', 'Lighter colour, shown as Lighten'], ['vLit', 'hard-light', 'Vivid light, shown as Hard light'],
     ['lLit', 'hard-light', 'Linear light, shown as Hard light'], ['pLit', 'hard-light', 'Pin light, shown as Hard light'], ['hMix', 'hard-light', 'Hard mix, shown as Hard light'],
-    ['fsub', 'difference', 'Subtract, shown as Difference'], ['fdiv', 'color-dodge', 'Divide, shown as Color dodge'], ['wxyz', 'normal', 'a blend mode of its own, shown as Normal'],
+    ['fsub', 'difference', 'Subtract, shown as Difference'], ['fdiv', 'color-dodge', 'Divide, shown as Colour dodge'], ['wxyz', 'normal', 'a blend mode of its own, shown as Normal'],
   ])('mode %s is the nearest there is, %s, and named', async (mode, blendMode, said) => {
     const file = await opened(of([paper, { ...red, mode }]));
     expect(file.layer('Red').blendMode).toBe(blendMode);

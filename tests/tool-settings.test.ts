@@ -104,19 +104,15 @@ describe('ToolSettings brush controls', () => {
     const container = document.createElement('div');
     render(settings.render(), container);
     for (const [label, key, raw, value] of [['Hue', 'hue', '60', 0.6], ['Purity', 'purity', '-40', -0.4], ['FG/BG', 'fgBg', '25', 0.25]] as const) {
-      const input = container.querySelector(`input[aria-label="${label} color"]`) as HTMLInputElement;
+      const input = container.querySelector(`input[aria-label="${label} colour"]`) as HTMLInputElement;
       input.value = raw;
       input.dispatchEvent(new Event('input'));
       expect(setBrushColorDynamics).toHaveBeenLastCalledWith({ [key]: value });
     }
-    const setFillColor = vi.fn();
-    (settings as any)._ctx = { value: { state: makeState({ activeTool: 'pencil' }), isMobile: true, gestures: { turn: true, snap: true }, setBrushColorDynamics, setFillColor } };
-    render(settings.render(), container);
-    const fill = container.querySelector('input[aria-label="Fill colour"]') as HTMLInputElement;
-    fill.value = '#00ff00';
-    fill.dispatchEvent(new Event('input'));
-    expect(setFillColor).toHaveBeenCalledWith('#00ff00');
-    const perTip = container.querySelector('input[aria-label="Per tip color"]') as HTMLInputElement;
+    const openColour = vi.spyOn(settings, 'openColour').mockImplementation(() => {});
+    container.querySelector<HTMLButtonElement>('button[aria-label="Fill colour, #ff0000"]')!.click();
+    expect(openColour.mock.calls.map(([of]) => of)).toEqual(['fill']);
+    const perTip = container.querySelector('input[aria-label="Per tip colour"]') as HTMLInputElement;
     perTip.checked = false;
     perTip.dispatchEvent(new Event('change'));
     expect(setBrushColorDynamics).toHaveBeenLastCalledWith({ perTip: false });
@@ -124,7 +120,7 @@ describe('ToolSettings brush controls', () => {
     (settings as any)._ctx = { value: { state: makeState({ activeTool: 'eraser' }), isMobile: true, gestures: { turn: true, snap: true }, setBrushColorDynamics } };
     const erased = document.createElement('div');
     render(settings.render(), erased);
-    expect(erased.querySelector('input[aria-label="Hue color"]')).toBeNull();
+    expect(erased.querySelector('input[aria-label="Hue colour"]')).toBeNull();
   });
 
   it('sets jitter from its sliders once the group is opened', () => {
@@ -171,7 +167,7 @@ describe('ToolSettings brush controls', () => {
   it('hides paint-only controls from the eraser', () => {
     const eraser = renderBrushSettings('flat', 'eraser', { flow: 0.5 }).textContent ?? '';
 
-    expect(eraser).not.toContain('Color');
+    expect(eraser).not.toContain('Colour');
     expect(eraser).not.toContain('Wetness');
     expect(eraser).toContain('Opacity');
     expect(eraser).toContain('Flow');
@@ -282,13 +278,13 @@ describe('ToolSettings stamp controls', () => {
     return { settings, container, setStampSize };
   }
 
-  it('shows stamp-specific sizing without an irrelevant color palette', () => {
+  it('shows stamp-specific sizing without an irrelevant colour', () => {
     const { container } = renderStampSettings();
 
     expect(container.textContent).toContain('Stamp size');
     expect(container.querySelector('input[type="range"]')?.getAttribute('aria-label')).toBe('Stamp size');
     expect(container.querySelector<HTMLInputElement>('input[aria-label="Stamp size in pixels"]')?.value).toBe('120');
-    expect(container.textContent).not.toContain('Color');
+    expect(container.textContent).not.toContain('Colour');
   });
 
   it('allows precise stamp sizing with a numeric pixel input', () => {
@@ -552,9 +548,9 @@ describe('ToolSettings brush pages', () => {
     expect(container.querySelector('input[aria-label="Brush flow"]')).toBeNull();
   });
 
-  it('has no Color page for the eraser, and falls back to Stroke from it', () => {
+  it('has no Colour page for the eraser, and falls back to Stroke from it', () => {
     const { settings, container, draw } = mount('eraser');
-    expect(tabs(container).map(t => t.textContent!.trim())).not.toContain('Color');
+    expect(tabs(container).map(t => t.textContent!.trim())).not.toContain('Colour');
     (settings as any)._brushPage = 'color';
     draw();
     expect(container.querySelector('[role="tab"][aria-selected="true"]')!.textContent).toContain('Stroke');
@@ -565,7 +561,7 @@ describe('ToolSettings brush pages', () => {
     const dotted = tabs(container).filter(t => t.querySelector('.page-dot')).map(t => t.textContent!.trim());
     expect(dotted).toContain('Scatter');
     expect(dotted).not.toContain('Texture');
-    expect(dotted).not.toContain('Color');
+    expect(dotted).not.toContain('Colour');
   });
 
   it('moves between pages with the arrow keys, wrapping around', () => {

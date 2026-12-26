@@ -67,6 +67,18 @@ Turn the page as you would a sheet of paper, or mirror it to see mistakes: only 
 
 While the page is turned or mirrored, a badge on the canvas says so; press it to go back. A project opens again as you left it.
 
+## Colours
+
+The colour button in the top bar, or `O`, opens the picker (on a phone, the button beside *Colour* in the tool's settings).
+
+- **Turn the ring** for the hue, and choose how strong and how bright the colour is in the square. The arrow keys work there too, with Shift in steps of 10.
+- **Before and now** are side by side; press *before* to go back to the colour there was as you opened the picker.
+- **Hex** takes three or six digits. *Numbers* has hue, saturation and brightness, and red, green and blue.
+- **Pick** takes the next colour you click or tap in the drawing, with any tool, even while text, a crop or a transform is waiting to be finished, and all of that stays as it is. With the keyboard, the arrow keys move the magnifier and Enter takes the colour.
+- *Recent* has the last twelve colours you painted with, in any drawing on this device.
+
+A filled shape, and a brush whose *FG/BG* mixes in a second colour, have two: *Stroke* and *Fill*.
+
 ## Clean shapes
 
 Draw a line, an arc, a circle, a triangle, a rectangle or another figure of straight sides with the brush or the eraser, and **hold still at the end** for a moment: it becomes a clean one, painted with the same brush. Still holding, drag to turn it or change its size; Shift, or a second finger, makes it regular: a circle, a square, a line in steps of 15°. Escape puts back what you drew, and so does *As drawn* on the canvas once you let go. *Hold to snap to a shape* in the brush's settings turns it off; airbrushes never do it.

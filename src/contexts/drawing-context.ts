@@ -3,6 +3,7 @@ import type { DrawingState, ToolType } from '../types.js';
 import type { ProjectMeta, BrushTipMeta } from '../storage/types.js';
 import type { GuideSettings } from '../engine/guides.js';
 import type { SymmetrySettings } from '../engine/symmetry.js';
+import type { ColourUse } from '../components/colour-pick.js';
 import type { ConfirmOptions } from '../components/confirm-dialog.js';
 import type { ImageCommand } from '../components/image-commands.js';
 import type { LayerCommand } from '../components/layer-commands.js';
@@ -13,6 +14,7 @@ import type { Adjustment } from '../engine/adjustments.js';
 import type { Histogram } from '../engine/histogram.js';
 import type { Place } from '../engine/layer-tree.js';
 import type { SelectMode, SelectOptions } from '../tools/selection-options.js';
+import type { ColourSettings } from '../utils/colour-settings.js';
 import type { GestureSettings } from '../utils/gesture-settings.js';
 import type { PixelRect } from '../utils/image-diff.js';
 import type { View } from '../utils/view.js';
@@ -45,6 +47,11 @@ export interface DrawingContextValue {
   setTool: (tool: ToolType) => void;
   setStrokeColor: (color: string) => void;
   setFillColor: (color: string) => void;
+  /** What this browser remembers of colours, whatever the drawing. */
+  colours: ColourSettings;
+  setColours: (change: Partial<ColourSettings>) => void;
+  /** Has the next press on the canvas give the stroke or the fill its colour. Whoever asks closes the panel over the canvas first. */
+  pickFromDrawing: (of: ColourUse) => void;
   setUseFill: (useFill: boolean) => void;
   setBrushSize: (size: number) => void;
   setStampSize: (size: number) => void;

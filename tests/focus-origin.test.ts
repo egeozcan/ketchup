@@ -115,6 +115,19 @@ describe('Space', () => {
   });
 });
 
+it('another editor on the page has no say in it', () => {
+  const other = document.createElement('div'), second = new FocusOrigin(other, () => false, () => {});
+  document.body.append(other);
+  second.listen();
+  press(buttons[0]);
+  expect(isForFocused(key('Enter'))).toBe(false);
+  key('Tab');
+  buttons[1].focus();
+  expect(isForFocused(key('Enter'))).toBe(true);
+  second.unlisten();
+  other.remove();
+});
+
 it('Enter is the control\'s likewise, but only a control\'s', () => {
   buttons[0].focus();
   expect(isForFocused(key('Enter'))).toBe(true);

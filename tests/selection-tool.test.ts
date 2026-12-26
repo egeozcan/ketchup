@@ -1018,12 +1018,12 @@ describe('the chip', () => {
     expect(at()).toBe(27);
     expect(chip.style.translate).toBe('0 -15px');
 
-    // The buttons of a crop take their room there, too, but on a phone they aren't where the notices are.
+    // The buttons of a crop take their room there, too, below the chip that says a colour is being picked, but on a phone they aren't where the notices are.
     vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockReturnValue(330);
     const buttons = document.createElement('div');
     buttons.className = 'crop-actions';
     chip.after(buttons);
-    expect(at()).toBe(30);
+    expect(at()).toBe(71);
     chip.remove();
     expect(at()).toBe(30);
     s.app._isMobile = true;

@@ -1,5 +1,6 @@
 import type { Point } from '../types.js';
-import { asSeen, isSquare, isUpright, viewLinear, type View } from '../utils/view.js';
+import type { Grip } from '../transform/transform-handles.js';
+import { asSeen, isSquare, isUpright, toView, viewLinear, type View } from '../utils/view.js';
 
 export type CropHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'move';
 
@@ -14,6 +15,23 @@ export interface CropRect {
 export const CROP_RATIOS: readonly string[] = ['free', '1:1', '4:3', '3:2', '16:9', '3:4', '2:3', '9:16'];
 
 const HANDLE_SIZE = 8;
+
+/** Its handles, by the middle of each. */
+const handlesOf = (rect: CropRect): { handle: CropHandle; cx: number; cy: number }[] => [
+  { handle: 'nw', cx: rect.x, cy: rect.y },
+  { handle: 'n',  cx: rect.x + rect.w / 2, cy: rect.y },
+  { handle: 'ne', cx: rect.x + rect.w, cy: rect.y },
+  { handle: 'e',  cx: rect.x + rect.w, cy: rect.y + rect.h / 2 },
+  { handle: 'se', cx: rect.x + rect.w, cy: rect.y + rect.h },
+  { handle: 's',  cx: rect.x + rect.w / 2, cy: rect.y + rect.h },
+  { handle: 'sw', cx: rect.x, cy: rect.y + rect.h },
+  { handle: 'w',  cx: rect.x, cy: rect.y + rect.h / 2 },
+];
+
+/** Its handles in the view, for what must keep off them. */
+export function cropGrips(rect: CropRect, view: View, reachPx = HANDLE_SIZE / 2): Grip[] {
+  return handlesOf(rect).map(({ cx, cy }) => ({ ...toView(view, { x: cx, y: cy }), r: reachPx }));
+}
 
 /**
  * Draw the crop overlay on the preview canvas: dim area outside crop rect,
@@ -57,21 +75,10 @@ export function drawCropOverlay(
   ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
 
   // Handles
-  const handlePositions: { cx: number; cy: number }[] = [
-    { cx: rect.x, cy: rect.y },                         // nw
-    { cx: rect.x + rect.w / 2, cy: rect.y },            // n
-    { cx: rect.x + rect.w, cy: rect.y },                // ne
-    { cx: rect.x + rect.w, cy: rect.y + rect.h / 2 },  // e
-    { cx: rect.x + rect.w, cy: rect.y + rect.h },       // se
-    { cx: rect.x + rect.w / 2, cy: rect.y + rect.h },   // s
-    { cx: rect.x, cy: rect.y + rect.h },                // sw
-    { cx: rect.x, cy: rect.y + rect.h / 2 },            // w
-  ];
-
   ctx.fillStyle = '#ffffff';
   ctx.strokeStyle = '#3b82f6';
   ctx.lineWidth = 1 / zoom;
-  for (const { cx, cy } of handlePositions) {
+  for (const { cx, cy } of handlesOf(rect)) {
     ctx.fillRect(cx - half, cy - half, hs, hs);
     ctx.strokeRect(cx - half, cy - half, hs, hs);
   }
@@ -130,20 +137,9 @@ export function hitTestCropHandle(
   if (inside) reachPx = Math.min(reachPx, Math.min(Math.abs(rect.w), Math.abs(rect.h)) * zoom / 4);
   const half = reachPx / zoom;
 
-  const handles: { handle: CropHandle; cx: number; cy: number }[] = [
-    { handle: 'nw', cx: rect.x, cy: rect.y },
-    { handle: 'n',  cx: rect.x + rect.w / 2, cy: rect.y },
-    { handle: 'ne', cx: rect.x + rect.w, cy: rect.y },
-    { handle: 'e',  cx: rect.x + rect.w, cy: rect.y + rect.h / 2 },
-    { handle: 'se', cx: rect.x + rect.w, cy: rect.y + rect.h },
-    { handle: 's',  cx: rect.x + rect.w / 2, cy: rect.y + rect.h },
-    { handle: 'sw', cx: rect.x, cy: rect.y + rect.h },
-    { handle: 'w',  cx: rect.x, cy: rect.y + rect.h / 2 },
-  ];
-
   // The nearest handle in reach (square, as drawn).
   let nearest: CropHandle | null = null, best = Infinity;
-  for (const { handle, cx, cy } of handles) {
+  for (const { handle, cx, cy } of handlesOf(rect)) {
     const d = Math.max(Math.abs(p.x - cx), Math.abs(p.y - cy));
     if (d <= half && d < best) {
       best = d;

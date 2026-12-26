@@ -158,6 +158,7 @@ export class SelectionController {
   private _messageAbout = '';
   private _messageTimer: ReturnType<typeof setTimeout> | undefined;
   private _offer: Offer | null = null;
+  private _swatch: string | null = null;
   /** What a screen reader is told: the last message, or change of what is selected. */
   status = '';
   /** Work on a selection that can take long. What needs its result waits in line here. */
@@ -177,11 +178,15 @@ export class SelectionController {
   /** What the message offers to do. */
   get offer(): Offer | null { return this._offer; }
 
-  /** Has the chip say `message` for a while, and with `offer` have that button. */
-  say(message: string, { offer = null, ms = MESSAGE_MS }: { offer?: Offer | null; ms?: number } = {}) {
+  /** The colour the message is about. */
+  get swatch(): string | null { return this._swatch; }
+
+  /** Has the chip say `message` for a while, and with `offer` have that button, or with `swatch` a patch of that colour. */
+  say(message: string, { offer = null, swatch = null, ms = MESSAGE_MS }: { offer?: Offer | null; swatch?: string | null; ms?: number } = {}) {
     this._forgetMessage();
     this._message = this.status = message;
     this._offer = offer;
+    this._swatch = swatch;
     this._messageAbout = this._host.edited();
     this._messageTimer = setTimeout(() => this.hush(), ms);
     this._host.changed();
@@ -189,7 +194,7 @@ export class SelectionController {
 
   private _forgetMessage() {
     clearTimeout(this._messageTimer);
-    this._message = this._offer = null;
+    this._message = this._offer = this._swatch = null;
   }
 
   /** Takes a message off before its time: what it was about is over. */

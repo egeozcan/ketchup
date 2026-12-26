@@ -42,6 +42,7 @@ export function openEditor(backend: StorageBackend, layers: Layer[], view?: { wi
   canvas.addEventListener('selection-change', () => app._onSelectionChange());
   canvas.addEventListener('layer-undo', e => app._onLayerUndo(e));
   canvas.addEventListener('crop-commit', e => app._onCropCommit(e));
+  canvas.addEventListener('painted', e => app._onPainted(e as CustomEvent));
   canvas.addEventListener('change-failed', e => app._onChangeFailed((e as CustomEvent).detail));
 
   const layer = (): PixelLayer => app._state.layers.find((l: Layer) => l.id === app._state.activeLayerId);
