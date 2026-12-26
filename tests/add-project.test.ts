@@ -239,7 +239,7 @@ describe('a stored project of which blobs are gone', () => {
     expect([...blobs.keys()]).toEqual([state.layers[0].imageBlobRef]);
     const { layers } = await deserializeLayers(state.layers, 800, 600, { get: async (ref: BlobRef) => blobs.get(ref)! } as never, { strict: true });
     expect((layers[0] as PixelLayer).canvas.width).toBe(800);
-    expect(await addProject(backend, { meta, state, blobs, stamps: [], thumbnailRef: null, brushes: noBrushes() })).toMatchObject({ name: 'New' });
+    expect(await addProject(backend, { meta, state, blobs, stamps: [], thumbnailRef: null, brushes: noBrushes(), timeLapse: null })).toMatchObject({ name: 'New' });
   });
 
   it('fails where it, or its storage, can\u2019t be read', async () => {

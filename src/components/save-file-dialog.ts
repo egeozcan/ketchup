@@ -19,26 +19,29 @@ export interface CopyContents {
   lacksStamps?: boolean;
 }
 
-/** The project a file is made of. It is only read. */
-export interface CopySource {
-  project: ExportProject;
+interface Source {
   /** What is waited for before the file can be made. */
   waitingFor: string;
-  contents: (signal: AbortSignal) => Promise<CopyContents>;
+  /** The bytes that the time-lapses take which could go along; 0 where there are none. */
+  timeLapse: () => Promise<number>;
   /** Told the file's name once it has been handed to the browser, as the dialog closes. */
   downloaded: (fileName: string) => void;
+}
+
+/** The project a file is made of. It is only read. */
+export interface CopySource extends Source {
+  project: ExportProject;
+  contents: (timeLapse: boolean, signal: AbortSignal) => Promise<CopyContents>;
 }
 
 /** Those of the open project, where that is taken as it is on screen, may be what can't be read. */
 type OfferedBackup = Backup & { lacksStamps?: boolean };
 
 /** All projects, in one file. */
-export interface BackupRequest {
+export interface BackupRequest extends Source {
   /** What it is called unless another name is typed. */
   fileName: string;
-  waitingFor: string;
-  backup: (options: SliceOptions) => Promise<OfferedBackup>;
-  downloaded: (fileName: string) => void;
+  backup: (timeLapses: boolean, options: SliceOptions) => Promise<OfferedBackup>;
 }
 
 interface Copy extends CopyContents {
@@ -171,6 +174,16 @@ export class SaveFileDialog extends EditorDialog {
       color: #aaa;
       font-size: 0.8125rem;
     }
+    .recorded {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 0.125rem 0.5rem;
+      align-items: center;
+      cursor: pointer;
+    }
+    .recorded .note {
+      grid-column: 2;
+    }
     .damaged {
       margin: 0;
       color: #ffc46b;
@@ -195,6 +208,9 @@ export class SaveFileDialog extends EditorDialog {
   @state() private _failed = false;
   @state() private _sharing = false;
   @state() private _picture: string | null = null;
+  /** What the time-lapses take that could go along, once that is known, and whether they do. */
+  @state() private _recorded = 0;
+  @state() private _withTimeLapse = false;
   private _source: CopySource | BackupRequest | null = null;
   private _making: AbortController | null = null;
 
@@ -203,14 +219,33 @@ export class SaveFileDialog extends EditorDialog {
     this._close();
     this._source = source;
     this._name = 'backup' in source ? source.fileName : loadExportChoices(source.project).copyName ?? exportFileBaseName(source.project.name);
+    // A copy is for others, who would see all that was on the page. A backup is the person's own.
+    this._withTimeLapse = 'backup' in source;
     this._show();
     void this._make(source);
+    void this._measure(source);
+  }
+
+  /** Finds out whether there is anything to ask. */
+  private async _measure(source: CopySource | BackupRequest) {
+    const bytes = await source.timeLapse().catch(err => {
+      console.warn('Could not tell what a time-lapse takes:', err);
+      return 0;
+    });
+    if (source === this._source) this._recorded = bytes;
+  }
+
+  private _takeAlong(timeLapse: boolean) {
+    this._making?.abort();
+    this._withTimeLapse = timeLapse;
+    void this._make(this._source!);
   }
 
   protected override _close() {
     this._making?.abort();
     this._making = this._source = this._copy = this._backup = null;
     this._sharing = false;
+    this._recorded = 0;
     this._setPicture(null);
     super._close();
   }
@@ -231,11 +266,11 @@ export class SaveFileDialog extends EditorDialog {
     this._progress = '';
     try {
       if ('backup' in source) {
-        const backup = await source.backup({ signal, onProgress: (done, total) => { if (!signal.aborted) this._progress = `${done} of ${total}`; } });
+        const backup = await source.backup(this._withTimeLapse, { signal, onProgress: (done, total) => { if (!signal.aborted) this._progress = `${done} of ${total}`; } });
         if (!signal.aborted) this._backup = backup;
         return;
       }
-      const { contents, lacksStamps } = await source.contents(signal);
+      const { contents, lacksStamps } = await source.contents(this._withTimeLapse, signal);
       const file = await writeKetchupFile(contents, { signal });
       if (signal.aborted) return;
       this._copy = { contents, lacksStamps, file, without: null };
@@ -327,6 +362,13 @@ export class SaveFileDialog extends EditorDialog {
       ${(copy ?? backup)?.lacksStamps ? html`
         <p class="note">${copy ? 'Its' : "The open project's"} recent stamps can't be read now, so they aren't in the file.</p>` : ''}
       ${backup && missingFrom(backup).length ? html`<div class="damaged" role="alert">${missingFrom(backup).map(sentence => html`<p>${sentence}</p>`)}</div>` : ''}
+      ${this._recorded ? html`
+        <label class="recorded">
+          <input type="checkbox" class="with-time-lapse" .checked=${live(this._withTimeLapse)} ?disabled=${this._sharing}
+            @change=${(e: Event) => this._takeAlong((e.target as HTMLInputElement).checked)} />
+          <span>With ${isBackup ? 'their time-lapses' : 'its time-lapse'} (${formatFileSize(this._recorded)})</span>
+          ${isBackup ? '' : html`<span class="note">Shows everything that was on the page as you drew, also what was painted over or deleted.</span>`}
+        </label>` : ''}
       <p class="note">Undo steps stay on this device.</p>
     `, html`
       <button type="button" class="cancel" @click=${() => this._close()}>Cancel</button>

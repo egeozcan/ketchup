@@ -47,8 +47,19 @@ export function txAbortError(tx: IDBTransaction): StorageError {
 
 /**
  * The error a failed request inside a transaction reports: the request's own
- * (which carries a quota failure), else the transaction's.
+ * (which carries a quota failure), or the transaction's where the request only
+ * went down with that.
  */
 export function txRequestError(e: Event, tx: IDBTransaction): StorageError {
-  return mapDOMException((e.target as IDBRequest | null)?.error ?? tx.error);
+  const own = (e.target as IDBRequest | null)?.error;
+  return mapDOMException(own && (own.name !== 'AbortError' || !tx.error) ? own : tx.error);
+}
+
+/** Resolves once a transaction is through. A quota failure as it commits aborts it without an error event. */
+export function txDone(tx: IDBTransaction): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = e => reject(txRequestError(e, tx));
+    tx.onabort = () => reject(txAbortError(tx));
+  });
 }

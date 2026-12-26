@@ -102,7 +102,7 @@ export async function readPictureFile(file: File, { signal, onStep }: Omit<Readi
   return {
     contents: {
       meta: { name }, state: newProjectState([layer], width, height), stamps: [],
-      thumbnailRef: thumbnail && await blobs.put(thumbnail), brushes: noBrushes(), blobs: blobs.blobs,
+      thumbnailRef: thumbnail && await blobs.put(thumbnail), brushes: noBrushes(), timeLapse: null, blobs: blobs.blobs,
     },
     leftOut: [],
   };

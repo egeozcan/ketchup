@@ -4,8 +4,13 @@
  */
 export class HeldPointers {
   private _down = new Map<number, string>();
+  /** When one last went down or was let go of. */
+  private _at = -Infinity;
 
   get any(): boolean { return this._down.size > 0; }
+
+  /** For how many ms none has been down; endlessly long before the first. */
+  get quietFor(): number { return this.any ? 0 : performance.now() - this._at; }
 
   connect() {
     window.addEventListener('pointerdown', this._onDown, true);
@@ -28,14 +33,20 @@ export class HeldPointers {
     // The first of its kind to go down: what is left of others was let go of unseen.
     if (e.isPrimary) for (const [id, type] of this._down) if (type === e.pointerType) this._down.delete(id);
     this._down.set(e.pointerId, e.pointerType);
+    this._at = performance.now();
   };
 
   /** A list or menu of the browser's own can swallow the release. */
   private _onMove = (e: PointerEvent) => {
-    if (e.buttons === 0) this._down.delete(e.pointerId);
+    if (e.buttons === 0) this._onEnd(e);
   };
 
-  private _onEnd = (e: PointerEvent) => { this._down.delete(e.pointerId); };
+  private _onEnd = (e: PointerEvent) => {
+    if (this._down.delete(e.pointerId)) this._at = performance.now();
+  };
 
-  private _forget = () => { this._down.clear(); };
+  private _forget = () => {
+    if (this.any) this._at = performance.now();
+    this._down.clear();
+  };
 }

@@ -2,6 +2,8 @@ import type { CSSResult } from 'lit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmDialog } from '../src/components/confirm-dialog.ts';
 import { DrawingApp } from '../src/components/drawing-app.ts';
+import { OpenFileDialog } from '../src/components/open-file-dialog.ts';
+import { TimeLapseDialog } from '../src/components/time-lapse-dialog.ts';
 import { readPictureFile } from '../src/files/open-file.ts';
 import { StorageQuotaError } from '../src/storage/errors.ts';
 import type { PixelLayer } from '../src/types.ts';
@@ -408,7 +410,7 @@ describe('the progress of an opening', () => {
       // It never goes back.
       dialog.progress('Checking layer 2 of 9', 0.2);
       expect(await spoken()).toBe('Checking layer 1 of 9');
-      expect(bar().getAttribute('aria-valuenow')).toBe('25');
+      expect([bar().getAttribute('aria-valuenow'), bar().firstElementChild.style.width]).toEqual(['25', '25%']);
       vi.advanceTimersByTime(5000);
       dialog.progress('Checking layer 7 of 9', 0.7);
       expect(await spoken()).toBe('Checking layer 7 of 9');
@@ -420,6 +422,15 @@ describe('the progress of an opening', () => {
       vi.useRealTimers();
     }
   });
+});
+
+it('has a bar that is as far as its number says, in every dialog, however quickly that changes', () => {
+  for (const { styles } of [OpenFileDialog, TimeLapseDialog]) {
+    const css = ([styles].flat(Infinity) as CSSResult[]).map(({ cssText }) => cssText).join('\n').replace(/\/\*.*?\*\//gs, '');
+    const rules = [...css.matchAll(/([^{}]*\.bar\b[^{}]*)\{([^}]*)\}/g)];
+    expect(rules.length).toBeGreaterThan(1);
+    expect(rules.filter(([, , rule]) => /transition|animation/.test(rule))).toEqual([]);
+  }
 });
 
 describe('where files aren\u2019t opened', () => {

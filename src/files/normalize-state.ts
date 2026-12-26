@@ -9,7 +9,8 @@ import { MAX_PATTERN_SIDE, isCustomPatternId } from '../engine/brush-texture.js'
 import { MASK_TILE_BYTES, tilesAlong } from '../engine/mask.js';
 import { MAX_TIP_SIZE } from '../engine/tip-mask.js';
 import { BLEND_MODE_LABELS, type BrushDescriptor } from '../engine/types.js';
-import type { UserBrushPreset } from '../storage/types.js';
+import type { RecordHead, UserBrushPreset } from '../storage/types.js';
+import { LONG_SIDE } from '../time-lapse/picture-codec.js';
 import type { PixelRect } from '../utils/image-diff.js';
 import { MAX_DOCUMENT_SIDE } from '../utils/document-transform.js';
 import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
@@ -193,6 +194,37 @@ export function normalizeStamps(value: unknown, facts: FileFacts): ProjectParts<
 }
 
 export const normalizeThumbnail = (value: unknown, facts: FileFacts): number | null => (value === null || value === undefined ? null : blobOf(value, facts));
+
+/** How many records of a recording a file has at the most: the app begins one for each page of another size, and after a few hundred frames. */
+export const MAX_RECORDS = 4096;
+const BEGINNINGS: ReadonlySet<unknown> = new Set<RecordHead['begins']>(['start', 'on', 'page']), DETAILS: ReadonlySet<unknown> = new Set<RecordHead['detail']>(['full', 'half', 'picture']);
+
+type RecordingInFile = NonNullable<ProjectParts<number>['timeLapse']>;
+
+/** The records of a recording; null if anything in them makes no sense, as one that was changed by hand isn't worth more. What is in their blobs only shows as they are stored, and played. */
+function recordsIn(value: unknown, facts: FileFacts): RecordingInFile['records'] | null {
+  if (!Array.isArray(value) || value.length > MAX_RECORDS) return null;
+  const records: RecordingInFile['records'] = [], blobs = new Set<number>();
+  let last = 0;
+  for (const record of value) {
+    const { n, w, h, begins, frames, bytes, ms, detail, blob } = isObject(record) ? record : {} as Given;
+    if (!isInteger(n, last + 1, 2 ** 31) || !isInteger(w, 1, LONG_SIDE) || !isInteger(h, 1, LONG_SIDE) || !BEGINNINGS.has(begins) || !DETAILS.has(detail)
+      || !isInteger(frames, 1, 2 ** 31) || !isInteger(bytes, 0, Number.MAX_SAFE_INTEGER) || !isIn(ms, 0, Number.MAX_SAFE_INTEGER)
+      || !isInteger(blob, 0, facts.blobs - 1) || blobs.has(blob)) return null;
+    records.push({ n, w, h, begins, frames, bytes, ms, detail, blobRef: blob } as RecordingInFile['records'][number]);
+    blobs.add(blob);
+    last = n;
+  }
+  return records;
+}
+
+/** How a drawing came about, where a file has that. Nothing that is wrong with it costs the drawing. */
+export function normalizeTimeLapse(value: unknown, facts: FileFacts): RecordingInFile | null {
+  if (value === undefined || value === null) return null;
+  const given = isObject(value) ? value : {}, own = { version: 1 as const, ...(given.on === false ? { on: false as const } : {}) };
+  const records = given.version === 1 ? recordsIn(given.records, facts) : null;
+  return records ? { ...own, records } : { ...own, records: [], isDamaged: true };
+}
 
 /** Coverage or heights of a tip or a pattern; null where they are larger than those of any import. */
 function greyOf(value: unknown, most: number, facts: FileFacts): MaskInFile | null {

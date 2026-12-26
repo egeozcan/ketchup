@@ -2,6 +2,7 @@
 import type { ProjectMeta } from '../types.js';
 import { recordsOf, type ProjectContents } from '../../utils/project-contents.js';
 import { mapDOMException, txAbortError, txRequestError, openTx, type Connection } from './error-utils.js';
+import { TIME_LAPSE_STORES, putRecording } from './indexeddb-time-lapses.js';
 import { generateUUID } from './migration.js';
 
 /**
@@ -13,7 +14,7 @@ export async function addProject(connection: Connection, contents: ProjectConten
   const db = await connection();
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const tx = openTx(db, ['blobs', 'projects', 'project-state', 'project-stamps'], 'readwrite');
+    const tx = openTx(db, ['blobs', 'projects', 'project-state', 'project-stamps', ...TIME_LAPSE_STORES], 'readwrite');
     let project: ProjectMeta;
     const cancel = () => {
       try {
@@ -39,6 +40,7 @@ export async function addProject(connection: Connection, contents: ProjectConten
         tx.objectStore('project-state').put(records.state);
         for (const [ref, blob] of records.blobs) tx.objectStore('blobs').add(blob, ref);
         for (const stamp of records.stamps) tx.objectStore('project-stamps').add(stamp);
+        putRecording(tx, id, records.recording);
       } catch (error) {
         failed(mapDOMException(error));
         tx.abort();

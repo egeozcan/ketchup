@@ -22,6 +22,12 @@ export type {
   ProjectStateStore,
   ProjectHistoryStore,
   StampStore,
+  TimeLapseStore,
+  TimeLapseHeader,
+  TimeLapseRow,
+  RecordHead,
+  StepMark,
+  FramePlace,
   StorageBackend,
   ProjectServiceOptions,
 } from './types.js';

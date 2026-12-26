@@ -15,11 +15,13 @@ import { installStreams, makeCanvas } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { stroke } from './selection-editor.ts';
 import { apart, drawing, H, picture, stackEditor, stackNames, W } from './stack-editor.ts';
+import { isPartWay, offBy, recorderOf, settled, stored, switchRecording, taped } from './time-lapse-editor.ts';
 
 // A long session with everything there is to a stack: groups, clipping, masks
 // and adjustments, painted on, moved, turned, merged, cropped. After each step
 // all of it is undone and done again, and now and then opened from what is
-// stored, and is each time what it was.
+// stored, and is each time what it was. A time-lapse is recorded meanwhile, and
+// ends each time with the drawing.
 
 beforeEach(() => {
   installStreams();
@@ -32,6 +34,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  localStorage.clear();
 });
 
 const MODES: BlendMode[] = ['normal', 'multiply', 'screen', 'overlay', 'difference', 'luminosity'];
@@ -76,7 +79,15 @@ function thereAndBack(s: Session) {
   return was;
 }
 
+/** The recording ends with the drawing, whether every step was recorded as it came or some of them together. */
+async function recorded(s: Session) {
+  await settled(s);
+  // (A pixel that is drawn on another way than it was before may be off by a level more than what counts as a change.)
+  expect(offBy(s)).toBeLessThanOrEqual(4);
+}
+
 it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
+  switchRecording(true);
   const s = await stackEditor('paper a+b g[c+d h[e]] adj f', { active: 'c', tool: 'pencil', change: {
     paper: { name: 'Paper' }, b: { blendMode: 'multiply' }, h: { blendMode: 'normal', opacity: 0.6 },
     c: { mask: { ...newLayerMask(W, H, null, true), mask: rasterise(W, H, ellipsePoints({ x: 10, y: 5, w: 70, h: 60 }), true) } } as Partial<Layer>,
@@ -85,6 +96,8 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
   s.c.scheduleUpdate = () => undefined;
   s.canvas.connectedCallback();
   const rng = new Rng(seed), int = (n: number) => Math.floor(rng.next() * n), pick = <T,>(from: readonly T[]) => from[int(from.length)];
+  /** Two times of three, whatever `int` gives: now and then several steps, or a step and undoing it, are recorded together. */
+  const its = new Rng(seed + 100), isTime = () => its.next() < 2 / 3;
   const layers = () => s.app._state.layers as Layer[], any = () => pick(layers()).id, size = () => [s.app._state.documentWidth, s.app._state.documentHeight];
   const some = () => [...new Set(Array.from({ length: 1 + int(3) }, any))];
   const place = (): [number, number] => [int(size()[0]), int(size()[1])];
@@ -173,6 +186,7 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
   };
   const often = [...Object.keys(does), 'make', 'make', 'order', 'order', 'stroke', 'stroke', 'stroke', 'choose', 'chooseMask', 'move', 'transform', 'adjust', 'opacity'];
   const done: string[] = [], unseen: string[] = [];
+  let sameAgain = 0;
   s.app._state = { ...s.app._state, useFill: true };
 
   for (let i = 1; i <= 60; i++) {
@@ -187,7 +201,14 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
       s.c._composite(false);
       for (const { id } of layers()) expect(itemOf(layers(), id), id).not.toBeNull();
       expect(apart(picture(s), madeAnew(s))).toBe(0);
-      const was = thereAndBack(s);
+      if (isTime()) await recorded(s);
+      const tape = recorderOf(s)._waits || isPartWay(s) ? null : await taped(s), was = thereAndBack(s);
+      // Redo gives the recording back what Undo took off it.
+      if (tape) {
+        expect(await taped(s)).toEqual(tape);
+        sameAgain++;
+      }
+      if (isTime()) await recorded(s);
       // What Child Mode's Undo takes for a step that shows in nothing shows in nothing.
       const last = s.canvas.getHistory()[s.canvas.getHistoryIndex()], looked = picture(s);
       if (last && isUnseenStep(last)) {
@@ -199,29 +220,39 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
       if (i % 12) continue;
 
       // Opened from what is stored, there is the same at every step; also if it was saved with something floating.
+      await recorded(s);
+      // (Selecting is saved, too, but there may be nothing else since the last time.)
+      s.app._markDirty();
       await s.save();
+      const film = await stored(s.backend, s.project.id);
+      expect(apart(film.at(-1)!.data, recorderOf(s)._last.data)).toBe(0);
       const next = await s.reload();
       // (It is only looked at: what it saved would go on under the other's hands, as two tabs never may.)
-      next.app._markDirty = () => undefined;
+      next.app._markDirty = next.app._storeTimeLapse = () => undefined;
+      await recorderOf(next)._opened;
+      expect(recorderOf(next)._comparesWhole).toBe(false);
       expect(stackNames(next)).toBe(stackNames(s));
       expect(apart(picture(next), picture(s))).toBe(0);
       expect(thereAndBack(next)).toEqual(was);
+      await recorded(next);
       done.push('transform');
       does.transform();
       if (!s.canvas.isTransformActive()) continue;
       await s.save();
       const later = await s.reload();
-      later.app._markDirty = () => undefined;
+      later.app._markDirty = later.app._storeTimeLapse = () => undefined;
       // What floats is stored as its commit leaves it; of a group nothing is lifted, and it is stored where it was.
       if (s.c._float) s.canvas.commitTransform();
       else s.canvas.cancelTransform();
       expect(now(later)).toEqual(now(s));
       expect(thereAndBack(later)).toEqual(thereAndBack(s));
+      await recorded(later);
     } catch (err) {
       throw new Error(`After ${done.join(' ')}`, { cause: err });
     }
   }
   expect(s.canvas.getHistory().length).toBeGreaterThan(20);
   expect(new Set(unseen).size).toBeGreaterThan(2);
+  expect(sameAgain).toBeGreaterThan(20);
   s.canvas.disconnectedCallback();
 }, 60_000);

@@ -2,7 +2,7 @@ import { render } from 'lit';
 import { vi } from 'vitest';
 import { Mask } from '../src/engine/mask.ts';
 import type { ToolType } from '../src/types.ts';
-import { storedEditor } from './editor.ts';
+import { storedEditor, type openEditor } from './editor.ts';
 import { makeLayer } from './helpers.ts';
 
 // Selecting, and working in what is selected, by pointer and keys with the
@@ -17,10 +17,15 @@ type Held = { shiftKey?: boolean; ctrlKey?: boolean; altKey?: boolean };
  * 100% with nothing beside it, and composited for real, which takes its time.
  */
 export async function selectionEditor({ tool = 'select', layers = 1, live = false, view }: { tool?: ToolType; layers?: number; live?: boolean; view?: { width: number; height: number } } = {}) {
-  const zoom = live ? 1 : ZOOM, pan = live ? { x: 0, y: 0 } : PAN;
   const editor = await storedEditor(
     () => Array.from({ length: layers }, (_, i) => makeLayer(W, H, { id: `l${i + 1}`, name: `Layer ${i + 1}` })),
     undefined, view ?? (live ? { width: W, height: H } : { width: W * ZOOM + 80, height: H * ZOOM + 40 }));
+  return inHand(editor, { tool, live });
+}
+
+/** An editor with the hands that work in it: one that is opened again needs others. */
+export function inHand<E extends ReturnType<typeof openEditor>>(editor: E, { tool, live }: { tool: ToolType; live: boolean }) {
+  const zoom = live ? 1 : ZOOM, pan = live ? { x: 0, y: 0 } : PAN;
   const { app, canvas, layer } = editor, c = canvas as any;
   app._state = { ...app._state, activeTool: tool };
   c._zoom = zoom;

@@ -208,9 +208,9 @@ function inPieces(source: Blob, size: number, onProgress?: (share: number) => vo
   }, { highWaterMark: 0 });
 }
 
-/** Everything in `parts` as one deflate stream. Only for a browser that `canCompress()` trusts with it. */
-export function deflate(parts: BlobPart[], onProgress?: (share: number) => void): Promise<Blob> {
-  return new Response(inPieces(new Blob(parts), PIECE_BYTES, onProgress).pipeThrough(new CompressionStream('deflate'))).blob();
+/** Everything in `parts` as one deflate stream, the same whatever the size of a piece. Only for a browser that `canCompress()` trusts with it. */
+export function deflate(parts: BlobPart[], onProgress?: (share: number) => void, pieceBytes = PIECE_BYTES): Promise<Blob> {
+  return new Response(inPieces(new Blob(parts), pieceBytes, onProgress).pipeThrough(new CompressionStream('deflate'))).blob();
 }
 
 /**
@@ -228,12 +228,14 @@ export async function inflate(source: Blob | Uint8Array<ArrayBuffer>, length: nu
 /** What was deflated into `source`, as it comes out, which should be `length` bytes in all. */
 export function inflated(source: Blob | Uint8Array<ArrayBuffer>, length: number): ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>> {
   if (!canDecompress()) throw new NoInflateError('DecompressionStream is unavailable');
-  const stream = source instanceof Uint8Array ? new ReadableStream<Uint8Array<ArrayBuffer>>({
+  const size = source instanceof Uint8Array ? source.length : source.size;
+  // (What is in memory and small doesn't need the way by a blob.)
+  const stream = source instanceof Uint8Array && size <= PIECE_BYTES ? new ReadableStream<Uint8Array<ArrayBuffer>>({
     start(controller) {
       controller.enqueue(source);
       controller.close();
     },
-  }) : inPieces(source, Math.min(PIECE_BYTES, Math.ceil(source.size / Math.ceil(length / INFLATED_PIECE_BYTES))));
+  }) : inPieces(source instanceof Uint8Array ? new Blob([source]) : source, Math.min(PIECE_BYTES, Math.ceil(size / Math.ceil(length / INFLATED_PIECE_BYTES))));
   return stream.pipeThrough(new DecompressionStream('deflate')).getReader();
 }
 

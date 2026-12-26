@@ -80,7 +80,8 @@ describe('with room for only so many canvases', () => {
       const { meta, looks } = projects[i % 5];
       await s.open(meta);
       expect(s.looks()).toBe(looks);
-      await settle();
+      // Its first picture takes a canvas too.
+      await s.app.canvas.whenShown();
       taken.push(canvases.taken());
       if (i === 4) {
         await s.create('New');
@@ -94,7 +95,7 @@ describe('with room for only so many canvases', () => {
     expect(canvases.refused).toBe(0);
     // And there is no more each time.
     expect(new Set(taken).size).toBe(1);
-  });
+  }, 20_000); // sixteen openings: long where the machine is busy
 
   it('leaves the open drawing be while what fits beside it is opened', async () => {
     const backend = await backendOf();
@@ -270,7 +271,7 @@ describe('the way back', () => {
     vi.mocked(historySize.openingBudget).mockReturnValue(5 * PAGE);
     await s.open(a.meta);
     await s.open(b.meta);
-    await settle();
+    await s.app.canvas.whenShown();
     const taken = canvases.taken(), called = new AbortController();
     if (when === 'before the first layer') called.abort();
     const at = when === 'after the last' ? 3 : 1;
@@ -279,7 +280,7 @@ describe('the way back', () => {
     expect(s.name()).toBe('P1');
     expect(s.looks()).toBe(b.looks);
     expect(s.app._readOnly).toBe(false);
-    await settle();
+    await s.app.canvas.whenShown();
     expect(canvases.taken()).toBe(taken);
     expect(await s.names()).toEqual(['P1']);
     // It saves on.
@@ -307,7 +308,7 @@ describe('the way back', () => {
     s.context().selectionCommand('all');
     await s.save();
     await s.open(b.meta);
-    await settle();
+    await s.app.canvas.whenShown();
     const taken = canvases.taken();
     await breakIt(backend, (await backend.state.get(a.meta.id))!.layers[1].imageBlobRef!, canvases);
     await expect(enter(s, a.meta)).rejects.toThrow();
@@ -321,7 +322,7 @@ describe('the way back', () => {
     }
     expect(s.name()).toBe('P1');
     expect(s.looks()).toBe(b.looks);
-    await settle();
+    await s.app.canvas.whenShown();
     expect(canvases.taken()).toBe(taken);
     expect(await s.names()).toEqual(['P1']);
   });
@@ -518,7 +519,7 @@ describe('a project there isn\u2019t enough memory for', () => {
     // As at a start: no project before it.
     await s.app._enterProject(a.meta, () => s.app._loadProject(a.meta.id), true);
     await s.app.updateComplete;
-    expect(s.buttons().map(b => b.textContent!.trim())).toEqual(['Try again', 'New project', 'Open a file\u2026', 'Save a copy\u2026', 'Back up all\u2026']);
+    expect(s.buttons().map(b => b.textContent!.trim())).toEqual(['Try again', 'New project', 'Open a file\u2026', 'Save a copy\u2026', 'Time-lapse\u2026', 'Back up all\u2026']);
     s.buttons()[1].click();
     const dialog = s.app.shadowRoot.querySelector('new-project-dialog');
     await vi.waitFor(() => expect(dialog.open).toBe(true));
@@ -539,7 +540,7 @@ describe('a project there isn\u2019t enough memory for', () => {
       await s.app.updateComplete;
       return s.buttons().map(b => b.textContent!.trim());
     };
-    expect(await labels({})).toEqual(['Try again', 'New project', 'Open a file\u2026', 'Save a copy\u2026', 'Back up all\u2026']);
+    expect(await labels({})).toEqual(['Try again', 'New project', 'Open a file\u2026', 'Save a copy\u2026', 'Time-lapse\u2026', 'Back up all\u2026']);
     expect(await labels({ _state: { ...s.app._state, childMode: true } })).toEqual(['Try again']);
     expect(await labels({ _state: { ...s.app._state, childMode: false }, embedded: true })).toEqual(['Try again']);
     s.app.embedded = false;

@@ -105,7 +105,7 @@ describe('backing up', () => {
     for (const name of ['finishStroke', 'commitPendingText']) vi.spyOn(s.app.canvas, name).mockImplementation(() => { order.push(name); });
     const { text, download, dialog } = await backUp(s);
     expect(order).toEqual(['finishStroke', 'commitPendingText']);
-    expect(text()).toMatch(/^Back up all projects.*[\d.]+ KB2 projects, 1 brush Undo steps stay on this device\./);
+    expect(text()).toMatch(/^Back up all projects.*[\d.]+ KB2 projects, 1 brush With their time-lapses \([\d.]+ KB\) Undo steps stay on this device\./);
     const { name, backup } = await download();
     expect(name).toBe(`Ketchup backup ${sortableDay()}.ketchup`);
     expect(dialog.open).toBe(false);

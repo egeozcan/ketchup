@@ -86,7 +86,7 @@ describe('the second press of a double click on a dialog\u2019s button', () => {
 
   it('draws nothing where the dialog has closed, unless it is a drag', async () => {
     const s = await app(), close = async (at: number) => {
-      s.app._saveFileDialog.show({ project: { id: 'p', name: 'P' }, waitingFor: '', contents: () => NEVER, downloaded: () => {} });
+      s.app._saveFileDialog.show({ project: { id: 'p', name: 'P' }, waitingFor: '', timeLapse: async () => 0, contents: () => NEVER, downloaded: () => {} });
       const { dialog, button } = dialogOf(s, 'save-file-dialog');
       await dialog.updateComplete;
       await settle();

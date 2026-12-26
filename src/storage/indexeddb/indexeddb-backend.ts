@@ -1,5 +1,5 @@
 // src/storage/indexeddb/indexeddb-backend.ts
-import type { StorageBackend, BlobStore, ProjectMeta, ProjectStore, ProjectStateStore, ProjectHistoryStore, StampStore, BrushLibraryStore } from '../types.js';
+import type { StorageBackend, BlobStore, ProjectMeta, ProjectStore, ProjectStateStore, ProjectHistoryStore, StampStore, BrushLibraryStore, TimeLapseStore } from '../types.js';
 import type { ProjectContents } from '../../utils/project-contents.js';
 import { StorageError, StorageClosedError } from '../errors.js';
 import { IndexedDBBlobStore } from './indexeddb-blobs.js';
@@ -8,6 +8,7 @@ import { IndexedDBStateStore } from './indexeddb-state.js';
 import { IndexedDBHistoryStore } from './indexeddb-history.js';
 import { IndexedDBStampStore } from './indexeddb-stamps.js';
 import { IndexedDBBrushStore } from './indexeddb-brushes.js';
+import { IndexedDBTimeLapseStore, createTimeLapseStores } from './indexeddb-time-lapses.js';
 import { addProject } from './indexeddb-add-project.js';
 import { migrateV3toV4 } from './migration.js';
 
@@ -54,12 +55,15 @@ const DEFAULT_DB_NAME = 'ketchup-projects';
 // v11 gates groups, clipping, layer masks and adjustments, without a schema
 // change: a v10 build fails on a layer without an image, shows the others in
 // the wrong places, and drops the history entries it doesn't know.
+// v12 adds how drawings came about (`time-lapses`, `time-lapse-frames`: a
+// schema change). A v11 build would draw on without its recorder, and delete a
+// project without its recording.
 //
 // A Ketchup file has a gate of its own, as it goes to builds that never see
 // this number: whoever raises it for something in a project's state adds the
 // line to `needs` that such a file is written with (`files/ketchup-file.ts`),
 // or says here why older builds may open one without a word.
-const DEFAULT_VERSION = 11;
+const DEFAULT_VERSION = 12;
 
 export class IndexedDBBackend implements StorageBackend {
   private _projects?: ProjectStore;
@@ -68,6 +72,7 @@ export class IndexedDBBackend implements StorageBackend {
   private _stamps?: StampStore;
   private _blobs?: BlobStore;
   private _brushes?: BrushLibraryStore;
+  private _timeLapses?: TimeLapseStore;
 
   get projects(): ProjectStore {
     if (!this._projects) throw new StorageError('Backend not initialized — call init() first');
@@ -88,6 +93,10 @@ export class IndexedDBBackend implements StorageBackend {
   get brushes(): BrushLibraryStore {
     if (!this._brushes) throw new StorageError('Backend not initialized — call init() first');
     return this._brushes;
+  }
+  get timeLapses(): TimeLapseStore {
+    if (!this._timeLapses) throw new StorageError('Backend not initialized — call init() first');
+    return this._timeLapses;
   }
   get blobs(): BlobStore {
     if (!this._blobs) throw new StorageError('Backend not initialized — call init() first');
@@ -232,6 +241,7 @@ export class IndexedDBBackend implements StorageBackend {
       this._history = new IndexedDBHistoryStore(this._connection);
       this._stamps = new IndexedDBStampStore(this._connection, blobs);
       this._brushes = new IndexedDBBrushStore(this._connection);
+      this._timeLapses = new IndexedDBTimeLapseStore(this._connection);
     }
   }
 
@@ -285,6 +295,9 @@ export class IndexedDBBackend implements StorageBackend {
         if (!db.objectStoreNames.contains('brush-patterns')) {
           db.createObjectStore('brush-patterns', { keyPath: 'id' });
         }
+
+        // v11→v12: time-lapses.
+        createTimeLapseStores(db);
 
         // v3→v4: create blobs store and migrate inline blobs
         if (oldVersion < 4 && !db.objectStoreNames.contains('blobs')) {

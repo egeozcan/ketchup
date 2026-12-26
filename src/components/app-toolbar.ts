@@ -1,10 +1,10 @@
-import { LitElement, html, css } from 'lit';
+import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
 import type { ToolType } from '../types.js';
 import { toolIcons, selectionShapeIcons, toolLabels, toolShortcuts, actionIcons, CHILD_TOOLS, shapesIcon, trashIcon } from './tool-icons.js';
-import { PROJECT_COMMANDS, askToDelete, type ProjectCommand } from './project-commands.js';
+import { askToDelete, projectCommands, stateOf, type ProjectCommand, type ProjectCommandInfo } from './project-commands.js';
 import { MOD_KEY } from '../utils/platform.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { editedMask } from '../engine/layer-mask.js';
@@ -391,6 +391,12 @@ export class AppToolbar extends LitElement {
 
     .popover button.menu-btn svg {
       flex-shrink: 0;
+    }
+
+    .popover button.menu-btn small {
+      margin-left: auto;
+      color: #999;
+      font-size: 0.75rem;
     }
 
     /* Symmetry is on: said on the tool's button, since its sheet is closed. */
@@ -952,6 +958,15 @@ export class AppToolbar extends LitElement {
     this.ctx.projectCommand(command);
   }
 
+  private _renderProjectCommand(command: ProjectCommandInfo) {
+    const { id, short, icon } = command, state = stateOf(command, this.ctx);
+    return html`
+      <button class="menu-btn" aria-disabled=${this.ctx.betweenProjects} aria-label=${state ? `${short}, ${state.toLowerCase()}` : nothing} @click=${() => this._onProjectCommand(id)}>
+        ${icon} ${short}${state ? html`<small>${state}</small>` : ''}
+      </button>
+    `;
+  }
+
   private async _deleteProject(id: string) {
     if (await askToDelete(this.ctx, id)) this._closePopover();
   }
@@ -1004,9 +1019,7 @@ export class AppToolbar extends LitElement {
           })}
         </div>
         <div class="project-commands">
-          ${PROJECT_COMMANDS.map(({ id, short, icon }) => html`
-            <button class="menu-btn" aria-disabled=${this.ctx.betweenProjects} @click=${() => this._onProjectCommand(id)}>${icon} ${short}</button>
-          `)}
+          ${projectCommands(this.ctx).map(command => this._renderProjectCommand(command))}
         </div>
         <div class="popover-divider"></div>
         ` : ''}

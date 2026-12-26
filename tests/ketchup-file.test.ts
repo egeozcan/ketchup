@@ -11,6 +11,7 @@ import * as historySize from '../src/utils/history-size.ts';
 import { HeldBlobs, mapBlobRefs, newProjectState, type ProjectContents } from '../src/utils/project-contents.ts';
 import { deserializeLayers } from '../src/utils/storage-serialization.ts';
 import { contentsOf, everything, expectSame, H, image, ownBrush, PATTERN_ID, pixels, storeMask, TIP_ID, W } from './contents.ts';
+import { HEAD, put, takeApart, type Json } from './file-parts.ts';
 import { installStreams, readBlob } from './helpers.ts';
 import { installPictures, crc32, png } from './pictures.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
@@ -27,28 +28,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-
-const HEAD = 20;
-type Json = any;
-
-/** A file taken apart, as only these tests do it. */
-async function takeApart(file: Blob): Promise<{ manifest: Json; blobs: Uint8Array[] }> {
-  const bytes = new Uint8Array(await readBlob(file)), length = new DataView(bytes.buffer).getUint32(12);
-  const manifest = JSON.parse(new TextDecoder().decode(bytes.subarray(HEAD, HEAD + length)));
-  let at = HEAD + length;
-  const blobs = manifest.blobs.map(([size]: [number]) => bytes.subarray(at, at += size));
-  expect(at).toBe(bytes.length);
-  return { manifest, blobs };
-}
-
-/** A file with this for a manifest, a sound checksum and what follows. */
-function put(manifest: unknown, blobs: readonly (Uint8Array | Blob)[] = [], { version = 1, crc }: { version?: number; crc?: number } = {}): Blob {
-  const text = new TextEncoder().encode(typeof manifest === 'string' ? manifest : JSON.stringify(manifest));
-  const head = new DataView(new ArrayBuffer(HEAD));
-  [0x89, 0x4b, 0x54, 0x43, 0x0d, 0x0a, 0x1a, 0x0a].forEach((byte, i) => head.setUint8(i, byte));
-  [version, text.length, crc ?? crc32(text)].forEach((n, i) => head.setUint32(8 + i * 4, n));
-  return new Blob([head.buffer, text, ...blobs as BlobPart[]]);
-}
 
 /** Reads a file as opening does, up to where it would be stored. */
 async function open(file: Blob) {

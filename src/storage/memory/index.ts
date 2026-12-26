@@ -21,7 +21,12 @@ import type {
   BrushTipMeta,
   UserBrushPreset,
   StoredPattern,
+  TimeLapseHeader,
+  TimeLapseRow,
+  TimeLapseStore,
+  WholeRecording,
 } from '../types.js';
+import { firstFrames } from '../../time-lapse/frame.js';
 import type { TipMask } from '../../engine/tip-mask.js';
 import { recordsOf, type ProjectContents } from '../../utils/project-contents.js';
 import { createBlobRef } from '../types.js';
@@ -242,6 +247,56 @@ class MemoryBrushStore implements BrushLibraryStore {
   }
 }
 
+class MemoryTimeLapseStore implements TimeLapseStore {
+  /** Rows by record and the frame that they begin with. Copies go in and out, as with the brushes; bytes are written once and never changed. */
+  private _recordings = new Map<string, { header: TimeLapseHeader; rows: Map<number, Map<number, TimeLapseRow>> }>();
+
+  async header(projectId: string): Promise<TimeLapseHeader | null> {
+    const stored = this._recordings.get(projectId);
+    return stored ? structuredClone(stored.header) : null;
+  }
+
+  async headers(): Promise<TimeLapseHeader[]> {
+    return [...this._recordings.values()].map(({ header }) => structuredClone(header));
+  }
+
+  async record(projectId: string, n: number) {
+    const stored = this._recordings.get(projectId), head = stored?.header.records.find(record => record.n === n);
+    return head ? { head: { ...head }, rows: inOrder(stored!.rows.get(n)).map(([, row]) => row) } : null;
+  }
+
+  async write({ header, from, cut, add }: Parameters<TimeLapseStore['write']>[0]): Promise<boolean> {
+    const { projectId } = header, before = this._recordings.get(projectId)?.rows;
+    const rows = new Map([...before ?? []].map(([n, ofRecord]) => [n, new Map(ofRecord)]));
+    for (const { n, frame } of cut) {
+      const ofRecord = rows.get(n), parted = inOrder(ofRecord).filter(([first]) => first < frame).at(-1);
+      const part = parted && await firstFrames(parted[1], frame - parted[0]);
+      if (part) ofRecord!.set(parted[0], part);
+      for (const first of [...ofRecord?.keys() ?? []]) if (first >= frame) ofRecord!.delete(first);
+    }
+    for (const { n, frame, data } of add) rows.set(n, (rows.get(n) ?? new Map()).set(frame, data));
+    // Nothing is waited for from here on.
+    if ((this._recordings.get(projectId)?.header.revision ?? null) !== from) return false;
+    this._recordings.set(projectId, { header: structuredClone(header), rows });
+    return true;
+  }
+
+  async delete(projectId: string): Promise<void> {
+    this._recordings.delete(projectId);
+  }
+
+  /** Has a new project have this recording, if any, whatever there was under its id. */
+  set(projectId: string, recording: WholeRecording | null) {
+    this._recordings.delete(projectId);
+    if (!recording) return;
+    const rows = new Map<number, Map<number, TimeLapseRow>>();
+    for (const { n, frame, data } of recording.rows) rows.set(n, (rows.get(n) ?? new Map()).set(frame, data));
+    this._recordings.set(projectId, { header: structuredClone(recording.header), rows });
+  }
+}
+
+const inOrder = (rows: Map<number, TimeLapseRow> | undefined): [number, TimeLapseRow][] => [...rows ?? []].sort(([a], [b]) => a - b);
+
 export class MemoryBackend implements StorageBackend {
   readonly blobs: BlobStore;
   readonly projects: ProjectStore;
@@ -249,25 +304,27 @@ export class MemoryBackend implements StorageBackend {
   readonly history: ProjectHistoryStore;
   readonly stamps: StampStore;
   readonly brushes: BrushLibraryStore = new MemoryBrushStore();
-  /** The same three, for what goes in with the names and dates it has. */
-  private _stores: { blobs: MemoryBlobStore; projects: MemoryProjectStore; stamps: MemoryStampStore };
+  readonly timeLapses: TimeLapseStore;
+  /** The same four, for what goes in with the names and dates it has. */
+  private _stores: { blobs: MemoryBlobStore; projects: MemoryProjectStore; stamps: MemoryStampStore; timeLapses: MemoryTimeLapseStore };
 
   /** `newId` generates project, blob and stamp ids; defaults to random UUIDs. */
   constructor(private _newId: () => string = generateUUID) {
-    const blobs = new MemoryBlobStore(_newId), projects = new MemoryProjectStore(_newId), stamps = new MemoryStampStore(blobs, _newId);
-    this._stores = { blobs, projects, stamps };
+    const blobs = new MemoryBlobStore(_newId), projects = new MemoryProjectStore(_newId), stamps = new MemoryStampStore(blobs, _newId), timeLapses = new MemoryTimeLapseStore();
+    this._stores = { blobs, projects, stamps, timeLapses };
     this.blobs = blobs;
     this.projects = projects;
     this.state = new MemoryStateStore();
     this.history = new MemoryHistoryStore();
     this.stamps = stamps;
+    this.timeLapses = timeLapses;
   }
 
   async init(): Promise<void> {}
   async dispose(): Promise<void> {}
 
   async addProject(contents: ProjectContents, signal?: AbortSignal): Promise<ProjectMeta> {
-    const { blobs, projects, stamps } = this._stores;
+    const { blobs, projects, stamps, timeLapses } = this._stores;
     const { id = this._newId() } = contents.meta;
     const taken = await projects.get(id);
     signal?.throwIfAborted();
@@ -275,6 +332,7 @@ export class MemoryBackend implements StorageBackend {
     await this.state.save(records.state);
     for (const [ref, blob] of records.blobs) blobs.add(ref, blob);
     for (const stamp of records.stamps) stamps.addEntry(stamp);
+    timeLapses.set(records.project.id, records.recording);
     projects.add(records.project);
     return records.project;
   }
