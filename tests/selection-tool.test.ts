@@ -987,7 +987,7 @@ describe('the chip', () => {
     let taken = 0;
     s.canvas.addEventListener('edge-taken', e => { ({ taken } = (e as CustomEvent).detail); });
     // The view is 560 x 400, with the page from (40, 20) to (520, 380); a handle reaches 6 px, or a finger's 20.
-    const at = () => { s.c._placeChip(); return taken - 40; };
+    const at = () => { s.c._placeOnView(); return taken - 40; };
     s.app._isMobile = true;
     s.select(40, 30, 20, 20);
     expect(at()).toBe(12);
@@ -1028,7 +1028,7 @@ describe('the chip', () => {
     expect(at()).toBe(30);
     s.app._isMobile = true;
     s.app._state = { ...s.app._state };
-    s.c._placeChip();
+    s.c._placeOnView();
     expect(taken).toBe(0);
   });
 });

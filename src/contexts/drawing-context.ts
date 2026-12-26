@@ -7,10 +7,12 @@ import type { ImageCommand } from '../components/image-commands.js';
 import type { LayerCommand } from '../components/layer-commands.js';
 import type { ProjectCommand } from '../components/project-commands.js';
 import type { SelectionCommand } from '../components/selection-commands.js';
+import type { ViewCommand } from '../components/view-commands.js';
 import type { Adjustment } from '../engine/adjustments.js';
 import type { Histogram } from '../engine/histogram.js';
 import type { Place } from '../engine/layer-tree.js';
 import type { SelectMode, SelectOptions } from '../tools/selection-options.js';
+import type { GestureSettings } from '../utils/gesture-settings.js';
 import type { PixelRect } from '../utils/image-diff.js';
 import type { View } from '../utils/view.js';
 import type { BrushDescriptor, GroupBlendMode, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from '../engine/types.js';
@@ -56,6 +58,13 @@ export interface DrawingContextValue {
   clearCanvas: (allLayers?: boolean) => void;
   /** Turns or flips the whole document (one undo step), or opens the dialog that asks for its new size. */
   imageCommand: (command: ImageCommand) => void;
+  /** Turns, mirrors or fits the page in the view, by a key or a button; nothing of the drawing changes. Ignored mid-gesture and in Child Mode. */
+  viewCommand: (command: ViewCommand) => void;
+  /** Turns it to an angle in degrees; `quiet` where the control tells screen readers itself. */
+  turnView: (angle: number, options?: { quiet?: boolean }) => void;
+  /** What gestures do in this browser, whatever the drawing. */
+  gestures: GestureSettings;
+  setGestures: (change: Partial<GestureSettings>) => void;
   /** Does something to the selection, or with the selected pixels or the float: by the command's key or a button. Ignored mid-gesture. */
   selectionCommand: (command: SelectionCommand) => void;
   /** Has what isn't selected shaded no more, as it is after a change of the selection's edge: the panel for that has been closed. */

@@ -73,6 +73,8 @@ import './app-toolbar.js';
 import './tool-settings.js';
 import { generateUUID } from '../utils/uuid.js';
 import { containsAcrossShadows, deepActiveElement, focusEditor } from '../utils/focus-editor.js';
+import { FocusOrigin, isForFocused } from '../utils/focus-origin.js';
+import { GESTURES_KEY, loadGestures, storeGestures, type GestureSettings } from '../utils/gesture-settings.js';
 import './drawing-canvas.js';
 import './layers-panel.js';
 import type { LayersPanel } from './layers-panel.js';
@@ -90,6 +92,7 @@ import { IMMEDIATE_TRANSFORMS, imageCommandForKey, type ImageCommand } from './i
 import { layerCommandDone, layerCommandForKey, layerCommandRefusal, type LayerCommand, type MaskCommand } from './layer-commands.js';
 import { editedMask, transformLayerMask } from '../engine/layer-mask.js';
 import { SELECTION_COMMANDS, nudgeForKey, selectionCommandForKey, type SelectionCommand } from './selection-commands.js';
+import { viewCommandForKey, type ViewCommand } from './view-commands.js';
 import { keepsFloat } from '../transform/transform-types.js';
 import {
   MAX_DOCUMENT_SIDE, canAllocateCanvas, documentSizeError, transformLayers, transformedSize,
@@ -3074,6 +3077,16 @@ export class DrawingApp extends LitElement {
     return false;
   }
 
+  /** Tells which keys are for what has the focus, and the canvas of Space. */
+  private _focusOrigin = new FocusOrigin(this, e => this._takesSpace(e), held => this.canvas?.holdSpace?.(held));
+
+  /** Whether Space is the canvas's, to pan with. While text is typed there it is a character, whatever was pressed since. */
+  private _takesSpace(e: KeyboardEvent): boolean {
+    const path = e.composedPath(), at = path.indexOf(this);
+    return (at >= 0 || this._isStrayKey(e)) && this._viewTurns && !this._isTextEntryTarget(e) && !this.canvas.isTextEditing?.()
+      && !path.slice(0, Math.max(0, at)).some(node => node instanceof HTMLElement && node.matches('[role=menu]'));
+  }
+
   private _onCropCommit(e: CustomEvent) {
     const { width, height, change } = e.detail;
     const { documentWidth, documentHeight } = this._state;
@@ -3090,6 +3103,23 @@ export class DrawingApp extends LitElement {
   private get _imageEditable(): boolean {
     return !(this._readOnly || this._handingOver || this._switching || this._replacing);
   }
+
+  /** Whether the page can be laid at another angle: a child would have no way back. */
+  private get _viewTurns(): boolean {
+    return !!this.canvas && this._imageEditable && !this._state.childMode;
+  }
+
+  @state() private _gestures = loadGestures();
+
+  private _setGestures(change: Partial<GestureSettings>) {
+    this._gestures = { ...this._gestures, ...change };
+    storeGestures(this._gestures);
+  }
+
+  /** Another tab has set something. (No key: all of it was cleared.) */
+  private _onGestureSettings = (e: StorageEvent) => {
+    if (e.key === null || e.key === GESTURES_KEY) this._gestures = loadGestures();
+  };
 
   private _imageCommand(command: ImageCommand) {
     if (!this._imageEditable || !this.canvas) return;
@@ -3288,7 +3318,9 @@ export class DrawingApp extends LitElement {
     const moving = ['Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key);
     // (Alt with Backspace or Delete takes off a word on a Mac.)
     const plain = !e.altKey || e.key === 'Backspace' || e.key === 'Delete';
-    if (!e.ctrlKey && !e.metaKey && plain && (typing || (moving && !usesKeys))
+    // A button that Tab or the like went to has Enter and Space, or Bold couldn't be had by key.
+    const presses = isForFocused(e) && (e.key === 'Enter' || e.key === ' ');
+    if (!e.ctrlKey && !e.metaKey && plain && !presses && (typing || (moving && !usesKeys))
       && this.canvas?.focusText?.()) {
       return;
     }
@@ -3411,6 +3443,12 @@ export class DrawingApp extends LitElement {
       if (!usesSymmetry(this._state.activeTool) || e.repeat || this.canvas?.isGestureActive?.()) return;
       e.preventDefault();
       this._toggleSymmetry();
+    } else if (viewCommandForKey(e)) {
+      const turn = viewCommandForKey(e)!;
+      if (!this._viewTurns) return;
+      e.preventDefault();
+      // Held down, the page would go to and fro in the mirror.
+      if (!(e.repeat && turn === 'mirror')) this.canvas.viewCommand(turn);
     } else if (imageCommandForKey(e)) {
       // As the image menu, which Child Mode doesn't have; once per press.
       if (this._state.childMode || e.repeat || this.canvas?.isGestureActive?.()) return;
@@ -4303,6 +4341,10 @@ export class DrawingApp extends LitElement {
         else this._whenSettled(() => this.canvas?.clearCanvas(), { onLayer: true });
       },
       imageCommand: (command: ImageCommand) => this._imageCommand(command),
+      viewCommand: (command: ViewCommand) => { if (this._viewTurns) this.canvas.viewCommand(command); },
+      turnView: (angle: number, options?: { quiet?: boolean }) => { if (this._viewTurns) this.canvas.turnView(angle, options); },
+      gestures: this._gestures,
+      setGestures: (change: Partial<GestureSettings>) => this._setGestures(change),
       selectionCommand: (command: SelectionCommand) => this._selectionCommand(command),
       endShading: () => this.canvas?.shadeSelection?.(false),
       selectLayerPixels: (layerId: string, how: SelectMode) => {
@@ -6414,6 +6456,8 @@ export class DrawingApp extends LitElement {
     window.addEventListener('online', this._onOnline);
     window.addEventListener('pagehide', this._onPageHide);
     window.addEventListener('storage', this._onTimeLapseSettings);
+    window.addEventListener('storage', this._onGestureSettings);
+    this._focusOrigin.listen();
     this._onTimeLapseSettings();
     document.addEventListener('visibilitychange', this._onVisibilityChange);
     // A host's page keeps what is dropped beside the editor.
@@ -6437,15 +6481,20 @@ export class DrawingApp extends LitElement {
     this._strayKeysOurs = e.composedPath().includes(this);
   };
 
-  private _onStrayKeyDown = (e: KeyboardEvent) => {
+  /** Whether a key that wasn't pressed in the editor is for it. */
+  private _isStrayKey(e: KeyboardEvent): boolean {
     // Tab moves on from where focus was, as the browser does.
-    if (!this._strayKeysOurs || e.defaultPrevented || e.key === 'Tab') return;
+    if (!this._strayKeysOurs || e.defaultPrevented || e.key === 'Tab') return false;
     // Typed inside the editor: its own handler has it. (In a host component's
     // shadow tree, the target seen here is that component.)
-    if ((this.getRootNode() as Document | ShadowRoot).activeElement === this || e.composedPath().includes(this)) return;
+    if ((this.getRootNode() as Document | ShadowRoot).activeElement === this || e.composedPath().includes(this)) return false;
     // Focus fell to the page, or to what holds the editor (a host's dialog,
     // or a host component whose shadow tree it is in).
-    if (!(e.target instanceof Node) || !containsAcrossShadows(e.target, this)) return;
+    return e.target instanceof Node && containsAcrossShadows(e.target, this);
+  }
+
+  private _onStrayKeyDown = (e: KeyboardEvent) => {
+    if (!this._isStrayKey(e)) return;
     // Standalone, not the browser's either while a dialog has the editor inert.
     if (!this.embedded && this._isKeptFromBrowser(e)) e.preventDefault();
     // Take the keyboard back, so later keys come straight here; an editor
@@ -6566,6 +6615,8 @@ export class DrawingApp extends LitElement {
     this._cancelSaveRetry();
     window.removeEventListener('pagehide', this._onPageHide);
     window.removeEventListener('storage', this._onTimeLapseSettings);
+    window.removeEventListener('storage', this._onGestureSettings);
+    this._focusOrigin.unlisten();
     this._stopTellingTimer();
     document.removeEventListener('visibilitychange', this._onVisibilityChange);
     // Deliver a coalesced wheel/pinch viewport change while it can still be saved.

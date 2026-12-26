@@ -33,6 +33,7 @@ import { focusEditor, keyIsForEditorOf, leaveByEnter } from '../utils/focus-edit
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import { moveInMenu } from '../utils/menu-keys.js';
 import './image-menu.js';
+import './view-controls.js';
 
 /** How the brush preview's imagined pen leans: toward the viewer, across the mostly level stroke, so tilt shows. */
 const PREVIEW_TILT = { tiltX: 0, tiltY: 50 };
@@ -2955,9 +2956,12 @@ export class ToolSettings extends LitElement {
         ${this.ctx.isMobile ? nothing : renderSelectionHint(this.ctx)}
       `;
     }
-    const brushSize = brush.size;
-
     const isMobile = this.ctx.isMobile, onMask = editedMask(state) !== null;
+    // It paints nothing: in place of colour and size, how the page lies in the view.
+    if (activeTool === 'hand') {
+      return html`${isMobile ? nothing : this._renderDocumentMenus()}<view-controls place=${isMobile ? 'sheet' : 'bar'}></view-controls>`;
+    }
+    const brushSize = brush.size;
 
     return html`
       ${!isMobile ? html`

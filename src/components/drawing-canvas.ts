@@ -64,12 +64,15 @@ import { UNREADABLE_PICTURE } from '../files/file-problem.js';
 import { nameOfFile } from '../files/open-file.js';
 import { OPAQUE_VIEW, sizeViewCanvas, viewBackingSize, viewCanvasSize } from '../utils/view-canvas.js';
 import {
-  applyView, asUpright, isSquare, isUpright, laidAt, middleShown, onPixels, pageBox, placed, sameView, shownShare, stepOf, toDocument, toView, uprightView,
-  viewLinear, visibleRect, zoomAbout, type View, type WholeView,
+  applyView, asUpright, isSquare, isUpright, laidAt, middleShown, mirrorAbout, offPixels, onPixels, pageBox, placed, sameView, shownShare, stepOf, toDocument,
+  toView, turnAbout, uprightView, viewLinear, visibleRect, zoomAbout, type View, type WholeView,
 } from '../utils/view.js';
+import { DragTurn, FingerTurn, nextStep, viewText } from '../utils/view-turning.js';
 import { MAX_ZOOM, fitZoom, minZoom } from '../utils/zoom.js';
 import { beginParts, TurnedFrames, type Frame, type UnderWay } from './turned-frames.js';
+import { TURN_CURSOR, type ViewCommand } from './view-commands.js';
 import './resize-dialog.js';
+import './view-badge.js';
 import type { ResizeDialog } from './resize-dialog.js';
 
 /**
@@ -408,6 +411,24 @@ export class DrawingCanvas extends LitElement {
       pointer-events: none;
     }
 
+    /* On a phone the chip and the notices are at the top. */
+    view-badge {
+      position: absolute;
+      left: 12px;
+      top: 12px;
+      z-index: 1;
+    }
+
+    view-badge.bottom {
+      top: auto;
+      bottom: 12px;
+    }
+
+    /* (It says the angle meanwhile, so it doesn't fade.) */
+    :host(.pressed) view-badge {
+      pointer-events: none;
+    }
+
     .visually-hidden {
       position: absolute;
       width: 1px;
@@ -508,6 +529,16 @@ export class DrawingCanvas extends LitElement {
   private _panStartOffsetX = 0;
   private _panStartOffsetY = 0;
   private _panPointerId = -1;
+
+  // --- Turning the view by a gesture ---
+  /** The drag about the middle of the view that turns it. */
+  private _dragTurn: { drag: DragTurn; pointerId: number } | null = null;
+  /** What two fingers have turned; null where they don't. */
+  private _fingerTurn: FingerTurn | null = null;
+  /** The gesture under way has turned the view, which goes on whole pixels again at its end. */
+  private _turnsView = false;
+  /** Space is down, so that a press pans, or with Shift turns the view, whatever the tool. */
+  private _spaceHeld = false;
 
   // --- Move tool state ---
   private _move: Move | null = null;
@@ -2388,7 +2419,7 @@ export class DrawingCanvas extends LitElement {
     // A float's own overlay replaced the ones on the preview canvas.
     if (this._transformManager) this._guidesKey = '';
     else if (this._overlayKey !== this._guidesKey) this._renderPreview();
-    this._placeChip();
+    this._placeOnView();
     this._ants.update();
   }
 
@@ -2560,41 +2591,78 @@ export class DrawingCanvas extends LitElement {
 
   override updated() {
     this._ants.update();
-    this._placeChip();
+    this._placeOnView();
   }
 
   /**
-   * Has the chip keep off handles and buttons, which it would take the presses
-   * of: it goes on from its place along the side of the view as far as that
-   * takes, on a phone down, else up. Never under a finger, but once that lifts.
+   * Has the chip and the badge keep off handles and buttons, which they would
+   * take the presses of, never under a finger, but once that lifts.
    */
-  private _placeChip() {
+  private _placeOnView() {
+    const badge = this.shadowRoot?.querySelector('view-badge');
+    if (badge?.show(this._view)) void badge.updateComplete.then(() => this._placeOnView());
     if (this._pointers.size > 0) return;
+    const chip = this._placeChip();
+    if (badge && !isUpright(this._view)) this._placeBadge(badge, chip);
+  }
+
+  /** What can be pressed on the canvas. */
+  private _grips(): PixelRect[] {
+    return [...this._selectionTool.grips(), ...this._symmetryOverlay.grips(), ...(this._transformManager?.grips() ?? [])]
+      .map(({ x, y, r }) => ({ x: x - r, y: y - r, w: 2 * r, h: 2 * r }));
+  }
+
+  /**
+   * Has something at a side of the view cover none of `grips`: it goes on from
+   * its place at the top, or without `down` at the bottom, along that side as
+   * far as that takes, or stays there where there is no room. Returns where it is.
+   */
+  private _placeAlong(el: HTMLElement, x: number, down: boolean, grips: readonly PixelRect[]): PixelRect {
+    const { offsetWidth: w, offsetHeight: h } = el, last = this._vh - CHIP_MARGIN - h, home = down ? CHIP_MARGIN : last;
+    const beside = grips.filter(at => at.x < x + w && at.x + at.w > x);
+    let y = home;
+    for (let at; (at = beside.find(at => at.y < y + h && at.y + at.h > y)); ) y = down ? at.y + at.h + 1 : at.y - h - 1;
+    if (y < CHIP_MARGIN || y > last) y = home;
+    el.style.translate = `0 ${y - home}px`;
+    return { x, y, w, h };
+  }
+
+  /** On a phone from the top down, else from the bottom up. */
+  private _placeChip(): PixelRect | null {
     const chip = this.shadowRoot?.querySelector<HTMLElement>('.selection-chip'), down = this.ctx.isMobile;
-    let taken = 0;
-    if (chip) {
-      const { offsetWidth: w, offsetHeight: h } = chip;
-      const x = down ? (this._vw - this.covered - w) / 2 : CHIP_MARGIN, last = this._vh - CHIP_MARGIN - h, home = down ? CHIP_MARGIN : last;
-      const grips = [...this._selectionTool.grips(), ...this._symmetryOverlay.grips(), ...(this._transformManager?.grips() ?? [])]
-        .filter(at => at.x > x - at.r && at.x < x + w + at.r);
-      let y = home;
-      for (let at; (at = grips.find(at => at.y > y - at.r && at.y < y + h + at.r)); ) y = down ? at.y + at.r + 1 : at.y - at.r - h - 1;
-      if (y < CHIP_MARGIN || y > last) y = home;
-      chip.style.translate = `0 ${y - home}px`;
-      // One that had to go most of the way up leaves room below it.
-      taken = down ? y + h : y > this._vh / 2 ? this._vh - y : 0;
-    }
+    const at = chip ? this._placeAlong(chip, down ? (this._vw - this.covered - chip.offsetWidth) / 2 : CHIP_MARGIN, down, this._grips()) : null;
+    // One that had to go most of the way up leaves room below it.
+    let taken = !at ? 0 : down ? at.y + at.h : at.y > this._vh / 2 ? this._vh - at.y : 0;
     // On a phone these are at the other side.
-    const buttons = down ? null : this.shadowRoot?.querySelector<HTMLElement>('.crop-actions');
+    const buttons = down ? null : this._actions;
     if (buttons) taken = Math.max(taken, this._vh - buttons.offsetTop);
-    if (taken === this._edgeTaken) return;
-    this._edgeTaken = taken;
-    // Heard by drawing-app, whose notices stand clear of it; not part of the host API.
-    this.dispatchEvent(new CustomEvent('edge-taken', { detail: { taken } }));
+    if (taken !== this._edgeTaken) {
+      this._edgeTaken = taken;
+      // Heard by drawing-app, whose notices stand clear of it; not part of the host API.
+      this.dispatchEvent(new CustomEvent('edge-taken', { detail: { taken } }));
+    }
+    return at;
+  }
+
+  /** At the other end of that side, clear of the chip and a crop's buttons as well. */
+  private _placeBadge(badge: HTMLElement, chip: PixelRect | null) {
+    const grips = this._grips(), buttons = this._actions;
+    if (chip) grips.push(chip);
+    if (buttons) {
+      const { offsetWidth: w, offsetHeight: h, offsetTop: y } = buttons;
+      grips.push({ x: (this._vw - this.covered - w) / 2, y, w, h });
+    }
+    this._placeAlong(badge, CHIP_MARGIN, !this.ctx.isMobile, grips);
+  }
+
+  /** The buttons of a crop, or of "Move centre". */
+  private get _actions(): HTMLElement | null {
+    return this.shadowRoot?.querySelector<HTMLElement>('.crop-actions') ?? null;
   }
 
   /** The cursor of the tool in use, where the pointer is, without a float. */
   private _toolCursor(): string {
+    if (this._spaceHeld && !this._panning) return this._modifiers.shift ? TURN_CURSOR : 'grab';
     if (this._selectionTool.jobs.busy && !this._panning) return 'progress';
     switch (this.ctx.state.activeTool) {
       case 'hand': return this._panning ? 'grabbing' : 'grab';
@@ -4143,6 +4211,104 @@ export class DrawingCanvas extends LitElement {
     this._dispatchViewportChange();
   }
 
+  // --- Turning ---
+
+  /** Whether the page may lie at another angle by keys, buttons and the like: not while a press is under way, which draws or drags in the view as it is. */
+  private get _canTurn(): boolean {
+    return !!this.mainCanvas && !this.isGestureActive();
+  }
+
+  /** What the keys and buttons do to the view. Nothing of the drawing changes. */
+  public viewCommand(command: ViewCommand) {
+    if (!this._canTurn) return;
+    const { angle, mirrored } = this._view, middle = this._middle;
+    switch (command) {
+      case 'fit': this.zoomToFit(); return;
+      case 'mirror': this._layPage(v => mirrorAbout(v, middle.x)); return;
+      case 'turn-left': this.turnView(nextStep(angle, -1)); return;
+      case 'turn-right': this.turnView(nextStep(angle, 1)); return;
+      case 'upright': if (!isUpright(this._view)) this._layPage(v => turnAbout(mirrored ? mirrorAbout(v, middle.x) : v, middle, 0));
+    }
+  }
+
+  /** Turns the page to an angle about the middle of the view; `quiet` where the control says it itself. */
+  public turnView(angle: number, { quiet = false } = {}) {
+    if (this._canTurn && angle !== this._view.angle) this._layPage(v => turnAbout(v, this._middle, angle), quiet);
+  }
+
+  private get _middle(): Point { return { x: this._vw / 2, y: this._vh / 2 }; }
+
+  private _layPage(change: (view: View) => View, quiet = false) {
+    this._rest = onPixels(change(offPixels({ view: this._view, ...this._restNow() })));
+    this._view = this._rest.view;
+    this._viewMoved(true);
+    this._dispatchViewportChange();
+    if (!quiet) this._sayView();
+  }
+
+  private _sayView() {
+    this._selectionTool.status = viewText(this._view);
+    this.requestUpdate();
+  }
+
+  /** Turns it within a gesture, at whose end `_settleView` has a square view on whole pixels again. */
+  private _turnWithGesture(at: Point, angle: number) {
+    if (angle === this._view.angle) return;
+    if (!this._turnsView) this._view = offPixels({ view: this._view, ...this._restNow() });
+    this._turnsView = true;
+    this._view = turnAbout(this._view, at, angle);
+  }
+
+  private _settleView() {
+    if (!this._turnsView) return;
+    this._turnsView = false;
+    this._rest = onPixels(this._view);
+    this._view = this._rest.view;
+    this._viewMoved();
+    this._dispatchViewportChange();
+    this._sayView();
+  }
+
+  private _startTurn(e: PointerEvent) {
+    this._dragTurn = { drag: new DragTurn(this._middle, this._clientToView(e.clientX, e.clientY), this._view), pointerId: e.pointerId };
+    this._capture(e);
+    this.mainCanvas.style.cursor = TURN_CURSOR;
+  }
+
+  private _updateTurn(e: PointerEvent) {
+    this._turnWithGesture(this._middle, this._dragTurn!.drag.to(this._clientToView(e.clientX, e.clientY)));
+    this._viewMoved();
+    this._scheduleViewportChange();
+  }
+
+  private _endTurn() {
+    if (!this._dragTurn) return;
+    try { this.mainCanvas.releasePointerCapture(this._dragTurn.pointerId); } catch { /* already released */ }
+    this._dragTurn = null;
+    if (this._ctx.value) this.mainCanvas.style.cursor = this._toolCursor();
+    this._settleView();
+  }
+
+  /** With Space down a press on the canvas pans, or with Shift turns the view, and never reaches a tool. One that is under way already goes on as it is. */
+  public holdSpace(held: boolean) {
+    if (held === this._spaceHeld) return;
+    this._spaceHeld = held;
+    if (!this.mainCanvas || !this._ctx.value || this.isGestureActive()) return;
+    if (held) {
+      this._selectionTool.hover(null);
+      this._clearEyedropperPreview();
+    }
+    this._showCursor();
+    // The ring of the brush goes and comes back.
+    this._renderPreview();
+  }
+
+  /** The cursor where the pointer is, for what a press would do there now. */
+  private _showCursor() {
+    const at = { x: this._lastPointerScreenX, y: this._lastPointerScreenY };
+    this.mainCanvas.style.cursor = this._transformManager && !this._spaceHeld ? this._transformCursor(toDocument(this._view, at)) : this._toolCursor();
+  }
+
   private _onWheel = (e: WheelEvent) => {
     if (e.ctrlKey || e.metaKey) {
       // Zoom anchored to cursor position
@@ -4589,6 +4755,10 @@ export class DrawingCanvas extends LitElement {
   private _onModifierKey = (e: KeyboardEvent) => {
     if (!['Shift', 'Alt', 'Control', 'Meta'].includes(e.key)) return;
     this._modifiers = modifiersOf(e);
+    if (this._spaceHeld && !this.isGestureActive()) {
+      this._showCursor();
+      return;
+    }
     if (!this._pointerOnCanvas || this._transformManager || this._ctx.value?.state.activeTool !== 'select') return;
     this._selectionTool.hover({ x: this._lastPointerScreenX, y: this._lastPointerScreenY }, e.shiftKey);
     this.mainCanvas.style.cursor = this._toolCursor();
@@ -4719,7 +4889,7 @@ export class DrawingCanvas extends LitElement {
     if (activeTool === 'pencil' || activeTool === 'eraser' || activeTool === 'eyedropper' || activeTool === 'stamp') {
       this._clearPreview();
 
-      if (this._altSampling || activeTool === 'eyedropper') {
+      if (this._altSampling || this._spaceHeld || activeTool === 'eyedropper') {
         return;
       }
 
@@ -4738,7 +4908,7 @@ export class DrawingCanvas extends LitElement {
       // Text that was put away is back just as the handles of the selection go.
       if (this._textEditing) this._renderTextPreview();
       const at = { x: this._lastPointerScreenX, y: this._lastPointerScreenY };
-      if (activeTool === 'fill' && this._pointerOnCanvas && !this._symmetryOverlay.cursorAt(at)) {
+      if (activeTool === 'fill' && this._pointerOnCanvas && !this._spaceHeld && !this._symmetryOverlay.cursorAt(at)) {
         this._renderCopyRings(previewCtx, this._symmetryOverlay.copiesOf(at), 4);
       }
     }
@@ -4877,7 +5047,7 @@ export class DrawingCanvas extends LitElement {
         }
         this._pendingTap = null;
         this._undecidedPress = null;
-        this._pinching = false;
+        this._endPinch();
       }
       // A primary pointer means no other of its kind is down: any still
       // listed lost its release (lifted off the canvas, say).
@@ -4885,7 +5055,7 @@ export class DrawingCanvas extends LitElement {
         for (const [id, p] of this._pointers) {
           if (id !== e.pointerId && p.type === e.pointerType) this._pointers.delete(id);
         }
-        if (this._pointers.size < 2) this._pinching = false;
+        if (this._pointers.size < 2) this._endPinch();
       }
       // A value typed in a panel field applies when the field blurs, which
       // this press would only do after this handler; apply it first. It may
@@ -4933,6 +5103,12 @@ export class DrawingCanvas extends LitElement {
       // Not a gesture we track (e.g. right-click, whose pointerup a context
       // menu can swallow); don't leave it counted as a pointer down.
       this._pointers.delete(e.pointerId);
+      return;
+    }
+
+    if (this._spaceHeld && !this._replayingTap && !this._pressDecided && !this._playingBack) {
+      if (e.shiftKey) this._startTurn(e);
+      else this._startPan(e);
       return;
     }
 
@@ -5230,10 +5406,10 @@ export class DrawingCanvas extends LitElement {
     // Another document, or one of another size, has other pixels under it.
     if (press.dropped || press.epoch !== this._revisionEpoch) return;
     this._asAsked(press.context, () => {
-      const { _view, _pointers, _panning, _pinching, _lastPointerScreenX, _lastPointerScreenY } = this;
+      const { _view, _pointers, _panning, _dragTurn, _pinching, _lastPointerScreenX, _lastPointerScreenY } = this;
       this._playingBack = true;
       // Whatever pointers do at the moment (they may pan) is nothing to it.
-      Object.assign(this, { _pointers: new Map(), _panning: false, _pinching: false });
+      Object.assign(this, { _pointers: new Map(), _panning: false, _dragTurn: null, _pinching: false });
       let clock = press.events[0].event.timeStamp;
       // An airbrush builds up while it is held, too.
       const passTime = (until: number) => {
@@ -5251,7 +5427,7 @@ export class DrawingCanvas extends LitElement {
         if (!released) passTime(performance.now());
       } finally {
         this._playingBack = false;
-        Object.assign(this, { _view, _pointers, _panning, _pinching, _lastPointerScreenX, _lastPointerScreenY });
+        Object.assign(this, { _view, _pointers, _panning, _dragTurn, _pinching, _lastPointerScreenX, _lastPointerScreenY });
         // A float it made is where the view was then.
         this._transformManager?.updateViewport(_view);
       }
@@ -5359,6 +5535,17 @@ export class DrawingCanvas extends LitElement {
     // A middle-button pan, also during a transform.
     if (this._panning) {
       this._updatePan(e);
+      return;
+    }
+
+    if (this._dragTurn) {
+      this._updateTurn(e);
+      return;
+    }
+
+    // Nothing that shows what a tool would do here.
+    if (this._spaceHeld && !tracked) {
+      this._showCursor();
       return;
     }
 
@@ -5533,7 +5720,7 @@ export class DrawingCanvas extends LitElement {
 
   /** What the pointer is over once a gesture ends, while a transform is still active. */
   private _refreshTransformCursor(e: PointerEvent) {
-    if (this._transformManager) this.mainCanvas.style.cursor = this._transformCursor(this._getDocPoint(e));
+    if (this._transformManager && !this._spaceHeld) this.mainCanvas.style.cursor = this._transformCursor(this._getDocPoint(e));
   }
 
   /** The cursor over `p` during a transform; under the hand tool, which only pans, the float's own except on ✓/✗. */
@@ -5550,9 +5737,7 @@ export class DrawingCanvas extends LitElement {
 
     // End pinch mode when fewer than 2 pointers
     if (this._pinching) {
-      if (this._pointers.size < 2) {
-        this._pinching = false;
-      }
+      if (this._pointers.size < 2) this._endPinch();
       return;
     }
 
@@ -5601,8 +5786,9 @@ export class DrawingCanvas extends LitElement {
     }
 
     // A middle-button pan, also during a transform.
-    if (this._panning) {
+    if (this._panning || this._dragTurn) {
       this._endPan();
+      this._endTurn();
       this._refreshTransformCursor(e);
       return;
     }
@@ -5819,9 +6005,7 @@ export class DrawingCanvas extends LitElement {
     if (this._pendingTap?.pointerId === e.pointerId) this._pendingTap = null;
     if (this._undecidedPress?.down.pointerId === e.pointerId) this._undecidedPress = null;
     if (this._pinching) {
-      if (this._pointers.size < 2) {
-        this._pinching = false;
-      }
+      if (this._pointers.size < 2) this._endPinch();
     } else {
       // Single-pointer cancel: discard any in-progress tool operation
       this._cancelCurrentTool(e.pointerId);
@@ -5872,6 +6056,7 @@ export class DrawingCanvas extends LitElement {
     if (this._panning) {
       this._endPan();
     }
+    this._endTurn();
 
     // End a transform gesture where it is (or was, for a pinch), so a finger
     // left on the screen stops driving it and a drafted warp is redone in full.
@@ -5939,9 +6124,26 @@ export class DrawingCanvas extends LitElement {
     this._lastPinchDist = Math.hypot(dx, dy);
     this._lastPinchMidX = (pts[0].x + pts[1].x) / 2;
     this._lastPinchMidY = (pts[0].y + pts[1].y) / 2;
+    this._startFingerTurn();
   }
 
-  /** Process a pinch/pan gesture frame: update zoom and pan */
+  private _endPinch() {
+    this._pinching = false;
+    this._fingerTurn = null;
+    this._settleView();
+  }
+
+  private _startFingerTurn() {
+    const { state, gestures } = this._ctx.value ?? {}, [p, q] = this._pinchPoints();
+    this._fingerTurn = gestures?.turn && !state!.childMode ? new FingerTurn(p, q, this._view) : null;
+  }
+
+  /** Where the first two fingers are in the view. */
+  private _pinchPoints(): Point[] {
+    return [...this._pointers.values()].slice(0, 2).map(({ x, y }) => this._clientToView(x, y));
+  }
+
+  /** Process a pinch/pan gesture frame: update zoom, pan and angle */
   private _updatePinch() {
     const pts = [...this._pointers.values()];
     if (pts.length < 2) return;
@@ -5952,6 +6154,7 @@ export class DrawingCanvas extends LitElement {
       this._lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       this._lastPinchMidX = (pts[0].x + pts[1].x) / 2;
       this._lastPinchMidY = (pts[0].y + pts[1].y) / 2;
+      this._startFingerTurn();
       return;
     }
 
@@ -5974,6 +6177,9 @@ export class DrawingCanvas extends LitElement {
       // Anchor zoom to the midpoint between the two fingers
       this._view = zoomAbout(this._view, this._clientToView(midX, midY), Math.min(MAX_ZOOM, Math.max(this._minZoom, this._zoom * scale)));
     }
+
+    const [p, q] = this._pinchPoints(), angle = this._fingerTurn?.to(p, q) ?? null;
+    if (angle !== null) this._turnWithGesture(this._clientToView(midX, midY), angle);
 
     this._lastPinchDist = dist;
     this._lastPinchMidX = midX;
@@ -6264,7 +6470,7 @@ export class DrawingCanvas extends LitElement {
     this._palmPointers.clear();
     this._pendingTap = null;
     this._undecidedPress = null;
-    this._pinching = false;
+    this._endPinch();
     this._pointersChanged();
   }
 
@@ -7237,9 +7443,11 @@ export class DrawingCanvas extends LitElement {
     this._pointersChanged();
     this._pendingTap = null;
     this._undecidedPress = null;
-    this._pinching = false;
+    this._endPinch();
     this._panning = false;
     this._panPointerId = -1;
+    this._dragTurn = null;
+    this._spaceHeld = false;
     this.removeEventListener('wheel', this._onWheel);
     window.removeEventListener('blur', this._onWindowBlur);
     this._heldPointers.disconnect();
@@ -7657,7 +7865,7 @@ export class DrawingCanvas extends LitElement {
   /** A pointer went down or up: meanwhile the chip is out of its way, and the outline stands still under a stroke. */
   private _pointersChanged() {
     this.classList.toggle('pressed', this._pointers.size > 0);
-    this._placeChip();
+    this._placeOnView();
     this._ants.update();
   }
 
@@ -7701,6 +7909,7 @@ export class DrawingCanvas extends LitElement {
         </div>
       ` : ''}
       ${this._chipShown ? this._renderChip() : nothing}
+      <view-badge class=${this._ctx.value?.isMobile ? 'bottom' : ''} @upright=${() => this.ctx.viewCommand('upright')}></view-badge>
       <span class="visually-hidden" role="status">${this._selectionTool.status}</span>
       <resize-dialog></resize-dialog>
     `;

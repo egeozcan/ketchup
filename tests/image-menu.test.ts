@@ -25,7 +25,7 @@ async function inContext<T extends HTMLElement & { updateComplete: Promise<boole
     context: drawingContext,
     initialValue: {
       state: makeState({ activeTool: 'pencil', documentWidth: 800, documentHeight: 600, layersPanelOpen: false }),
-      isMobile: false, projectList: [], imageCommand: vi.fn(), projectCommand: vi.fn(), ...overrides,
+      isMobile: false, projectList: [], gestures: { turn: true }, imageCommand: vi.fn(), projectCommand: vi.fn(), ...overrides,
     } as DrawingContextValue,
   });
   host.append(el);
@@ -49,7 +49,7 @@ describe('image menu', () => {
     const { root, trigger, items, settle } = await menu();
     expect(trigger.textContent).toContain('800 \u00d7 600');
     expect(trigger.querySelector('.word')!.textContent).toBe('Image');
-    expect(trigger.title).toBe('Image: resize, rotate or flip it (Shift+H flips it)');
+    expect(trigger.title).toBe('Image: resize, rotate or flip it (Shift+H flips it, N only mirrors the view)');
     expect(trigger.getAttribute('aria-label')).toBe('Image, 800 \u00d7 600: resize, rotate or flip it');
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     trigger.click();
@@ -61,6 +61,7 @@ describe('image menu', () => {
     ]);
     expect(items().map(i => i.querySelector('kbd')?.textContent)).toEqual([undefined, undefined, 'Shift+L', 'Shift+R', 'Shift+H', 'Shift+V']);
     expect(items()[4].getAttribute('aria-keyshortcuts')).toBe('Shift+H');
+    expect(items()[4].title).toBe('Flips the image itself. N only mirrors the view');
   });
 
   it('moves by arrow keys, Home, End and letters, and keeps these from the app', async () => {

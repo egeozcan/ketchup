@@ -33,14 +33,22 @@ export function drawCropOverlay(
 
   // Dim area outside crop rect using four rectangles (avoid clearRect issues)
   ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
-  // Top
-  ctx.fillRect(0, 0, docWidth, rect.y);
-  // Bottom
-  ctx.fillRect(0, rect.y + rect.h, docWidth, docHeight - rect.y - rect.h);
-  // Left
-  ctx.fillRect(0, rect.y, rect.x, rect.h);
-  // Right
-  ctx.fillRect(rect.x + rect.w, rect.y, docWidth - rect.x - rect.w, rect.h);
+  if (isSquare(view)) {
+    // Top
+    ctx.fillRect(0, 0, docWidth, rect.y);
+    // Bottom
+    ctx.fillRect(0, rect.y + rect.h, docWidth, docHeight - rect.y - rect.h);
+    // Left
+    ctx.fillRect(0, rect.y, rect.x, rect.h);
+    // Right
+    ctx.fillRect(rect.x + rect.w, rect.y, docWidth - rect.x - rect.w, rect.h);
+  } else {
+    // In one, as where two meet at an angle a line would show.
+    ctx.beginPath();
+    ctx.rect(0, 0, docWidth, docHeight);
+    ctx.rect(rect.x, rect.y, rect.w, rect.h);
+    ctx.fill('evenodd');
+  }
 
   // Border
   ctx.strokeStyle = '#ffffff';

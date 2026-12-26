@@ -56,6 +56,17 @@ An adjustment changes the colours of everything below it without touching a pixe
 
 Opacity makes it weaker, and Curves in *Luminosity* change light and dark but not the colours.
 
+## Turning the view
+
+Turn the page as you would a sheet of paper, or mirror it to see mistakes: only what you see changes, never the drawing.
+
+- **With two fingers**, turn them on the canvas while you pinch or drag. The page catches when it is upright or at a quarter turn. The hand tool's bar (on a phone, *View* in the menu) has a tick box to switch this off.
+- **With the keyboard**, `4` and `6` turn it by 15°, `5` puts it upright and `N` mirrors it.
+- **With a mouse or pen**, hold Space and drag to move the page with any tool, or Shift+Space to turn it.
+- **With buttons**, below the navigator, in the hand tool's bar and in a phone's menu; a field there takes any angle.
+
+While the page is turned or mirrored, a badge on the canvas says so; press it to go back.
+
 ## Symmetry drawing
 
 With the brush, the eraser, a shape or the fill, open **Symmetry** in the top bar (on a phone, in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show guides* hides the lines while the mirroring carries on. The guides are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.

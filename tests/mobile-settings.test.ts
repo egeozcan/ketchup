@@ -14,6 +14,7 @@ async function renderMobileToolbar(contextOverrides: Partial<DrawingContextValue
       state: makeState({ layersPanelOpen: false }),
       isMobile: true,
       projectList: [],
+      gestures: { turn: true },
       ...contextOverrides,
     } as DrawingContextValue,
   });

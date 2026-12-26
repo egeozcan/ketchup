@@ -7,6 +7,7 @@ import { focusEditor } from '../utils/focus-editor.js';
 import type { Point } from '../types.js';
 import { isUpright, pageBox, toDocument, toView, uprightView } from '../utils/view.js';
 import { MAX_ZOOM, minZoom } from '../utils/zoom.js';
+import './view-controls.js';
 
 @customElement('navigator-panel')
 export class NavigatorPanel extends LitElement {
@@ -606,6 +607,7 @@ export class NavigatorPanel extends LitElement {
             }
           </button>
         </div>
+        <view-controls place="navigator"></view-controls>
       </div>
     `;
   }
