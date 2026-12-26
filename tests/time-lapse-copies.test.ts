@@ -149,7 +149,8 @@ describe('a copy to a file', () => {
     vi.spyOn(s.app._backend.timeLapses, 'record').mockRejectedValue(new Error('no'));
     const shown = await offered(s, 'save-copy', cat);
     await shown.tick();
-    expect(shown.text()).toContain('Part of this project can\'t be read: the time-lapse.');
+    // (It is offered before it has been looked through.)
+    await vi.waitFor(() => expect(shown.text()).toContain('Part of this project can\'t be read: the time-lapse.'));
     expect(await filmIn(shown.dialog._file)).toBeNull();
   });
 
@@ -301,8 +302,11 @@ describe('a backup of all projects', () => {
     filesOf(there).choose(new File([file], 'backup.ketchup'));
     await vi.waitFor(() => expect(dialog.dialog._chosen).not.toBeNull());
     await dialog.dialog.updateComplete;
+    const looked = vi.spyOn(there.app._keeper, 'lookAnew');
     dialog.dialog.shadowRoot.querySelector('.primary').click();
     await vi.waitFor(() => expect(dialog.dialog._restored).not.toBeNull());
+    // Together with those that were there they may be too much.
+    expect(looked).toHaveBeenCalledTimes(1);
     const backup = await openKetchupFile(file) as KetchupBackup, [cat, first] = ['Cat', 'Untitled'].map(name => backup.projects.find(({ meta }) => meta.name === name)!.meta.id!);
     const { timeLapses } = there.app._backend;
     expect([await film(there.app._backend, cat), await film(there.app._backend, first)]).toEqual([[[], [2]], [[], [1]]]);

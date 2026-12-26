@@ -4913,7 +4913,7 @@ export class DrawingApp extends LitElement {
   /** All drawings go on being recorded, or not, as they were. */
   private async _deleteAllTimeLapses(drawings: number): Promise<'deleted' | 'kept' | 'failed'> {
     const isSure = await this._confirm({
-      message: `Delete the time-lapses of ${drawings > 1 ? `all ${drawings} drawings` : 'another drawing'}? The drawings themselves stay. This cannot be undone.`,
+      message: `Delete the time-lapses of ${drawings > 2 ? `all ${drawings} drawings` : drawings === 2 ? 'both drawings' : 'another drawing'}? The drawings themselves stay. This cannot be undone.`,
       confirmLabel: 'Delete all', danger: true,
     });
     if (!isSure) return 'kept';
@@ -5442,6 +5442,8 @@ export class DrawingApp extends LitElement {
     if (result.projects.length) {
       this._announceProjects();
       await this._refreshProjects();
+      // With what they brought all recordings may take too much.
+      this._keeper.lookAnew();
     }
     const isNothing = result.isCancelled && !result.projects.length && !result.brushes;
     if (isNothing) dialog.dismiss();
@@ -5875,7 +5877,7 @@ export class DrawingApp extends LitElement {
         return { notes: part.psdNotes(this._state.layers), write: options => this._writePsd(part, () => this.canvas.drawingAsShown(), options) };
       },
       saveCopy: () => this._saveCopy(),
-      timeLapse: this._timeLapse?.hasSteps ? () => this._projectCommand('time-lapse') : null,
+      timeLapse: () => this._projectCommand('time-lapse'),
       reload: () => { void this._reloadForUpdate(); },
       downloaded: name => this._sayDownloaded('Exported', name),
     });
@@ -6848,7 +6850,7 @@ export class DrawingApp extends LitElement {
       <new-project-dialog></new-project-dialog>
       <resize-image-dialog></resize-image-dialog>
       <resize-canvas-dialog></resize-canvas-dialog>
-      <export-dialog></export-dialog>
+      <export-dialog .hasTimeLapse=${this._timeLapse?.hasSteps ?? false}></export-dialog>
       <save-file-dialog></save-file-dialog>
       <open-file-dialog></open-file-dialog>
       <time-lapse-dialog .settings=${this._timeLapseSettings} .recording=${this._timeLapse}></time-lapse-dialog>

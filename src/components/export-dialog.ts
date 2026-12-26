@@ -1,5 +1,5 @@
 import { LitElement, html, css } from 'lit';
-import { customElement, query, state } from 'lit/decorators.js';
+import { customElement, property, query, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import { deepActiveElement, returnFocus } from '../utils/focus-editor.js';
 import { FileProblem } from '../files/file-problem.js';
@@ -29,8 +29,8 @@ export interface ExportSource {
   psd: () => Promise<PsdExport>;
   /** Offers the project as a file of its own, which keeps everything. */
   saveCopy: () => void;
-  /** Shows how it was drawn, which can be made a video of. Null where nothing of that is recorded. */
-  timeLapse: (() => void) | null;
+  /** Shows how it was drawn, which can be made a video of. */
+  timeLapse: () => void;
   /** Reloads the app, once its work is stored. */
   reload: () => void;
   /** Told the file's name once it has been handed to the browser, as the dialog closes. */
@@ -599,6 +599,8 @@ export class ExportDialog extends LitElement {
     }
   `;
 
+  /** Whether anything of how it was drawn is recorded, which may be known only once the dialog is open. */
+  @property({ attribute: false }) hasTimeLapse = false;
   @state() private _source: ExportSource | null = null;
   @state() private _settings: ExportSettings = loadExportSettings();
   @state() private _name = '';
@@ -1241,7 +1243,7 @@ export class ExportDialog extends LitElement {
               <small>${FORMAT_LABELS.psd.hint}</small>
             </label>
             ${format === 'psd' ? this._renderPsd() : ''}
-            ${this._source!.timeLapse ? html`<button type="button" class="time-lapse" @click=${() => this._leaveFor(this._source!.timeLapse!)}>Make a time-lapse video…</button>` : ''}
+            ${this.hasTimeLapse ? html`<button type="button" class="time-lapse" @click=${() => this._leaveFor(this._source!.timeLapse)}>Make a time-lapse video…</button>` : ''}
           </fieldset>
           ${format === 'png' || format === 'psd' ? '' : html`
             <div class="quality">

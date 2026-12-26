@@ -409,6 +409,8 @@ describe('the recordings of all drawings', () => {
     expect(stored()).toHaveLength(1);
     dialog.dismiss();
     const other = await shown({ Old: of(3, 20) });
+    other.press('Delete all…');
+    expect(await other.answer('Cancel')).toContain('Delete the time-lapses of both drawings?');
     other.press('Delete time-lapse…');
     await other.answer('Delete');
     await vi.waitFor(() => expect(other.stored()).toEqual(['Nothing is stored', expect.stringMatching(/^All drawings: 60(\.0)? MB Delete all…$/)]));

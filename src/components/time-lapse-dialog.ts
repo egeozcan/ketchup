@@ -272,6 +272,8 @@ export class TimeLapseDialog extends EditorDialog {
     details {
       border-top: 1px solid #3d3d3d;
       padding-top: 0.25rem;
+      /* Opened at the end of what scrolls, it stays as far from the buttons as anything there. */
+      scroll-margin-bottom: 1rem;
     }
     summary {
       padding: 0.5rem 0;

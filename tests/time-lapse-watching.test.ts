@@ -296,12 +296,13 @@ describe('a video', () => {
   it('is offered with the exports once something is recorded, and is of all of it', async () => {
     const fake = installFakeEncoder(), s = await start(await backendOf());
     await firstPicture(s);
-    let { dialog, button } = await exporting(s);
+    const { dialog, button } = await exporting(s);
     expect([dialog.open, button()]).toEqual([true, null]);
-    dialog.dismiss();
+    // What is recorded may be known only after it opened.
     s.draw(1);
     await recorded(s);
-    ({ dialog, button } = await exporting(s));
+    await s.app.updateComplete;
+    await dialog.updateComplete;
     button()!.click();
     const viewer = s.app._timeLapseDialog, footer = () => viewer.shadowRoot.querySelector('footer');
     expect([dialog.open, viewer.open]).toEqual([false, true]);

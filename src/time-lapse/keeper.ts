@@ -79,6 +79,12 @@ export class RecordingKeeper {
     }, LOOKS_AFTER_MS);
   }
 
+  /** The same where others have come, by whatever way: all are added up again. */
+  lookAnew() {
+    this._counted = null;
+    this.look();
+  }
+
   /** Leaves everything as it is, for now: the open drawing is being left, or room is needed at once. */
   rest() {
     if (this._timer !== null) clearTimeout(this._timer);

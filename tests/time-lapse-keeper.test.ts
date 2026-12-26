@@ -119,6 +119,11 @@ describe('all recordings together', () => {
     expect(await looks(5000)).toBe(false);
     heads.push({ bytes: 10 * MB });
     expect(await looks(5000)).toBe(true);
+    // Others have come, out of a backup.
+    headers.mockClear();
+    keeper.lookAnew();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(headers).toHaveBeenCalled();
     // Called off, nothing comes of it.
     heads.push({ bytes: 10 * MB });
     headers.mockClear();

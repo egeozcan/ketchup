@@ -80,7 +80,7 @@ function source(overrides: Partial<ExportSource> = {}) {
     render: vi.fn(() => makeCanvas(800, 600)),
     psd: vi.fn(async () => ({ notes: [], write: async () => new Blob([new Uint8Array(99)], { type: 'image/vnd.adobe.photoshop' }) })),
     saveCopy: vi.fn(),
-    timeLapse: null,
+    timeLapse: vi.fn(),
     reload: vi.fn(),
     ...overrides,
   };
@@ -379,12 +379,13 @@ describe('export-dialog', () => {
   });
 
   it('leads to the time-lapse where there is one, from any format', async () => {
-    const button = ($: (selector: string) => HTMLElement) => $('.time-lapse');
-    expect(button((await open()).$)).toBeNull();
-    const timeLapse = vi.fn(), { dialog, $, pick } = await open(source({ timeLapse: () => { timeLapse(dialog.open); } }));
+    const timeLapse = vi.fn(), { dialog, $, pick } = await open(source({ timeLapse: () => { timeLapse(dialog.open); } })), button = () => $('.time-lapse');
+    expect(button()).toBeNull();
+    // The recording may be read only after that.
+    dialog.hasTimeLapse = true;
     await pick('input[value=jpeg]');
-    expect(text(button($))).toBe('Make a time-lapse video…');
-    button($).click();
+    expect(text(button())).toBe('Make a time-lapse video…');
+    button().click();
     // The viewer is a dialog as well.
     expect([timeLapse.mock.calls, downloads.length]).toEqual([[[false]], 0]);
   });
