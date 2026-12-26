@@ -80,7 +80,8 @@ describe('with room for only so many canvases', () => {
       const { meta, looks } = projects[i % 5];
       await s.open(meta);
       expect(s.looks()).toBe(looks);
-      await settle();
+      // Its first picture takes a canvas too.
+      await s.app.canvas.whenShown();
       taken.push(canvases.taken());
       if (i === 4) {
         await s.create('New');
@@ -270,7 +271,7 @@ describe('the way back', () => {
     vi.mocked(historySize.openingBudget).mockReturnValue(5 * PAGE);
     await s.open(a.meta);
     await s.open(b.meta);
-    await settle();
+    await s.app.canvas.whenShown();
     const taken = canvases.taken(), called = new AbortController();
     if (when === 'before the first layer') called.abort();
     const at = when === 'after the last' ? 3 : 1;
@@ -279,7 +280,7 @@ describe('the way back', () => {
     expect(s.name()).toBe('P1');
     expect(s.looks()).toBe(b.looks);
     expect(s.app._readOnly).toBe(false);
-    await settle();
+    await s.app.canvas.whenShown();
     expect(canvases.taken()).toBe(taken);
     expect(await s.names()).toEqual(['P1']);
     // It saves on.
@@ -307,7 +308,7 @@ describe('the way back', () => {
     s.context().selectionCommand('all');
     await s.save();
     await s.open(b.meta);
-    await settle();
+    await s.app.canvas.whenShown();
     const taken = canvases.taken();
     await breakIt(backend, (await backend.state.get(a.meta.id))!.layers[1].imageBlobRef!, canvases);
     await expect(enter(s, a.meta)).rejects.toThrow();
@@ -321,7 +322,7 @@ describe('the way back', () => {
     }
     expect(s.name()).toBe('P1');
     expect(s.looks()).toBe(b.looks);
-    await settle();
+    await s.app.canvas.whenShown();
     expect(canvases.taken()).toBe(taken);
     expect(await s.names()).toEqual(['P1']);
   });

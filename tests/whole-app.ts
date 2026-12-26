@@ -31,6 +31,8 @@ export function installWholeApp() {
     // Whatever leaving starts, on the backend it has. (What is still to be recorded is taken from the layers, which another test may count.)
     await settle();
     for (let i = 0; i < 100 && apps.some(app => (app as any)._recorder); i++) await settle(1);
+    // One that takes longer would go on once the page of these tests is gone.
+    for (const app of apps) (app as any)._endRecorder();
     apps = [];
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
