@@ -91,7 +91,7 @@ The video shows everything that was on the page …
                                [Close] [Make video]
 ```
 
-- The stage keeps the last page's proportions within 50% of the window's height. In a window at most 500 px high (a phone on its side) stage and transport stand left, the rest right. Nothing scrolls but the body; at 390×844 stage, transport and lengths are in view without scrolling.
+- The stage keeps the last page's proportions within 50% of the window's height. It shows the pixels of a small page (pixel art) hard-edged, where that is six times as small as a video or more; one that is shown only a little larger than it is would have some rows twice as high as others, and ragged lines. In a window at most 500 px high (a phone on its side) stage and transport stand left, the rest right. Nothing scrolls but the body; at 390×844 stage, transport and lengths are in view without scrolling.
 - **Larger** (⤢, F) makes the dialog as large as the window, on every device, with stage and transport alone; **Smaller** (the same button), F or Escape goes back. It is the dialog that grows: the Fullscreen API is for videos only on an iPhone, and Escape would be the browser's.
 - **Keys** (within the dialog; none reach the app): Space or K plays and pauses unless a button, radio or the summary has focus, for which Space is its own; on the scrubber ←/→ go a second, Page Up/Down five, Home/End to the ends; F is *Larger*. Enter outside a button does nothing. First focus is *Play*.
 - **Names and speech**: the button is "Play" / "Pause"; the scrubber is `input type=range` named "Position" with `aria-valuetext` "12 seconds of 30"; a drag of it pauses the film, which goes on after if it was playing. Nothing is announced while it plays; "Paused at 12 seconds", "The end", "Making the video", "Video ready, 4.2 MB" go to a polite live region.
@@ -342,6 +342,8 @@ The film of ten minutes took no more than 280 MB of memory at any time, and didn
 | halving a record of four whole pages of 1080×1350 with grain, 6.1 MB | about 0.9 s, in slices of 4 ms; it takes 1.2 MB then |
 | 109 MB in one drawing, and 80 in two others where 150 are allowed | ten records halved, 9 s with nobody drawing, 22 s beside 36 strokes |
 | drawing beside that, at a quarter of the speed | strokes as long as without (331 ms in the median, 329 without), frames 36 ms at the 99th percentile (32 without) |
+
+On the finished branch once more, both built, 40 strokes a run beside the build without any of this: a press, a move and a release take as long as there with recording on and off, in the median and at the 95th percentile, to within the 1 ms or so by which runs differ, and frames stay at 16.7 ms: on ten layers of 4096² (12 runs), on four with a Multiply (9), and at 1600² with 15 ms between strokes (9), where none was lost either.
 
 What scales with the document is only what changes all of it. Work after a stroke scales with the stroke; reduction needs its document pixels once.
 
