@@ -39,6 +39,8 @@ export interface PackedFrame {
 
 const VERSION = 1;
 const HEAD_BYTES = 12;
+/** How many frames a row has at the most, some forty times as many as the recorder ever puts into a record: a file of nothing but zeros would else be one for every few bytes. */
+const MOST_FRAMES = 16384;
 /** More than all pixels of the largest picture take with everything about them. */
 const MAX_BODY = 16 * 1024 * 1024;
 /** What deflate makes a byte of at the most, about. */
@@ -110,13 +112,24 @@ function patchParts(patches: readonly Patch[]): Uint8Array[] {
   return parts;
 }
 
+/** Where the frame ends that begins `at` this place, by what its head says; null where it isn't whole, or none, as there is always something of a body. */
+function endOf(head: DataView, at: number, length: number): number | null {
+  if (at + HEAD_BYTES > length) return null;
+  const body = head.getUint32(at), end = at + HEAD_BYTES + body;
+  return body > 0 && end <= length ? end : null;
+}
+
+/** Whether there is any frame in a blob, without reading more than its head. */
+export async function hasFrame(blob: Blob): Promise<boolean> {
+  const head = await bytesOf(blob.slice(0, HEAD_BYTES));
+  return head.length === HEAD_BYTES && endOf(new DataView(head.buffer), 0, blob.size) !== null;
+}
+
 /** The frames of a row, as far as they are whole; `isWhole` says whether that is all there is. */
 export function framesIn(row: Uint8Array<ArrayBuffer>): { frames: PackedFrame[]; isWhole: boolean } {
   const view = new DataView(row.buffer, row.byteOffset, row.length), frames: PackedFrame[] = [];
   let at = 0;
-  while (at + HEAD_BYTES <= row.length) {
-    const end = at + HEAD_BYTES + view.getUint32(at);
-    if (end > row.length) break;
+  for (let end; frames.length < MOST_FRAMES && (end = endOf(view, at, row.length)) !== null;) {
     frames.push({ size: view.getUint32(at + 4), ms: view.getUint32(at + 8), body: row.subarray(at + HEAD_BYTES, end) });
     at = end;
   }

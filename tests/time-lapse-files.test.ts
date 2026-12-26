@@ -236,19 +236,40 @@ describe('a recording that no build has written', () => {
   });
 
   it('plays as far as it is whole where a blob is damaged', async () => {
-    const { contents, parts } = await changed((t, _p, _m, blobs) => {
-      // Cut off in its third frame, and nothing but noise.
-      const [first, second] = t.records.map(({ blob }: Json) => blobs[blob]);
-      first.fill(0xff, -200);
-      second.fill(7);
-    });
+    const { contents, parts } = await changed((t, _p, _m, blobs) => { blobs[t.records[0].blob].fill(0xff, -200); });
     const backend = await started(), { id } = await addProject(backend, contents), { records } = (await backend.timeLapses!.header(id))!;
     expect(parts).toEqual([]);
-    expect([records[0].frames < 5, records[1]]).toEqual([true, expect.objectContaining({ frames: 1, ms: 0 })]);
+    expect(records.map(({ frames }) => frames)).toEqual([expect.any(Number), 3, 2]);
+    expect(records[0].frames).toBeGreaterThan(1);
+    expect(records[0].frames).toBeLessThan(5);
     // All bytes are there, or nobody could tell that there was more.
     for (const { n, bytes } of records) {
       const { rows } = (await backend.timeLapses!.record(id, n))!;
       expect((await Promise.all(rows.map(bytesOf))).reduce((sum, { length }) => sum + length, 0)).toBe(bytes);
+    }
+  });
+
+  it.each<[string, (blobs: Uint8Array[], blob: number, project: Json) => void]>([
+    ['nothing in it', (blobs, blob) => { blobs[blob] = new Uint8Array(0); }],
+    ['noise', (blobs, blob) => { blobs[blob].fill(7); }],
+    ['zeros', (blobs, blob) => { blobs[blob] = new Uint8Array(5000); }],
+    ['what is a layer\u2019s', (blobs, blob, p) => { blobs[blob] = blobs[p.state.layers[0].imageBlobRef]; }],
+    ['less than its first picture', (blobs, blob) => { blobs[blob] = blobs[blob].slice(0, 40); }],
+  ])('is asked about, and goes without the record, where one has %s', async (_what, edit) => {
+    const { contents, parts } = await changed((t, p, m, blobs) => {
+      const { blob } = t.records[1];
+      edit(blobs, blob, p);
+      m.blobs[blob][0] = blobs[blob].length;
+    });
+    expect(whatIsLost(parts)).toBe('A part of the time-lapse can\'t be read.');
+    const sound = await withoutParts(contents, parts);
+    expect([sound.timeLapse!.records.map(({ n }) => n), await checkContents(sound)]).toEqual([[1, 3], []]);
+    // Nor is one stored of which there is nothing, whoever says what of it.
+    const backend = await started();
+    for (const project of [sound, contents]) {
+      const { id } = await addProject(backend, project), made = await recording();
+      expect((await backend.timeLapses!.header(id))!.records).toEqual([made.records[0], made.records[2]]);
+      expect(await played(backend, id)).toEqual([...pictures(made).slice(0, 5), ...pictures(made).slice(-2)]);
     }
   });
 

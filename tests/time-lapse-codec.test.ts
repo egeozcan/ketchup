@@ -1,6 +1,6 @@
 import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
 import { applyPatch, encodePatch, enlargement, newPicture, putBack, recordingSize, type Coding, type Encoded, type Patch, type Picture } from '../src/time-lapse/picture-codec.ts';
-import { bytesOf, firstFrames, framesIn, packFrame, readFrame, sizeOf, type Frame } from '../src/time-lapse/frame.ts';
+import { bytesOf, firstFrames, framesIn, hasFrame, packFrame, readFrame, sizeOf, type Frame } from '../src/time-lapse/frame.ts';
 import { StrokeTrace, type StrokePath } from '../src/time-lapse/stroke-path.ts';
 import { symmetryTransforms, normalizeSymmetry } from '../src/engine/symmetry.ts';
 import { PixelDecodeError, deflate, inflate } from '../src/utils/canvas-helpers.ts';
@@ -188,6 +188,19 @@ describe('a frame', () => {
     const row = new DataView(await packFrame({ strokes: [], patches: [] }, 300));
     // Nothing but what a body begins with: 1, a length, {"strokes":[]} and no patches.
     expect([row.getUint32(0), row.getUint32(4), row.getUint32(8)]).toEqual([row.byteLength - 12, 5 + 14 + 2, 300]);
+  });
+
+  it('is none without a body, and no more are made of a row than one could ever have', async () => {
+    const own = await packFrame({ strokes: [], patches: patches(new Rng(1), 5, 5) }, 100), found = framesIn(await bytesOf(new Blob([own, new Uint8Array(1e6)])));
+    expect([found.frames.length, found.isWhole]).toEqual([1, false]);
+    // A byte of a body for each: 13 bytes a frame.
+    const row = new Uint8Array(13 * 20_000);
+    for (let at = 3; at < row.length; at += 13) row[at] = 1;
+    expect([framesIn(row).frames.length, framesIn(row).isWhole]).toEqual([16384, false]);
+    expect([framesIn(row.slice(0, 13 * 16384)).frames.length, framesIn(row.slice(0, 13 * 16384)).isWhole]).toEqual([16384, true]);
+    for (const [blob, is] of [[new Blob([own]), true], [new Blob([own, row]), true], [new Blob([own]).slice(0, -1), false], [new Blob([new Uint8Array(50)]), false], [new Blob([]), false], [new Blob([row]).slice(0, 12), false]] as const) {
+      expect(await hasFrame(blob)).toBe(is);
+    }
   });
 
   it('is found and counted in a row of several, as far as they are whole', async () => {

@@ -456,13 +456,13 @@ export function recordsOf(contents: ProjectContents, id: string, newId: () => st
   };
 }
 
-/** The recording with heads that say what is in the blobs, whatever they said, and what a backend has to know of those. */
+/** The recording with heads that say what is in the blobs, whatever they said, and what a backend has to know of those, without records of which there is nothing. */
 async function measured(timeLapse: StoredTimeLapse, blobs: ReadonlyMap<BlobRef, Blob>): Promise<StoredTimeLapse> {
   const records: StoredRecord[] = [];
   for (const record of timeLapse.records) {
     const blob = blobs.get(record.blobRef)!, { frames } = framesIn(await bytesOf(blob));
-    // Where not even the first is whole it stays as it is, for the viewer to say so.
-    records.push({ ...record, ...(frames.length ? { ...measuresOf(frames), first: sizeOf(frames.slice(0, 1)) } : { frames: 1, ms: 0 }), bytes: blob.size });
+    // (`checkContents` has said so of one without any. What comes after the last that is whole stays, for the viewer to say so.)
+    if (frames.length > 0) records.push({ ...record, ...measuresOf(frames), first: sizeOf(frames.slice(0, 1)), bytes: blob.size });
   }
   return { ...timeLapse, records };
 }

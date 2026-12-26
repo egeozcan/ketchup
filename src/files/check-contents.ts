@@ -6,7 +6,7 @@ import { checkMask } from '../utils/mask-codec.js';
 import { mapBlobRefs, newBlobRef, noBrushes, withoutUnnamed, type BlobPlace, type ProjectContents, type StoredTimeLapse } from '../utils/project-contents.js';
 import { Slices, type SliceOptions } from '../utils/slices.js';
 import type { BlobRef } from '../storage/types.js';
-import { bytesOf, framesIn } from '../time-lapse/frame.js';
+import { hasFrame } from '../time-lapse/frame.js';
 import { DAMAGED, FileProblem, listed, quoted } from './file-problem.js';
 import { pictureSize, storedImageSize } from './sniff.js';
 
@@ -71,13 +71,15 @@ export async function checkContents(contents: ProjectContents, options: SliceOpt
   return damaged;
 }
 
-/** What there is to say of a recording: nothing where there is something to watch, as that ends where it is damaged and the viewer says so. */
+/** What there is to say of a recording: that records are lost of which there is nothing to watch. One that has something ends where it is damaged, and the viewer says so. */
 async function lostRecording({ records, isDamaged }: StoredTimeLapse, blobs: ReadonlyMap<BlobRef, Blob>, slices: Slices): Promise<DamagedPart | null> {
+  const refs = new Set<BlobRef>();
   for (const { blobRef } of records) {
-    if (framesIn(await bytesOf(blobs.get(blobRef)!)).frames.length > 0) return isDamaged ? { kind: 'time-lapse', name: 'a part of the time-lapse', refs: new Set() } : null;
+    if (!await hasFrame(blobs.get(blobRef)!)) refs.add(blobRef);
     await slices.pause();
   }
-  return isDamaged || records.length ? { kind: 'time-lapse', name: 'the time-lapse', refs: new Set(records.map(({ blobRef }) => blobRef)) } : null;
+  if (!isDamaged && refs.size === 0) return null;
+  return { kind: 'time-lapse', name: refs.size < records.length ? 'a part of the time-lapse' : 'the time-lapse', refs };
 }
 
 /** Whether a blob is what its place says. That it can't be read at all just now, or not by this browser, is an error. */
