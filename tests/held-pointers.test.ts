@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HeldPointers } from '../src/utils/held-pointers.ts';
 
 describe('HeldPointers', () => {
@@ -48,6 +48,31 @@ describe('HeldPointers', () => {
     send('pointerdown');
     window.dispatchEvent(new Event('blur'));
     expect(held.any).toBe(false);
+  });
+
+  it('knows for how long none has been down', () => {
+    let now = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const pressed = new HeldPointers();
+    pressed.connect();
+    expect(pressed.quietFor).toBe(Infinity);
+    send('pointerdown');
+    now += 300;
+    expect(pressed.quietFor).toBe(0);
+    send('pointerup');
+    // (A mouse that only moves presses nothing.)
+    now += 50;
+    send('pointermove', { buttons: 0 });
+    expect(pressed.quietFor).toBe(50);
+    for (const end of [() => send('pointermove', { buttons: 0 }), () => window.dispatchEvent(new Event('blur')), () => send('pointercancel')]) {
+      send('pointerdown');
+      now += 200;
+      end();
+      now += 20;
+      expect(pressed.quietFor).toBe(20);
+    }
+    pressed.disconnect();
+    vi.restoreAllMocks();
   });
 
   it('forgets all, and hears of nothing, once disconnected', () => {

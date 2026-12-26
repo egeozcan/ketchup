@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import type { FilmSource } from '../src/time-lapse/film.ts';
 import { addProject } from '../src/utils/project-contents.ts';
@@ -51,7 +51,7 @@ describe('the first notice', () => {
     await later(250);
     expect([told(s), write.mock.calls.length]).toEqual([null, 0]);
     held.mockReturnValue(false);
-    await vi.waitFor(() => expect(told(s)).not.toBeNull());
+    await vi.waitFor(() => expect(told(s)).not.toBeNull(), { timeout: 3000 });
     expect(told(s)!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Ketchup records how you draw, so that you can watch it again or share it as a video: under Time-lapse in the project menu. The recording stays on this device. OK Don\'t record');
     await vi.waitFor(async () => expect(await headers(backend)).toEqual([{ on: true, frames: [2] }]));
     // It stays until it is answered, and the drawing goes on.
@@ -69,6 +69,83 @@ describe('the first notice', () => {
     await recorded(again);
     await later(30);
     expect(told(again)).toBeNull();
+  });
+
+  /** A dot on the canvas, as far as its presses go. */
+  function dot(s: App) {
+    const e = (type: string) => Object.assign(new Event(type, { bubbles: true, composed: true }), { pointerId: 5, pointerType: 'touch', isPrimary: true, buttons: 0 });
+    s.app.canvas.dispatchEvent(e('pointerdown'));
+    s.app.canvas.dispatchEvent(e('pointerup'));
+  }
+
+  it('waits until nothing has been pressed for two seconds, and nothing is stored before that', async () => {
+    const backend = await backendOf(), s = await start(backend);
+    await firstPicture(s);
+    for (let n = 1; n <= 4; n++) {
+      s.draw(n);
+      dot(s);
+      await later(300);
+      expect(told(s)).toBeNull();
+    }
+    const from = performance.now();
+    dot(s);
+    await s.save();
+    await s.app._storeTimeLapse();
+    expect(await headers(backend)).toEqual([]);
+    await vi.waitFor(() => expect(told(s)).not.toBeNull(), { timeout: 4000 });
+    expect(performance.now() - from).toBeGreaterThan(1950);
+    // All there was until then is in it.
+    await vi.waitFor(async () => expect(await headers(backend)).toEqual([{ on: true, frames: [5] }]));
+  });
+
+  it('isn’t answered by a hand that draws: presses go through it as it comes, as it moves and between strokes', async () => {
+    const s = await start(await backendOf()), passes = () => told(s)!.classList.contains('passes');
+    const rests = () => vi.waitFor(() => expect(passes()).toBe(false)), app = s.app.constructor, lasts = app.PASSES_FOR;
+    // (No need to wait for a second each time.)
+    onTestFinished(() => { app.PASSES_FOR = lasts; });
+    app.PASSES_FOR = 200;
+    await drawnAndTold(s);
+    expect(passes()).toBe(true);
+    await rests();
+    dot(s);
+    expect(passes()).toBe(true);
+    await rests();
+    // Something else is said, and it stands elsewhere.
+    vi.spyOn(told(s)!, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 20, 300, 80));
+    s.app._say('Something else');
+    await s.app.updateComplete;
+    expect(passes()).toBe(true);
+    await rests();
+    // Not where it only is drawn anew.
+    s.app._say('');
+    await s.app.updateComplete;
+    expect(passes()).toBe(false);
+    // While a pen is down a palm may be too.
+    const held = vi.spyOn(s.app.canvas, 'isHeld', 'get').mockReturnValue(true);
+    dot(s);
+    await later(500);
+    expect(passes()).toBe(true);
+    held.mockReturnValue(false);
+    await rests();
+  });
+
+  it('comes the next time where the page was closed before: nothing of that time is stored but the drawing, and what follows is recorded', async () => {
+    const backend = await backendOf(), s = await start(backend);
+    await firstPicture(s);
+    dot(s);
+    s.draw(1);
+    await recorded(s);
+    await s.save();
+    window.dispatchEvent(new Event('pagehide'));
+    await settle();
+    s.app.remove();
+    await settle();
+    expect(await headers(backend)).toEqual([]);
+    const again = await start(backend);
+    expect(again.app.canvas.getHistory()).toHaveLength(1);
+    await firstPicture(again);
+    await drawnAndTold(again, 2);
+    await vi.waitFor(async () => expect(await film(backend, again.app._currentProject.id)).toEqual([[1], [1, 2]]));
   });
 
   it('has nothing recorded where it is refused: what there is goes, of drawings left before it was answered too, and what is said of it stays for six seconds', async () => {

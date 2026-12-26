@@ -377,6 +377,11 @@ export class DrawingApp extends LitElement {
       gap: 8px;
       width: max-content;
       max-width: calc(100% - 32px);
+      pointer-events: none;
+    }
+
+    .notices > * {
+      pointer-events: auto;
     }
 
     .notice {
@@ -408,6 +413,10 @@ export class DrawingApp extends LitElement {
     .telling {
       box-sizing: border-box;
       max-width: 42rem;
+    }
+
+    .telling.passes {
+      pointer-events: none;
     }
 
     .telling .notice-action {
@@ -4686,6 +4695,7 @@ export class DrawingApp extends LitElement {
       this._dismissForms();
     }
     if (this._tellsOfRecording) this._watchTelling();
+    this._followTelling();
     // Nor is a document exported that is on its way out (a switch included).
     if (this._readOnly || this._handingOver || this._switching || this._replacing) this._exportDialog?.dismiss();
   }
@@ -4815,6 +4825,13 @@ export class DrawingApp extends LitElement {
   private _toldFor = 0;
   /** After so many it counts as read, and doesn't come back. */
   private static readonly READ_AFTER = 10;
+  /** It comes once nothing has been pressed for so long: between two strokes of hatching or writing it would be in the way. */
+  private static readonly TELLS_AFTER = 2000;
+  /** For so long after it came or moved, and after each press on the canvas, presses go through it. */
+  private static readonly PASSES_FOR = 1000;
+  private _passingTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Where it was last. */
+  private _toldAt = '';
 
   /** They have what they need to decide, in the notice or by looking at a recording: it goes, and what was recorded until then is like all else. */
   private _answered(change: Partial<TimeLapseSettings> = {}) {
@@ -4839,13 +4856,39 @@ export class DrawingApp extends LitElement {
     return this._isTelling && !this._state.childMode && !this._readOnly && !this._switching && !this._replacing;
   }
 
-  /** Tells them, unless they know; not under a hand that draws. (Of what a host records it is the host's to tell them.) */
+  /** Tells them, unless they know, in the first pause that they make. (Of what a host records it is the host's to tell them.) */
   private _tellOfRecording = () => {
     if (this.embedded || this._isTelling || this._timeLapseSettings.told || !this._recorder?.hasUnstored) return;
     this._stopTellingTimer();
-    if (this.canvas.isHeld) this._tellingTimer = setTimeout(this._tellOfRecording, 200);
+    const lacks = DrawingApp.TELLS_AFTER - this.canvas.quietFor;
+    if (lacks > 0) this._tellingTimer = setTimeout(this._tellOfRecording, Math.max(200, lacks));
     else this._isTelling = true;
   };
+
+  /**
+   * Has presses go through that notice to the canvas for a moment. Whoever
+   * draws while it comes, moves or stands there means the drawing, and must
+   * neither answer it with a dot nor lose that.
+   */
+  private _letThrough = () => {
+    const notice = this._isTelling ? this.renderRoot.querySelector('.telling') : null;
+    if (!notice) return;
+    clearTimeout(this._passingTimer);
+    notice.classList.add('passes');
+    this._passingTimer = setTimeout(() => {
+      // (A palm may come down beside a pen.)
+      if (this.canvas?.isHeld) this._letThrough();
+      else notice.classList.remove('passes');
+    }, DrawingApp.PASSES_FOR);
+  };
+
+  /** Finds out whether that notice has come or moved, or its buttons have. */
+  private _followTelling() {
+    const box = this._tellsOfRecording ? this.renderRoot.querySelector('.telling')?.getBoundingClientRect() : null, at = box ? [box.x, box.y, box.width, box.height].join() : '';
+    if (at === this._toldAt) return;
+    this._toldAt = at;
+    this._letThrough();
+  }
 
   private _stopTellingTimer() {
     clearTimeout(this._tellingTimer);
@@ -6317,6 +6360,7 @@ export class DrawingApp extends LitElement {
       for (const entry of entries) {
         this._updateMobileLayout(entry.contentRect.width);
       }
+      this._followTelling();
     });
     this._mobileObserver.observe(this);
     this.addEventListener('keydown', this._onKeyDownCapture, true);
@@ -6843,6 +6887,8 @@ export class DrawingApp extends LitElement {
             .covered=${adjusted && !isSheet ? AdjustmentEditor.COVERS : 0}
             .newTrace=${this._newTrace}
             ?inert=${this._readOnly || this._switching || this._replacing}
+            @pointerdown=${this._letThrough}
+            @pointerup=${this._letThrough}
             @history-change=${this._onHistoryChange}
             @picture-whole=${() => this._recorder?.pictureIsWhole()}
             @selection-change=${this._onSelectionChange}

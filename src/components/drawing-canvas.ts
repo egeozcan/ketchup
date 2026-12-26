@@ -1853,6 +1853,11 @@ export class DrawingCanvas extends LitElement {
     return this._pointers.size > 0 || this._heldPointers.any;
   }
 
+  /** For how many ms none has been. */
+  public get quietFor(): number {
+    return this.isHeld ? 0 : this._heldPointers.quietFor;
+  }
+
   /** Whether the layers hold all there is to see of the drawing, and nobody is about to change them: nothing is held, floats, is being filled or set. */
   public get isSettled(): boolean {
     return !this.isHeld && !this._drawing && !this._move
