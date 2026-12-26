@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import type { FilmSource } from '../src/time-lapse/film.ts';
+import { installFakeEncoder } from './fake-encoder.ts';
+import { readMp4 } from './mp4-reader.ts';
 import { FakeChannel, fakeLocks } from './tabs.ts';
 import { film, recorded, switchRecording } from './time-lapse-editor.ts';
 import { backendOf, installWholeApp, settle, start } from './whole-app.ts';
@@ -279,6 +281,53 @@ describe('the viewer', () => {
     s.app._stranded = true;
     s.app._projectCommand('time-lapse');
     expect([say.mock.calls, s.app._timeLapseDialog.open]).toEqual([[['First keep or discard the changes on screen']], false]);
+  });
+});
+
+describe('a video', () => {
+  const exporting = async (s: App) => {
+    s.app._requestSave();
+    await s.app.updateComplete;
+    const dialog = s.app._exportDialog;
+    await dialog.updateComplete;
+    return { dialog, button: () => dialog.shadowRoot.querySelector('.time-lapse') as HTMLButtonElement | null };
+  };
+
+  it('is offered with the exports once something is recorded, and is of all of it', async () => {
+    const fake = installFakeEncoder(), s = await start(await backendOf());
+    await firstPicture(s);
+    let { dialog, button } = await exporting(s);
+    expect([dialog.open, button()]).toEqual([true, null]);
+    dialog.dismiss();
+    s.draw(1);
+    await recorded(s);
+    ({ dialog, button } = await exporting(s));
+    button()!.click();
+    const viewer = s.app._timeLapseDialog, footer = () => viewer.shadowRoot.querySelector('footer');
+    expect([dialog.open, viewer.open]).toEqual([false, true]);
+    await vi.waitFor(() => expect(viewer._view).toBe('film'));
+    await viewer.updateComplete;
+    footer().querySelector('.primary').click();
+    await vi.waitFor(() => expect(viewer._video?.is).toBe('made'), { timeout: 5000 });
+    expect(viewer._video.file.name).toBe(`${s.app._currentProject.name} time-lapse.mp4`);
+    expect(fake.frames.length).toBe(Math.round(viewer._film.length * 30));
+    expect(readMp4(new Uint8Array(await viewer._video.file.arrayBuffer())).samples).toHaveLength(fake.frames.length);
+    expect(fake.open()).toBe(0);
+  });
+
+  it('is called off as the drawing goes to another tab', async () => {
+    const fake = installFakeEncoder(), s = await start(await backendOf());
+    // One that gets nowhere.
+    vi.spyOn((globalThis as any).VideoEncoder.prototype, 'encode').mockImplementation(function (this: any) { this.encodeQueueSize++; });
+    s.draw(1);
+    await recorded(s);
+    const { dialog } = await watch(s);
+    dialog._makeVideo();
+    await vi.waitFor(() => expect(fake.encoders[0]?.encodeQueueSize).toBe(4));
+    s.app._readOnly = true;
+    await s.app.updateComplete;
+    await vi.waitFor(() => expect(fake.open()).toBe(0));
+    expect([dialog.open, dialog._video]).toEqual([false, null]);
   });
 });
 

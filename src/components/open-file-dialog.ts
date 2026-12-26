@@ -73,18 +73,6 @@ export class OpenFileDialog extends EditorDialog {
     p + p {
       margin-top: 0.75rem;
     }
-    .bar {
-      height: 0.375rem;
-      overflow: hidden;
-      border-radius: 0.1875rem;
-      background: #1e1e1e;
-    }
-    .bar div {
-      height: 100%;
-      border-radius: inherit;
-      background: #5b8cf7;
-      transition: width 0.15s linear;
-    }
     .step {
       min-height: 1.4em;
       color: #aaa;
@@ -526,9 +514,7 @@ export class OpenFileDialog extends EditorDialog {
         <button type="button" class="primary" @click=${() => this._apply()}>Open</button>` : closeAlone);
     }
     return face(html`
-      <div class="bar" role="progressbar" aria-label=${this._title} aria-valuemin="0" aria-valuemax="100" aria-valuenow=${Math.round(this._share * 100)}>
-        <div style="width: ${this._share * 100}%"></div>
-      </div>
+      ${this._renderBar(this._title, this._share)}
       <p class="step" aria-hidden="true">${this._step}</p>
     `, html`<button type="button" class="cancel" aria-disabled=${this._isStopping} @click=${() => this._cancel()}>${this._isStopping ? 'Stopping\u2026' : 'Cancel'}</button>`);
   }

@@ -3,7 +3,10 @@ import { clockTime, spokenTime, TimeLapseDialog, type TimeLapseViewing } from '.
 import type { FilmSource } from '../src/time-lapse/film.ts';
 import type { Picture } from '../src/time-lapse/picture-codec.ts';
 import type { TimeLapseSettings } from '../src/time-lapse/settings.ts';
+import type { MadeVideo } from '../src/time-lapse/video/make-video.ts';
+import { FileProblem, NO_VIDEO_ENCODER, VIDEO_NOT_FINISHED } from '../src/files/file-problem.ts';
 import * as helpers from '../src/utils/canvas-helpers.ts';
+import { NotLoaded } from '../src/utils/load-part.ts';
 import { installStreams, polyfillModalDialogs } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { Recording, pathAlong, type Colour } from './time-lapse-recording.ts';
@@ -53,7 +56,8 @@ async function opened(source: FilmSource | Promise<FilmSource>, { settings = {} 
   const changes = { record: vi.fn((on: boolean) => { dialog.recording = { on, hasSteps: true }; }), delete: vi.fn(async (): Promise<'deleted' | 'kept' | 'failed'> => 'deleted') };
   const recordNew = vi.fn((record: boolean) => { dialog.settings = { ...dialog.settings, record }; });
   const remember = vi.fn(look => { dialog.settings = { ...dialog.settings, ...look }; });
-  dialog.show({ name: 'Dragon', page: { width: 20, height: 16 }, open: async () => ({ source: await source, last }), changes, recordNew, remember, ...viewing });
+  const reload = vi.fn(), videos = vi.fn(async (): Promise<any> => ({ makeVideo: vi.fn() }));
+  dialog.show({ name: 'Dragon', page: { width: 20, height: 16 }, open: async () => ({ source: await source, last }), changes, recordNew, remember, videos, reload, ...viewing });
   const root: ShadowRoot = dialog.shadowRoot, $ = <E extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<E>(selector)!;
   if (view) await vi.waitFor(() => expect(dialog._view).toBe(view));
   const settle = async () => {
@@ -63,10 +67,12 @@ async function opened(source: FilmSource | Promise<FilmSource>, { settings = {} 
   };
   await settle();
   return {
-    dialog, root, $, changes, recordNew, remember, settle,
+    dialog, root, $, changes, recordNew, remember, reload, settle,
     button: (name: string) => [...root.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === name) as HTMLButtonElement,
     chip: (text: string) => [...root.querySelectorAll('label.chip')].find(c => c.textContent!.trim().startsWith(text))!.querySelector('input')!,
     text: () => $('.body').textContent!.replace(/\s+/g, ' ').trim(),
+    /** What the footer says, and its buttons, one that can't be used in brackets. */
+    foot: () => [$('.video')?.textContent!.replace(/\s+/g, ' ').trim() ?? '', ...[...root.querySelectorAll('footer button')].map(b => (b.getAttribute('aria-disabled') === 'true' ? `(${b.textContent!.trim()})` : b.textContent!.trim()))],
     said: () => $('.sr-only[role=status]').textContent,
     scrubber: () => $<HTMLInputElement>('input[type=range]'),
     canvas: () => $<HTMLCanvasElement>('.stage canvas'),
@@ -421,5 +427,215 @@ describe('Recording', () => {
     expect(s.$('summary').textContent).toMatch(/^Recording\d+ bytes$/);
     const none = await opened({ records: [], record: async () => null }, { changes: null, on: null, view: 'empty' });
     expect(none.text()).toContain('Nothing of this drawing is recorded yet.');
+  });
+});
+
+describe('Make video', () => {
+  /** A `makeVideo` whose end is up to the test. */
+  function maker() {
+    const calls: { of: any; signal: AbortSignal; onProgress: (done: number, total: number) => void; done: (made: Partial<MadeVideo>) => void; fail: (error: unknown) => void }[] = [];
+    const makeVideo = vi.fn((of: any, { signal, onProgress }: any) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason));
+      calls.push({ of, signal, onProgress, done: made => resolve({ file: new Blob([new Uint8Array(4_200_000)], { type: 'video/mp4' }), width: 1080, height: 1350, seconds: 30, playsAnywhere: true, ...made }), fail: reject });
+    }));
+    return { calls, videos: vi.fn(async () => ({ makeVideo }) as any) };
+  }
+  const called = async (calls: unknown[], n = 1) => vi.waitFor(() => expect(calls).toHaveLength(n));
+  /** What the browser makes of the key. */
+  const escape = (s: { $: (selector: string) => HTMLElement }) => { s.$('dialog').dispatchEvent(new Event('cancel', { cancelable: true })); };
+  const share = (canShare = true) => {
+    const share = vi.fn(async (_: ShareData) => {});
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' }));
+    vi.stubGlobal('navigator', Object.create(navigator, { canShare: { value: () => canShare }, share: { value: share } }));
+    return share;
+  };
+  beforeEach(() => { vi.stubGlobal('VideoEncoder', class {}); });
+
+  it('makes one of what plays, says how far it is, and has it to download', async () => {
+    const { calls, videos } = maker(), last = { width: 20, height: 16, data: new Uint8ClampedArray(20 * 16 * 4).fill(255) }, s = await opened(await drawn(40), { videos, last });
+    expect(s.foot()).toEqual(['', 'Close', 'Make video']);
+    expect(s.text()).toContain('The video shows everything that was on the page as you drew, also what was painted over, hidden or deleted since.');
+    s.button('Make video').focus();
+    s.button('Make video').click();
+    await s.settle();
+    await called(calls);
+    // Both at a time would take twice as long.
+    expect(s.button('Play')).toBeDefined();
+    expect(s.foot()).toEqual(['Making the video… 0%', 'Cancel']);
+    expect([s.said(), s.root.activeElement]).toEqual(['Making the video', s.button('Cancel')]);
+    expect(calls[0].of).toMatchObject({ seconds: 30, background: 255, last: { width: 20, height: 16 } });
+    expect(calls[0].of.source.records).toHaveLength(1);
+    calls[0].onProgress(427, 1000);
+    await s.settle();
+    expect([s.foot()[0], s.$('.bar').getAttribute('aria-valuenow'), s.said()]).toEqual(['Making the video… 42%', '42', 'Making the video']);
+
+    calls[0].done({});
+    await vi.waitFor(() => expect(s.foot()).toEqual(['MP4 · 1080 × 1350 · 0:30 · 4.2 MB', 'Close', 'Download']));
+    expect([s.said(), s.root.activeElement]).toEqual(['Video ready, 4.2 MB', s.button('Download')]);
+    const files: File[] = [];
+    vi.stubGlobal('URL', Object.assign(Object.create(URL), { createObjectURL: (file: File) => { files.push(file); return 'blob:it'; }, revokeObjectURL() {} }));
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    s.button('Download').click();
+    await s.settle();
+    expect(files.map(({ name, size, type }) => [name, size, type])).toEqual([['Dragon time-lapse.mp4', 4_200_000, 'video/mp4']]);
+    expect(s.foot()[0]).toBe('MP4 · 1080 × 1350 · 0:30 · 4.2 MBSaved “Dragon time-lapse.mp4”. Look in your downloads.');
+    expect([s.dialog.open, s.said()]).toEqual([true, 'Saved “Dragon time-lapse.mp4”. Look in your downloads.']);
+  });
+
+  it('is there again for another film, and what was made of the one before is gone', async () => {
+    const { calls, videos } = maker(), s = await opened(await drawn(40, NOTHING), { videos });
+    s.button('Make video').click();
+    await called(calls);
+    // While it is made as well as after.
+    s.chip('15 s').click();
+    await s.settle();
+    expect([calls[0].signal.aborted, s.foot(), s.said()]).toEqual([true, ['', 'Close', 'Make video'], '']);
+    s.button('Make video').click();
+    await called(calls, 2);
+    expect(calls[1].of.seconds).toBe(15);
+    calls[1].done({});
+    await vi.waitFor(() => expect(s.button('Download')).toBeDefined());
+    s.chip('Black').click();
+    await s.settle();
+    expect(s.foot()).toEqual(['', 'Close', 'Make video']);
+    // The film on black needn't be there yet.
+    s.button('Make video').click();
+    await called(calls, 3);
+    expect(calls[2].of.background).toBe(0);
+    s.dialog.dismiss();
+    expect(calls[2].signal.aborted).toBe(true);
+  });
+
+  it('is called off by Cancel or Escape, which leaves the dialog open', async () => {
+    const { calls, videos } = maker(), s = await opened(await drawn(40), { videos });
+    for (const [n, stop] of [async () => s.button('Cancel').click(), async () => escape(s)].entries()) {
+      s.button('Make video').focus();
+      s.button('Make video').click();
+      await called(calls, n + 1);
+      await s.settle();
+      await stop();
+      await s.settle();
+      expect([calls[n].signal.aborted, s.dialog.open, s.foot(), s.root.activeElement]).toEqual([true, true, ['', 'Close', 'Make video'], s.button('Make video')]);
+      calls[n].onProgress(1, 2);
+    }
+    await s.settle();
+    expect(s.foot()).toEqual(['', 'Close', 'Make video']);
+    escape(s);
+    expect(s.dialog.open).toBe(false);
+  });
+
+  it('can be called off, and pressed again, before what makes them is there', async () => {
+    const { calls, videos } = maker(), waits: (() => void)[] = [], s = await opened(await drawn(40), {
+      videos: () => new Promise(resolve => { waits.push(() => resolve(videos())); }),
+    });
+    s.button('Make video').click();
+    await s.settle();
+    s.button('Cancel').click();
+    await s.settle();
+    s.button('Make video').click();
+    await s.settle();
+    for (const go of waits) go();
+    await called(calls);
+    await s.settle();
+    expect([calls.length, calls[0].signal.aborted, s.foot()[0]]).toEqual([1, false, 'Making the video… 0%']);
+  });
+
+  it('shares it where the device can, and says why if that fails', async () => {
+    const sharing = share(), { calls, videos } = maker(), s = await opened(await drawn(40), { videos });
+    s.button('Make video').click();
+    await called(calls);
+    calls[0].done({});
+    await vi.waitFor(() => expect(s.foot().slice(1)).toEqual(['Close', 'Share…', 'Download']));
+    const after = async () => {
+      s.button('Share…').click();
+      await vi.waitFor(() => expect(s.dialog._isSharing).toBe(false));
+      await s.settle();
+      return s.foot()[0].replace(/.*MB/, '');
+    };
+    expect(await after()).toBe('');
+    expect(sharing.mock.calls[0][0].files!.map(({ name, type }) => [name, type])).toEqual([['Dragon time-lapse.mp4', 'video/mp4']]);
+    for (const [name, says] of [['AbortError', ''], ['NotAllowedError', 'The video is ready now. Press Share again.'], ['DataError', 'Couldn\'t share the video. Download it instead.']]) {
+      sharing.mockRejectedValueOnce(new DOMException('No', name));
+      expect(await after()).toBe(says);
+    }
+  });
+
+  it('isn’t shared where the device can’t', async () => {
+    share(false);
+    const { calls, videos } = maker(), s = await opened(await drawn(40), { videos });
+    s.button('Make video').click();
+    await called(calls);
+    calls[0].done({ playsAnywhere: false });
+    // VP9.
+    await vi.waitFor(() => expect(s.foot()).toEqual(['MP4 · 1080 × 1350 · 0:30 · 4.2 MBSome apps can\'t play this video.', 'Close', 'Download']));
+  });
+
+  it('wants a shorter length for a film of more than ten minutes', async () => {
+    const { videos } = maker(), s = await opened(await drawn(700), { videos, settings: { seconds: null } });
+    expect(s.dialog._film.length).toBeGreaterThan(600);
+    expect(s.foot()).toEqual(['Choose a shorter length to make a video.', 'Close', '(Make video)']);
+    s.button('Make video').click();
+    await s.settle();
+    expect([videos.mock.calls.length, s.said()]).toEqual([0, 'Choose a shorter length to make a video.']);
+    s.chip('1 min').click();
+    await s.settle();
+    expect(s.foot()).toEqual(['', 'Close', 'Make video']);
+  });
+
+  it('isn’t there where the browser has no encoder, or turns out to have none for this', async () => {
+    const NONE = 'This browser can\'t make videos. Chrome, Edge, Safari 16.4 or later, and Firefox on a computer can.';
+    const { calls, videos } = maker(), s = await opened(await drawn(40), { videos });
+    s.button('Make video').click();
+    await called(calls);
+    calls[0].fail(new FileProblem(NO_VIDEO_ENCODER));
+    await vi.waitFor(() => expect(s.foot()).toEqual([NONE, 'Close']));
+    expect(s.text()).not.toContain('The video shows');
+    s.chip('15 s').click();
+    await s.settle();
+    expect(s.foot()).toEqual([NONE, 'Close']);
+    vi.stubGlobal('VideoEncoder', undefined);
+    expect((await opened(await drawn(40), { videos })).foot()).toEqual([NONE, 'Close']);
+  });
+
+  it('can be tried again after a failure, or the app reloaded where it was updated meanwhile', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { calls, videos } = maker(), s = await opened(await drawn(40), { videos });
+    s.button('Make video').focus();
+    s.button('Make video').click();
+    await called(calls);
+    calls[0].fail(new FileProblem(VIDEO_NOT_FINISHED));
+    await vi.waitFor(() => expect(s.foot()).toEqual(['The video couldn\'t be finished. Try again.', 'Close', 'Try again']));
+    expect([s.$('.video [role=alert]') !== null, s.root.activeElement]).toEqual([true, s.button('Try again')]);
+    videos.mockRejectedValueOnce(new NotLoaded('No connection', false, 0));
+    s.button('Try again').click();
+    await vi.waitFor(() => expect(s.foot()).toEqual(['No connection', 'Close', 'Try again']));
+    videos.mockRejectedValueOnce(new NotLoaded('Reload it', true, 0));
+    s.button('Try again').click();
+    await vi.waitFor(() => expect(s.foot()).toEqual(['Reload it', 'Close', 'Reload']));
+    s.button('Reload').click();
+    expect(s.reload).toHaveBeenCalledOnce();
+    // What nobody foresaw is a failure like the others.
+    s.chip('15 s').click();
+    await s.settle();
+    videos.mockRejectedValueOnce(new TypeError('x is undefined'));
+    s.button('Make video').click();
+    await vi.waitFor(() => expect(s.foot()[0]).toBe('The video couldn\'t be finished. Try again.'));
+  });
+
+  it('waits until the film is there, and goes with it', async () => {
+    let come!: (source: FilmSource) => void;
+    const { calls, videos } = maker(), s = await opened(new Promise<FilmSource>(resolve => { come = resolve; }), { videos, view: 'reading' });
+    expect(s.foot()).toEqual(['', 'Close', '(Make video)']);
+    s.button('Make video').click();
+    expect(videos).not.toHaveBeenCalled();
+    come(await drawn(40));
+    await vi.waitFor(() => expect(s.dialog._view).toBe('film'));
+    await s.settle();
+    s.button('Make video').click();
+    await called(calls);
+    s.button('Delete time-lapse…').click();
+    await vi.waitFor(() => expect(s.dialog._view).toBe('empty'));
+    await s.settle();
+    expect([calls[0].signal.aborted, s.foot()]).toEqual([true, ['', 'Close']]);
   });
 });

@@ -1,15 +1,18 @@
-import { css, html, type PropertyValues } from 'lit';
+import { css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import type { DrawingContextValue } from '../contexts/drawing-context.js';
-import { quoted } from '../files/file-problem.js';
-import { Film, onBackground, type FilmSource } from '../time-lapse/film.js';
+import { FileProblem, NO_VIDEO_ENCODER, VIDEO_NOT_FINISHED, quoted } from '../files/file-problem.js';
+import { Film, onBackground, type FilmOptions, type FilmSource } from '../time-lapse/film.js';
 import { enlargement, recordingSize, type Picture } from '../time-lapse/picture-codec.js';
 import { hasSteps } from '../time-lapse/recorder.js';
 import { LENGTHS, type TimeLapseSettings } from '../time-lapse/settings.js';
 import { timeline } from '../time-lapse/timeline.js';
+import type * as Videos from '../time-lapse/video/make-video.js';
 import { canCompress, freeCanvas } from '../utils/canvas-helpers.js';
-import { formatFileSize } from '../utils/export-image.js';
+import { canShareFile, downloadFile, shareFile } from '../utils/download.js';
+import { exportFileBaseName, formatFileSize } from '../utils/export-image.js';
+import { NotLoaded } from '../utils/load-part.js';
 import { EditorDialog } from './editor-dialog.js';
 
 /** What a film is made of. */
@@ -38,6 +41,10 @@ export interface TimeLapseViewing {
   recordNew: (on: boolean) => void;
   /** Has the next film be as this one. */
   remember: (look: Partial<Look>) => void;
+  /** Loads what makes videos. Fails with a `NotLoaded` where that can't be had. */
+  videos: () => Promise<typeof Videos>;
+  /** Reloads the app, once its work is stored. */
+  reload: () => void;
 }
 
 type Look = Pick<TimeLapseSettings, 'seconds' | 'background'>;
@@ -46,6 +53,16 @@ type Look = Pick<TimeLapseSettings, 'seconds' | 'background'>;
 const STEP = 1, PAGE = 5;
 /** What the film goes on by between two frames at the most: not by all the time that the page was hidden for. */
 const MOST_STEP = 0.1;
+/** The longest film that a video is made of, in seconds: that takes a while, and room. */
+const LONGEST_VIDEO = 600;
+const VIDEO_TOO_LONG = 'Choose a shorter length to make a video.';
+
+/** The video of the film as it is now: how far it is, what came of it, or why there is none. */
+type Video =
+  | { is: 'made'; file: File; facts: string; note: string }
+  | { is: 'making'; percent: number }
+  | { is: 'missing'; problem: FileProblem };
+
 const NO_SETTINGS: TimeLapseSettings = { record: false, told: false, seconds: null, background: 'white' };
 
 /** A time in the film as a clock has it: 0:12, 14:20, 1:02:03. */
@@ -315,6 +332,33 @@ export class TimeLapseDialog extends EditorDialog {
     .chip.delete {
       color: #ff9d9d;
     }
+    footer {
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    /* What there is to say of the video, beside its buttons. (Two lines take no more room than these.) */
+    .video {
+      flex: 1 1 14rem;
+      min-width: 0;
+      margin-right: 0.5rem;
+      color: #aaa;
+      font-size: 0.8125rem;
+      line-height: 1.125rem;
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: anywhere;
+    }
+    .video p {
+      margin: 0;
+    }
+    .video .bar + p {
+      margin-top: 0.375rem;
+    }
+    .video .facts {
+      color: #eee;
+    }
+    .video .problem {
+      color: #ff9d9d;
+    }
     .sr-only {
       position: absolute;
       width: 1px;
@@ -325,6 +369,13 @@ export class TimeLapseDialog extends EditorDialog {
     }
 
     @media (max-width: 600px) {
+      .video {
+        flex-basis: 100%;
+        /* As high while it is made as once it is there: the picture above goes up and down with it. */
+        min-height: 1.875rem;
+        margin-right: 0;
+        align-content: center;
+      }
       .choice-row {
         display: block;
       }
@@ -441,6 +492,7 @@ export class TimeLapseDialog extends EditorDialog {
   @state() private _isDamaged = false;
   /** Whether what is see-through has to lie on something. */
   @state() private _isSeeThrough = false;
+  @state() private _video: Video | null = null;
   /** For screen readers. */
   @state() private _said = '';
 
@@ -449,6 +501,11 @@ export class TimeLapseDialog extends EditorDialog {
 
   private _parts: FilmParts | null = null;
   private _film: Film | null = null;
+  /** What it lies on and ends with, once it has begun. */
+  private _shown: Pick<FilmOptions, 'background' | 'last'> | null = null;
+  private _begun: Promise<void> = Promise.resolve();
+  private _making: AbortController | null = null;
+  private _isSharing = false;
   /** Another one for each opening, and each film that is made. */
   private _turn = 0;
   private _frame = 0;
@@ -470,7 +527,9 @@ export class TimeLapseDialog extends EditorDialog {
   protected override _close() {
     this._stop();
     this._closeFilm();
-    this._viewing = this._parts = null;
+    this._endVideo();
+    this._video = null;
+    this._viewing = this._parts = this._shown = null;
     this._view = 'reading';
     this._second = this._spokenSecond = this._length = this._bytes = 0;
     this._isSeeThrough = this.larger = false;
@@ -478,9 +537,10 @@ export class TimeLapseDialog extends EditorDialog {
     super._close();
   }
 
-  /** Escape goes back from the large view first. */
+  /** Escape goes back from the large view first, and calls a video off that is being made. */
   protected override _cancel() {
     if (this.larger) this._setLarger(false);
+    else if (this._making) this._endVideo();
     else super._cancel();
   }
 
@@ -489,8 +549,8 @@ export class TimeLapseDialog extends EditorDialog {
 
   protected override updated(changed: PropertyValues) {
     super.updated(changed);
-    // *Record from now on* goes once it is on.
-    if (changed.has('recording')) this._keepFocus();
+    // *Record from now on* goes once it is on, and the video's buttons follow each other.
+    if (changed.has('recording') || changed.has('_video')) this._keepFocus();
   }
 
   // ── The film ──────────────────────────────────────────────
@@ -506,7 +566,7 @@ export class TimeLapseDialog extends EditorDialog {
       this._bytes = records.reduce((sum, { bytes }) => sum + bytes, 0);
       if (!hasSteps(records)) return this._showNothing('empty');
       this._asDrawn = timeline(records, null).length;
-      await this._begin(this._look.background, film => (this._plays ? 0 : film.length));
+      await (this._begun = this._begin(this._look.background, film => (this._plays ? 0 : film.length)));
     } catch (error) {
       if (turn !== this._turn) return;
       console.error('A time-lapse can\'t be shown:', error);
@@ -519,10 +579,10 @@ export class TimeLapseDialog extends EditorDialog {
     this._closeFilm();
     const turn = this._turn, { source, last } = this._parts!, level = background === 'white' ? 255 : 0;
     await this.updateComplete;
-    const end = last && onBackground(last, level);
+    const end = last && onBackground(last, level), shown = this._shown = { background: level, last: end && end.picture };
     if (turn !== this._turn) return;
     let paint: ((rect: { x: number; y: number; w: number; h: number }) => void) | null = null;
-    const film = this._film = new Film(source, { seconds: this._seconds, background: level, last: end && end.picture, show: rect => paint?.(rect) });
+    const film = this._film = new Film(source, { ...shown, seconds: this._seconds, show: rect => paint?.(rect) });
     await film.seek(0);
     if (turn !== this._turn) return;
     this._isSeeThrough = film.isSeeThrough || end?.isSeeThrough === true;
@@ -547,6 +607,7 @@ export class TimeLapseDialog extends EditorDialog {
   private async _showNothing(why: 'empty' | 'unable' | 'failed') {
     this._stop();
     this._closeFilm();
+    this._endVideo();
     if (this._canvas) freeCanvas(this._canvas);
     this.larger = false;
     this._view = why;
@@ -556,7 +617,7 @@ export class TimeLapseDialog extends EditorDialog {
 
   /** What had the keyboard may have gone, and it must not go to the page behind. */
   private _keepFocus() {
-    if (this.open && !this.shadowRoot!.activeElement) this.renderRoot.querySelector<HTMLElement>('footer button')?.focus();
+    if (this.open && !this.shadowRoot!.activeElement) (this.renderRoot.querySelector<HTMLElement>('footer .primary') ?? this.renderRoot.querySelector<HTMLElement>('footer button'))?.focus();
   }
 
   private _closeFilm() {
@@ -678,6 +739,7 @@ export class TimeLapseDialog extends EditorDialog {
   private async _setLength(seconds: number | null) {
     const film = this._film;
     this._choose({ seconds });
+    this._endVideo();
     if (!film) return;
     const there = film.setLength(seconds);
     this._length = film.length;
@@ -687,8 +749,10 @@ export class TimeLapseDialog extends EditorDialog {
 
   private _setBackground(background: 'white' | 'black') {
     this._choose({ background });
+    this._endVideo();
     const { time } = this._film!;
-    void this._begin(background, () => time).catch(error => {
+    this._begun = this._begin(background, () => time);
+    this._begun.catch(error => {
       console.error('A time-lapse can\'t be shown:', error);
       void this._showNothing('failed');
     });
@@ -734,6 +798,83 @@ export class TimeLapseDialog extends EditorDialog {
     }
     this._bytes = 0;
     void this._showNothing('empty');
+  }
+
+  // ── The video ─────────────────────────────────────────────
+
+  /** Calls it off, or drops it, as there is another film now. That there can be none stays so. */
+  private _endVideo() {
+    this._making?.abort();
+    this._making = null;
+    if (this._video?.is === 'making') this._said = '';
+    this._video = this._lacksEncoder ? this._video : null;
+  }
+
+  private get _lacksEncoder(): boolean {
+    return typeof VideoEncoder === 'undefined' || (this._video?.is === 'missing' && this._video.problem.message === NO_VIDEO_ENCODER);
+  }
+
+  private get _isTooLong(): boolean {
+    return Math.round(this._length) > LONGEST_VIDEO;
+  }
+
+  /** Makes a video of just what plays here. */
+  private async _makeVideo() {
+    if (this._view !== 'film' || this._making) return;
+    if (this._isTooLong) {
+      this._said = VIDEO_TOO_LONG;
+      return;
+    }
+    const viewing = this._viewing!, making = this._making = new AbortController(), { signal } = making;
+    // Both at a time would each take twice as long.
+    if (this._plays) this._toggle();
+    this._video = { is: 'making', percent: 0 };
+    this._said = 'Making the video';
+    try {
+      const { makeVideo } = await viewing.videos();
+      // (Its background may only just have been chosen.)
+      await this._begun;
+      signal.throwIfAborted();
+      const { file, width, height, seconds, playsAnywhere } = await makeVideo({ ...this._shown!, source: this._parts!.source, seconds: this._seconds }, {
+        signal,
+        onProgress: (done, total) => {
+          const percent = Math.floor(done / total * 100);
+          if (!signal.aborted && this._video?.is === 'making' && this._video.percent !== percent) this._video = { is: 'making', percent };
+        },
+      });
+      this._video = {
+        is: 'made', file: new File([file], `${exportFileBaseName(viewing.name)} time-lapse.mp4`, { type: file.type }),
+        facts: `MP4 · ${width} × ${height} · ${clockTime(Math.round(seconds))} · ${formatFileSize(file.size)}`, note: playsAnywhere ? '' : 'Some apps can\'t play this video.',
+      };
+      this._said = `Video ready, ${formatFileSize(file.size)}`;
+    } catch (error) {
+      if (signal.aborted) return;
+      if (!(error instanceof FileProblem)) console.error('A video can\'t be made:', error);
+      this._said = '';
+      this._video = { is: 'missing', problem: error instanceof FileProblem ? error : new FileProblem(VIDEO_NOT_FINISHED) };
+    }
+    if (this._making === making) this._making = null;
+  }
+
+  private _note(video: Video & { is: 'made' }, note: string) {
+    // (Another one may be here by now, or none.)
+    if (this._video !== video) return;
+    this._video = { ...video, note };
+    this._said = note;
+  }
+
+  private _download(video: Video & { is: 'made' }) {
+    downloadFile(video.file);
+    this._note(video, `Saved ${quoted(video.file.name)}. Look in your downloads.`);
+  }
+
+  private async _share(video: Video & { is: 'made' }) {
+    if (this._isSharing) return;
+    this._isSharing = true;
+    const came = await shareFile(video.file);
+    this._isSharing = false;
+    if (came === 'late') this._note(video, 'The video is ready now. Press Share again.');
+    else if (came === 'failed') this._note(video, 'Couldn\'t share the video. Download it instead.');
   }
 
   // ── What it looks like ────────────────────────────────────
@@ -822,6 +963,40 @@ export class TimeLapseDialog extends EditorDialog {
     `;
   }
 
+  private _renderFooter() {
+    const close = html`<button type="button" class="cancel" @click=${() => this._close()}>Close</button>`, video = this._video;
+    if (this._view !== 'film' && this._view !== 'reading') return close;
+    const make = (label: string) => html`
+      <button type="button" class="primary" aria-disabled=${this._view === 'reading' || this._isTooLong} @click=${() => this._makeVideo()}>${label}</button>`;
+    if (video?.is === 'making') {
+      return html`
+        <div class="video">
+          ${this._renderBar('Making the video', video.percent / 100)}
+          <p aria-hidden="true">Making the video… ${video.percent}%</p>
+        </div>
+        <button type="button" class="cancel" @click=${() => this._endVideo()}>Cancel</button>
+      `;
+    }
+    if (video?.is === 'made') {
+      return html`
+        <div class="video"><p class="facts">${video.facts}</p>${video.note ? html`<p>${video.note}</p>` : ''}</div>
+        ${close}
+        ${canShareFile(video.file) ? html`<button type="button" class="share" @click=${() => this._share(video)}>Share…</button>` : ''}
+        <button type="button" class="primary" @click=${() => this._download(video)}>Download</button>
+      `;
+    }
+    if (this._lacksEncoder) return html`<div class="video"><p role=${video ? 'alert' : nothing}>${NO_VIDEO_ENCODER}</p></div>${close}`;
+    if (video) {
+      return html`
+        <div class="video"><p class="problem" role="alert">${video.problem.message}</p></div>
+        ${close}
+        ${video.problem instanceof NotLoaded && video.problem.isUpdated
+          ? html`<button type="button" class="primary" @click=${() => this._viewing!.reload()}>Reload</button>` : make('Try again')}
+      `;
+    }
+    return html`${this._isTooLong ? html`<div class="video"><p>${VIDEO_TOO_LONG}</p></div>` : ''}${close}${make('Make video')}`;
+  }
+
   override render() {
     const viewing = this._viewing, isFilm = this._view === 'film' || this._view === 'reading';
     return this._renderDialog('Time-lapse', viewing && quoted(viewing.name), html`${viewing ? html`
@@ -835,11 +1010,13 @@ export class TimeLapseDialog extends EditorDialog {
           ${this._view === 'film' && this._isSeeThrough ? this._renderChoices('background', 'Background', [
             { value: 'white', label: 'White' }, { value: 'black', label: 'Black' },
           ] as const, this._look.background, background => this._setBackground(background)) : ''}
+          ${this._view === 'film' && !this._lacksEncoder ? html`
+            <p class="note">The video shows everything that was on the page as you drew, also what was painted over, hidden or deleted since.</p>` : ''}
           ${this._view === 'unable' ? '' : this._renderRecording(viewing)}
         </div>
       </div>
       <span class="sr-only" role="status">${this._said}</span>
-    ` : ''}`, html`<button type="button" class="cancel" @click=${() => this._close()}>Close</button>`);
+    ` : ''}`, this._renderFooter());
   }
 }
 

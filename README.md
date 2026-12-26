@@ -114,10 +114,10 @@ If the browser's storage is full or a project can't be stored for another reason
 
 ## Watching how a drawing was made
 
-Ketchup records how a drawing comes about: what each step changed in the picture, and for a brush stroke the way it took. **Time-lapse…** in the project menu (on a phone, in *More*) plays it from the first stroke, as long as you like or as it was drawn. Drag the slider to go back and forth. *Larger* fills the window.
+Ketchup records how a drawing comes about: what each step changed in the picture, and for a brush stroke the way it took. **Time-lapse…** in the project menu (on a phone, in *More*) plays it from the first stroke, as long as you like or as it was drawn. Drag the slider to go back and forth. *Larger* fills the window. **Make video** makes an MP4 of just what plays, up to 1080×1920 or 1920×1080 and ten minutes, which you can download or, on a phone, share. The browser makes it on your device: Chrome, Edge, Safari 16.4 or later, and Firefox on a computer can. *Export image* leads there too.
 
-- What you undo isn't in it. Layers, selections and clock times aren't recorded as such, and nothing is while Child Mode is on.
-- The recording stays in this browser, and isn't in anything you export or save to a file.
+- What you undo isn't in it, but what you painted over, hid or deleted later is, and so it is in a video. Layers, selections and clock times aren't recorded as such, and nothing is while Child Mode is on.
+- The recording stays in this browser: it isn't in the images you export, nor in a project you save to a file.
 - Under *Recording* you can turn it off for this drawing or for new ones, see how much room it takes, and delete it. Deleting it leaves the drawing as it is.
 
 Embedded editors record nothing.

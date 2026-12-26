@@ -29,6 +29,8 @@ export interface ExportSource {
   psd: () => Promise<PsdExport>;
   /** Offers the project as a file of its own, which keeps everything. */
   saveCopy: () => void;
+  /** Shows how it was drawn, which can be made a video of. Null where nothing of that is recorded. */
+  timeLapse: (() => void) | null;
   /** Reloads the app, once its work is stored. */
   reload: () => void;
   /** Told the file's name once it has been handed to the browser, as the dialog closes. */
@@ -225,7 +227,7 @@ export class ExportDialog extends LitElement {
       align-items: baseline;
       justify-content: space-between;
     }
-    .size-head button {
+    .size-head button, .time-lapse {
       min-height: 0;
       margin: -6px -8px 0;
       padding: 6px 8px;
@@ -236,9 +238,12 @@ export class ExportDialog extends LitElement {
       text-decoration-color: transparent;
       text-underline-offset: 3px;
     }
-    .size-head button:hover {
+    .size-head button:hover, .time-lapse:hover {
       background: none;
       text-decoration-color: currentColor;
+    }
+    .time-lapse {
+      margin: 4px -8px -6px;
     }
     .custom {
       display: flex;
@@ -506,6 +511,10 @@ export class ExportDialog extends LitElement {
         margin: -14px -8px -4px;
         padding: 15px 8px 13px;
       }
+      .time-lapse {
+        margin: -2px -8px -10px;
+        padding: 14px 8px;
+      }
     }
 
     /* ── Phone: a sheet from the bottom ──────── */
@@ -535,6 +544,10 @@ export class ExportDialog extends LitElement {
       .size-head button {
         margin: -14px -8px -4px;
         padding: 15px 8px 13px;
+      }
+      .time-lapse {
+        margin: -2px -8px -10px;
+        padding: 14px 8px;
       }
       button {
         font-size: 14px;
@@ -1228,6 +1241,7 @@ export class ExportDialog extends LitElement {
               <small>${FORMAT_LABELS.psd.hint}</small>
             </label>
             ${format === 'psd' ? this._renderPsd() : ''}
+            ${this._source!.timeLapse ? html`<button type="button" class="time-lapse" @click=${() => this._leaveFor(this._source!.timeLapse!)}>Make a time-lapse video…</button>` : ''}
           </fieldset>
           ${format === 'png' || format === 'psd' ? '' : html`
             <div class="quality">
@@ -1261,6 +1275,12 @@ export class ExportDialog extends LitElement {
     `;
   }
 
+  /** Closes it for what is a better way. */
+  private _leaveFor(go: () => void) {
+    this._close();
+    go();
+  }
+
   /** What there is to say of a drawing as a PSD, or why there is none. */
   private _renderPsd() {
     const problem = this._psdProblem;
@@ -1276,11 +1296,7 @@ export class ExportDialog extends LitElement {
     }
     return html`
       <ul class="notes" aria-label="What other programs show differently" ?hidden=${!this._psdNotes?.length}>${this._psdNotes?.map(note => html`<li>${note}</li>`)}</ul>
-      <p class="hint">To go on in Ketchup, <button type="button" class="link" @click=${() => {
-        const { saveCopy } = this._source!;
-        this._close();
-        saveCopy();
-      }}>save a copy to a file</button>: that keeps everything.</p>
+      <p class="hint">To go on in Ketchup, <button type="button" class="link" @click=${() => this._leaveFor(this._source!.saveCopy)}>save a copy to a file</button>: that keeps everything.</p>
     `;
   }
 

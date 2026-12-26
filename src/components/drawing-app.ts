@@ -1070,8 +1070,7 @@ export class DrawingApp extends LitElement {
     if (file.size > MAX_ABR_FILE_BYTES) return { ok: false, message: 'That file is too large to import.' };
     try {
       // Only an import needs the .abr reader, so it is loaded then, not with the app.
-      const { planAbrImport, logUnmapped } = await loadPart(
-        () => import('../engine/abr/to-brushes.js'), { purpose: 'import brushes', isUpdated: this._updateReady || this._updateRequired });
+      const { planAbrImport, logUnmapped } = await this._loadPart(() => import('../engine/abr/to-brushes.js'), 'import brushes');
       const plan = await planAbrImport(await file.arrayBuffer(), { onProgress: onProgress && (f => onProgress(0.9 * f)) });
       const group = file.name.replace(/\.[^.]*$/, '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Imported brushes';
       await library.importBrushes({ group, tips: plan.tips, brushes: plan.brushes, patterns: plan.patterns });
@@ -4863,6 +4862,8 @@ export class DrawingApp extends LitElement {
       changes: recorder && { record: on => { void this._recordThis(on); }, delete: () => this._deleteTimeLapse(name) },
       recordNew: on => { void this._recordNew(on); },
       remember: look => this._setTimeLapse(look),
+      videos: () => this._loadPart(() => import('../time-lapse/video/make-video.js'), 'make videos'),
+      reload: () => { void this._reloadForUpdate(); },
     });
   }
 
@@ -5217,9 +5218,13 @@ export class DrawingApp extends LitElement {
     }
   }
 
-  /** What reads and writes PSDs, which few people do, so it isn't there from the start. */
+  /** What few people need isn't there from the start. */
+  private _loadPart<T>(load: () => Promise<T>, purpose: string): Promise<T> {
+    return loadPart(load, { purpose, isUpdated: this._updateReady || this._updateRequired });
+  }
+
   private _loadPsd(purpose: string) {
-    return loadPart(() => import('../engine/psd/index.js'), { purpose, isUpdated: this._updateReady || this._updateRequired });
+    return this._loadPart(() => import('../engine/psd/index.js'), purpose);
   }
 
   private async _planPsd(file: Blob, name: string, signal?: AbortSignal): Promise<Psd.PsdPlan> {
@@ -5634,6 +5639,7 @@ export class DrawingApp extends LitElement {
         return { notes: part.psdNotes(this._state.layers), write: options => this._writePsd(part, () => this.canvas.drawingAsShown(), options) };
       },
       saveCopy: () => this._saveCopy(),
+      timeLapse: this._timeLapse?.hasSteps ? () => this._projectCommand('time-lapse') : null,
       reload: () => { void this._reloadForUpdate(); },
       downloaded: name => this._sayDownloaded('Exported', name),
     });
