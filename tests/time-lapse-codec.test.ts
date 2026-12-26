@@ -79,10 +79,9 @@ describe('the recorded picture', () => {
   it('goes on in the next record from the very same picture', () => {
     const rng = new Rng(3), { width, height } = { width: 50, height: 30 }, last = newPicture(width, height);
     for (let i = 0; i < last.data.length; i++) last.data[i] = rng.next() * 256;
+    // Coded in steps a pixel that hardly shows is one that doesn't, but keeps its colour, from which the next to it is foretold.
+    for (let i = 3; i < last.data.length; i += 12) last.data[i] = 0;
     const was = last.data.slice(), all = { x: 0, y: 0, w: width, h: height };
-    // The colour of a pixel that is see-through is nothing in a recording, always.
-    for (let i = 0; i < was.length; i += 4) if (was[i + 3] === 0) was.fill(0, i, i + 4);
-    last.data.set(was);
     const { patch, before } = encode(last, all, last.data.slice(), 'exact')!, next = newPicture(width, height);
     play(next, patch);
     expect([last.data, next.data]).toEqual([was, was]);

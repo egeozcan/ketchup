@@ -72,7 +72,7 @@ export type Coding =
   | 'changed'
   /** All of them. */
   | 'whole'
-  /** All of them, to the bit. */
+  /** All of them, to the bit: of a picture that was recorded, not one of a canvas. */
   | 'exact';
 
 /** A patch, and of one of what changed the values that it wrote over, for `putBack`. */
@@ -117,8 +117,8 @@ function codeChannel(
   let corner = x > 0 && isBelow ? data[at - row - 4] : left;
   for (let k = 0; k < n; k++, at += 4, from += 4, alpha += 4) {
     const up = isBelow ? data[at - row] : left, foretold = foretell(left, up, corner);
-    // Of a pixel that is see-through the colour that a canvas gives it doesn't count.
-    let difference = (pixels[alpha] === 0 ? 0 : pixels[from]) - foretold;
+    // Of a pixel that is see-through the colour that a canvas gives it doesn't count. (In a recorded picture it may have one, and what comes after is foretold from that.)
+    let difference = (pixels[alpha] === 0 && !isExact ? 0 : pixels[from]) - foretold;
     if (!isExact) difference = IN_STEPS[difference + 255];
     any |= difference;
     if (before) before[beforeAt + 4 * k] = data[at];

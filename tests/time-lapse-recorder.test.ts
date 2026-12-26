@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import type { TimeLapseStore } from '../src/storage/types.ts';
 import { Film, type FilmSource } from '../src/time-lapse/film.ts';
-import type { HistoryEntry } from '../src/types.ts';
+import type { HistoryEntry, Layer } from '../src/types.ts';
 import * as historySize from '../src/utils/history-size.ts';
 import { storedEditor } from './editor.ts';
 import { installStreams, makeLayer } from './helpers.ts';
@@ -201,6 +201,33 @@ describe('a recording', () => {
     await s.save();
     expect(offBy(s)).toBeLessThanOrEqual(4);
     expect((await film(s)).some(frame => has(frame, ONE))).toBe(false);
+  });
+
+  it('does so where the page is seen through beside soft edges, and what comes after is as it is drawn', async () => {
+    const s = await begun(), recorder = recorderOf(s), drawing = s.canvas as any;
+    s.app._state = { ...s.app._state, layers: s.app._state.layers.map((layer: Layer) => (layer.name === 'paper' ? { ...layer, visible: false } : layer)) };
+    const { canvas } = s.app._state.layers.find((layer: Layer) => layer.id === s.app._state.activeLayerId), ctx = canvas.getContext('2d')!;
+    // Squares that fade out, by a level or two of alpha at the last.
+    const fading = (x: number, [r, g, b]: number[]) => {
+      drawing._captureBeforeDraw();
+      const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      for (let y = 10; y < 40; y++) {
+        for (let k = 0; k < 30; k++) image.data.set([r, g, b, Math.max(0, 197 - 14 * Math.max(Math.abs(y - 25), Math.abs(k - 15)))], (y * canvas.width + x + k) * 4);
+      }
+      ctx.putImageData(image, 0, 0);
+      drawing._pushDrawHistory();
+    };
+    vi.spyOn(recorder, '_isFull').mockImplementation(function (this: any, head: any) { return head.frames > 2; } as never);
+    for (let i = 0; i < 6; i++) {
+      fading(5 + 13 * i, i % 2 ? [255, 130, 0] : [0, 160, 255]);
+      await settled(s);
+    }
+    await s.save();
+    expect(recorder._records.filter(({ begins }: { begins: string }) => begins === 'on').length).toBeGreaterThan(1);
+    // Whoever plays it has what the recorder goes by, to the bit.
+    const [last] = (await film(s)).slice(-1);
+    expect(last.data).toEqual(recorder._last.data);
+    expect(offBy(s)).toBeLessThanOrEqual(4);
   });
 
   it('is pixel for pixel of a page that is smaller than a block', async () => {
