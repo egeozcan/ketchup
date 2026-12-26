@@ -6,6 +6,7 @@
 
 import { openingBudget } from '../utils/history-size.js';
 import { PixelDecodeError, decodePicture } from '../utils/canvas-helpers.js';
+import type { GuideSettings } from '../engine/guides.js';
 import { MASK_TILE, MASK_TILE_BYTES, tilesAlong } from '../engine/mask.js';
 import { MASK_HEADER_BYTES, readMaskHeader } from '../utils/mask-codec.js';
 import {
@@ -51,9 +52,12 @@ const RECT_TILES = 9;
  * wrongly without a word (the note at `DEFAULT_VERSION` in
  * `indexeddb-backend.ts` says who adds one); a file that has none of them is as the first build wrote it.
  */
-const KNOWN_FEATURES: ReadonlySet<string> = new Set(['time-lapse']);
+const KNOWN_FEATURES: ReadonlySet<string> = new Set(['time-lapse', 'guides']);
+interface Need { feature: string; says: string; essential: boolean }
 /** Without it a drawing is the same. */
-const TIME_LAPSE = { feature: 'time-lapse', says: 'the time-lapse', essential: false };
+const TIME_LAPSE: Need = { feature: 'time-lapse', says: 'the time-lapse', essential: false };
+/** Only of those that are on: a drawing without them would look and draw the same. */
+const GUIDES: Need = { feature: 'guides', says: 'the perspective guides or grid', essential: false };
 
 const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
   for (let bit = 0; bit < 8; bit++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
@@ -110,7 +114,7 @@ class Packing {
   private _values = AROUND;
   private _bytes = AROUND;
   private _saved = Date.now();
-  private _needs = new Set<typeof TIME_LAPSE>();
+  private _needs = new Set<Need>();
 
   constructor(private _slices: Slices) {}
 
@@ -144,6 +148,7 @@ class Packing {
   async addProject(contents: ProjectContents): Promise<string | null> {
     const json = await this.add(contents.blobs, numberOf => projectInFile(contents, numberOf));
     if (json && contents.timeLapse?.records.length) this._needs.add(TIME_LAPSE);
+    if (json && (contents.state.toolSettings.guides as Partial<GuideSettings> | undefined)?.on) this._needs.add(GUIDES);
     return json;
   }
 

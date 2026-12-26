@@ -2,6 +2,7 @@ import { vi } from 'vitest';
 import type { Adjustment } from '../src/engine/adjustments.ts';
 import { getDefaultDescriptor } from '../src/engine/brush-presets.ts';
 import type { Mask } from '../src/engine/mask.ts';
+import { NO_GUIDES } from '../src/engine/guides.ts';
 import { NO_SYMMETRY } from '../src/engine/symmetry.ts';
 import type { BrushDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, InkDescriptor, TipDescriptor } from '../src/engine/types.ts';
 import { DEFAULT_SELECT_OPTIONS, type SelectOptions } from '../src/tools/selection-options.ts';
@@ -131,6 +132,7 @@ export function makeState(
     eyedropperSampleAll: overrides.eyedropperSampleAll ?? true,
     stabilizer: overrides.stabilizer ?? 0,
     symmetry: overrides.symmetry ?? { ...NO_SYMMETRY },
+    guides: overrides.guides ?? NO_GUIDES,
     childMode: overrides.childMode ?? false,
   };
 }

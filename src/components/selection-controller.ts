@@ -109,6 +109,8 @@ interface Press {
 
 /** A button beside a message, for as long as that shows. */
 export interface Offer {
+  /** What it is about, for screen readers. */
+  of: string;
   label: string;
   run: () => void;
 }

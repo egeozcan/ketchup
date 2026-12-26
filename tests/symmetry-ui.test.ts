@@ -90,7 +90,7 @@ describe('symmetry settings', () => {
     expect(ctx.setSymmetry).toHaveBeenLastCalledWith({ angle: 45 });
     await click(root.querySelector<HTMLButtonElement>('.symmetry-reset')!);
     expect(ctx.setSymmetry).toHaveBeenLastCalledWith({ angle: 0 });
-    const guides = [...root.querySelectorAll('label')].find(l => l.textContent!.includes('Show guides'))!.querySelector('input')!;
+    const guides = [...root.querySelectorAll('label')].find(l => l.textContent!.includes('Show symmetry lines'))!.querySelector('input')!;
     expect(guides.checked).toBe(false);
     guides.click();
     expect(ctx.setSymmetry).toHaveBeenLastCalledWith({ guides: true });
@@ -110,7 +110,7 @@ describe('symmetry settings', () => {
 describe('symmetry on the phone and in Child Mode', () => {
   it('puts the tiles in the tool sheet, above the brush size', async () => {
     const { root } = await mount(ToolSettings, 'pencil', {}, { isMobile: true });
-    expect(root.querySelectorAll('.symmetry-tile')).toHaveLength(5);
+    expect(root.querySelectorAll('.symmetry-tile[data-mode]')).toHaveLength(5);
     const size = root.querySelector('input[aria-label="Brush size"]')!;
     expect(tile(root, 'off').compareDocumentPosition(size) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });

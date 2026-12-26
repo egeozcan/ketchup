@@ -25,19 +25,23 @@ export function storeGestures(settings: GestureSettings) {
   } catch { /* they hold for as long as the page is open */ }
 }
 
-const SNAP_TOLD_KEY = 'ketchup-snap-told';
-/** Said where nothing can be stored, for as long as the page is open. */
-let snapTold = false;
+/** What was said where nothing can be stored, for as long as the page is open. */
+const told = new Set<string>();
 
-/** Whether anybody was told here that strokes snap when they are held, which is so from this very question on. */
-export function heardOfSnapping(): boolean {
+/** Whether something was said here before, which is so from this very question on. */
+function heardOf(key: string): boolean {
   try {
-    if (localStorage.getItem(SNAP_TOLD_KEY)) return true;
-    localStorage.setItem(SNAP_TOLD_KEY, '1');
+    if (localStorage.getItem(key)) return true;
+    localStorage.setItem(key, '1');
     return false;
   } catch {
-    const heard = snapTold;
-    snapTold = true;
+    const heard = told.has(key);
+    told.add(key);
     return heard;
   }
 }
+
+/** Whether anybody was told here that strokes snap when they are held. */
+export const heardOfSnapping = (): boolean => heardOf('ketchup-snap-told');
+/** The same of strokes that follow the guides. */
+export const heardOfFollowing = (): boolean => heardOf('ketchup-guides-told');

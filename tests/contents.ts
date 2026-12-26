@@ -10,6 +10,7 @@ import { imageDataToBlob } from '../src/utils/canvas-helpers.ts';
 import type { FilmSource } from '../src/time-lapse/film.ts';
 import { HeldBlobs, mapBlobRefs, timeLapseContents, withoutUnnamed, type ProjectContents, type StoredBrushes } from '../src/utils/project-contents.ts';
 import { serializeLayerMask } from '../src/utils/storage-serialization.ts';
+import type { GuideSettings } from '../src/engine/guides.ts';
 import { freshTools, toolSettingsRecord } from '../src/utils/tool-settings-record.ts';
 import { readBlob } from './helpers.ts';
 import { png } from './pictures.ts';
@@ -71,6 +72,16 @@ export async function ownBrush(blobs: HeldBlobs): Promise<StoredBrushes> {
   };
 }
 
+/** Points moved by hand, far from the page, and a grid; off, as whatever is on is said in the file (see there). */
+export const GUIDES: GuideSettings = {
+  on: false, kind: 'three', lines: false, follow: false,
+  placed: {
+    one: { points: [{ x: 7, y: -3 }], angle: 12.5, spacing: 0 },
+    three: { points: [{ x: -90_000, y: 40 }, { x: 512.25, y: 41 }, { x: 20, y: 1_000_000 }], angle: 0, spacing: 0 },
+    isometric: { points: [{ x: 3, y: 4 }], angle: -29, spacing: 33.3 },
+  },
+};
+
 /** A project with everything that there can be in one. */
 export async function everything(): Promise<ProjectContents> {
   const blobs = new HeldBlobs(), layer = (id: string, n?: number, width?: number, height?: number) => pixels(id, blobs, n, width, height);
@@ -98,7 +109,7 @@ export async function everything(): Promise<ProjectContents> {
   ].map(record => JSON.parse(JSON.stringify(record))); // without what is `undefined`, as a backend has it
   const contents = contentsOf(layers, blobs);
   const brushes = await ownBrush(blobs), { descriptor } = brushes.presets[0];
-  const tools = { ...freshTools(), brush: descriptor, activePreset: 'leaf', strokeColor: '#12ab9F', activeTool: 'fill' as const, symmetry: { mode: 'kaleidoscope' as const, slices: 7, mirrorSlices: true, centre: { x: 7.5, y: 3 }, angle: 30, guides: false } };
+  const tools = { ...freshTools(), brush: descriptor, activePreset: 'leaf', strokeColor: '#12ab9F', activeTool: 'fill' as const, symmetry: { mode: 'kaleidoscope' as const, slices: 7, mirrorSlices: true, centre: { x: 7.5, y: 3 }, angle: 30, guides: false }, guides: GUIDES };
   const stamps = [];
   for (let i = 0; i < 20; i++) stamps.push({ blobRef: await blobs.put(png(4 + i, 5)), createdAt: 1_650_000_000_000 - i });
   return withoutUnnamed({

@@ -13,6 +13,7 @@ import { IMAGE_COMMANDS, titleOf } from './image-commands.js';
 import './tool-settings.js';
 import './view-controls.js';
 import { keyIsForEditorOf } from '../utils/focus-editor.js';
+import { guideIcons, guideNames, guidesInUse, guidesOf } from './guides-panel.js';
 import { butterflyIcon, symmetryIcons, symmetryInUse, symmetryLabels, symmetryOf } from './symmetry-panel.js';
 
 const shapeToolGroup: ToolType[] = [...SHAPE_TOOLS];
@@ -415,6 +416,11 @@ export class AppToolbar extends LitElement {
     .symmetry-badge svg {
       width: 14px;
       height: 14px;
+    }
+
+    .guide-badge {
+      top: auto;
+      bottom: -2px;
     }
 
     /* ── Child Mode ───────────────────────────── */
@@ -885,18 +891,19 @@ export class AppToolbar extends LitElement {
         const isShapeGroup = group === shapeToolGroup;
         const mirrored = isActiveGroup && symmetryInUse(this.ctx);
         const mode = symmetryOf(this.ctx).mode;
-        const label = (isShapeGroup ? 'Shapes' : toolLabels[displayTool]) + (mirrored ? `, ${symmetryLabels[mode]} symmetry on` : '');
+        const guided = isActiveGroup && guidesInUse(this.ctx), { kind } = guidesOf(this.ctx);
+        const label = (isShapeGroup ? 'Shapes' : toolLabels[displayTool]) + (mirrored ? `, ${symmetryLabels[mode]} symmetry on` : '') + (guided ? `, ${guideNames[kind]} on` : '');
 
         return html`
           <button
             class=${isActiveGroup ? 'active' : ''}
-            style=${mirrored ? 'position:relative' : ''}
+            style=${mirrored || guided ? 'position:relative' : ''}
             title=${label}
             aria-label=${label}
             aria-expanded=${this._popoverGroup === i}
             aria-controls="mobile-tool-popover"
             @click=${() => this._onMobileToolTap(group, i)}
-          >${isShapeGroup ? shapesIcon : this._toolIcon(displayTool)}${mirrored ? html`<span class="symmetry-badge">${symmetryIcons[mode]}</span>` : ''}</button>
+          >${isShapeGroup ? shapesIcon : this._toolIcon(displayTool)}${mirrored ? html`<span class="symmetry-badge">${symmetryIcons[mode]}</span>` : ''}${guided ? html`<span class="symmetry-badge guide-badge">${guideIcons[kind]}</span>` : ''}</button>
         `;
       })}
 

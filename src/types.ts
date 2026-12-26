@@ -2,7 +2,9 @@ import type { Adjustment } from './engine/adjustments.js';
 import type { BlendMode, BrushDescriptor, GroupBlendMode } from './engine/types.js';
 import type { Mask } from './engine/mask.js';
 import type { DocumentTransform } from './utils/document-transform.js';
+import type { GuideChange } from './utils/document-guides.js';
 import type { SymmetryChange } from './utils/document-symmetry.js';
+import type { GuideSettings } from './engine/guides.js';
 import type { SymmetrySettings } from './engine/symmetry.js';
 import type { SelectMode, SelectOptions } from './tools/selection-options.js';
 
@@ -178,6 +180,8 @@ export interface DrawingState {
   stabilizer: number;
   /** Symmetry drawing: brush, eraser and shape strokes repeated about a centre; saved with the project. */
   symmetry: SymmetrySettings;
+  /** Perspective and grids, which strokes and figures follow; saved with the project. */
+  guides: GuideSettings;
   childMode: boolean;
 }
 
@@ -243,6 +247,8 @@ export type HistoryEntry = (
       keepView?: boolean;
       /** Where symmetry's lines were before and after, which undo and redo put back. */
       symmetry?: SymmetryChange;
+      /** The same of perspective guides and grids. */
+      guides?: GuideChange;
     }
   | {
       type: 'merge';

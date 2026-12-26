@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Mask } from '../src/engine/mask.ts';
 import { ADJUSTMENTS } from '../src/engine/adjustments.ts';
+import { NO_GUIDES, firstPlacement } from '../src/engine/guides.ts';
 import { checkContents, describeParts, withoutParts } from '../src/files/check-contents.ts';
 import { FileProblem } from '../src/files/file-problem.ts';
 import { KETCHUP_TYPE, readKetchupFile, writeKetchupFile } from '../src/files/ketchup-file.ts';
@@ -10,7 +11,7 @@ import { imageDataToBlob } from '../src/utils/canvas-helpers.ts';
 import * as historySize from '../src/utils/history-size.ts';
 import { HeldBlobs, mapBlobRefs, newProjectState, type ProjectContents } from '../src/utils/project-contents.ts';
 import { deserializeLayers } from '../src/utils/storage-serialization.ts';
-import { contentsOf, everything, expectSame, H, image, ownBrush, PATTERN_ID, pixels, storeMask, TIP_ID, W } from './contents.ts';
+import { contentsOf, everything, expectSame, GUIDES, H, image, ownBrush, PATTERN_ID, pixels, storeMask, TIP_ID, W } from './contents.ts';
 import { HEAD, put, takeApart, type Json } from './file-parts.ts';
 import { installStreams, readBlob } from './helpers.ts';
 import { installPictures, crc32, png } from './pictures.ts';
@@ -352,6 +353,27 @@ describe('what stands in a manifest', () => {
     }).then(async file => new Blob([file, await readBlob(png(3, 3))])));
     const saved = Date.parse('2025-12-24T10:00:00.000Z');
     expect([meta.createdAt, meta.updatedAt, stamps[0].createdAt]).toEqual([saved, saved, saved]);
+  });
+});
+
+describe('guides in a file', () => {
+  it('are where they were, and only while they are on is it said what an older build goes without', async () => {
+    const contents = await everything(), tools = contents.state.toolSettings;
+    expect(tools.guides).toEqual(GUIDES);
+    const needs = async (guides: unknown) => {
+      const file = await writeKetchupFile({ ...contents, state: { ...contents.state, toolSettings: { ...tools, guides } } });
+      const { contents: got, unknown } = await open(file);
+      expect(unknown).toEqual([]);
+      return [(await takeApart(file)).manifest.needs, got.state.toolSettings.guides];
+    };
+    expect(await needs(GUIDES)).toEqual([[], GUIDES]);
+    const on = { ...GUIDES, on: true };
+    expect(await needs(on)).toEqual([[{ feature: 'guides', says: 'the perspective guides or grid', essential: false }], on]);
+    // One from before there were any.
+    expect(await needs(undefined)).toEqual([[], NO_GUIDES]);
+    // From anywhere: whatever isn't one is as if it had never been placed.
+    expect((await needs({ on: true, kind: 'five', lines: 'x', placed: { one: { points: [{ x: 1e300, y: null }] }, grid: { points: [{ x: 1, y: 2 }], angle: 500, spacing: 1e9 }, __proto__: 5 } }))[1])
+      .toMatchObject({ on: true, kind: 'one', lines: true, follow: true, placed: { one: firstPlacement('one', W, H), grid: { points: [{ x: 1, y: 2 }], spacing: 1024 } } });
   });
 });
 

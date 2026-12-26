@@ -4,7 +4,7 @@ import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue, type TransformValues } from '../contexts/drawing-context.js';
 import {
   isPixelLayer, type GroupLayer, type HistoryEntry, type Layer, type LayerMask, type LayerSnapshot, type MaskChange, type PatchStep, type PixelLayer, type Point,
-  type SelectionChange, type ShapeType,
+  type SelectionChange, type ShapeType, type ToolType,
 } from '../types.js';
 import { isShapeTool, regularEnd } from '../tools/shapes.js';
 import { StampStrokeEngine, type PathPoint, type StrokeOptions } from '../engine/stamp-stroke.js';
@@ -13,8 +13,12 @@ import { describeShape, type CleanShape } from '../engine/clean-shape.js';
 import { blendsInMemory, paintStroke } from '../engine/stroke-buffer-pool.js';
 import { stabilizerTimeConstant } from '../engine/stabilizer.js';
 import { symmetryTransforms, NO_SYMMETRY, type SymmetryTransform } from '../engine/symmetry.js';
-import { drawSymmetricShape, symmetricShapeBoxes, symmetricShapeRegion } from '../tools/symmetric-shapes.js';
-import { SymmetryOverlay, usesSymmetry } from './symmetry-overlay.js';
+import { guideOf, NO_GUIDES, type Guide, type Quad } from '../engine/guides.js';
+import { drawGuidedShape, drawSymmetricShape, guidedShapeBoxes, shapeRegion, symmetricShapeBoxes, type GuidedShape } from '../tools/symmetric-shapes.js';
+import { GuideOverlay } from './guide-overlay.js';
+import { GuidePoints } from './guide-points.js';
+import { GuidedFigure, GuidedStroke, PlaneName, followsGuides } from './guide-following.js';
+import { SymmetryOverlay, usesSymmetry, type SymmetryView } from './symmetry-overlay.js';
 import { WORKING, type EdgeCommand } from './selection-commands.js';
 import { SelectionController, type SelectionPixels } from './selection-controller.js';
 import { SelectionAnts } from './selection-ants.js';
@@ -56,12 +60,13 @@ import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
 import { createLayerCanvas, freeCanvas, loadImage } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
 import { historyByteBudget, historyCost, historyThatFits } from '../utils/history-size.js';
-import { heardOfSnapping } from '../utils/gesture-settings.js';
+import { heardOfFollowing, heardOfSnapping } from '../utils/gesture-settings.js';
 import { isUnseenStep } from '../utils/unseen-step.js';
 import { focusEditor } from '../utils/focus-editor.js';
 import { HeldPointers } from '../utils/held-pointers.js';
 import { takeDismissingPress } from '../utils/dismissing-press.js';
 import { allocateLayerCanvas, transformPoint, untransformPoint, type DocumentTransform } from '../utils/document-transform.js';
+import { guideChange, transformGuides } from '../utils/document-guides.js';
 import { symmetryChange, transformSymmetry } from '../utils/document-symmetry.js';
 import { exportFileBaseName } from '../utils/export-image.js';
 import { UNREADABLE_PICTURE } from '../files/file-problem.js';
@@ -201,11 +206,21 @@ const FULL_LOOK_PIXELS = 1 << 22;
 /** How large a picture a histogram is counted from. */
 const HISTOGRAM_SIDE = 256;
 
+/** The lowest zoom while the guides' points are edited, which can lie many pages off. */
+const POINTS_MIN_ZOOM = 0.02;
+
 /** How much shows of the part of a shape, text or stamp that the selection will cut off. */
 const CUT_OFF_ALPHA = 0.25;
 
 /** For how long the chip offers a snapped stroke as it was drawn the first time, when it says what that was, in ms. */
-const FIRST_SNAP_MS = 10_000;
+const FIRST_TOLD_MS = 10_000;
+
+/** A shape that is dragged, as it is drawn: from where it began to `end`, or, on a plane of the guides, between four corners. */
+interface DrawnShape {
+  tool: ShapeType;
+  end: Point;
+  quad: Quad | null;
+}
 
 /** Where the dabs of a stroke have been laid, for each of those who redo only that. */
 type Stamps = Record<'display' | 'merged' | 'picture', PixelRect[]>;
@@ -299,6 +314,15 @@ export class DrawingCanvas extends LitElement {
     #main {
       background: transparent;
       cursor: crosshair;
+    }
+
+    /* The guides' lines, at the display's resolution. */
+    #guides {
+      position: absolute;
+      top: 0;
+      left: 0;
+      transform-origin: 0 0;
+      pointer-events: none;
     }
 
     /* A bitmap pixel for each CSS pixel, so that the dashes are that wide on any screen. */
@@ -630,23 +654,41 @@ export class DrawingCanvas extends LitElement {
     const { activeTool } = this.ctx.state;
     if (this._shapeTo && isShapeTool(activeTool)) this._renderShapePreview(activeTool, this._shapeTo);
   });
-  /** Where the pointer has got to with a shape being drawn, and where that ends, which is elsewhere if it is regular. */
+  /** That the brush stroke, or the shape, under way follows the guides, as they were when it began; null where it doesn't. */
+  private _guided: GuidedStroke | null = null;
+  private _guidedFigure: GuidedFigure | null = null;
+  /** What the chip says of the plane that the shape lies on. */
+  private _planeName = new PlaneName(() => this.requestUpdate(), (text, before) => this._sayStatus(text, before));
+  /** Where the pointer has got to with a shape being drawn, and what is drawn of it. */
   private _shapeTo: Point | null = null;
-  private _shapeEnd: Point | null = null;
+  private _shapeDrawn: DrawnShape | null = null;
   private _symmetryOverlay = new SymmetryOverlay({
     settings: () => this._ctx.value?.state?.symmetry,
-    view: () => ({
-      ...this._view, width: this._vw, height: this._vh,
-      docWidth: this._docWidth, docHeight: this._docHeight,
-    }),
-    available: () => {
-      const tool = this._ctx.value?.state?.activeTool;
-      return !!tool && usesSymmetry(tool) && !this._transformManager && !this._cropRect && !this._altSampling;
-    },
-    movable: () => !this.ctx.state.childMode,
+    view: () => this._pageInView,
+    available: () => this._linesAvailable,
+    movable: () => !this.ctx.state.childMode && !this._guidePoints.editing,
     setCentre: (centre) => this.ctx.setSymmetry?.({ centre }),
     changed: () => { this._renderPreview(); this.requestUpdate(); },
   });
+  private _guideOverlay = new GuideOverlay({
+    canvas: () => this.renderRoot?.querySelector<HTMLCanvasElement>('#guides') ?? null,
+    guide: () => (this.isConnected && this._showsGuides ? this._guidePoints.dragged ?? this._guide : null),
+    view: () => this._pageInView,
+    density: () => this._density,
+    available: () => this._linesAvailable,
+    beyond: () => this._guidePoints.editing,
+  });
+  private _guidePoints = new GuidePoints({
+    settings: () => this.ctx.state.guides,
+    view: () => this._pageInView,
+    right: () => this._vw - this.covered,
+    taken: () => [this._actionsBox].filter(box => box !== null),
+    set: change => this.ctx.setGuides(change),
+    changed: () => { this._renderPreview(); this._guideOverlay.update(); this.requestUpdate(); },
+    ended: () => this._guidePointsEnded(),
+  });
+  /** The view as it was before the points were edited, which it is again after that, and the tool then in use. */
+  private _beforeGuidePoints: { view: View; width: number; height: number; tool: ToolType } | null = null;
   /** The view the guides and the selection's handles on the preview canvas were drawn for (_overlayKey); '' when none are. */
   private _guidesKey = '';
   private _selectionTool = new SelectionController({
@@ -2212,7 +2254,7 @@ export class DrawingCanvas extends LitElement {
     if (this._textEditing) return this.hasPendingText() ? this._liveText() : null;
     if (!this._drawing) return null;
     const { activeTool } = this.ctx.state;
-    return isShapeTool(activeTool) && this._shapeEnd ? this._liveShape(activeTool, this._shapeEnd) : this._liveStroke();
+    return isShapeTool(activeTool) && this._shapeDrawn ? this._liveShape(this._shapeDrawn) : this._liveStroke();
   }
 
   /** The stroke under way, laid by the call its commit makes. */
@@ -2276,10 +2318,11 @@ export class DrawingCanvas extends LitElement {
     return { ...part, cut };
   }
 
-  private _liveShape(tool: ShapeType, end: Point): LivePart {
-    const { stroke, fill } = this._paint, { useFill } = this.ctx.state, start = this._startPoint!, region = this._shapeRegion(end);
-    const key = [tool, start.x, start.y, end.x, end.y, stroke, fill, useFill, this._brushDescriptor.size, this._strokeLimit && this._selectionRevision].join('|');
-    return this._livePaint(key, [this._withinLimit(region)].flat(), around(region), this._strokeLimit, ctx => this._drawShape(ctx, tool, end));
+  private _liveShape(shape: DrawnShape): LivePart {
+    const { stroke, fill } = this._paint, { useFill } = this.ctx.state, region = this._shapeRegion(shape);
+    const corners = shape.quad ?? [this._startPoint!, shape.end];
+    const key = [shape.tool, ...corners.flatMap(({ x, y }) => [x, y]), stroke, fill, useFill, this._brushDescriptor.size, this._strokeLimit && this._selectionRevision].join('|');
+    return this._livePaint(key, [this._withinLimit(region)].flat(), around(region), this._strokeLimit, ctx => this._drawShape(ctx, shape));
   }
 
   private _liveText(): LivePart {
@@ -2440,14 +2483,66 @@ export class DrawingCanvas extends LitElement {
   private _baseCache: HTMLCanvasElement | null = null;
   private _baseCacheKey = '';
 
+  /** The guides that are on, which a child neither sees nor follows. */
+  private get _guide(): Guide | null {
+    const state = this._ctx.value?.state;
+    return state?.guides && !state.childMode ? guideOf(state.guides) : null;
+  }
+
+  /** Alt held over the canvas picks colours, which the lines aren't to be in the way of. */
+  private _sampleByAlt(on: boolean) {
+    if (on === this._altSampling) return;
+    this._altSampling = on;
+    this._guideOverlay.update();
+  }
+
+  /** Whether there is a canvas for their lines, which other tools only hide. */
+  private get _showsGuides(): boolean {
+    return this._guide !== null && (this.ctx.state.guides.lines || this._guidePoints.editing);
+  }
+
+  /** Whether symmetry's lines and those of the guides may show: a tool that goes by them, and nothing else over the page. */
+  private get _linesAvailable(): boolean {
+    const tool = this._ctx.value?.state?.activeTool;
+    return !!tool && usesSymmetry(tool) && !this._transformManager && !this._cropRect && !this._altSampling;
+  }
+
+  private get _pageInView(): SymmetryView {
+    return { ...this._view, width: this._vw, height: this._vh, docWidth: this._docWidth, docHeight: this._docHeight };
+  }
+
+  /** The points and the horizon get handles on the canvas until that is ended (the settings panel's "Edit points"). */
+  public editGuidePoints() {
+    this.finishWork();
+    if (!this._guide || !this._guidePoints.start()) return;
+    this._beforeGuidePoints = { view: this._view, width: this._vw, height: this._vh, tool: this.ctx.state.activeTool };
+    // Its keys are heard there, and the button that asked is going away.
+    focusEditor(this);
+  }
+
+  private _guidePointsEnded() {
+    const before = this._beforeGuidePoints;
+    this._beforeGuidePoints = null;
+    if (before) {
+      const { view, width, height } = before;
+      this._view = { ...view, panX: view.panX + Math.trunc((this._vw - width) / 2), panY: view.panY + Math.trunc((this._vh - height) / 2) };
+      this._viewMoved();
+      this._dispatchViewportChange();
+    }
+    this._renderPreview();
+    this._guideOverlay.update();
+    if (this._ctx.value) this.mainCanvas.style.cursor = this._toolCursor();
+    this.requestUpdate();
+  }
+
   private _symmetryTransforms(): SymmetryTransform[] {
     return symmetryTransforms(this.ctx.state.symmetry ?? NO_SYMMETRY, this._docWidth, this._docHeight);
   }
 
   /** What the guides and the selection's handles on the preview canvas depend on. */
   private get _overlayKey(): string {
-    const guides = this._symmetryOverlay.key, handles = this._selectionTool.key;
-    return guides || handles ? `${guides}|${handles}` : '';
+    const keys = [this._symmetryOverlay.key, this._selectionTool.key, this._guidePoints.key];
+    return keys.some(key => key) ? keys.join('|') : '';
   }
 
   /** Empties the preview canvas but for the symmetry guides and the selection's handles, which lie under whatever is drawn on it next. */
@@ -2463,6 +2558,7 @@ export class DrawingCanvas extends LitElement {
     this._guidesKey = this._overlayKey;
     if (this._symmetryOverlay.key) this._symmetryOverlay.draw(ctx);
     if (this._selectionTool.key) this._selectionTool.draw(ctx);
+    if (this._guidePoints.editing) this._guidePoints.draw(ctx);
   }
 
   /** Every pan, zoom and resize composites, so this keeps guides, handles and outline on the document through them all. */
@@ -2472,13 +2568,38 @@ export class DrawingCanvas extends LitElement {
     else if (this._overlayKey !== this._guidesKey) this._renderPreview();
     this._placeOnView();
     this._ants.update();
+    this._guideOverlay.update();
   }
 
   /** The symmetry's centre goes where the next press on the canvas is let go (the settings panel's "Move centre"). */
   public placeSymmetryCentre() {
+    this._guidePoints.finish();
     this._symmetryOverlay.startPlacing();
     // Its keys are heard there, and the button that asked is going away.
     focusEditor(this);
+  }
+
+  /** A key while the guides' points are edited: arrows move the handle used last, Enter keeps all as it is, and Escape puts it back. */
+  public onGuidePointsKey(e: KeyboardEvent): boolean {
+    const points = this._guidePoints;
+    if (!points.editing || e.ctrlKey || e.metaKey || e.altKey) return false;
+    const from = e.composedPath()[0];
+    if (e.key === 'Escape') {
+      if (points.dragging) points.cancelDrag();
+      else points.cancel();
+      return true;
+    }
+    if (e.key === 'Enter') {
+      // On a button of the bar it presses that.
+      if (from instanceof HTMLButtonElement) return false;
+      // Still held from pressing "Edit points".
+      if (!e.repeat && !points.dragging) points.finish();
+      return true;
+    }
+    const step = this.stepOf(e.key);
+    if (!step || from instanceof HTMLInputElement || from instanceof HTMLSelectElement) return false;
+    points.nudge(step, e.shiftKey);
+    return true;
   }
 
   /** A key while the centre is being placed: arrows move it, Enter keeps it. (Escape cancels, with finishWork.) */
@@ -2633,6 +2754,9 @@ export class DrawingCanvas extends LitElement {
 
     // Symmetry turned off, or the tool changed, while its centre was being placed.
     if (this._symmetryOverlay.placing && !this._symmetryOverlay.visible) this._symmetryOverlay.cancel(true);
+    // Other guides now, or none, another tool, or nothing here is to be changed any more.
+    if (this._guidePoints.editing && this._ctx.value && (!this._guidePoints.valid || this._ctx.value.state.childMode
+      || this._ctx.value.imageEditable === false || this._ctx.value.state.activeTool !== this._beforeGuidePoints?.tool)) this._guidePoints.finish();
     this._renderPreview();
     if (this._ctx.value) {
       this._prepareLimit();
@@ -2642,6 +2766,9 @@ export class DrawingCanvas extends LitElement {
 
   override updated() {
     this._ants.update();
+    this._guideOverlay.update();
+    // The bar with their buttons, which they keep off, is there only now.
+    if (this._guidePoints.editing && this._overlayKey !== this._guidesKey) this._renderPreview();
     this._placeOnView();
   }
 
@@ -2660,7 +2787,7 @@ export class DrawingCanvas extends LitElement {
   /** What can be pressed on the canvas. */
   private _grips(): PixelRect[] {
     return [...this._selectionTool.grips(), ...this._symmetryOverlay.grips(), ...(this._transformManager?.grips() ?? [])]
-      .map(({ x, y, r }) => ({ x: x - r, y: y - r, w: 2 * r, h: 2 * r }));
+      .map(({ x, y, r }) => ({ x: x - r, y: y - r, w: 2 * r, h: 2 * r })).concat(this._guidePoints.boxes());
   }
 
   /**
@@ -2697,24 +2824,29 @@ export class DrawingCanvas extends LitElement {
 
   /** At the other end of that side, clear of the chip and a crop's buttons as well. */
   private _placeBadge(badge: HTMLElement, chip: PixelRect | null) {
-    const grips = this._grips(), buttons = this._actions;
+    const grips = this._grips(), buttons = this._actionsBox;
     if (chip) grips.push(chip);
-    if (buttons) {
-      const { offsetWidth: w, offsetHeight: h, offsetTop: y } = buttons;
-      grips.push({ x: (this._vw - this.covered - w) / 2, y, w, h });
-    }
+    if (buttons) grips.push(buttons);
     this._placeAlong(badge, CHIP_MARGIN, !this.ctx.isMobile, grips);
   }
 
-  /** The buttons of a crop, or of "Move centre". */
+  /** The buttons of a crop, of "Move centre" or of "Edit points". */
   private get _actions(): HTMLElement | null {
     return this.shadowRoot?.querySelector<HTMLElement>('.crop-actions') ?? null;
+  }
+
+  private get _actionsBox(): PixelRect | null {
+    const buttons = this._actions;
+    if (!buttons) return null;
+    const { offsetWidth: w, offsetHeight: h, offsetTop: y } = buttons;
+    return { x: (this._vw - this.covered - w) / 2, y, w, h };
   }
 
   /** The cursor of the tool in use, where the pointer is, without a float. */
   private _toolCursor(): string {
     if (this._spaceHeld && !this._panning) return this._modifiers.shift ? TURN_CURSOR : 'grab';
     if (this._selectionTool.jobs.busy && !this._panning) return 'progress';
+    if (this._guidePoints.editing && !this._panning) return this._guidePoints.cursorAt({ x: this._lastPointerScreenX, y: this._lastPointerScreenY });
     switch (this.ctx.state.activeTool) {
       case 'hand': return this._panning ? 'grabbing' : 'grab';
       case 'move': return 'move';
@@ -2815,8 +2947,12 @@ export class DrawingCanvas extends LitElement {
     return { width, height, scale: DrawingCanvas._devicePixelRatio() * (rect.width / cssW) };
   }
 
+  /** Device pixels per CSS pixel. */
+  private _density = 1;
+
   /** Sizes the display and preview canvases to the view, at device resolution. */
   private _sizeViewCanvases(width: number, height: number, scale: number) {
+    this._density = scale;
     sizeViewCanvas(this.mainCanvas, width, height, scale, true);
     this._turnedFrames.forget();
     sizeViewCanvas(this.previewCanvas, width, height, scale);
@@ -3137,8 +3273,8 @@ export class DrawingCanvas extends LitElement {
    */
   private get _chipShown(): boolean {
     if (!this._ctx.value || this._ctx.value.state.childMode || this._ctx.value.imageEditable === false) return false;
-    if (this._cropRect || this._symmetryOverlay.placing) return false;
-    if (this._heldText !== null) return true;
+    if (this._cropRect || this._symmetryOverlay.placing || this._guidePoints.editing) return false;
+    if (this._heldText !== null || this._planeName.text !== null) return true;
     const { message, corners, jobs } = this._selectionTool;
     if (this._floatHidesSelection) return message !== null;
     return message !== null || corners > 0 || jobs.busy || this._shownSelection !== null || this._textAway !== null || this._maskChip !== null;
@@ -3257,6 +3393,9 @@ export class DrawingCanvas extends LitElement {
     this._limitPreparedFor = null;
     this._openStep = null;
     this._histogram = null;
+    // The view that was before isn't one of this document.
+    this._beforeGuidePoints = null;
+    this._guidePoints.finish();
     this._history = entries;
     this._historyIndex = Math.max(-1, Math.min(index, entries.length - 1));
     this._replaceSelection(selection);
@@ -3414,6 +3553,9 @@ export class DrawingCanvas extends LitElement {
     this._lastPoint = null;
     this._startPoint = null;
     this._strokeLimit = this._stroke = null;
+    const followed = this._guided?.chosen === true;
+    this._guided = this._guidedFigure = null;
+    this._planeName.end();
     const wasStroke = this._beforeDrawCanvas !== null;
     this._strokePath = this._trace?.end(this._strokeSymmetry) ?? null;
     this._trace = null;
@@ -3425,6 +3567,7 @@ export class DrawingCanvas extends LitElement {
     if (limit && region && !recorded && !this._engine.landed()) this._selectionTool.say(ONLY_SELECTED);
     // (That it can't be seen comes first.)
     if (snapped && recorded && this._selectionTool.message === null) this._offerAsDrawn(snapped, stroke!, hold!.samples);
+    if (followed && recorded && this._selectionTool.message === null) this._tellOfFollowing();
     return wasStroke;
   }
 
@@ -3458,8 +3601,8 @@ export class DrawingCanvas extends LitElement {
   /** Has the stroke that has just begun snap to a figure if it is held at its end. */
   private _watchHold({ pointerType }: PointerEvent) {
     this._dropHold();
-    // Holding an airbrush builds up paint, and a child hasn't asked for anything.
-    if (!this._ctx.value?.gestures?.snap || this.ctx.state.childMode || this._engine.airbrushActive) return;
+    // Holding an airbrush builds up paint, a child hasn't asked for anything, and along a guide a stroke is a clean line as it is.
+    if (!this._ctx.value?.gestures?.snap || this.ctx.state.childMode || this._engine.airbrushActive || this._guided) return;
     this._hold = new HoldToSnap({
       scale: () => this._screenScale(),
       regular: () => this._regular.on,
@@ -3488,10 +3631,14 @@ export class DrawingCanvas extends LitElement {
   private _sayHeld() {
     const text = this._hold?.text ?? null;
     if (text === this._heldText) return;
-    // Another stroke's is news again.
-    if (this._selectionTool.status === this._heldText) this._selectionTool.status = '';
-    if (text) this._selectionTool.status = text;
+    this._sayStatus(text, this._heldText);
     this._heldText = text;
+  }
+
+  /** Tells screen readers `text`, or null that what they were told is over, so that it is news again another time. */
+  private _sayStatus(text: string | null, before: string | null) {
+    if (this._selectionTool.status === before) this._selectionTool.status = '';
+    if (text) this._selectionTool.status = text;
     this.requestUpdate();
   }
 
@@ -3503,9 +3650,22 @@ export class DrawingCanvas extends LitElement {
   /** Says what a stroke has become, with the way back to what it was. */
   private _offerAsDrawn(shape: CleanShape, stroke: StrokeStart, samples: readonly PathPoint[]) {
     const { article, name } = describeShape(shape), step = this._history[this._historyIndex], is = `Snapped to ${article} ${name}`;
-    const offer = { label: 'As drawn', run: () => this._drawAgain(step, stroke, samples) };
+    const offer = { of: 'Shape', label: 'As drawn', run: () => this._drawAgain(step, stroke, samples) };
     if (heardOfSnapping()) this._selectionTool.say(is, { offer });
-    else this._selectionTool.say(`${is}. Hold at the end of a stroke to snap it. You can turn this off in the brush\u2019s settings.`, { offer, ms: FIRST_SNAP_MS });
+    else this._selectionTool.say(`${is}. Hold at the end of a stroke to snap it. You can turn this off in the brush\u2019s settings.`, { offer, ms: FIRST_TOLD_MS });
+  }
+
+  /** Says once why strokes are straight all of a sudden: somebody may only have wanted lines to look at. */
+  private _tellOfFollowing() {
+    if (!this.ctx.state.guides.follow || heardOfFollowing()) return;
+    const run = () => {
+      this._selectionTool.hush();
+      this._selectionTool.status = 'Strokes don\u2019t follow the guides any more';
+      this.ctx.setGuides({ follow: false });
+    };
+    this._selectionTool.say(`Strokes follow the guides${this._selectionTool.touchHandles ? '' : '. Shift at the start draws freely'}`, {
+      offer: { of: 'Guides', label: 'Don\u2019t follow', run }, ms: FIRST_TOLD_MS,
+    });
   }
 
   /** In place of the step that was made of it, records the stroke as it was drawn. */
@@ -4097,13 +4257,14 @@ export class DrawingCanvas extends LitElement {
       case 'crop':
         // Measured on the document as it was.
         this._symmetryOverlay.cancel(true);
+        this._guidePoints.finish();
         tell({
           action: 'crop-restore',
           layers: made,
           width: undone ? entry.beforeWidth : entry.afterWidth,
           height: undone ? entry.beforeHeight : entry.afterHeight,
           keepView: entry.keepView === true,
-          change: entry.change, symmetry: entry.symmetry, undone,
+          change: entry.change, symmetry: entry.symmetry, guides: entry.guides, undone,
         });
         break;
       case 'merge':
@@ -4600,7 +4761,7 @@ export class DrawingCanvas extends LitElement {
   /** The view may already be lower (the window grew, the document was cropped): zooming out then stops there, not further in. */
   private get _minZoom(): number {
     const { w, h } = pageBox(this._view, this._docWidth, this._docHeight);
-    return Math.min(this._zoom, minZoom(this._vw, this._vh, w, h));
+    return Math.min(this._zoom, minZoom(this._vw, this._vh, w, h), this._guidePoints.editing ? POINTS_MIN_ZOOM : Infinity);
   }
 
   private _setCenteredZoom(zoom: number) {
@@ -4611,7 +4772,8 @@ export class DrawingCanvas extends LitElement {
 
   public getZoom(): number { return this._zoom; }
 
-  public getViewport(): View { return this._view; }
+  /** `toKeep`: to come back to another time, which where the guides' points are being edited is the view from before, as one goes far out for them. */
+  public getViewport({ toKeep = false } = {}): View { return (toKeep && this._beforeGuidePoints?.view) || this._view; }
 
   /** Whether the display canvas has been sized from real layout, not the 800×600 fallback. */
   private _laidOut = false;
@@ -4924,7 +5086,7 @@ export class DrawingCanvas extends LitElement {
   private _onWindowBlur = () => {
     this._stopAirbrush();
     this._engine.suspendAirbrush();
-    this._altSampling = false;
+    this._sampleByAlt(false);
     this._modifiers = { shift: false, ctrl: false, alt: false };
     this._regular.shift(false, performance.now());
     this._clearEyedropperPreview();
@@ -4954,8 +5116,8 @@ export class DrawingCanvas extends LitElement {
     const cy = this._lastPointerScreenY;
     const outerRadius = (brushSize / 2) * this._zoom;
 
-    // Over a handle or while placing the centre, a press doesn't paint.
-    if (this._symmetryOverlay.cursorAt({ x: cx, y: cy })) return;
+    // Over a handle, or while the centre is placed or the guides' points are edited, a press doesn't paint.
+    if (this._guidePoints.editing || this._symmetryOverlay.cursorAt({ x: cx, y: cy })) return;
     // Where symmetry will repeat the stroke, a fainter ring each; a dot when
     // there are so many that large rings would hide the drawing.
     const copies = this._symmetryOverlay.copiesOf({ x: cx, y: cy });
@@ -5060,7 +5222,7 @@ export class DrawingCanvas extends LitElement {
       }
     } else if (activeTool === 'select') {
       this._clearPreview();
-    } else if (this._guidesKey || this._symmetryOverlay.visible || activeTool === 'fill') {
+    } else if (this._guidesKey || this._overlayKey || this._symmetryOverlay.visible || activeTool === 'fill') {
       // (Fill has its rings to clear even when no guides show.)
       // The guides come and go with the shape tools too, under the shape being drawn.
       if (this._drawing && this._shapeTo && isShapeTool(activeTool)) this._renderShapePreview(activeTool, this._shapeTo);
@@ -5068,7 +5230,7 @@ export class DrawingCanvas extends LitElement {
       // Text that was put away is back just as the handles of the selection go.
       if (this._textEditing) this._renderTextPreview();
       const at = { x: this._lastPointerScreenX, y: this._lastPointerScreenY };
-      if (activeTool === 'fill' && this._pointerOnCanvas && !this._spaceHeld && !this._symmetryOverlay.cursorAt(at)) {
+      if (activeTool === 'fill' && this._pointerOnCanvas && !this._spaceHeld && !this._guidePoints.editing && !this._symmetryOverlay.cursorAt(at)) {
         this._renderCopyRings(previewCtx, this._symmetryOverlay.copiesOf(at), 4);
       }
     }
@@ -5092,14 +5254,20 @@ export class DrawingCanvas extends LitElement {
     ctx.restore();
   }
 
-  /** Where the shape under way ends with the pointer at `to`. */
-  private _shapeEndFor(tool: ShapeType, to: Point): Point {
-    return this._regular.on ? regularEnd(tool, this._startPoint!, to) : to;
+  /** The shape under way with the pointer at `to`. */
+  private _shapeWith(tool: ShapeType, to: Point): DrawnShape {
+    const figure = this._guidedFigure;
+    if (figure && tool === 'line') return { tool, end: figure.lineTo(to), quad: null };
+    if (figure && (tool === 'rectangle' || tool === 'circle')) {
+      return { tool, end: to, quad: figure.quadTo(to, { width: this._docWidth, height: this._docHeight }, this._regular.on) };
+    }
+    return { tool, end: this._regular.on ? regularEnd(tool, this._startPoint!, to) : to, quad: null };
   }
 
   private _renderShapePreview(tool: ShapeType, to: Point) {
     this._shapeTo = to;
-    const end = this._shapeEnd = this._shapeEndFor(tool, to);
+    const shape = this._shapeDrawn = this._shapeWith(tool, to);
+    if (shape.quad) this._planeName.show(this._guidedFigure!.planeAt(to));
     const limit = this._strokeLimit;
     const previewCtx = this.previewCanvas.getContext('2d')!;
     if (limit) previewCtx.clearRect(0, 0, this._vw, this._vh);
@@ -5107,10 +5275,10 @@ export class DrawingCanvas extends LitElement {
     // Preview on overlay with pan transform
     previewCtx.save();
     applyView(previewCtx, this._view);
-    const draw = (ctx: Ctx2D) => this._drawShape(ctx, tool, end), inPicture = this._showsPicture;
+    const draw = (ctx: Ctx2D) => this._drawShape(ctx, shape), inPicture = this._showsPicture;
     if (limit) {
       // Beyond the page too, where the preview of a shape goes on as well.
-      const box = around(symmetricShapeBoxes(this._strokeSymmetry, this._startPoint!, end, this._brushDescriptor.size));
+      const box = around(this._shapeBoxes(shape));
       this._drawLimitedInView(previewCtx, box, limit, draw, inPicture ? 'cut off' : 'all');
     } else if (!inPicture) {
       draw(previewCtx);
@@ -5189,14 +5357,21 @@ export class DrawingCanvas extends LitElement {
   }
 
   /** The shape under way, with its symmetry copies: the same call for the preview and the layer. */
-  private _drawShape(ctx: Ctx2D, tool: ShapeType, end: Point) {
-    const { stroke, fill } = this._paint;
-    drawSymmetricShape(ctx as CanvasRenderingContext2D, this._strokeSymmetry, tool, this._startPoint!, end, stroke, fill, this.ctx.state.useFill, this._brushDescriptor.size);
+  private _drawShape(ctx: Ctx2D, { tool, end, quad }: DrawnShape) {
+    const { stroke, fill } = this._paint, how = [stroke, fill, this.ctx.state.useFill, this._brushDescriptor.size] as const;
+    if (quad) drawGuidedShape(ctx as CanvasRenderingContext2D, this._strokeSymmetry, tool as GuidedShape, quad, ...how);
+    else drawSymmetricShape(ctx as CanvasRenderingContext2D, this._strokeSymmetry, tool, this._startPoint!, end, ...how);
+  }
+
+  /** The box around each of its copies, whether that is on the page or not. */
+  private _shapeBoxes({ tool, end, quad }: DrawnShape): PixelRect[] {
+    const { size } = this._brushDescriptor;
+    return quad ? guidedShapeBoxes(this._strokeSymmetry, tool as GuidedShape, quad, size) : symmetricShapeBoxes(this._strokeSymmetry, this._startPoint!, end, size);
   }
 
   /** Where the shape under way can paint. */
-  private _shapeRegion(end: Point): PixelRect | PixelRect[] {
-    return symmetricShapeRegion(this._strokeSymmetry, this._startPoint!, end, this._brushDescriptor.size, this._docWidth, this._docHeight);
+  private _shapeRegion(shape: DrawnShape): PixelRect | PixelRect[] {
+    return shapeRegion(this._shapeBoxes(shape), this._docWidth, this._docHeight);
   }
 
   // --- Pointer events ---
@@ -5351,6 +5526,17 @@ export class DrawingCanvas extends LitElement {
 
     const { activeTool } = this.ctx.state;
 
+    // While the guides' points are edited a press is on one of their handles, or pans.
+    if (this._guidePoints.editing) {
+      if (this._guidePoints.pointerDown(this._clientToView(e.clientX, e.clientY), e.pointerType === 'touch')) {
+        this._capture(e);
+        this.mainCanvas.style.cursor = this._toolCursor();
+      } else {
+        this._startPan(e);
+      }
+      return;
+    }
+
     // The symmetry's centre: one of its handles, or "Move centre". Before the tap tools: it is dragged,
     // so it needs the press itself, not one played back when the finger has gone.
     if (!this._replayingTap && this._symmetryOverlay.pointerDown(this._clientToView(e.clientX, e.clientY), e.pointerType === 'touch')) {
@@ -5373,7 +5559,7 @@ export class DrawingCanvas extends LitElement {
 
     // Alt-hold eyedropper modifier for drawing tools
     if (e.altKey && (activeTool === 'pencil' || activeTool === 'eraser')) {
-      this._altSampling = true;
+      this._sampleByAlt(true);
       this._pickColor(this._getDocPoint(e));
       return;
     }
@@ -5514,10 +5700,15 @@ export class DrawingCanvas extends LitElement {
     this._drawing = true;
     this._lastPoint = p;
     this._startPoint = p;
-    this._shapeEnd = this._shapeTo = null;
+    this._shapeDrawn = this._shapeTo = null;
     this._strokeSymmetry = this._symmetryTransforms();
     this._strokeLimit = this._limit;
-    this._regular.begin(e.shiftKey);
+    // Shift that says whether this follows the guides counts for nothing else until it is pressed anew.
+    const { guides = NO_GUIDES } = this.ctx.state, guide = followsGuides(activeTool) ? this._guide : null;
+    const follows = guide && guides.follow !== e.shiftKey ? guide : null, isStroke = activeTool === 'pencil' || activeTool === 'eraser', scale = () => this._screenScale();
+    this._guided = follows && isStroke ? new GuidedStroke(follows, p, scale) : null;
+    this._guidedFigure = follows && !isStroke ? new GuidedFigure(follows, p, scale) : null;
+    this._regular.begin(e.shiftKey, guide !== null);
 
     if (activeTool === 'pencil' || activeTool === 'eraser') {
       // Clear the brush cursor ring from the preview canvas before drawing starts
@@ -5744,6 +5935,12 @@ export class DrawingCanvas extends LitElement {
       return;
     }
 
+    if (this._guidePoints.editing) {
+      this._guidePoints.pointerMove(view);
+      this.mainCanvas.style.cursor = this._toolCursor();
+      return;
+    }
+
     // Once it lifts pixels this very move is the float's.
     if (this._selectionTool.pressed
       && this._selectionTool.pointerMove(view, modifiersOf(e), coalescedSamples(e).map(s => this._clientToView(s.clientX, s.clientY)))) return;
@@ -5790,7 +5987,7 @@ export class DrawingCanvas extends LitElement {
       }
 
       if (this._altSampling || (e.altKey && (activeTool === 'pencil' || activeTool === 'eraser'))) {
-        this._altSampling = e.altKey;
+        this._sampleByAlt(e.altKey);
         if (!e.altKey) {
           this._clearEyedropperPreview();
           return;
@@ -5871,7 +6068,9 @@ export class DrawingCanvas extends LitElement {
       for (const sample of coalescedSamples(e)) {
         const at = this._sampleOf(sample, sample === e ? p : undefined);
         if (this._hold && !this._hold.moveTo(at)) continue;
-        this._strokeTo(at);
+        const to = this._guided ? this._guided.follow(at) : at;
+        if (!to) continue;
+        this._strokeTo(to);
         drawn = true;
       }
       this._lastPoint = p;
@@ -5987,6 +6186,12 @@ export class DrawingCanvas extends LitElement {
 
     if (this._symmetryOverlay.dragging) {
       this._symmetryOverlay.pointerUp();
+      return;
+    }
+
+    if (this._guidePoints.dragging) {
+      this._guidePoints.pointerUp();
+      this.mainCanvas.style.cursor = this._toolCursor();
       return;
     }
 
@@ -6134,15 +6339,15 @@ export class DrawingCanvas extends LitElement {
 
   /** Draws the shape under way, let go of with the pointer at `to`, on its layer. */
   private _commitShape(tool: ShapeType, to: Point) {
-    const end = this._shapeEndFor(tool, to), target = this._target(), { key } = this._liveShape(tool, end);
+    const shape = this._shapeWith(tool, to), target = this._target(), { key } = this._liveShape(shape);
     // Capture before draw for shapes (they only commit on pointerup)
     this._captureBeforeDraw();
     let region: PixelRect | PixelRect[] | undefined;
     let missed = () => false;
     if (target) {
-      region = this._shapeRegion(end);
+      region = this._shapeRegion(shape);
       const limit = this._strokeLimit, box = around(region);
-      const draw = (ctx: Ctx2D) => this._drawShape(ctx, tool, end);
+      const draw = (ctx: Ctx2D) => this._drawShape(ctx, shape);
       drawLimited(target.ctx, box, limit, draw);
       region = this._withinLimit(region);
       missed = () => limit !== null && !lands(box, limit, draw);
@@ -6156,7 +6361,8 @@ export class DrawingCanvas extends LitElement {
     this._drawing = false;
     this._lastPoint = null;
     this._startPoint = null;
-    this._strokeLimit = null;
+    this._strokeLimit = this._guidedFigure = null;
+    this._planeName.end();
     this._clearPreview();
   }
 
@@ -6231,6 +6437,8 @@ export class DrawingCanvas extends LitElement {
       this._lastPoint = null;
       this._startPoint = null;
       this._strokeLimit = this._stroke = null;
+      this._guided = this._guidedFigure = null;
+      this._planeName.end();
       // Restore layer to before the stroke
       if (this._beforeDrawCanvas) {
         const ctx = this._target()?.ctx;
@@ -6243,6 +6451,7 @@ export class DrawingCanvas extends LitElement {
     }
 
     this._symmetryOverlay.cancel();
+    this._guidePoints.cancelDrag();
     this._selectionTool.cancel();
     // The pixels a pinch's first finger lifted go back with it, and the layer goes that was added for its paint.
     if (this._liftedByPress && revert) this.cancelTransform();
@@ -6649,6 +6858,7 @@ export class DrawingCanvas extends LitElement {
       selection,
       keepView: true,
       ...(state.symmetry && { symmetry: symmetryChange(state.symmetry, transformSymmetry(state.symmetry, beforeWidth, beforeHeight, change)) }),
+      ...(state.guides && { guides: guideChange(state.guides, transformGuides(state.guides, beforeWidth, beforeHeight, change)) }),
     };
     this._pushHistoryEntry(entry);
 
@@ -6762,7 +6972,8 @@ export class DrawingCanvas extends LitElement {
    * a dropped image, or a group that has been transformed.
    */
   public hasInteractionInProgress(): boolean {
-    return this._cropRect !== null || this._selectionTool.pressed || this._selectionTool.unfinished || this.hasUnplacedText() || this.isAsking
+    return this._cropRect !== null || this._guidePoints.editing || this._selectionTool.pressed || this._selectionTool.unfinished
+      || this.hasUnplacedText() || this.isAsking
       // (What was done to a float is stored with it.)
       || (this._together !== null && this._floatHoldsWork());
   }
@@ -7415,8 +7626,8 @@ export class DrawingCanvas extends LitElement {
    * Finishes work in progress, as anything that goes on to other work asks:
    * typed text, a stroke, a layer move and a float go onto their layer, a
    * polygon is selected, a moved outline is where it is now, and a crop being
-   * set up is dropped; with `keepCrop`, for a save that isn't the end of the
-   * work, those three are kept as they are. A selection being worked out goes
+   * set up is dropped, and the guides' points are where they are now; with
+   * `keepCrop`, for a save that isn't the end of the work, those four are kept as they are. A selection being worked out goes
    * on. What is selected stays, and so does text of which nothing could land,
    * all of it outside the selection, unless this is `final`: the project is
    * going away from here.
@@ -7425,6 +7636,7 @@ export class DrawingCanvas extends LitElement {
     this.finishPendingFill();
     this.recordOpenStep();
     this._symmetryOverlay.cancel(true);
+    if (!keepCrop || final) this._guidePoints.finish();
     if (this._textEditing) {
       this._commitText();
     }
@@ -7594,6 +7806,7 @@ export class DrawingCanvas extends LitElement {
       this._limitPreparedFor = null;
       this._prepareLimit();
       this._ants.update();
+      this._guideOverlay.update();
     }
   }
 
@@ -7634,6 +7847,8 @@ export class DrawingCanvas extends LitElement {
     this._freeViewWithout();
     this._maskLimit?.release();
     this._ants.stop();
+    this._guideOverlay.stop();
+    this._guidePoints.cancelDrag();
     this._selectionTool.jobs.cancel();
     this._selectionTool.cancel();
     if (this._transformViewCanvas) {
@@ -7999,7 +8214,7 @@ export class DrawingCanvas extends LitElement {
    * selected or moved is finished or called off here.
    */
   private _renderChip() {
-    const held = this._heldText, { offer, corners, moving, jobs: { busy } } = this._selectionTool, message = held ?? this._selectionTool.message;
+    const held = this._heldText ?? this._planeName.text, { offer, corners, moving, jobs: { busy } } = this._selectionTool, message = held ?? this._selectionTool.message;
     const unplaced = message || corners || moving || busy ? null : this._unplaced;
     const mask = message || corners || moving || busy || unplaced ? null : this._maskChip;
     const text = busy ? WORKING
@@ -8026,7 +8241,7 @@ export class DrawingCanvas extends LitElement {
     return html`
       <div
         class="selection-chip ${this.ctx.isMobile ? 'top' : ''} ${this._chipIsLong ? 'long' : ''} ${held ? 'held' : ''}"
-        role="group" aria-label=${held || offer ? 'Shape' : mask ? 'Mask' : 'Selection'}
+        role="group" aria-label=${held ? 'Shape' : offer ? offer.of : mask ? 'Mask' : 'Selection'}
       >
         ${held || offer ? nothing : html`<span class="mark ${mask ? 'mask' : ''}" aria-hidden="true"></span>`}
         <span class="text">${text}</span>
@@ -8047,6 +8262,12 @@ export class DrawingCanvas extends LitElement {
   private _onChipEditLayer = (e: Event) => this._fromChip(e, () => this.ctx.editMask(this.ctx.state.activeLayerId, false));
 
   private _onChipDone = (e: Event) => this._fromChip(e, () => this._selectionTool.finish());
+
+  private _onPointsDone = (e: Event) => this._fromChip(e, () => this._guidePoints.finish());
+
+  private _onPointsCancel = (e: Event) => this._fromChip(e, () => this._guidePoints.cancel());
+
+  private _onPointsReset = () => this._guidePoints.reset();
 
   private _onChipUndoPoint = (e: Event) => this._fromChip(e, () => this._selectionTool.undoCorner());
 
@@ -8088,6 +8309,7 @@ export class DrawingCanvas extends LitElement {
         @pointercancel=${(e: PointerEvent) => { this._onPointerCancel(e); this._pointersChanged(); }}
         @contextmenu=${this._onContextMenu}
       ></canvas>
+      ${this._showsGuides ? html`<canvas id="guides"></canvas>` : nothing}
       ${this._shownSelection ? html`<canvas id="ants"></canvas>` : nothing}
       <canvas
         id="preview"
@@ -8113,6 +8335,14 @@ export class DrawingCanvas extends LitElement {
             : this.ctx.isMobile ? 'Tap where the centre should go' : 'Click where the centre should go, or use the arrow keys and Enter'}</span>
           ${this._symmetryOverlay.nudged ? html`<button class="apply" type="button" title="Keep it here (Enter)" @click=${() => this._symmetryOverlay.confirm()}>Done</button>` : ''}
           <button type="button" title="Leave the centre where it was (Esc)" @click=${() => this._symmetryOverlay.cancel(true)}>Cancel</button>
+        </div>
+      ` : ''}
+      ${this._guidePoints.editing ? html`
+        <div class="crop-actions" role="group" aria-label="Edit points">
+          <span class=${this.ctx.isMobile ? 'visually-hidden' : 'hint'} role="status">${this._guidePoints.said ?? (this.ctx.state.guides.kind === 'one' ? 'Drag the point, the horizon, or its ends to lean it' : 'Drag the points or the horizon')}</span>
+          <button class="apply" type="button" title="Keep them there (Enter)" @click=${this._onPointsDone}>Done</button>
+          <button type="button" title="Put them back (Esc)" @click=${this._onPointsCancel}>Cancel</button>
+          <button type="button" title="Where they were at first" @click=${this._onPointsReset}>Reset</button>
         </div>
       ` : ''}
       ${this._chipShown ? this._renderChip() : nothing}

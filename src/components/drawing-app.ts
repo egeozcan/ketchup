@@ -64,11 +64,14 @@ import { MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
 import { normalizeStabilizer } from '../engine/stabilizer.js';
 import { normalizeFillTolerance } from '../tools/fill.js';
 import { normalizeSelectOptions, type SelectMode, type SelectOptions } from '../tools/selection-options.js';
+import { normalizeGuides, type GuideSettings } from '../engine/guides.js';
 import { NO_SYMMETRY, normalizeSymmetry, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
+import { guideChange, restoreGuides, transformGuides } from '../utils/document-guides.js';
 import { restoreSymmetry, symmetryChange, transformSymmetry, turnedMode } from '../utils/document-symmetry.js';
 import { DoublePresses } from '../utils/double-press.js';
 import { viewOfRecord, viewRecord } from '../utils/stored-view.js';
 import { sameView, uprightView, zoomAbout, type View } from '../utils/view.js';
+import { guideNames } from './guides-panel.js';
 import { SYMMETRY_SHORTCUT, usesSymmetry } from './symmetry-overlay.js';
 import './app-toolbar.js';
 import './tool-settings.js';
@@ -2462,7 +2465,7 @@ export class DrawingApp extends LitElement {
       activeLayerId,
       ...(this._activeBeforeChild !== null ? { activeBeforeChild: this._activeBeforeChild } : {}),
       layersPanelOpen: this._desktopLayersPanelOpen ?? layersPanelOpen,
-      ...viewRecord(this.canvas?.getViewport() ?? uprightView(1, 0, 0), this.canvas?.getViewportSize() ?? null),
+      ...viewRecord(this.canvas?.getViewport({ toKeep: true }) ?? uprightView(1, 0, 0), this.canvas?.getViewportSize() ?? null),
     };
   }
 
@@ -3087,7 +3090,7 @@ export class DrawingApp extends LitElement {
   private _onCropCommit(e: CustomEvent) {
     const { width, height, change } = e.detail;
     const { documentWidth, documentHeight } = this._state;
-    this._applyDocumentDimensions(width, height, change && transformSymmetry(this._state.symmetry, documentWidth, documentHeight, change));
+    this._applyDocumentDimensions(width, height, change && this._linesAfter(change, documentWidth, documentHeight));
     // Force Lit re-render by creating new layers array reference
     // (layer.canvas was mutated in-place by drawing-canvas commitCrop)
     this._state = { ...this._state, layers: [...this._state.layers] };
@@ -3200,8 +3203,8 @@ export class DrawingApp extends LitElement {
       console.error('Could not change the image:', err);
       return tooLarge;
     }
-    const symmetry = this._state.symmetry;
-    this._applyDocumentDimensions(width, height, transformSymmetry(symmetry, beforeWidth, beforeHeight, t));
+    const { symmetry, guides } = this._state;
+    this._applyDocumentDimensions(width, height, this._linesAfter(t, beforeWidth, beforeHeight));
     if (this._lastSymmetryMode) this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, t);
     const canvases = new Map(layers.map(({ id }, i) => [id, after[i].canvas]));
     // Groups and adjustments change by their masks alone.
@@ -3224,6 +3227,7 @@ export class DrawingApp extends LitElement {
       change: t,
       selection: { before: selected, after: stillSelected },
       symmetry: symmetryChange(symmetry, this._state.symmetry),
+      guides: guideChange(guides, this._state.guides),
     });
     this._markDirty();
     if (width !== beforeWidth || height !== beforeHeight) void this._frameDocument();
@@ -3327,7 +3331,7 @@ export class DrawingApp extends LitElement {
       return;
     }
     // The figure a stroke has snapped to goes back first of all.
-    if ((e.key === 'Escape' && this.canvas?.callOffSnap?.()) || this.canvas?.onSelectingKey?.(e) || this.canvas?.onSymmetryCentreKey?.(e)) {
+    if ((e.key === 'Escape' && this.canvas?.callOffSnap?.()) || this.canvas?.onSelectingKey?.(e) || this.canvas?.onSymmetryCentreKey?.(e) || this.canvas?.onGuidePointsKey?.(e)) {
       e.preventDefault();
       return;
     }
@@ -3441,6 +3445,10 @@ export class DrawingApp extends LitElement {
       if (!usesSymmetry(this._state.activeTool) || e.repeat || this.canvas?.isGestureActive?.()) return;
       e.preventDefault();
       this._toggleSymmetry();
+    } else if (!ctrl && !e.altKey && e.shiftKey && key === SYMMETRY_SHORTCUT) {
+      if (!usesSymmetry(this._state.activeTool) || this._state.childMode || e.repeat || this.canvas?.isGestureActive?.()) return;
+      e.preventDefault();
+      this._toggleGuides();
     } else if (viewCommandForKey(e)) {
       const turn = viewCommandForKey(e)!;
       if (!this._viewTurns) return;
@@ -3969,9 +3977,26 @@ export class DrawingApp extends LitElement {
   private _unsavableProjectId: string | null = null;
 
 
-  /** Set document dimensions without clearing history (used by crop commit/undo and whole-image changes); `symmetry` is as it lies on the document it becomes. */
-  private _applyDocumentDimensions(width: number, height: number, symmetry = this._state.symmetry) {
-    this._state = { ...this._state, documentWidth: width, documentHeight: height, symmetry };
+  /** Set document dimensions without clearing history (used by crop commit/undo and whole-image changes); `lines` are symmetry's and the guides' as they lie on the document it becomes. */
+  private _applyDocumentDimensions(width: number, height: number, lines?: Pick<DrawingState, 'symmetry' | 'guides'>) {
+    this._state = { ...this._state, documentWidth: width, documentHeight: height, ...lines };
+  }
+
+  private _linesAfter(change: DocumentTransform, width: number, height: number): Pick<DrawingState, 'symmetry' | 'guides'> {
+    const { symmetry, guides } = this._state;
+    return { symmetry: transformSymmetry(symmetry, width, height, change), guides: transformGuides(guides, width, height, change) };
+  }
+
+  private _setGuides(change: Partial<GuideSettings>) {
+    const { guides, documentWidth, documentHeight } = this._state;
+    this._state = { ...this._state, guides: normalizeGuides({ ...guides, ...change }, documentWidth, documentHeight) };
+    this._markDirty('setting');
+  }
+
+  private _toggleGuides() {
+    const { on, kind } = this._state.guides;
+    this._setGuides({ on: !on });
+    this.canvas?.announce?.(`${guideNames[kind]} ${on ? 'off' : 'on'}`);
   }
 
   /** The mode the shortcut turns back on; null before it was ever on. */
@@ -4587,6 +4612,9 @@ export class DrawingApp extends LitElement {
       setSymmetry: (symmetry: Partial<SymmetrySettings>) => this._setSymmetry(symmetry),
       toggleSymmetry: () => this._toggleSymmetry(),
       placeSymmetryCentre: () => this.canvas?.placeSymmetryCentre(),
+      setGuides: (guides: Partial<GuideSettings>) => this._setGuides(guides),
+      toggleGuides: () => this._toggleGuides(),
+      editGuidePoints: () => this.canvas?.editGuidePoints(),
       confirm: (options: ConfirmOptions) => this._confirm(options),
       canUndo: this._canUndo,
       canRedo: this._canRedo,
@@ -6164,7 +6192,7 @@ export class DrawingApp extends LitElement {
       text: canvas.unplacedText?.() ?? null,
       isMobile: this._isMobile,
       desktopLayersPanelOpen: this._desktopLayersPanelOpen,
-      viewport: canvas.getViewport(),
+      viewport: canvas.getViewport({ toKeep: true }),
       viewportSize: canvas.getViewportSize(),
     };
   }
@@ -6339,13 +6367,15 @@ export class DrawingApp extends LitElement {
         const { documentWidth, documentHeight } = this._state;
         const resized = width !== documentWidth || height !== documentHeight;
         const change: DocumentTransform | undefined = detail.change;
-        this._applyDocumentDimensions(width, height, restoreSymmetry(
-          this._state.symmetry, detail, detail.undone === true, { width: documentWidth, height: documentHeight }, { width, height }));
+        const undone = detail.undone === true, now = { width: documentWidth, height: documentHeight }, size = { width, height };
+        this._applyDocumentDimensions(width, height, {
+          symmetry: restoreSymmetry(this._state.symmetry, detail, undone, now, size), guides: restoreGuides(this._state.guides, detail, undone, now, size),
+        });
         if (this._lastSymmetryMode) this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, change);
         if (this._symmetryBeforeChild) {
           const { settings, last } = this._symmetryBeforeChild;
           this._symmetryBeforeChild = {
-            settings: restoreSymmetry(settings, detail, detail.undone === true, { width: documentWidth, height: documentHeight }, { width, height }),
+            settings: restoreSymmetry(settings, detail, undone, now, size),
             last: last && turnedMode(last, change),
           };
         }

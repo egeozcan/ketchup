@@ -2,6 +2,7 @@
 import type { LayerProps, StackPlace, ToolType } from '../types.js';
 import type { Adjustment } from '../engine/adjustments.js';
 import type { DocumentTransform } from '../utils/document-transform.js';
+import type { GuideChange } from '../utils/document-guides.js';
 import type { SymmetryChange } from '../utils/document-symmetry.js';
 import type { TipMask } from '../engine/tip-mask.js';
 import type { PixelRect } from '../utils/image-diff.js';
@@ -65,6 +66,8 @@ export interface ToolSettings {
   stabilizer?: number;
   /** A SymmetrySettings, read through normalizeSymmetry; absent in settings stored before symmetry existed: off. */
   symmetry?: unknown;
+  /** A GuideSettings, read through normalizeGuides; absent in settings stored before there were any: off. */
+  guides?: unknown;
   childMode?: boolean;
 }
 
@@ -178,6 +181,7 @@ export type SerializedHistoryEntry = (
       change?: DocumentTransform;
       keepView?: boolean;
       symmetry?: SymmetryChange;
+      guides?: GuideChange;
     }
   | {
       type: 'merge';

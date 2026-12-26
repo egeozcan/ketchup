@@ -23,7 +23,8 @@ import { FONT_FAMILIES, MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
 import { copyIcon, projectsIcon, toolIcons, toolLabels, toolShortcuts, trashIcon } from './tool-icons.js';
 import { askToDelete, projectCommands, shortcutOf, stateOf, type ProjectCommand, type ProjectCommandInfo } from './project-commands.js';
 import { usesSymmetry } from './symmetry-overlay.js';
-import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
+import { guideStyles, linesButton, renderGuideControls } from './guides-panel.js';
+import { renderSymmetryControls, symmetryStyles } from './symmetry-panel.js';
 import { SELECTION_COMMANDS, type SelectionCommand } from './selection-commands.js';
 import { renderSelectionCommands, renderSelectionControls, renderSelectionHint, selectionStyles } from './selection-panel.js';
 import { MAX_STAMP_BYTES, MAX_STAMP_SIDE } from '../files/check-contents.js';
@@ -1366,7 +1367,7 @@ export class ToolSettings extends LitElement {
     :host([mobile]) .stamp-size-input {
       min-height: 2.75rem;
     }
-  `, symmetryStyles, selectionStyles];
+  `, symmetryStyles, guideStyles, selectionStyles];
 
   @state() private _aspectLock = false;
   @state() private _recentStamps: StampEntry[] = [];
@@ -2079,39 +2080,46 @@ export class ToolSettings extends LitElement {
   }
 
   /**
-   * Symmetry: a button with a panel on the desktop bar; on a phone its tiles,
-   * straight in the tool's sheet, which "Move centre" closes to show the canvas.
+   * Symmetry and guides: a button with a panel on the desktop bar; on a phone
+   * their tiles, straight in the tool's sheet, which "Move centre" and "Edit
+   * points" close to show the canvas.
    */
   private _renderSymmetry() {
-    const s = symmetryOf(this._ctx.value);
     if (this.ctx.isMobile) {
+      const close = () => this.dispatchEvent(new CustomEvent('close-popover', { bubbles: true, composed: true }));
       return html`
         <div class="symmetry-section">
           <label>Symmetry</label>
-          ${renderSymmetryControls(this.ctx, () => this.dispatchEvent(new CustomEvent('close-popover', { bubbles: true, composed: true })))}
+          ${renderSymmetryControls(this.ctx, close)}
+        </div>
+        <div class="symmetry-section">
+          <label>Perspective and grids</label>
+          ${renderGuideControls(this.ctx, close)}
         </div>
       `;
     }
-    const open = this._openPanel === 'symmetry';
+    const open = this._openPanel === 'symmetry', { on, icon, title, label } = linesButton(this._ctx.value);
     return html`
       <div class="section panel-wrap" data-panel="symmetry" @focusout=${this._onPanelFocusOut}>
         <button
-          class="panel-trigger symmetry-trigger ${open ? 'open' : ''} ${s.mode !== 'off' ? 'on' : ''}"
-          title=${symmetryTitle(s)}
-          aria-label=${s.mode === 'off' ? 'Symmetry' : symmetryTitle(s)}
+          class="panel-trigger symmetry-trigger ${open ? 'open' : ''} ${on ? 'on' : ''}"
+          title=${title}
+          aria-label=${label}
           aria-haspopup="dialog"
           aria-controls="symmetry-panel"
           aria-expanded=${open ? 'true' : 'false'}
           @click=${() => this._togglePanel('symmetry')}
         >
-          ${symmetryIcons[s.mode === 'off' ? 'horizontal' : s.mode]}
-          <span class="symmetry-trigger-label">Symmetry</span>
+          ${icon}
+          <span class="symmetry-trigger-label">Guides</span>
           <span class="chevron">&#9660;</span>
         </button>
         ${open ? html`
-          <div id="symmetry-panel" class="settings-panel symmetry-panel" role="dialog" tabindex="-1" aria-label="Symmetry">
+          <div id="symmetry-panel" class="settings-panel symmetry-panel" role="dialog" tabindex="-1" aria-label="Symmetry and guides">
             <div class="panel-heading">Symmetry</div>
             ${renderSymmetryControls(this.ctx, () => this._closePanel())}
+            <div class="panel-heading">Perspective and grids</div>
+            ${renderGuideControls(this.ctx, () => this._closePanel())}
           </div>
         ` : nothing}
       </div>

@@ -673,6 +673,7 @@ async function serializeDrawingStep(entry: DrawingStep, blobs: BlobStore): Promi
         ...(entry.change ? { change: entry.change } : {}),
         ...(entry.keepView === true ? { keepView: true } : {}),
         ...(entry.symmetry ? { symmetry: entry.symmetry } : {}),
+        ...(entry.guides ? { guides: entry.guides } : {}),
       };
     }
     case 'merge': {
@@ -776,6 +777,7 @@ async function deserializeDrawingStep(entry: SerializedDrawingStep, blobs: BlobS
         ...(entry.change ? { change: entry.change } : {}),
         ...(entry.keepView === true ? { keepView: true } : {}),
         ...(entry.symmetry ? { symmetry: entry.symmetry } : {}),
+        ...(entry.guides ? { guides: entry.guides } : {}),
       };
     }
     case 'merge': {

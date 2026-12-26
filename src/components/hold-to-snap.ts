@@ -15,6 +15,8 @@ const GRACE_MS = 150;
  */
 export class Regularity {
   private _shift = false;
+  /** Shift has said something else already and counts once it is pressed anew. */
+  private _taken = false;
   private _fingers = new Set<number>();
   /** When the last of them was let go of, as long as that still counts. */
   private _letGo: number | null = null;
@@ -24,16 +26,18 @@ export class Regularity {
 
   get on(): boolean { return this._shift || this._fingers.size > 0 || this._letGo !== null; }
 
-  /** Something else is drawn. */
-  begin(shift: boolean) {
+  /** Something else is drawn. `taken`: Shift, if it is down, meant something else as it began. */
+  begin(shift: boolean, taken = false) {
     this._forget();
     this._fingers.clear();
-    this._shift = shift;
+    this._taken = shift && taken;
+    this._shift = shift && !taken;
   }
 
   /** `time`, here and below, is that of the event. */
   shift(down: boolean, time: number) {
-    if (down !== this._shift) this._change(time, () => { this._shift = down; });
+    if (!down) this._taken = false;
+    if (!this._taken && down !== this._shift) this._change(time, () => { this._shift = down; });
   }
 
   finger(id: number, down: boolean, time: number) {

@@ -1,6 +1,7 @@
 import { createContext } from '@lit/context';
 import type { DrawingState, ToolType } from '../types.js';
 import type { ProjectMeta, BrushTipMeta } from '../storage/types.js';
+import type { GuideSettings } from '../engine/guides.js';
 import type { SymmetrySettings } from '../engine/symmetry.js';
 import type { ConfirmOptions } from '../components/confirm-dialog.js';
 import type { ImageCommand } from '../components/image-commands.js';
@@ -173,6 +174,11 @@ export interface DrawingContextValue {
   toggleSymmetry: () => void;
   /** Lets the next press on the canvas put the symmetry's centre where it lands. */
   placeSymmetryCentre: () => void;
+  setGuides: (guides: Partial<GuideSettings>) => void;
+  /** Perspective or grid off, or on again, of the kind that is chosen. */
+  toggleGuides: () => void;
+  /** Has the vanishing points dragged about on the canvas until that is done or called off. */
+  editGuidePoints: () => void;
   /** Asks a yes/no question in the editor's own modal dialog (not `window.confirm`); resolves true to go ahead. */
   confirm: (options: ConfirmOptions) => Promise<boolean>;
   canUndo: boolean;

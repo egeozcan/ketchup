@@ -552,27 +552,27 @@ describe('a shape tool with Shift', () => {
   const key = (s: SelectionEditor, down: boolean) => s.c._onModifierKey(new KeyboardEvent(down ? 'keydown' : 'keyup', { key: 'Shift', shiftKey: down }));
 
   it('draws a square from the press on, from when it is pressed, and a little longer than it is held, seen as it will be', async () => {
-    const s = await editor({ tool: 'rectangle' }), ended = vi.spyOn(s.c, '_shapeEndFor');
-    const end = () => ended.mock.results.at(-1)!.value as Point;
+    const s = await editor({ tool: 'rectangle' }), ended = vi.spyOn(s.c, '_shapeWith');
+    const end = () => (ended.mock.results.at(-1)!.value as { end: Point }).end;
     // (This canvas draws no outlines.)
     s.context().setUseFill(true);
     s.send('Down', 20, 20, { shiftKey: true });
     s.send('Move', 60, 35, { shiftKey: true });
-    expect([end(), s.c._shapeEnd]).toEqual([{ x: 60, y: 60 }, { x: 60, y: 60 }]);
+    expect([end(), s.c._shapeDrawn.end]).toEqual([{ x: 60, y: 60 }, { x: 60, y: 60 }]);
     s.send('Up', 60, 35, { shiftKey: true });
     expect(end()).toEqual({ x: 60, y: 60 });
 
     s.send('Down', 20, 20);
     s.send('Move', 60, 35);
-    expect(s.c._shapeEnd).toEqual({ x: 60, y: 35 });
+    expect(s.c._shapeDrawn.end).toEqual({ x: 60, y: 35 });
     // Without the pointer going anywhere.
     key(s, true);
-    expect(s.c._shapeEnd).toEqual({ x: 60, y: 60 });
+    expect(s.c._shapeDrawn.end).toEqual({ x: 60, y: 60 });
     key(s, false);
     wait(140);
-    expect(s.c._shapeEnd).toEqual({ x: 60, y: 60 });
+    expect(s.c._shapeDrawn.end).toEqual({ x: 60, y: 60 });
     wait(20);
-    expect(s.c._shapeEnd).toEqual({ x: 60, y: 35 });
+    expect(s.c._shapeDrawn.end).toEqual({ x: 60, y: 35 });
     key(s, true);
     key(s, false);
     wait(100);
