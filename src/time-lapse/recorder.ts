@@ -224,8 +224,12 @@ export class TimeLapseRecorder {
   /** The steps that the stored drawing has, or had; null as long as that isn't known. */
   private _covered: ReadonlySet<string> | null = null;
 
+  /** Something was done before the store said what there is. */
+  private _isEarly = false;
+
   constructor(private _host: RecorderHost, private _options: RecorderOptions) {
     this._isPaused = _options.isPaused;
+    ({ applied: this._applied, redo: this._redo } = this._history());
     this._opened = this._open();
   }
 
@@ -344,9 +348,13 @@ export class TimeLapseRecorder {
 
   /** History is another now. Within the change that made it, so nothing is looked at here. */
   historyChanged() {
-    if (!this._isOpen || this._isEnded) return;
+    if (this._isEnded) return;
     const { trimmed, entries, applied, redo } = this._history(), last = applied[applied.length - 1];
     if (isSame(applied, this._applied) && isSame(redo, this._redo)) return;
+    if (!this._isOpen) {
+      this._isEarly = true;
+      return;
+    }
     const isNew = last !== undefined && !this._applied.includes(last) && !this._redo.includes(last), fell = trimmed - this._trimmed;
     this._isTouched = true;
     this._place(fell);
@@ -497,9 +505,12 @@ export class TimeLapseRecorder {
       this._canRecord = await canCompress();
       if (this._isEnded) return;
       this._take(header);
+      const stood = this.standing();
       this._start();
       // The stored drawing has all of these as long as nothing is done to it.
-      if (!this._isTouched) this._covered ??= this.standing();
+      if (this._isEarly || !this._isTouched) this._covered ??= this._isEarly ? stood : this.standing();
+      this._isTouched ||= this._isEarly;
+      this._isEarly = false;
       this._host.opened();
     } catch (error) {
       // As good as a drawing that isn't recorded: what is there stays as it is.

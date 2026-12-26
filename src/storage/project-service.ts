@@ -1,4 +1,5 @@
 // src/storage/project-service.ts
+import { timely } from './timely-store.js';
 import { stateBlobRefs } from './types.js';
 import { ownBlob } from '../utils/own-blob.js';
 import { MAX_STAMPS } from '../utils/project-contents.js';
@@ -51,7 +52,7 @@ export class ProjectService {
       this._storage.state.delete(projectId),
       this._storage.history.deleteForProject(projectId),
       this._storage.stamps.deleteForProject(projectId),
-      this._storage.timeLapses?.delete(projectId),
+      timely(this._storage.timeLapses)?.delete(projectId),
     ]).catch((e) => console.error('Cascade delete partial failure:', e));
 
     // Best-effort blob cleanup — deterministic, no GC sweep needed.

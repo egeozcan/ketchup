@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { openKetchupFile, readKetchupFile } from '../src/files/ketchup-file.ts';
+import { TimelyStore } from '../src/storage/timely-store.ts';
 import type { StorageBackend } from '../src/storage/types.ts';
 import { addProject, type ProjectContents } from '../src/utils/project-contents.ts';
 import { installFakeEncoder } from './fake-encoder.ts';
@@ -8,7 +9,7 @@ import { readBlob } from './helpers.ts';
 import { readMp4 } from './mp4-reader.ts';
 import { installPictures } from './pictures.ts';
 import { film, recorded } from './time-lapse-editor.ts';
-import { backendOf, installWholeApp, SIDE, start } from './whole-app.ts';
+import { backendOf, installWholeApp, settle, SIDE, start } from './whole-app.ts';
 
 // An editor in the page of a host, which has a time-lapse only if the host asks for one.
 
@@ -251,6 +252,80 @@ describe('a document that goes out and comes back', () => {
     const file = await (await recording()).app.exportProject({ timeLapse: true });
     expect('projects' in await openKetchupFile(file)).toBe(false);
   });
+});
+
+describe('a store of recordings that never answers', () => {
+  const QUESTIONS = ['header', 'headers', 'record', 'write', 'delete'] as const;
+  type Question = (typeof QUESTIONS)[number];
+
+  beforeEach(() => {
+    installFakeEncoder();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { patience } = TimelyStore;
+    TimelyStore.patience = 0.1;
+    return () => { TimelyStore.patience = patience; };
+  });
+
+  /** An editor with two strokes, whose store doesn't answer these any more from the document's opening or only from the second stroke's end on. */
+  async function deaf(unanswered: readonly Question[], when: 'at first' | 'later') {
+    const s = await start(), store = s.app._backend.timeLapses;
+    const stop = () => { for (const name of unanswered) vi.spyOn(store, name).mockImplementation(() => new Promise(() => {})); };
+    s.app.recordTimeLapse = true;
+    await s.app.updateComplete;
+    if (when === 'at first') stop();
+    await s.app.newDocument(SIDE, SIDE, { name: 'Card' });
+    for (const n of [1, 2]) {
+      s.draw(n);
+      await (when === 'at first' ? settle() : recorded(s));
+    }
+    if (when === 'later') stop();
+    return s;
+  }
+  const becomes = (call: Promise<unknown>) => Promise.race([
+    call.then(() => 'is done', (error: Error) => error.message),
+    new Promise(resolve => { setTimeout(resolve, 12_000, 'is waited for'); }),
+  ]);
+
+  it.each([...QUESTIONS.flatMap(name => [[[name], 'at first'], [[name], 'later']] as const), [QUESTIONS, 'at first'], [QUESTIONS, 'later']] as const)('(%s, %s) keeps none of the host’s calls waiting for ever', async (unanswered, when) => {
+    const file = await (await recording()).app.exportProject({ timeLapse: true });
+    const s = await deaf(unanswered, when), { app } = s, backend = app._backend, { id } = app._currentProject, said: Record<string, unknown> = {};
+    const withTimeLapse: Promise<Blob> = app.exportProject({ timeLapse: true });
+    let left: unknown[] | undefined;
+    // As with a backend that has only what it must have.
+    backend.addProject = undefined;
+    // All at once, as a host may: each waits for those before it.
+    const calls = {
+      withTimeLapse, video: app.exportTimeLapse({ seconds: 1 }), image: app.exportImage().catch(() => {}),
+      deleted: app.deleteTimeLapse().then(() => { left = backend.timeLapses._recordings.get(id)?.header.records ?? []; }),
+      project: app.exportProject(), opened: app.openProject(file), next: app.newDocument(SIDE, SIDE, { name: 'Next' }),
+      viewer: app.showTimeLapse(),
+    };
+    await Promise.all(Object.entries(calls).map(async ([name, call]) => { said[name] = await becomes(call); }));
+    const isUnread = ['record', ...(when === 'at first' ? ['header'] : [])].some(name => unanswered.includes(name as Question));
+    expect(said).toMatchObject({ withTimeLapse: 'is done', video: isUnread ? 'The store of time-lapses doesn\'t answer' : 'is done', image: 'is done', project: 'is done', next: 'is done', viewer: 'is done' });
+    await vi.waitFor(() => expect(app._timeLapseDialog._view).not.toBe('reading'), 3000);
+    app._timeLapseDialog.dismiss();
+    // A document comes in whole or not at all.
+    expect(said.opened).toMatch(unanswered.includes('write' as Question) ? /^The project couldn't be stored/ : /^is done$/);
+    expect(s.name()).toBe('Next');
+    // The drawing is in its file whatever became of the recording, which is if it can be had.
+    expect((await readKetchupFile(await withTimeLapse)).contents.meta.name).toBe('Card');
+    if (!isUnread) expect((await filmIn(await withTimeLapse))!.at(-1)).toEqual([1, 2]);
+    // And nobody is told that it is deleted while it is still there.
+    if (said.deleted === 'is done') expect(left).toEqual([]);
+    else expect(said.deleted).toBe('The time-lapse couldn\'t be deleted. Try again.');
+  }, 20_000);
+});
+
+it('isn’t told that a time-lapse is deleted of which the store doesn’t say what there is', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const file = await (await recording()).app.exportProject({ timeLapse: true }), s = await start(), store = s.app._backend.timeLapses;
+  s.app.recordTimeLapse = true;
+  const header = vi.spyOn(store, 'header').mockRejectedValue(new Error('No answer'));
+  await s.app.openProject(file);
+  await expect(s.app.deleteTimeLapse()).rejects.toMatchObject({ name: 'FileProblem', message: 'The time-lapse couldn\'t be deleted. Try again.' });
+  header.mockRestore();
+  expect((await recordingOf(s)).length).toBeGreaterThan(1);
 });
 
 describe('the app itself', () => {

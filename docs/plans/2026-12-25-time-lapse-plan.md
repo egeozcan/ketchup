@@ -65,6 +65,8 @@ exportProject(options?: { timeLapse?: boolean }): Promise<Blob>;   // default fa
 
 What a host turns off stays until it is deleted or another document is opened, and goes on where it is turned on again. A drawing's own switch, which may be in a file from the app, doesn't count here (`ignoresSwitch`), nor is any setting of the app on the same site read or written. A document whose recording is damaged opens without it, which `notes` say. `exportTimeLapse` takes the document in its turn among the host's calls, recording and all, and makes the video after that, so whatever is opened next neither waits for it nor takes anything from it.
 
+The store may be the host's own, and one that never answered would hold up the export that asks it and every call after that, for good. So all that the app asks of a backend's `timeLapses` goes through `timely` (`storage/timely-store.ts`): what has no answer after 30 seconds has failed, and the next questions wait for only a second each until one is answered. As with any store that fails, the project comes out without what couldn't be read of its recording, a document without one in its file opens and is drawn on, and the video, a deletion and `openProject` of a file whose recording can't be stored reject; the calls after them have their turn. That a write was carried out after all shows by its revision, as if another tab had written.
+
 ## 2. Where it is
 
 ### 2.1 Entrances
@@ -243,6 +245,7 @@ The recorder writes a row per frame: appending is one small write however long t
 
 **With the saves.** The recording is written after the drawing, never instead of it or in its way:
 
+- What is done before the store has said what there is (`_isEarly`: a slow store, or a tap right after opening) counts as any other step once it has: what was undone by then is cut off with the next save, not only with the next step.
 - In `_save`, once state and history are written and inside the same `ketchup-save:<id>` lock (`writeState`, after `finishWrite`), `recorder.store(covered)` writes the cuts and the unbroken row of frames up to the last one whose steps are all *covered*: applied in the history just stored, or fallen out at its bottom before the snapshot, from where nothing can undo them. (`recorder.standing()`, taken with the snapshot, is just that: all steps that stand then, whether they are marked, in a frame or still waiting.) So the recording is never ahead of the stored drawing, and has no hole either: every step puts the save off (`_scheduleSave`), so drawing without a pause of half a second leaves more steps waiting than history holds (tried with 120 such strokes: saves after the 11th and the last, when 70 had fallen out). What it writes as `steps` is as of the last frame stored. `store` can't throw: a failure is logged, and the frames wait for the next time. Nor does it keep a save waiting for a store that doesn't answer, as a host's may not: after five seconds that goes on, and until there is an answer nobody waits again.
 - Frames finished after the save that had their steps are written by `_storeTimeLapse`, 2 s later, under the same lock and the same conditions (`_canSaveProject`, `_holdsProjectLock`).
 - Whatever leaves the project in good order (`_beginSwitch`, `_handOver`, `_reloadForUpdate`, `_replaceWith`, and storage closing for a newer build) awaits `_storeBeforeLeaving` after `finishWork`: `recorder.settle()` records what waits (a few blocks), or as much of it as can be now, for 500 ms at the most; then it saves, as it did before, and if something of the recording isn't stored by that (`recorder.hasWork`), `_storeTimeLapse` writes it at once, since its timer ends with the recorder. An untouched drawing costs nothing here.
@@ -399,6 +402,7 @@ Tried here, in Chromium: all of §3.9; the player and the growing strokes; H.264
 | `src/time-lapse/film.ts`, `reel.ts`, `reveal.ts`, `page-fit.ts`, `timeline.ts` | playing, seeking, laying on the background; one record as it is played; strokes growing; pages of other sizes |
 | `src/time-lapse/shorten.ts`, `keeper.ts` | the bounds: what to do next, and a record made smaller; `RecordingKeeper`, which does it, and makes room |
 | `src/storage/room.ts` | trying again once room was made |
+| `src/storage/timely-store.ts` | a store as the app asks it: no answer in time is a failure (§1.6) |
 | `src/time-lapse/video/{make-video,i420,mp4}.ts` | loaded on demand |
 | `src/time-lapse/record-blobs.ts` | a recording as one blob a record, for a file or to hold on to; what a blob holds |
 | `src/storage/indexeddb/indexeddb-time-lapses.ts` | the store; `MemoryBackend`'s in `memory/index.ts` |

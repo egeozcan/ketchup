@@ -21,6 +21,7 @@ import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, Sto
 import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, ProjectStateRecord, SerializedLayer, SerializedLayerMask, SerializedMask, TimeLapseStore } from '../storage/types.js';
 import { stateBlobRefs } from '../storage/types.js';
 import { roomFor, withRoom, type MakeRoom } from '../storage/room.js';
+import { timely } from '../storage/timely-store.js';
 import { createLayerCanvas, canvasToBlob, freeCanvas, hasPaper, imageDataToBlob, makeLayerCanvas } from '../utils/canvas-helpers.js';
 import {
   FIRST_PAGE, HeldBlobs, addProjectIfRoom, brushInUse, noBrushes, storedContents, storedSize, timeLapseContents, withoutRecording, withoutUnnamed,
@@ -4798,7 +4799,7 @@ export class DrawingApp extends LitElement {
 
   private get _timeLapses(): TimeLapseStore | undefined {
     try {
-      return this._backend?.timeLapses;
+      return timely(this._backend?.timeLapses);
     } catch {
       // A backend that isn't open keeps nothing.
       return undefined;
@@ -4967,12 +4968,12 @@ export class DrawingApp extends LitElement {
     return await this._deleteRecorded(recorder) ? 'deleted' : 'failed';
   }
 
-  /** False if storage still has it. */
+  /** False if storage still has it, or may have: a recorder that was refused what is stored doesn't know of any. */
   private async _deleteRecorded(recorder: TimeLapseRecorder): Promise<boolean> {
     await recorder.deleteAll();
     await this._storeTimeLapse();
     if (this._findTimeLapse()) this.requestUpdate();
-    return !recorder.hasOrders;
+    return recorder.isOpen && !recorder.hasOrders;
   }
 
   /** All drawings go on being recorded, or not, as they were. */

@@ -10,6 +10,7 @@ import type { BrushDescriptor } from '../engine/types.js';
 import { isShown } from '../engine/layer-tree.js';
 import { StorageClosedError, StorageError, StorageNotFoundError, StorageQuotaError } from '../storage/errors.js';
 import { withRoom, type MakeRoom } from '../storage/room.js';
+import { timely } from '../storage/timely-store.js';
 import {
   createBlobRef,
   type BlobRef, type BlobStore, type BrushTipMeta, type ProjectMeta, type ProjectStateRecord, type RecordHead, type SerializedLayer, type SerializedMask,
@@ -379,7 +380,7 @@ export async function storedContents(
     thumbnailRef: parts.thumbnailRef && stored.has(parts.thumbnailRef) ? parts.thumbnailRef : null,
   }, nameOf);
   return withoutUnnamed({
-    ...named as ProjectContents, brushes, timeLapse: await storedTimeLapse(backend.timeLapses, id, record, choice, own),
+    ...named as ProjectContents, brushes, timeLapse: await storedTimeLapse(timely(backend.timeLapses), id, record, choice, own),
     meta: { id, name: project.name, createdAt: project.createdAt, updatedAt: project.updatedAt },
     blobs: new Map([...[...names].map(([ref, name]): [BlobRef, Blob] => [name, stored.get(ref) ?? own.blobs.get(ref) ?? new Blob()]), ...own.blobs]),
   });
@@ -534,7 +535,7 @@ export async function addProjectInSteps(backend: StorageBackend, contents: Proje
     }
     const recording = recordingOf(contents, project.id);
     signal?.throwIfAborted();
-    if (recording && !await backend.timeLapses!.write({ header: recording.header, from: null, cut: [], add: recording.rows })) {
+    if (recording && !await timely(backend.timeLapses)!.write({ header: recording.header, from: null, cut: [], add: recording.rows })) {
       throw new StorageError('There is a time-lapse of a new project already');
     }
     signal?.throwIfAborted();
@@ -542,7 +543,7 @@ export async function addProjectInSteps(backend: StorageBackend, contents: Proje
   } catch (err) {
     const id = project?.id;
     const undo = [
-      ...(id === undefined ? [] : [() => backend.projects.delete(id), () => backend.state.delete(id), () => backend.stamps.deleteForProject(id), async () => backend.timeLapses?.delete(id)]),
+      ...(id === undefined ? [] : [() => backend.projects.delete(id), () => backend.state.delete(id), () => backend.stamps.deleteForProject(id), async () => timely(backend.timeLapses)?.delete(id)]),
       ...(made.length ? [() => blobs.deleteMany(made)] : []),
     ];
     for (const step of undo) await step().catch(error => console.error('Could not take back part of a project:', error));

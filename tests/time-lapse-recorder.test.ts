@@ -62,13 +62,15 @@ const has = (frame: Awaited<ReturnType<typeof film>>[number], colour: string) =>
   hasColour(frame, [1, 3, 5].map(i => parseInt(colour.slice(i, i + 2), 16)), 60));
 
 /** Opens what is stored as a reload would, and follows it. */
-async function reloaded(s: RecordedEditor) {
+async function reloaded(s: RecordedEditor, early?: (s: RecordedEditor) => void) {
   close(s);
   open = open.filter(other => other !== s);
   const editor = inHand(await s.reload(), { tool: 'pencil', live: true });
   const next = { ...s, ...editor, ctx: () => editor.app._buildContextValue() } as RecordedEditor;
   next.canvas.composite();
-  await recorderOf(next)._opened;
+  const recorder = recorderOf(next);
+  early?.(next);
+  await recorder._opened;
   open.push(next);
   return next;
 }
@@ -346,6 +348,25 @@ describe('what is undone', () => {
     // Its way is with the step as long as that is in memory.
     expect(all.at(-1)!.strokes).toHaveLength(1);
     expect(offBy(s)).toBeLessThanOrEqual(4);
+  });
+
+  it('leaves the recording with the next save also if the store hadn’t said yet what there is', async () => {
+    const s = await begun();
+    paint(s, ONE);
+    await settled(s);
+    await s.save();
+    const next = await reloaded(s, ({ canvas }) => canvas.undo());
+    await next.save();
+    expect((await film(next)).some(frame => has(frame, ONE))).toBe(false);
+    // Nor does what was done by then have to wait for another step.
+    const last = await reloaded(next, again => paint(again, OTHER));
+    expect(last.app._recorder.hasWork).toBe(true);
+    await last.app._recorder.settle();
+    await last.save();
+    const all = await film(last);
+    expect([has(all.at(-1)!, OTHER), offBy(last) <= 4]).toEqual([true, true]);
+    // To look at a drawing is no work.
+    expect((await reloaded(last)).app._recorder.hasWork).toBe(false);
   });
 
   it('leaves the recording if nothing is recorded just now, for a while or any more', async () => {
