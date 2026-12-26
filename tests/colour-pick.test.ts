@@ -87,6 +87,29 @@ describe('the next press on the canvas', () => {
     s.send('Up', 70, 20);
   });
 
+  it('says that there is none where nothing was taken, until there is or it is called off', async () => {
+    const s = await editor();
+    s.pick();
+    for (const all of [true, false]) {
+      s.app._state = { ...s.app._state, eyedropperSampleAll: all };
+      // (With all of them a see-through place is white, as it is exported.)
+      s.click(all ? -5 : 50, 60);
+      const says = `No colour there${all ? '' : ' on this layer'}. Click the colour for the stroke`;
+      expect([s.waits(), s.says(), s.status()]).toEqual([true, [says, true], `${says}. Or go there with the arrow keys and press Enter`]);
+    }
+    // The loupe stays where a mouse is, and goes with a finger.
+    expect(s.loupe()).toBe('by the pointer');
+    s.send('Down', 50, 60, { type: 'touch' });
+    expect(s.loupe()).toBe('by the pointer');
+    s.send('Up', 50, 60, { type: 'touch' });
+    expect([s.waits(), s.loupe()]).toEqual([true, null]);
+    s.key('Escape');
+    s.pick();
+    expect(s.says()[0]).toMatch(/^(Tap|Click) the colour for the stroke$/);
+    s.click(70, 20);
+    expect(s.says()[0]).toBe('Stroke: #0a14c8');
+  });
+
   it('gives nothing beside the page, and it goes on waiting', async () => {
     const s = await editor();
     s.pick();

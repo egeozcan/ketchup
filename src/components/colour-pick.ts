@@ -39,6 +39,8 @@ export class ColourPick {
   /** Where the loupe is: beside a pointer in the view, or on a pixel of the document that arrow keys have gone to. */
   private _at: { pointer: Point } | { pixel: Point } | null = null;
   private _timer: ReturnType<typeof setTimeout> | undefined;
+  /** The last try was where there is no colour, so it goes on waiting. */
+  private _missed = false;
 
   constructor(private _host: ColourPickHost) {}
 
@@ -47,9 +49,12 @@ export class ColourPick {
 
   get on(): boolean { return this._of !== null; }
 
+  get missed(): boolean { return this.on && this._missed; }
+
   start(of: ColourUse) {
     this._forget();
     this._of = of;
+    this._missed = false;
     this._host.changed();
   }
 
@@ -90,12 +95,13 @@ export class ColourPick {
     this.update();
   }
 
-  /** Takes the colour where the pointer is let go of, if there is any. Returns whether the press was the pick's. */
-  release(id: number, at: Point): boolean {
+  /** Takes the colour where the pointer is let go of, if there is any. Returns whether the press was the pick's. (A finger is nowhere then.) */
+  release(id: number, at: Point, touch: boolean): boolean {
     if (!this.has(id)) return false;
     this._pointer = null;
     const { width, height } = this._host.view(), isIn = at.x >= 0 && at.y >= 0 && at.x <= width && at.y <= height;
     if (this.on && isIn) this._take({ pointer: at });
+    if (this.on && touch) this._forget();
     return true;
   }
 
@@ -141,7 +147,11 @@ export class ColourPick {
 
   private _take(at: NonNullable<ColourPick['_at']>) {
     const of = this._of!, colour = this._host.colourAt(this._pointOf(at));
-    if (!colour) return;
+    if (!colour) {
+      this._missed = true;
+      this._host.changed();
+      return;
+    }
     this.callOff();
     this._host.taken(of, colour);
   }

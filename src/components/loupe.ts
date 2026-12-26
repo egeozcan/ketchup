@@ -48,6 +48,16 @@ export function drawLoupe(
     const { a, b, c, d } = viewLinear(view), middle = { x: at.x + LOUPE_SIZE / 2, y: at.y + LOUPE_SIZE / 2 };
     ctx.transform(a, b, c, d, middle.x - a * middle.x - c * middle.y, middle.y - b * middle.x - d * middle.y);
   }
+  // What is see-through is so on a ground of its own, not on the page behind.
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(gridX, gridY, gridSize, gridSize);
+  ctx.fillStyle = '#ddd';
+  ctx.beginPath();
+  for (let i = 0; i < 4 * cells * cells; i++) {
+    const x = i % (2 * cells), y = Math.floor(i / (2 * cells));
+    if ((x + y) % 2) ctx.rect(gridX + x * cellSize / 2, gridY + y * cellSize / 2, cellSize / 2, cellSize / 2);
+  }
+  ctx.fill();
   ctx.save();
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(canvas, pixel.x + left - half, pixel.y + top - half, cells, cells, gridX, gridY, gridSize, gridSize);
@@ -87,8 +97,8 @@ export function drawLoupe(
   if (colour) {
     ctx.fillStyle = colour;
     ctx.fillRect(at.x, at.y + LOUPE_SIZE + 2, SWATCH, SWATCH);
-    ctx.fillStyle = '#fff';
-    ctx.font = '11px monospace';
-    ctx.fillText(colour.toUpperCase(), at.x + SWATCH + 6, at.y + LOUPE_SIZE + 16);
   }
+  ctx.fillStyle = '#fff';
+  ctx.font = '11px monospace';
+  ctx.fillText(colour ? colour.toUpperCase() : 'No colour', at.x + (colour ? SWATCH + 6 : 14), at.y + LOUPE_SIZE + 16);
 }

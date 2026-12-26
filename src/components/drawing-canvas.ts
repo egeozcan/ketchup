@@ -5077,8 +5077,10 @@ export class DrawingCanvas extends LitElement {
 
   /** What the chip says while a colour is being picked. */
   private get _pickText(): string | null {
-    const { of } = this._pick;
-    return of && `${this._selectionTool.touchHandles ? 'Tap' : 'Click'} the colour for the ${this._pickFor(of)}`;
+    const { of, missed } = this._pick;
+    if (!of) return null;
+    const asks = `${this._selectionTool.touchHandles ? 'Tap' : 'Click'} the colour for the ${this._pickFor(of)}`;
+    return missed ? `No colour there${this._samplesPicture ? '' : ' on this layer'}. ${asks}` : asks;
   }
 
   /** The next press on the canvas gives the stroke or the fill its colour, whatever is under way. */
@@ -6424,7 +6426,7 @@ export class DrawingCanvas extends LitElement {
 
     if (!this._ctx.value) return;
 
-    if (!this._playingBack && this._pick.release(e.pointerId, this._clientToView(e.clientX, e.clientY))) {
+    if (!this._playingBack && this._pick.release(e.pointerId, this._clientToView(e.clientX, e.clientY), e.pointerType === 'touch')) {
       if (!this._pick.on) this._pickEnd = { time: e.timeStamp, x: e.clientX, y: e.clientY };
       return;
     }
