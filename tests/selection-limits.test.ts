@@ -200,6 +200,31 @@ describe('a stroke in a selection', () => {
     expect(s.at(35, 30)).toEqual(NONE);
   });
 
+  it.each(['pencil', 'eraser'] as const)('taken back while it lies outside takes nothing else back (%s)', async tool => {
+    for (const before of [true, false]) {
+      const s = await setup({ tool });
+      if (before) s.fill(45, 25, 10, 10, RED);
+      s.select(40, 20, 30, 30);
+      if (!before) s.canvas.setHistory([], -1, s.canvas.selection);
+      const was = s.pixels(), steps = s.types(), selected = s.selected();
+      press(s, [5, 60], [30, 80]);
+      s.canvas.undo();
+      expect([s.c._drawing, s.pixels(), s.types(), s.canvas.getHistoryIndex(), s.selected()]).toEqual([false, was, steps, steps.length - 1, selected]);
+      s.send('Up', 30, 80);
+      expect(s.canvas.getHistoryIndex()).toBe(steps.length - 1);
+      // One that gets inside is what Undo takes back,
+      if (tool === 'pencil') {
+        press(s, [45, 25], [60, 40]);
+        s.canvas.undo();
+        s.send('Up', 60, 40);
+        expect([s.pixels(), s.types(), s.canvas.getHistoryIndex()]).toEqual([was, [...steps, 'patch'], steps.length - 1]);
+      }
+      // and once there is none under way it goes on with the steps before.
+      s.canvas.undo();
+      expect(s.canvas.getHistoryIndex()).toBe(Math.max(-1, steps.length - 2));
+    }
+  });
+
   it('picks its wet colour up outside too', async () => {
     const s = await setup({ tool: 'pencil' });
     brush(s, { ink: { ...s.app._state.brush.ink, wetness: 1 } });

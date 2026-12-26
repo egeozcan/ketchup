@@ -958,8 +958,15 @@ export class DrawingCanvas extends LitElement {
         if (step.done) {
           this._fill = null;
           if (step.value.length) {
-            for (const patch of step.value) job.target.ctx.putImageData(patch.after, patch.x, patch.y);
-            this._takeDrawn(job.target, step.value.map(({ x, y, after }) => ({ x, y, w: after.width, h: after.height })));
+            const put = (side: 'before' | 'after') => { for (const patch of step.value) job.target.ctx.putImageData(patch[side], patch.x, patch.y); };
+            put('after');
+            try {
+              this._takeDrawn(job.target, step.value.map(({ x, y, after }) => ({ x, y, w: after.width, h: after.height })));
+            } catch (err) {
+              put('before');
+              this._maskSurface?.restored();
+              throw err;
+            }
             this._pushPatches(job.target, step.value);
             this.composite();
             this._hasPainted(job.target, job.colour);
@@ -973,7 +980,8 @@ export class DrawingCanvas extends LitElement {
     } catch (error) {
       this._fill = null;
       this.dispatchEvent(new Event('fill-pending-change', { bubbles: true, composed: true }));
-      throw error;
+      if (!(error instanceof RangeError)) throw error;
+      this._noMemory(error);
     }
   }
 
@@ -1107,7 +1115,11 @@ export class DrawingCanvas extends LitElement {
       return;
     }
     const target = this._targetToChange();
-    if (!target) return;
+    if (target) this._orPutBack(() => this._liftAll(target, after));
+  }
+
+  /** Has all there is on a layer float, or on its mask, or, where there is nothing on it, what goes along with it transformed. */
+  private _liftAll(target: Target, after: 'end' | 'stay') {
     const { ctx, mask, layer } = target;
     const { width, height } = ctx.canvas;
     let image: ImageData, rect: PixelRect;
@@ -1312,10 +1324,14 @@ export class DrawingCanvas extends LitElement {
   private _liftSelection(): boolean {
     const selection = this._shownSelection, target = selection && this._targetToChange();
     if (!selection || !target) return false;
-    const image = this._takeSelected(target.ctx, selection);
+    const image = this._orPutBack(() => this._takeSelected(target.ctx, selection));
     if (!image || !this._captureBeforeLift()) return false;
-    removePixels(target.ctx, selection);
-    this._takeDrawn(target, [selection.bounds!]);
+    const isTaken = this._orPutBack(() => {
+      removePixels(target.ctx, selection);
+      this._takeDrawn(target, [selection.bounds!]);
+      return true;
+    });
+    if (!isTaken) return false;
     // With everything selected it is the layer that is lifted, and not a part of it.
     this._startFloat(image, selection.bounds!, 'lifted', 'follow', selection.everything ? this._takeMaskAlong(target) : undefined);
     return this._transformManager !== null;
@@ -3518,13 +3534,37 @@ export class DrawingCanvas extends LitElement {
     if (ctx === this._maskSurface?.ctx) this._maskSurface.restored();
   }
 
+  /** Has what was drawn on since `_captureBeforeDraw()` as it was, and that operation over. */
+  private _putBack() {
+    const ctx = this._beforeDrawCanvas && this._target()?.ctx;
+    if (ctx) this._restoreBeforeDraw(ctx);
+    this._beforeDrawCanvas = null;
+  }
+
+  /**
+   * Draws on the layer or its mask, with `_captureBeforeDraw()` before or in
+   * it, and records that. Where there isn't the memory for all of it, up to
+   * the last reading back, everything is as it was, and that is said: null.
+   */
+  private _orPutBack<T>(draw: () => T): T | null {
+    try {
+      return draw();
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      this._putBack();
+      this._noMemory(err);
+      return null;
+    }
+  }
+
   /**
    * Call after a drawing operation completes (pointerup). Records only the
    * rectangle that changed, not the whole layer. `region` bounds where the
    * operation can have drawn, when the caller knows it, so only that much of
    * the document is read back and compared. `selection` is what the operation
    * did to what is selected, for the same step, and `mask` what it does to the
-   * layer's mask, which that gets here. Returns whether there is one.
+   * layer's mask, which that gets here. Returns whether there is one. Without
+   * the memory for it it throws, with nothing recorded: see `_orPutBack`.
    */
   private _pushDrawHistory(force = false, region?: PixelRect | PixelRect[], selection?: SelectionChange, mask?: MaskChange): boolean {
     const target = this._beforeDrawCanvas && this._target();
@@ -3616,41 +3656,55 @@ export class DrawingCanvas extends LitElement {
     const target = this._target(), { _hold: hold, _stroke: stroke } = this;
     const snapped = hold?.finish() ?? null;
     this._dropHold();
-    const region = target ? this._commitStroke(target.ctx) : undefined;
-    const limit = this._strokeLimit;
-    this._drawing = false;
-    this._lastPoint = null;
-    this._startPoint = null;
-    this._strokeLimit = this._stroke = null;
-    const followed = this._guided?.chosen === true;
-    this._guided = this._guidedFigure = null;
-    this._planeName.end();
     const wasStroke = this._beforeDrawCanvas !== null;
+    const region = target ? this._orPutBack(() => this._commitStroke(target.ctx)) ?? undefined : undefined;
+    // What couldn't be laid isn't laid with the next.
+    if (!region) this._engine.cancel();
+    const limit = this._strokeLimit, followed = this._guided?.chosen === true;
+    this._dropStroke();
     this._strokePath = this._trace?.end(this._strokeSymmetry) ?? null;
     this._trace = null;
-    const recorded = this._pushDrawHistory(force && !limit, region);
+    const recorded = this._orPutBack(() => this._pushDrawHistory(force && !limit, region));
     this._strokePath = null;
     // The picture has all of it but the last dabs.
     if (recorded && target) this._settle(target, { redo: this._takeStamped('picture') });
     if (recorded && region && target) this._hasPainted(target, ...coloursOf(stroke!));
-    if (limit && region && !recorded && !this._engine.landed()) this._selectionTool.say(ONLY_SELECTED);
+    if (limit && region && recorded === false && !this._engine.landed()) this._selectionTool.say(ONLY_SELECTED);
     // (That it can't be seen comes first.)
     if (snapped && recorded && this._selectionTool.message === null) this._offerAsDrawn(snapped, stroke!, hold!.samples);
     if (followed && recorded && this._selectionTool.message === null) this._tellOfFollowing();
     return wasStroke;
   }
 
-  /** Begins a stroke of the brush, that of a press or the very one there was. */
-  private _beginStroke(stroke: StrokeStart) {
-    this._stroke = stroke;
-    this._captureBeforeDraw();
-    this._trace = this.newTrace?.() ?? null;
-    this._engine.begin(stroke.brush, stroke.color, stroke.eraser, this._docWidth, this._docHeight, { ...stroke.options, trace: this._trace });
+  /** Nothing is being drawn any more. */
+  private _dropStroke() {
+    this._drawing = false;
+    this._lastPoint = this._startPoint = null;
+    this._strokeLimit = this._stroke = null;
+    this._guided = this._guidedFigure = null;
+    this._planeName.end();
+  }
+
+  /** Begins a stroke of the brush, that of a press or the very one there was; false, after saying so, where there is no memory for it. */
+  private _beginStroke(stroke: StrokeStart): boolean {
+    const begun = this._orPutBack(() => {
+      this._stroke = stroke;
+      this._captureBeforeDraw();
+      this._trace = this.newTrace?.() ?? null;
+      this._engine.begin(stroke.brush, stroke.color, stroke.eraser, this._docWidth, this._docHeight, { ...stroke.options, trace: this._trace });
+      return true;
+    });
+    if (!begun) {
+      this._engine.cancel();
+      this._dropStroke();
+      return false;
+    }
     // The tint scratch canvas is only cleared inside the previous stroke's bounds,
     // so wipe it once per stroke before reusing it.
     this._strokeTintNeedsClear = true;
     this._tintPreviewNeedsCopy = true;
     this._stamped = noStamps();
+    return true;
   }
 
   /** Where the pen is on the page, and how it is held. */
@@ -3747,7 +3801,7 @@ export class DrawingCanvas extends LitElement {
     this._drawing = true;
     this._strokeSymmetry = [...stroke.options.symmetry!];
     this._strokeLimit = stroke.options.limit!;
-    this._beginStroke(stroke);
+    if (!this._beginStroke(stroke)) return;
     for (const p of samples) this._strokeTo(p);
     this._endStroke();
     this._selectionTool.status = 'As drawn';
@@ -4150,11 +4204,17 @@ export class DrawingCanvas extends LitElement {
     if (this._textEditing) {
       this._commitText();
     }
-    if (this._drawing) {
-      const wasStroke = this._endStroke();
-      this._clearPreview();
-      this.composite();
-      if (!wasStroke) return;
+    // If nothing came of it (a shape, which only its release draws, paint all
+    // of it outside the selection, or no memory), it is gone, and the step
+    // before it isn't meant.
+    if (this._drawing || this._move) {
+      const before = this._history, moves = !this._move || this._move.by.x !== 0 || this._move.by.y !== 0;
+      if (this._drawing) {
+        this._endStroke();
+        this._clearPreview();
+        this.composite();
+      } else this._endMove();
+      if (moves && this._history === before) return;
     }
     if (this._move) this._endMove();
     // A live float is committed and that step undone, so nothing is lost for
@@ -4378,9 +4438,11 @@ export class DrawingCanvas extends LitElement {
       else this._selectionTool.say(HIDDEN_ALREADY);
       return;
     }
-    this._captureBeforeDraw();
-    this._target()?.ctx.clearRect(0, 0, this._docWidth, this._docHeight);
-    this._pushDrawHistory(true);
+    this._orPutBack(() => {
+      this._captureBeforeDraw();
+      this._target()?.ctx.clearRect(0, 0, this._docWidth, this._docHeight);
+      this._pushDrawHistory(true);
+    });
     this.composite();
   }
 
@@ -5696,7 +5758,7 @@ export class DrawingCanvas extends LitElement {
       this._capture(e);
       // The layer as it was is what gets moved: the copy captured for
       // history, which nothing writes to until the move ends.
-      if (!group) this._captureBeforeDraw();
+      if (!group && !this._captureBeforeLift()) return;
       this._move = { start: this._getDocPoint(e), by: nowhere, from: group ? null : this._beforeDrawCanvas, shown: nowhere };
       return;
     }
@@ -5806,7 +5868,7 @@ export class DrawingCanvas extends LitElement {
         color = oppositeGrey(stroke);
         brush = { ...brush, blendMode: 'normal', ink: { ...brush.ink, wetness: 0 }, color: getDefaultDescriptor().color };
       }
-      this._beginStroke({
+      const begun = this._beginStroke({
         brush, color, eraser,
         options: {
           seed: freshSeed(),
@@ -5818,6 +5880,7 @@ export class DrawingCanvas extends LitElement {
           viewScale: this._screenScale(),
         },
       });
+      if (!begun) return;
       this._watchHold(e);
       const at = this._sampleOf(e, p);
       this._hold?.moveTo(at);
@@ -6422,11 +6485,7 @@ export class DrawingCanvas extends LitElement {
 
   /** What is being moved is back where it was. */
   private _callOffMove() {
-    if (this._beforeDrawCanvas) {
-      const ctx = this._target()?.ctx;
-      if (ctx) this._restoreBeforeDraw(ctx);
-      this._beforeDrawCanvas = null;
-    }
+    this._putBack();
     this._move = null;
     this.composite();
   }
@@ -6434,30 +6493,24 @@ export class DrawingCanvas extends LitElement {
   /** Draws the shape under way, let go of with the pointer at `to`, on its layer. */
   private _commitShape(tool: ShapeType, to: Point) {
     const shape = this._shapeWith(tool, to), target = this._target(), { key } = this._liveShape(shape);
-    // Capture before draw for shapes (they only commit on pointerup)
-    this._captureBeforeDraw();
-    let region: PixelRect | PixelRect[] | undefined;
-    let missed = () => false;
     if (target) {
-      region = this._shapeRegion(shape);
-      const limit = this._strokeLimit, box = around(region);
+      const region = this._shapeRegion(shape), limit = this._strokeLimit, box = around(region);
       const draw = (ctx: Ctx2D) => this._drawShape(ctx, shape);
-      drawLimited(target.ctx, box, limit, draw);
-      region = this._withinLimit(region);
-      missed = () => limit !== null && !lands(box, limit, draw);
+      const recorded = this._orPutBack(() => {
+        // (A shape is only drawn as it is let go of.)
+        this._captureBeforeDraw();
+        drawLimited(target.ctx, box, limit, draw);
+        return this._pushDrawHistory(false, this._withinLimit(region));
+      });
+      if (recorded) {
+        this._settle(target, { key, rough: true });
+        const { stroke, fill } = this._paint;
+        this._hasPainted(target, stroke, ...(this.ctx.state.useFill && tool !== 'line' ? [fill] : []));
+      } else if (recorded === false && limit && !lands(box, limit, draw)) {
+        this._selectionTool.say(ONLY_SELECTED);
+      }
     }
-    if (target && this._pushDrawHistory(false, region)) {
-      this._settle(target, { key, rough: true });
-      const { stroke, fill } = this._paint;
-      this._hasPainted(target, stroke, ...(this.ctx.state.useFill && tool !== 'line' ? [fill] : []));
-    } else if (missed()) {
-      this._selectionTool.say(ONLY_SELECTED);
-    }
-    this._drawing = false;
-    this._lastPoint = null;
-    this._startPoint = null;
-    this._strokeLimit = this._guidedFigure = null;
-    this._planeName.end();
+    this._dropStroke();
     this._clearPreview();
   }
 
@@ -6530,18 +6583,8 @@ export class DrawingCanvas extends LitElement {
     this._engine.cancel();
     this._trace = null;
     if (this._drawing) {
-      this._drawing = false;
-      this._lastPoint = null;
-      this._startPoint = null;
-      this._strokeLimit = this._stroke = null;
-      this._guided = this._guidedFigure = null;
-      this._planeName.end();
-      // Restore layer to before the stroke
-      if (this._beforeDrawCanvas) {
-        const ctx = this._target()?.ctx;
-        if (ctx) this._restoreBeforeDraw(ctx);
-        this._beforeDrawCanvas = null;
-      }
+      this._dropStroke();
+      this._putBack();
       // Clear shape preview
       this._clearPreview();
       this.composite();
@@ -7598,7 +7641,7 @@ export class DrawingCanvas extends LitElement {
       const copy = this._targetToChange() && this._copySelected();
       if (!copy) return;
       // Deleting the duplicate is an explicit undo step, matching paste.
-      this._captureBeforeDraw();
+      if (!this._captureBeforeLift()) return;
       this._startFloat(copy.image, this._shownSelection.bounds!, 'inserted', 'follow');
       return;
     }
@@ -7626,7 +7669,7 @@ export class DrawingCanvas extends LitElement {
     this.commitTransform();
     if (this._transformManager) return;
     // Deleting the duplicate is an explicit undo step, matching paste.
-    this._captureBeforeDraw();
+    if (!this._captureBeforeLift()) return;
     this._startFloat(
       imageData, { x: snapshot.x, y: snapshot.y, w: snapshot.w, h: snapshot.h },
       'inserted', follows && this._selection ? 'follow' : 'stay');
@@ -7654,15 +7697,18 @@ export class DrawingCanvas extends LitElement {
     const selection = this._shownSelection, target = selection && this._targetToChange({ paints: true });
     if (!selection || !target) return;
     const { x, y, w, h } = selection.bounds!, { stroke } = this._paint;
-    this._captureBeforeDraw();
-    drawLimited(target.ctx, { x, y, w, h }, this._limit, ctx => {
-      ctx.fillStyle = stroke;
-      ctx.fillRect(x, y, w, h);
-    }, target.alphaLocked ? 'source-atop' : 'source-over');
-    if (this._pushDrawHistory(false, { x, y, w, h })) {
+    const recorded = this._orPutBack(() => {
+      this._captureBeforeDraw();
+      drawLimited(target.ctx, { x, y, w, h }, this._limit, ctx => {
+        ctx.fillStyle = stroke;
+        ctx.fillRect(x, y, w, h);
+      }, target.alphaLocked ? 'source-atop' : 'source-over');
+      return this._pushDrawHistory(false, { x, y, w, h });
+    });
+    if (recorded) {
       this.composite();
       this._hasPainted(target, stroke);
-    } else if (target.alphaLocked) {
+    } else if (recorded === false && target.alphaLocked) {
       // Of that colour already, or nothing there that the lock would let it colour, which this says.
       this._takeSelected(target.ctx, selection);
     }
@@ -7674,11 +7720,13 @@ export class DrawingCanvas extends LitElement {
    * nothing there to take.
    */
   private _eraseSelected(target: Target, after: Mask | null) {
-    const selection = this._selection!;
-    this._captureBeforeDraw();
-    removePixels(target.ctx, selection);
-    if (this._pushDrawHistory(false, selection.bounds!, { before: selection, after })) this.composite();
-    else this._selectionTool.say(target.mask ? HIDDEN_ALREADY : EMPTY_AREA);
+    const selection = this._selection!, recorded = this._orPutBack(() => {
+      this._captureBeforeDraw();
+      removePixels(target.ctx, selection);
+      return this._pushDrawHistory(false, selection.bounds!, { before: selection, after });
+    });
+    if (recorded) this.composite();
+    else if (recorded === false) this._selectionTool.say(target.mask ? HIDDEN_ALREADY : EMPTY_AREA);
   }
 
   /** Drops the float for good, as a step of its own. The selection is where its commit would leave it, or ends. */
@@ -7701,11 +7749,11 @@ export class DrawingCanvas extends LitElement {
     const after = kept ? this._selection : deselect && this._floatSelection === 'follow' ? null : this._selectionAfterFloat();
     // The hole is all that changed on the layer; nothing under pixels only inserted.
     const region = inserted ? { x: 0, y: 0, w: 1, h: 1 } : this._transformManager!.getSourceRect();
-    if (!this._beforeDrawCanvas) this._captureBeforeDraw();
+    if (!this._beforeDrawCanvas && !this._captureBeforeLift()) return;
     // Discard the transform content by NOT putting it back on the layer.
     this._endFloat();
-    // Push history so the deletion is undoable.
-    this._pushDrawHistory(true, region, { before: this._selection, after });
+    // Push history so the deletion is undoable. (Or it is back where it was lifted from.)
+    this._orPutBack(() => this._pushDrawHistory(true, region, { before: this._selection, after }));
     this._clearPreview();
     this.composite();
     this._dispatchTransformChange();
@@ -8223,10 +8271,20 @@ export class DrawingCanvas extends LitElement {
     const page = { x: 0, y: 0, w: ctx.canvas.width, h: ctx.canvas.height };
     const inked = textBounds(ctx, ...typed) ?? page;
     const box = intersectRect(roundOut(inked), limit ? limit.bounds : page);
-    const before = box && ctx.getImageData(box.x, box.y, box.w, box.h);
-    drawLimited(ctx, inked, limit, draw);
-    if (box) this._takeDrawn(target, [box]);
-    const patch = before && changedPixelPatch(before, ctx.getImageData(box.x, box.y, box.w, box.h), box.x, box.y);
+    let before: ImageData | null = null, patch: ReturnType<typeof changedPixelPatch> = null;
+    try {
+      before = box && ctx.getImageData(box.x, box.y, box.w, box.h);
+      drawLimited(ctx, inked, limit, draw);
+      if (box) this._takeDrawn(target, [box]);
+      patch = before && changedPixelPatch(before, ctx.getImageData(box!.x, box!.y, box!.w, box!.h), box!.x, box!.y);
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      // It stays in its box, and the layer as it was.
+      if (before) ctx.putImageData(before, box!.x, box!.y);
+      this._maskSurface?.restored();
+      this._noMemory(err);
+      return false;
+    }
     if (patch) {
       const { key } = this._liveText();
       this._pushPatches(target, [patch]);
