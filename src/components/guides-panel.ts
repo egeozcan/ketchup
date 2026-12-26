@@ -99,10 +99,13 @@ export function renderGuideControls(ctx: DrawingContextValue, onEdit: () => void
   const place = (change: Partial<Placement>) => ctx.setGuides({ placed: withPlacement(s, change).placed });
   const movePoint = (i: number, change: { x?: number; y?: number }) => place({ points: placement!.points.map((p, k) => (k === i ? { ...p, ...change } : p)) });
 
-  /** A field for a number, which takes effect as it is left. What is no number, or is what it says already, changes nothing. */
+  /**
+   * A field for a number, which takes effect as it is left, and by Enter, which stays in the bar's panel, as leaving that
+   * would close it. What is no number, or is what it says already, changes nothing.
+   */
   const field = (label: string, value: number, unit: string, [min, max]: readonly [number, number], change: (n: number) => void) => html`
     <input class="guide-number" type="number" min=${min} max=${max} step="any" aria-label=${label} title=${`${label}, in ${unit}`} .value=${live(String(toTenth(value)))}
-      @pointerdown=${selectWhenPressed} @keydown=${leaveByEnter}
+      @pointerdown=${selectWhenPressed} @keydown=${ctx.isMobile ? leaveByEnter : nothing}
       @change=${(e: Event) => {
         const input = e.target as HTMLInputElement, typed = input.valueAsNumber;
         if (!Number.isFinite(typed) || typed === toTenth(value)) input.value = String(toTenth(value));

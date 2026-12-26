@@ -370,7 +370,7 @@ export class GuidePoints {
       ctx.lineWidth = 1.5;
       ctx.strokeStyle = '#fff';
       ctx.stroke();
-      if (!isLast) return;
+      if (!isLast || off) return;
       // The one that the arrow keys move.
       ctx.beginPath();
       ctx.arc(p.x, p.y, r + 2.5, 0, Math.PI * 2);
@@ -398,8 +398,8 @@ export class GuidePoints {
       ctx.roundRect(box.x, box.y, box.w, box.h, box.h / 2);
       ctx.fillStyle = 'rgba(30,30,30,0.92)';
       ctx.fill();
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = '#777';
+      ctx.lineWidth = isLast ? 2 : 1;
+      ctx.strokeStyle = isLast ? '#9dbbff' : '#777';
       ctx.stroke();
       middle = { x: box.x + box.h / 2, y: at.y };
       const tail = { x: middle.x + 26, y: at.y };
