@@ -25,7 +25,7 @@ function stateOf(text: string, active: string, change: Record<string, Partial<La
 async function mount<E extends HTMLElement & { updateComplete: Promise<boolean> }>(el: E, state: DrawingState, more: Partial<DrawingContextValue> = {}) {
   const host = document.createElement('div');
   const context = {
-    state, isMobile: false, projectList: [], saving: false, imageEditable: true, customBrushes: [],
+    state, isMobile: false, gestures: { turn: true, snap: true }, projectList: [], saving: false, imageEditable: true, customBrushes: [],
     layerCommand: vi.fn(), setActiveLayer: vi.fn(), editMask: vi.fn(), selectMask: vi.fn(), selectLayerPixels: vi.fn(), setMaskColor: vi.fn(), setStrokeColor: vi.fn(),
     selectionCommand: vi.fn(), clearCanvas: vi.fn(), ...more,
   } as unknown as DrawingContextValue;

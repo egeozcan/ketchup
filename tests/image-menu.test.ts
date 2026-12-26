@@ -25,7 +25,7 @@ async function inContext<T extends HTMLElement & { updateComplete: Promise<boole
     context: drawingContext,
     initialValue: {
       state: makeState({ activeTool: 'pencil', documentWidth: 800, documentHeight: 600, layersPanelOpen: false }),
-      isMobile: false, projectList: [], gestures: { turn: true }, imageCommand: vi.fn(), projectCommand: vi.fn(), ...overrides,
+      isMobile: false, projectList: [], gestures: { turn: true, snap: true }, imageCommand: vi.fn(), projectCommand: vi.fn(), ...overrides,
     } as DrawingContextValue,
   });
   host.append(el);

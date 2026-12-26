@@ -127,7 +127,7 @@ describe('the brushes there are', () => {
     new ContextProvider(host, {
       context: drawingContext,
       initialValue: {
-        state: makeState({ activeTool: 'pencil', brush }), isMobile: false, projectList: [], saving: false,
+        state: makeState({ activeTool: 'pencil', brush }), isMobile: false, gestures: { turn: true, snap: true }, projectList: [], saving: false,
         setStabilizer: () => {}, setBrush: set, setBrushSize: (size: number) => set({ size }),
         setBrushTip: part('tip'), setBrushInk: part('ink'), setBrushDynamics: part('dynamics'), setBrushJitter: part('jitter'),
         setBrushScatter: part('scatter'), setBrushColorDynamics: part('color'), setBrushFade: part('fade'), setBrushTexture: part('texture'),

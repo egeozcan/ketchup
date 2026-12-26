@@ -25,6 +25,7 @@ function renderSettings(activeTool: 'pencil' | 'eraser') {
     value: {
       state: makeState({ activeTool }),
       isMobile: true,
+      gestures: { turn: true, snap: true },
       setStrokeColor: vi.fn(),
       setBrushSize: vi.fn(),
       setBrush: vi.fn(),
@@ -56,7 +57,7 @@ describe('ToolSettings brush previews', () => {
     for (const amount of [1, 5]) {
       engineCalls.begin.mockClear();
       const settings = new ToolSettings();
-      (settings as any)._ctx = { value: { state: makeState({ activeTool: 'pencil', isPresetModified: true, brush: { size: 12, scatter: { amount } } }), isMobile: true } };
+      (settings as any)._ctx = { value: { state: makeState({ activeTool: 'pencil', isPresetModified: true, brush: { size: 12, scatter: { amount } } }), isMobile: true, gestures: { turn: true, snap: true } } };
       render(settings.render(), document.createElement('div'));
       // The preset thumbnails render too; the only ones scattering this much belong to the active brush.
       const call = engineCalls.begin.mock.calls.find(c => c[0].scatter.amount === amount && c[0].scatter.count === 1);
@@ -70,7 +71,7 @@ describe('ToolSettings brush previews', () => {
     const sizeFor = (brush: Record<string, unknown>) => {
       engineCalls.begin.mockClear();
       const settings = new ToolSettings();
-      (settings as any)._ctx = { value: { state: makeState({ activeTool: 'pencil', isPresetModified: true, brush: { size: 120, ...brush } }), isMobile: true } };
+      (settings as any)._ctx = { value: { state: makeState({ activeTool: 'pencil', isPresetModified: true, brush: { size: 120, ...brush } }), isMobile: true, gestures: { turn: true, snap: true } } };
       render(settings.render(), document.createElement('div'));
       const call = engineCalls.begin.mock.calls.find(c => c[0].tip.shape === 'image');
       expect(call).toBeDefined();

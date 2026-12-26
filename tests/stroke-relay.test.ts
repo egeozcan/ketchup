@@ -68,7 +68,7 @@ function laid(brush: Brush, scribble: [number, number][], path: PathPoint[], opt
   engine.getStrokePreview();
   engine.takePreviewDelta();
   engine.takePreviewRegions();
-  engine.relay(scribble.map(([x, y]) => ({ x, y, pressure: 1, timestamp: 0, tiltX: 0, tiltY: 0 })));
+  engine.relay(scribble.map(([x, y]) => ({ x, y, pressure: 1, timestamp: 0, tiltX: 0, tiltY: 0, twist: 0 })));
   calls.length = 0;
   engine.relay(path);
   // The buffer is cleared where that was: that is all that may differ.

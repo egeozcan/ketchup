@@ -2510,7 +2510,7 @@ export class ToolSettings extends LitElement {
    * row; the mobile sheet shows them inline, with the tabs in a strip.
    */
   private _renderBrushDetails() {
-    const { brush, activeTool, stabilizer } = this.ctx.state;
+    const { brush, activeTool, stabilizer, childMode } = this.ctx.state;
     const tipCapabilities = getTipCapabilities(brush.tip.shape);
     const tipDefaults = getDefaultTipDescriptor(brush.tip.shape);
     const speedControl = (label: string, key: keyof BrushDynamics, hint: string) => {
@@ -2626,6 +2626,15 @@ export class ToolSettings extends LitElement {
           @input=${(e: Event) => this.ctx.setStabilizer(Number((e.target as HTMLInputElement).value))} />
         <span class="size-value">${Math.round(stabilizer)}%</span>
       </div>
+      ${childMode ? nothing : html`
+      <div class="section">
+        <label class="checkbox-label" title="Hold still at the end of a stroke, and a line, circle, rectangle or the like becomes a clean one. For this browser, whatever the brush.">
+          <input type="checkbox" .checked=${this.ctx.gestures.snap}
+            @change=${(e: Event) => this.ctx.setGestures({ snap: (e.target as HTMLInputElement).checked })} />
+          Hold to snap to a shape${brush.airbrush ? ' (not with airbrushes)' : nothing}
+        </label>
+      </div>
+      `}
       `,
       tip: () => html`
       <div class="section">

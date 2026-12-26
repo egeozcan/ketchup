@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearTipMasks, registerTipMask } from '../src/engine/tip-images.ts';
 import type { ToolType } from '../src/types.ts';
 import { placed, toView, type View } from '../src/utils/view.ts';
 import { installStreams } from './helpers.ts';
@@ -16,6 +17,8 @@ beforeEach(() => {
   vi.stubGlobal('cancelAnimationFrame', () => undefined);
 });
 afterEach(() => {
+  clearTipMasks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -126,6 +129,33 @@ describe('a frame at an angle drawn in parts is the whole one', () => {
       });
     }
   }
+
+  it.each(['normal', 'multiply'])('while a stroke becomes a figure and goes with the pointer, in %s', async mode => {
+    registerTipMask('blot', { width: 2, height: 2, alpha: new Uint8Array([255, 180, 90, 255]) });
+    const s = await editor({ mode, mirrored: true, zoom: 0.8 }), oval = (i: number, r: number): [number, number] => [35 + r * Math.cos(i / 8), 45 + r * 0.7 * Math.sin(i / 8)];
+    s.context().setBrush({ size: 6, tip: { shape: 'image', imageId: 'blot', aspect: 1, angle: 0, orientation: 'fixed' } });
+    s.set({ symmetry: { ...s.app._state.symmetry, mode: 'vertical', guides: false } });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+    s.send('Down', ...oval(0, 34));
+    for (let i = 1; i <= 50; i++) s.send('Move', ...oval(i, 34));
+    s.frame('drawn');
+    vi.advanceTimersByTime(620);
+    s.frame('snapped');
+    for (const r of [14, 28, 8, 20]) {
+      s.send('Move', ...oval(50, r));
+      vi.advanceTimersByTime(60);
+      s.frame(`taken to ${r}`);
+    }
+    const { parts, wholes } = s.counts();
+    expect(parts).toBeGreaterThan(3 * wholes);
+    s.send('Up', ...oval(50, 20));
+    s.frame('let go of');
+    expect(s.message()).toMatch('Snapped to an ellipse');
+    s.chip().press('As drawn');
+    s.frame('as drawn');
+    s.canvas.undo();
+    s.frame('undone');
+  });
 
   it('while a layer is looked past, and once it shows again', async () => {
     const s = await editor({ mode: 'multiply' });

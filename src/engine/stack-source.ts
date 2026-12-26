@@ -24,6 +24,8 @@ export interface LivePart {
    * beside its region. It is drawn at the document's own size only.
    */
   fresh?(): PixelRect[];
+  /** With that: it needn't have grown, as it was laid anew, so `region` is all of where it is now. */
+  relaid?: boolean;
   /** Whole pixels: the layer is read as if it had been moved by this. */
   offset?: Point;
   /** The layer is read as if it had gone by this matrix (document pixels); there is no `draw` then. */

@@ -13,6 +13,7 @@ async function renderDesktopSettings(contextOverrides: Partial<DrawingContextVal
     initialValue: {
       state: makeState({ activeTool: 'pencil' }),
       isMobile: false,
+      gestures: { turn: true, snap: true },
       projectList: [],
       saving: false,
       setStrokeColor: vi.fn(),

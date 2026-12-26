@@ -1,4 +1,6 @@
 import type { Point } from '../types.js';
+import { lerpDegrees } from './angle.js';
+import type { PathPoint } from './stamp-stroke.js';
 
 // The figures that a held stroke becomes: what they are, how they follow the
 // pointer, what makes them regular, and the points a brush lays them along.
@@ -117,6 +119,13 @@ export function regular(shape: CleanShape): CleanShape {
   return { ...shape, corners: corners.map((_, i) => ({ x: x + r * Math.cos(corner + way * i * part), y: y + r * Math.sin(corner + way * i * part) })) };
 }
 
+/** A line or an arc that goes on until it is beside `to`, where the pointer rests, which says nothing of its form. */
+export function carriedOn(shape: CleanShape, to: Point): CleanShape {
+  if (shape.kind !== 'arc') return shape;
+  const { from, to: end, sweep } = shape;
+  return nearlyRegular({ ...shape, to: endAt(end, to, Math.atan2(end.y - from.y, end.x - from.x) + sweep / 2) });
+}
+
 /** What a figure is turned and made larger about, and how far it goes from there. */
 function middleOf(shape: Closed): { x: number; y: number; reach: number } {
   if (shape.kind !== 'polygon') return { x: shape.x, y: shape.y, reach: shape.kind === 'box' ? Math.hypot(shape.rx, shape.ry) : Math.max(shape.rx, shape.ry) };
@@ -204,6 +213,48 @@ export function outline(shape: CleanShape): Point[] {
   const corners = cornersOf(shape), n = corners.length, side = Math.floor(shape.begin), t = shape.begin - side, a = corners[side], b = corners[(side + 1) % n];
   const start = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
   return [start, ...corners.map((_, i) => corners[(side + 1 + i) % n]).slice(0, t ? n : n - 1), start];
+}
+
+/** In how many parts a line is looked at, at the least, for how it is pressed. */
+const PARTS = 200;
+/** From where on a closed figure goes over to how it began, so that there is no step where its ends meet. */
+const EASES_FROM = 0.9;
+
+function between(a: PathPoint, b: PathPoint, t: number): PathPoint {
+  const mix = (key: keyof PathPoint) => a[key] + (b[key] - a[key]) * t;
+  return { x: mix('x'), y: mix('y'), pressure: mix('pressure'), timestamp: mix('timestamp'), tiltX: mix('tiltX'), tiltY: mix('tiltY'), twist: lerpDegrees(a.twist, b.twist, t) };
+}
+
+/** Points along a line, and how far along it each is, as a share of its length. */
+function shares<P extends Point>(points: readonly P[]): { p: P; at: number }[] {
+  let length = 0;
+  const along = points.map((p, i) => ({ p, at: length += i ? Math.hypot(p.x - points[i - 1].x, p.y - points[i - 1].y) : 0 }));
+  return length ? along.map(({ p, at }) => ({ p, at: at / length })) : along;
+}
+
+/**
+ * The way a brush takes along a figure, pressed, held and as quick as the
+ * line that was `drawn` was at the same share of its length. Where the pen
+ * was lifted for a moment, a figure goes on.
+ */
+export function pathAlong(shape: CleanShape, drawn: readonly PathPoint[]): PathPoint[] {
+  const pressed = drawn.filter(p => p.pressure > 0), hand = shares(pressed.length ? pressed : drawn.map(p => ({ ...p, pressure: 1 })));
+  let next = 0;
+  /** To be asked for one share after the other. */
+  const handAt = (share: number): PathPoint => {
+    while (next < hand.length - 1 && hand[next].at < share) next++;
+    const b = hand[next], a = hand[Math.max(0, next - 1)];
+    return b.at > a.at ? between(a.p, b.p, Math.min(1, (share - a.at) / (b.at - a.at))) : b.p;
+  };
+  const first = hand[0].p, line = shares(outline(shape));
+  return line.flatMap(({ p, at }, i) => {
+    const before = line[Math.max(0, i - 1)], parts = Math.max(1, Math.ceil((at - before.at) * PARTS));
+    return Array.from({ length: parts }, (_, n) => {
+      const t = (n + 1) / parts, share = before.at + (at - before.at) * t, how = handAt(share);
+      const { pressure, tiltX, tiltY, twist } = shape.kind === 'arc' || share <= EASES_FROM ? how : between(how, first, (share - EASES_FROM) / (1 - EASES_FROM));
+      return { x: before.p.x + (p.x - before.p.x) * t, y: before.p.y + (p.y - before.p.y) * t, pressure, timestamp: how.timestamp, tiltX, tiltY, twist };
+    });
+  });
 }
 
 const FIGURES = ['', '', '', 'triangle', 'four-sided figure', 'pentagon', 'hexagon', 'heptagon', 'octagon'];

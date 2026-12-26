@@ -15,7 +15,7 @@ async function mount(Element: typeof ToolSettings | typeof AppToolbar, activeToo
   const host = document.createElement('div');
   const ctx = {
     state: makeState({ activeTool, childMode, symmetry: { ...NO_SYMMETRY, ...symmetry } }),
-    isMobile, projectList: [], saving: false,
+    isMobile, gestures: { turn: true, snap: true }, projectList: [], saving: false,
     setSymmetry: vi.fn(), toggleSymmetry: vi.fn(), placeSymmetryCentre: vi.fn(), setTool: vi.fn(),
   } as unknown as DrawingContextValue;
   new ContextProvider(host, { context: drawingContext, initialValue: ctx });

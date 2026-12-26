@@ -284,7 +284,7 @@ interface SeenLive {
   key: string;
   /** Where it differs from the layer; null for anywhere. */
   region: readonly PixelRect[] | null;
-  /** A stroke, whose region grows. */
+  /** A stroke, which the reduced copies hold as well. */
   grows: boolean;
   cut: PixelRect | undefined;
 }
@@ -599,7 +599,7 @@ export class StackView {
         if (!part) continue;
         const { key, cut } = part, before = this._live.get(name), fresh = part.fresh?.();
         ended.delete(name);
-        const region = fresh ? [...before?.region ?? [], ...fresh] : part.region;
+        const region = fresh && !part.relaid ? [...before?.region ?? [], ...fresh] : part.region;
         this._live.set(name, { layer: layer.id, key, region, grows: !!fresh, cut });
         if (which === 'pixels') {
           if (fresh) markCopies(layer.id, fresh);

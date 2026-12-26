@@ -101,11 +101,10 @@ export interface PenTilt {
 
 const UPRIGHT: PenTilt = { tiltX: 0, tiltY: 0 };
 
-/** A point of a path that is known: where the pen would have been, how, and when. */
-export interface PathPoint extends PenTilt {
+/** Where a pen was, or would have been, how it was held, and when. */
+export interface PathPoint extends Required<PenTilt> {
   x: number;
   y: number;
-  /** More than 0: a path has no lifts. */
   pressure: number;
   timestamp: number;
 }
@@ -387,6 +386,7 @@ export class StampStrokeEngine {
   private _dirtyTiles = new Set<number>();
   /** Those of what was laid before the stroke was begun afresh, until the preview has taken them. */
   private _replacedTiles = new Set<number>();
+  private _relaid = false;
   private _dirtyMinX = Infinity;
   private _dirtyMinY = Infinity;
   private _dirtyMaxX = -Infinity;
@@ -420,6 +420,7 @@ export class StampStrokeEngine {
     this._seed = options.seed ?? freshSeed();
     this._snapshotCaptured = false;
     this._replacedTiles.clear();
+    this._relaid = false;
     this._start(options.trace ?? null, null);
   }
 
@@ -469,14 +470,16 @@ export class StampStrokeEngine {
   restart(trace: StrokeTrace | null = null) {
     if (!this._descriptor || !this._inkState) return;
     for (const tile of this._dirtyTiles) this._replacedTiles.add(tile);
+    this._relaid = true;
     this._start(trace, this._inkState.layerSnapshot);
   }
 
   /**
    * Lays the stroke anew in place of what it has laid so far, straight from
    * point to point of `path`, which neither the stabilizer nor the spline
-   * changes. The same path always gives the same bytes. `trace` is told of
-   * these dabs instead of those there were.
+   * changes; it is pressed all along (pressure above 0). The same path always
+   * gives the same bytes. `trace` is told of these dabs instead of those there
+   * were.
    */
   relay(path: readonly PathPoint[], trace: StrokeTrace | null = null) {
     if (!this._descriptor || !this._inkState) return;
@@ -1207,6 +1210,9 @@ export class StampStrokeEngine {
       return { x, y, w: Math.min(TILE, this._docWidth - x), h: Math.min(TILE, this._docHeight - y) };
     });
   }
+
+  /** Whether the stroke was ever begun afresh, so that what it touches needn't have grown. */
+  get relaid(): boolean { return this._relaid; }
 
   /** The squares of 128 px that the stroke has touched, those side by side joined, and rows that are alike. */
   touched(): PixelRect[] {

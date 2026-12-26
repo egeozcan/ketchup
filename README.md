@@ -67,6 +67,12 @@ Turn the page as you would a sheet of paper, or mirror it to see mistakes: only 
 
 While the page is turned or mirrored, a badge on the canvas says so; press it to go back. A project opens again as you left it.
 
+## Clean shapes
+
+Draw a line, an arc, a circle, a triangle, a rectangle or another figure of straight sides with the brush or the eraser, and **hold still at the end** for a moment: it becomes a clean one, painted with the same brush. Still holding, drag to turn it or change its size; Shift, or a second finger, makes it regular: a circle, a square, a line in steps of 15°. Escape puts back what you drew, and so does *As drawn* on the canvas once you let go. *Hold to snap to a shape* in the brush's settings turns it off; airbrushes never do it.
+
+With the shape tools, Shift makes a square, a circle or another regular shape, and a line in steps of 15°.
+
 ## Symmetry drawing
 
 With the brush, the eraser, a shape or the fill, open **Symmetry** in the top bar (on a phone, in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show guides* hides the lines while the mirroring carries on. The guides are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.

@@ -103,7 +103,7 @@ describe('a stroke that is followed', () => {
     engine.stroke(10, 10, 1, undefined, 1);
     engine.stroke(30, 90, 1, undefined, 9);
     const drawn = before.mock.calls.length;
-    engine.relay([50, 150].map((x, i) => ({ x, y: 200, pressure: 1, timestamp: 40 * i, tiltX: 0, tiltY: 0 })), is);
+    engine.relay([50, 150].map((x, i) => ({ x, y: 200, pressure: 1, timestamp: 40 * i, tiltX: 0, tiltY: 0, twist: 0 })), is);
     expect(before).toHaveBeenCalledTimes(drawn);
     expect(told.mock.calls.length).toBeGreaterThan(5);
     for (const [, y] of told.mock.calls) expect(y).toBeCloseTo(200);

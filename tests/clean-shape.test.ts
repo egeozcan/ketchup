@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { adjusted, areaOf, beginNear, describeShape, endInSteps, nearlyRegular, outline, regular, type CleanShape } from '../src/engine/clean-shape.ts';
+import { adjusted, areaOf, beginNear, carriedOn, describeShape, endInSteps, nearlyRegular, outline, pathAlong, regular, type CleanShape } from '../src/engine/clean-shape.ts';
+import type { PathPoint } from '../src/engine/stamp-stroke.ts';
 import type { Point } from '../src/types.ts';
 import { offSegment } from './drawn-figures.ts';
 
@@ -191,6 +192,75 @@ describe('a regular figure', () => {
     const triangle = many(3, 80, 95), grab = triangle.corners[0];
     const turned = regular(adjusted(triangle, grab, { x: grab.x - 30, y: grab.y })) as CleanShape & { kind: 'polygon' };
     expect(offStep(angleOf(turned.corners[0], turned.corners[1]), 15)).toBeLessThan(1e-9);
+  });
+});
+
+describe('a line that goes on to where the pointer rests', () => {
+  it('keeps its way, and ends beside that', () => {
+    const on = carriedOn(line(200, 60), { x: 305, y: 138 }) as { from: Point; to: Point };
+    expect(on.from).toEqual({ x: 100, y: 80 });
+    expect(angleOf(on.from, on.to)).toBeCloseTo(angleOf({ x: 0, y: 0 }, { x: 200, y: 60 }), 9);
+    expect((on.to.x - 305) * 200 + (on.to.y - 138) * 60).toBeCloseTo(0, 6);
+    // Level stays level, to the last bit.
+    expect(carriedOn(line(-200, 0), { x: -104, y: 83 })).toMatchObject({ to: { x: -104, y: 80 } });
+  });
+
+  it('or round its circle, as an arc', () => {
+    // From the top of a circle about (100, 180) a quarter round, and four pixels more.
+    const arc = carriedOn({ kind: 'arc', from: { x: 100, y: 80 }, to: { x: 200, y: 180 }, sweep: Math.PI / 2 }, { x: 201, y: 184 });
+    for (const p of outline(arc)) expect(Math.abs(Math.hypot(p.x - 100, p.y - 180) - 100)).toBeLessThan(2);
+    expect((arc as { to: Point }).to).toMatchObject({ x: expect.closeTo(200, 9), y: expect.closeTo(184, 9) });
+  });
+
+  it('while a closed one is what it is', () => {
+    const shape = round('ellipse', 90, 40, 33);
+    expect(carriedOn(shape, { x: 0, y: 0 })).toBe(shape);
+  });
+});
+
+describe('the way a brush goes along a figure', () => {
+  const pen = (x: number, pressure: number, at = 0): PathPoint => ({ x, y: 0, pressure, timestamp: 1000 + at, tiltX: 40 * pressure, tiltY: 0, twist: (350 + 40 * pressure) % 360 });
+  const middle = (path: PathPoint[]) => path.reduce((best, p) => (Math.abs(p.x - 200) < Math.abs(best.x - 200) ? p : best));
+
+  it('is pressed, leant and as quick as the hand was at the same share of its way', () => {
+    // Half of the samples lie in the first tenth: it goes by length, not by their number.
+    const drawn = [...Array.from({ length: 10 }, (_, i) => pen(i, i / 100, i)), pen(50, 0.5, 100), pen(100, 1, 500)];
+    const path = pathAlong(line(200, 0), drawn);
+    expect(path[0]).toEqual({ ...pen(1, 0.01, 1), x: 100, y: 80 });
+    expect(path.at(-1)).toEqual({ ...pen(100, 1, 500), x: 300, y: 80 });
+    const half = middle(path);
+    expect(half.pressure).toBeCloseTo(0.505, 2);
+    expect(half.tiltX).toBeCloseTo(20, 0);
+    // By way of 0.
+    expect(half.twist).toBeCloseTo(10, 0);
+    expect(half.timestamp - 1000).toBeGreaterThan(95);
+    expect(half.timestamp - 1000).toBeLessThan(110);
+    for (const [i, p] of path.entries()) if (i) {
+      expect(p.x).toBeGreaterThan(path[i - 1].x);
+      expect(p.timestamp).toBeGreaterThanOrEqual(path[i - 1].timestamp);
+      expect(p.y).toBe(80);
+    }
+    expect(path.length).toBeGreaterThan(190);
+  });
+
+  it('is pressed all along: a lift doesn\'t make a hole, and a pen that says nothing presses', () => {
+    const lifted = pathAlong(line(200, 0), [pen(0, 0.4), pen(40, 0.5), pen(50, 0), pen(60, 0.5), pen(100, 0.6)]);
+    for (const { pressure } of lifted) expect(pressure).toBeGreaterThanOrEqual(0.4);
+    for (const { pressure } of pathAlong(line(200, 0), [pen(0, 0), pen(100, 0)])) expect(pressure).toBe(1);
+    for (const { pressure } of pathAlong(line(200, 0), [pen(7, 0.3)])) expect(pressure).toBe(0.3);
+  });
+
+  it('comes back to how it began where a closed figure does, over its last tenth', () => {
+    const drawn = Array.from({ length: 101 }, (_, i) => pen(i, 0.2 + 0.7 * i / 100, i));
+    for (const shape of [round('ellipse', 90, 40, 33), round('box', 90, 40, 33, 1, 0.5), many(5, 90, 10)]) {
+      const path = pathAlong(shape, drawn);
+      expect(path.at(-1)!.pressure).toBeCloseTo(path[0].pressure, 9);
+      expect(path.at(-1)!.twist).toBeCloseTo(path[0].twist, 9);
+      expect(Math.max(...path.map(p => p.pressure))).toBeCloseTo(0.83, 1);
+      path.forEach((p, i) => { if (i) expect(Math.abs(p.pressure - path[i - 1].pressure)).toBeLessThan(0.08); });
+      // Its points are the outline's, and lie between two of them where those are far apart.
+      expect(path.filter(p => outline(shape).some(q => Math.hypot(p.x - q.x, p.y - q.y) < 1e-9)).length).toBeGreaterThanOrEqual(outline(shape).length);
+    }
   });
 });
 

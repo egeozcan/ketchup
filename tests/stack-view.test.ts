@@ -265,6 +265,18 @@ describe('what is live', () => {
     expect(v.redone()).toEqual([at(10, 10), at(300, 10)]);
   });
 
+  it('of a stroke laid anew is where it was and where it is, the hundredth time as the second, and only there redone when it goes', () => {
+    const v = view(two()), place = (i: number) => at(i * 5, 100 + i % 2 * 300, 40, 40);
+    v.draw();
+    for (let i = 1; i <= 100; i++) {
+      v.host.parts = { b: { pixels: part('stroke', [place(i)], { fresh: () => (i > 1 ? [place(i - 1), place(i)] : [place(i)]), relaid: true }) } };
+      const redone = v.redone();
+      if (i > 1) expect(redone).toEqual([place(i - 1), place(i)]);
+    }
+    v.host.parts = {};
+    expect(v.redone()).toEqual([place(100)]);
+  });
+
   it('isn\'t made again at its commit if that is what showed, but later where it may be rounded otherwise', () => {
     const v = view(two());
     v.draw();

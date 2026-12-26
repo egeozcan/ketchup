@@ -3326,7 +3326,8 @@ export class DrawingApp extends LitElement {
       this.canvas.cancelExternalFloat();
       return;
     }
-    if (this.canvas?.onSelectingKey?.(e) || this.canvas?.onSymmetryCentreKey?.(e)) {
+    // The figure a stroke has snapped to goes back first of all.
+    if ((e.key === 'Escape' && this.canvas?.callOffSnap?.()) || this.canvas?.onSelectingKey?.(e) || this.canvas?.onSymmetryCentreKey?.(e)) {
       e.preventDefault();
       return;
     }

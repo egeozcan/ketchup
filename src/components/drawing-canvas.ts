@@ -6,8 +6,10 @@ import {
   isPixelLayer, type GroupLayer, type HistoryEntry, type Layer, type LayerMask, type LayerSnapshot, type MaskChange, type PatchStep, type PixelLayer, type Point,
   type SelectionChange, type ShapeType,
 } from '../types.js';
-import { isShapeTool } from '../tools/shapes.js';
-import { StampStrokeEngine } from '../engine/stamp-stroke.js';
+import { isShapeTool, regularEnd } from '../tools/shapes.js';
+import { StampStrokeEngine, type PathPoint, type StrokeOptions } from '../engine/stamp-stroke.js';
+import { freshSeed } from '../engine/rng.js';
+import { describeShape, type CleanShape } from '../engine/clean-shape.js';
 import { blendsInMemory, paintStroke } from '../engine/stroke-buffer-pool.js';
 import { stabilizerTimeConstant } from '../engine/stabilizer.js';
 import { symmetryTransforms, NO_SYMMETRY, type SymmetryTransform } from '../engine/symmetry.js';
@@ -16,6 +18,7 @@ import { SymmetryOverlay, usesSymmetry } from './symmetry-overlay.js';
 import { WORKING, type EdgeCommand } from './selection-commands.js';
 import { SelectionController, type SelectionPixels } from './selection-controller.js';
 import { SelectionAnts } from './selection-ants.js';
+import { HoldToSnap, Regularity } from './hold-to-snap.js';
 import type { BrushDescriptor, GroupBlendMode } from '../engine/types.js';
 import { tintAlphaMask, type AnyCanvas, type Ctx2D } from '../engine/canvas-pool.js';
 import { createThrottledScheduler } from '../utils/raf-throttle.js';
@@ -53,6 +56,7 @@ import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
 import { createLayerCanvas, freeCanvas, loadImage } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
 import { historyByteBudget, historyCost, historyThatFits } from '../utils/history-size.js';
+import { heardOfSnapping } from '../utils/gesture-settings.js';
 import { isUnseenStep } from '../utils/unseen-step.js';
 import { focusEditor } from '../utils/focus-editor.js';
 import { HeldPointers } from '../utils/held-pointers.js';
@@ -144,6 +148,14 @@ interface Move {
   shown: Point;
 }
 
+/** What a brush stroke was begun with: with that and the same samples it is the same again. */
+interface StrokeStart {
+  brush: BrushDescriptor;
+  color: string;
+  eraser: boolean;
+  options: StrokeOptions;
+}
+
 /** How bright a colour picked is, as the grey that a mask takes it for. */
 function greyOf(r: number, g: number, b: number): string {
   const [grey] = greyCoverage({ data: new Uint8ClampedArray([r, g, b, 255]) } as ImageData);
@@ -191,6 +203,9 @@ const HISTOGRAM_SIDE = 256;
 
 /** How much shows of the part of a shape, text or stamp that the selection will cut off. */
 const CUT_OFF_ALPHA = 0.25;
+
+/** For how long the chip offers a snapped stroke as it was drawn the first time, when it says what that was, in ms. */
+const FIRST_SNAP_MS = 10_000;
 
 /** Where the dabs of a stroke have been laid, for each of those who redo only that. */
 type Stamps = Record<'display' | 'merged' | 'picture', PixelRect[]>;
@@ -411,6 +426,20 @@ export class DrawingCanvas extends LitElement {
       pointer-events: none;
     }
 
+    /* This is said to whoever holds it. */
+    :host(.pressed) .selection-chip.held {
+      opacity: 1;
+    }
+
+    .selection-chip > .text:first-child {
+      padding-left: 0.125rem;
+    }
+
+    .selection-chip.top.long > .text:first-child {
+      grid-column: 1 / -1;
+      padding-left: 0.75rem;
+    }
+
     /* On a phone the chip and the notices are at the top. */
     view-badge {
       position: absolute;
@@ -588,7 +617,21 @@ export class DrawingCanvas extends LitElement {
   private _strokePath: StrokePath | null = null;
   /** What the stroke or shape under way is limited by, as it was selected when it began. */
   private _strokeLimit: MaskLimit | null = null;
-  /** Where a shape being drawn has got to, to draw its preview again when the view moves. */
+  /** How the brush stroke under way was begun. */
+  private _stroke: StrokeStart | null = null;
+  /** That it snaps to a figure if it is held at its end; null where it doesn't. */
+  private _hold: HoldToSnap | null = null;
+  /** What the chip says of the figure that is held. */
+  private _heldText: string | null = null;
+  /** Whether a figure or a shape under way is to be regular. */
+  private _regular = new Regularity(() => {
+    if (!this._drawing) return;
+    this._hold?.update();
+    const { activeTool } = this.ctx.state;
+    if (this._shapeTo && isShapeTool(activeTool)) this._renderShapePreview(activeTool, this._shapeTo);
+  });
+  /** Where the pointer has got to with a shape being drawn, and where that ends, which is elsewhere if it is regular. */
+  private _shapeTo: Point | null = null;
   private _shapeEnd: Point | null = null;
   private _symmetryOverlay = new SymmetryOverlay({
     settings: () => this._ctx.value?.state?.symmetry,
@@ -1071,6 +1114,7 @@ export class DrawingCanvas extends LitElement {
     along?: (float: TransformManager) => void,
   ) {
     this._putTextAway();
+    this._selectionTool.dropOffer();
     this._transformContentMode = mode;
     this._floatSelection = selection;
     this._floatCommitCache = null;
@@ -1912,9 +1956,10 @@ export class DrawingCanvas extends LitElement {
       // A symmetric stroke's box is soon most of the document: only what each
       // copy touched since the last frame is redone (everything else is still
       // as it was tinted or merged then). So is a limited stroke's, where every
-      // pixel redone costs a pass more.
+      // pixel redone costs a pass more, and that of one laid anew, which has to
+      // go from where it was before.
       const limit = preview?.limit ?? null;
-      const regions = b && (limit || this._strokeSymmetry.length > 1) ? this._takeStamped('merged') : null;
+      const regions = b && (limit || this._strokeSymmetry.length > 1 || this._engine.relaid) ? this._takeStamped('merged') : null;
 
       if (mergeTransform) {
         this._drawLayerWithTransformInView(displayCtx, layer, transform);
@@ -2174,9 +2219,9 @@ export class DrawingCanvas extends LitElement {
   private _liveStroke(): LivePart | null {
     const preview = this._engine.getStrokePreview(), bounds = preview?.bounds;
     if (!preview || !bounds) return null;
-    const { eraser, limit } = preview, stroke = preview.canvas as HTMLCanvasElement;
+    const { eraser, limit } = preview, stroke = preview.canvas as HTMLCanvasElement, { relaid } = this._engine;
     return {
-      key: 'stroke', region: [bounds], fresh: () => this._takeStamped('picture'), reads: blendsInMemory(preview),
+      key: 'stroke', region: relaid ? this._engine.touched() : [bounds], fresh: () => this._takeStamped('picture'), relaid, reads: blendsInMemory(preview),
       draw: (ctx, rect) => {
         const r = intersectRect(rect, bounds);
         if (!r) return;
@@ -3093,13 +3138,15 @@ export class DrawingCanvas extends LitElement {
   private get _chipShown(): boolean {
     if (!this._ctx.value || this._ctx.value.state.childMode || this._ctx.value.imageEditable === false) return false;
     if (this._cropRect || this._symmetryOverlay.placing) return false;
+    if (this._heldText !== null) return true;
     const { message, corners, jobs } = this._selectionTool;
     if (this._floatHidesSelection) return message !== null;
     return message !== null || corners > 0 || jobs.busy || this._shownSelection !== null || this._textAway !== null || this._maskChip !== null;
   }
   /** Whether the chip has more than one button beside what it says, which on a phone go on a line of their own. */
   private get _chipIsLong(): boolean {
-    const { message, corners, moving, jobs } = this._selectionTool;
+    const { message, offer, corners, moving, jobs } = this._selectionTool;
+    if (offer) return this._shownSelection !== null || message!.length > 40;
     if (message !== null || corners || moving || jobs.busy) return false;
     if (this._unplaced) return this._unplaced !== 'stamp';
     const mask = this._maskChip;
@@ -3358,13 +3405,15 @@ export class DrawingCanvas extends LitElement {
    * a stroke.
    */
   private _endStroke(force = false): boolean {
-    const target = this._target();
+    const target = this._target(), { _hold: hold, _stroke: stroke } = this;
+    const snapped = hold?.finish() ?? null;
+    this._dropHold();
     const region = target ? this._commitStroke(target.ctx) : undefined;
     const limit = this._strokeLimit;
     this._drawing = false;
     this._lastPoint = null;
     this._startPoint = null;
-    this._strokeLimit = null;
+    this._strokeLimit = this._stroke = null;
     const wasStroke = this._beforeDrawCanvas !== null;
     this._strokePath = this._trace?.end(this._strokeSymmetry) ?? null;
     this._trace = null;
@@ -3374,7 +3423,107 @@ export class DrawingCanvas extends LitElement {
     if (recorded && target) this._settle(target, { redo: this._takeStamped('picture') });
     if (recorded && region && target) this._sayIfUnseen(target);
     if (limit && region && !recorded && !this._engine.landed()) this._selectionTool.say(ONLY_SELECTED);
+    // (That it can't be seen comes first.)
+    if (snapped && recorded && this._selectionTool.message === null) this._offerAsDrawn(snapped, stroke!, hold!.samples);
     return wasStroke;
+  }
+
+  /** Begins a stroke of the brush, that of a press or the very one there was. */
+  private _beginStroke(stroke: StrokeStart) {
+    this._stroke = stroke;
+    this._captureBeforeDraw();
+    this._trace = this.newTrace?.() ?? null;
+    this._engine.begin(stroke.brush, stroke.color, stroke.eraser, this._docWidth, this._docHeight, { ...stroke.options, trace: this._trace });
+    // The tint scratch canvas is only cleared inside the previous stroke's bounds,
+    // so wipe it once per stroke before reusing it.
+    this._strokeTintNeedsClear = true;
+    this._tintPreviewNeedsCopy = true;
+    this._stamped = noStamps();
+  }
+
+  /** Where the pen is on the page, and how it is held. */
+  private _sampleOf(e: PointerEvent, { x, y } = this._getDocPoint(e)): PathPoint {
+    return { x, y, pressure: normalizePointerPressure(e), timestamp: e.timeStamp, ...penOnPage(e, this._view) };
+  }
+
+  private _strokeTo({ x, y, pressure, timestamp, ...pen }: PathPoint) {
+    this._engine.stroke(x, y, pressure, this._stroke!.brush.ink.wetness > 0 ? this._target()?.ctx : undefined, timestamp, pen);
+  }
+
+  /** Pixels of the screen per pixel of the document, through a host's CSS zoom too. */
+  private _screenScale(): number {
+    return this._zoom / this._clientScale(this._getCanvasRect()).x;
+  }
+
+  /** Has the stroke that has just begun snap to a figure if it is held at its end. */
+  private _watchHold({ pointerType }: PointerEvent) {
+    this._dropHold();
+    // Holding an airbrush builds up paint, and a child hasn't asked for anything.
+    if (!this._ctx.value?.gestures?.snap || this.ctx.state.childMode || this._engine.airbrushActive) return;
+    this._hold = new HoldToSnap({
+      scale: () => this._screenScale(),
+      regular: () => this._regular.on,
+      drawing: () => !this._altSampling,
+      lay: path => {
+        this._trace = this.newTrace?.() ?? null;
+        this._engine.relay(path, this._trace);
+      },
+      redraw: samples => {
+        this._trace = this.newTrace?.() ?? null;
+        this._engine.restart(this._trace);
+        for (const p of samples) this._strokeTo(p);
+      },
+      show: () => this._composite(false),
+      drawLine: () => this._renderPreview(),
+      say: () => this._sayHeld(),
+    }, pointerType === 'touch' || pointerType === 'pen' ? pointerType : 'mouse');
+  }
+
+  private _dropHold() {
+    this._hold?.drop();
+    this._hold = null;
+    this._sayHeld();
+  }
+
+  private _sayHeld() {
+    const text = this._hold?.text ?? null;
+    if (text === this._heldText) return;
+    // Another stroke's is news again.
+    if (this._selectionTool.status === this._heldText) this._selectionTool.status = '';
+    if (text) this._selectionTool.status = text;
+    this._heldText = text;
+    this.requestUpdate();
+  }
+
+  /** Escape, while a figure is held: the stroke is as it was drawn. Returns whether there was one. */
+  public callOffSnap(): boolean {
+    return this._hold?.callOff() ?? false;
+  }
+
+  /** Says what a stroke has become, with the way back to what it was. */
+  private _offerAsDrawn(shape: CleanShape, stroke: StrokeStart, samples: readonly PathPoint[]) {
+    const { article, name } = describeShape(shape), step = this._history[this._historyIndex], is = `Snapped to ${article} ${name}`;
+    const offer = { label: 'As drawn', run: () => this._drawAgain(step, stroke, samples) };
+    if (heardOfSnapping()) this._selectionTool.say(is, { offer });
+    else this._selectionTool.say(`${is}. Hold at the end of a stroke to snap it. You can turn this off in the brush\u2019s settings.`, { offer, ms: FIRST_SNAP_MS });
+  }
+
+  /** In place of the step that was made of it, records the stroke as it was drawn. */
+  private _drawAgain(step: HistoryEntry, stroke: StrokeStart, samples: readonly PathPoint[]) {
+    this.finishWork();
+    if (this._history[this._historyIndex] !== step) return;
+    this.undo();
+    // It may have been called off for want of memory.
+    if (this._history[this._historyIndex] === step) return;
+    this._drawing = true;
+    this._strokeSymmetry = [...stroke.options.symmetry!];
+    this._strokeLimit = stroke.options.limit!;
+    this._beginStroke(stroke);
+    for (const p of samples) this._strokeTo(p);
+    this._endStroke();
+    this._selectionTool.status = 'As drawn';
+    this.composite();
+    this.requestUpdate();
   }
 
   /**
@@ -3789,6 +3938,7 @@ export class DrawingCanvas extends LitElement {
     }
     const step = this._nextStep(false), made = this._prepareStep(step, 'before');
     if (!made) return;
+    this._selectionTool.dropOffer();
     this._historyIndex -= step.length;
     this._replay(step, 'before', made);
   }
@@ -4761,6 +4911,7 @@ export class DrawingCanvas extends LitElement {
   private _onModifierKey = (e: KeyboardEvent) => {
     if (!['Shift', 'Alt', 'Control', 'Meta'].includes(e.key)) return;
     this._modifiers = modifiersOf(e);
+    if (this._drawing) this._regular.shift(e.shiftKey, e.timeStamp);
     if (this._spaceHeld && !this.isGestureActive()) {
       this._showCursor();
       return;
@@ -4775,6 +4926,7 @@ export class DrawingCanvas extends LitElement {
     this._engine.suspendAirbrush();
     this._altSampling = false;
     this._modifiers = { shift: false, ctrl: false, alt: false };
+    this._regular.shift(false, performance.now());
     this._clearEyedropperPreview();
     // Something may be copied elsewhere now; see paste().
     this._systemClipboardWrite = null;
@@ -4903,13 +5055,15 @@ export class DrawingCanvas extends LitElement {
         this._renderStampCursor();
       } else if (!this._drawing) {
         this._renderBrushCursor();
+      } else if (this._hold?.line) {
+        this._renderFigure(previewCtx, this._hold.line);
       }
     } else if (activeTool === 'select') {
       this._clearPreview();
     } else if (this._guidesKey || this._symmetryOverlay.visible || activeTool === 'fill') {
       // (Fill has its rings to clear even when no guides show.)
       // The guides come and go with the shape tools too, under the shape being drawn.
-      if (this._drawing && this._shapeEnd && isShapeTool(activeTool)) this._renderShapePreview(activeTool, this._shapeEnd);
+      if (this._drawing && this._shapeTo && isShapeTool(activeTool)) this._renderShapePreview(activeTool, this._shapeTo);
       else this._clearPreview();
       // Text that was put away is back just as the handles of the selection go.
       if (this._textEditing) this._renderTextPreview();
@@ -4920,8 +5074,32 @@ export class DrawingCanvas extends LitElement {
     }
   }
 
-  private _renderShapePreview(tool: ShapeType, end: Point) {
-    this._shapeEnd = end;
+  /** A thin line where the figure that is held is by now, until the brush has laid it there. */
+  private _renderFigure(ctx: CanvasRenderingContext2D, points: readonly Point[]) {
+    ctx.save();
+    ctx.beginPath();
+    for (const p of points) {
+      const { x, y } = toView(this._view, p);
+      ctx.lineTo(x, y);
+    }
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Where the shape under way ends with the pointer at `to`. */
+  private _shapeEndFor(tool: ShapeType, to: Point): Point {
+    return this._regular.on ? regularEnd(tool, this._startPoint!, to) : to;
+  }
+
+  private _renderShapePreview(tool: ShapeType, to: Point) {
+    this._shapeTo = to;
+    const end = this._shapeEnd = this._shapeEndFor(tool, to);
     const limit = this._strokeLimit;
     const previewCtx = this.previewCanvas.getContext('2d')!;
     if (limit) previewCtx.clearRect(0, 0, this._vw, this._vh);
@@ -5032,6 +5210,7 @@ export class DrawingCanvas extends LitElement {
   private _onPointerDown(e: PointerEvent) {
     this.finishPendingFill();
     this.shadeSelection(false);
+    this._selectionTool.dropOffer();
     // Re-measure once per gesture: panels and toolbars may have shifted the canvas
     // since the last pointer interaction.
     this._invalidateCanvasRect();
@@ -5039,6 +5218,12 @@ export class DrawingCanvas extends LitElement {
     if (!this._replayingTap && !this._playingBack) {
       // A touch while a pen is down is a resting palm, not a second finger.
       if (e.pointerType === 'touch' && [...this._pointers.values()].some(p => p.type === 'pen')) {
+        this._palmPointers.add(e.pointerId);
+        return;
+      }
+      // Beside one that holds a figure it says that this is to be regular, and is no pinch.
+      if (e.pointerType === 'touch' && this._hold?.takesFinger) {
+        this._regular.finger(e.pointerId, true, e.timeStamp);
         this._palmPointers.add(e.pointerId);
         return;
       }
@@ -5329,40 +5514,38 @@ export class DrawingCanvas extends LitElement {
     this._drawing = true;
     this._lastPoint = p;
     this._startPoint = p;
-    this._shapeEnd = null;
+    this._shapeEnd = this._shapeTo = null;
     this._strokeSymmetry = this._symmetryTransforms();
     this._strokeLimit = this._limit;
+    this._regular.begin(e.shiftKey);
 
     if (activeTool === 'pencil' || activeTool === 'eraser') {
       // Clear the brush cursor ring from the preview canvas before drawing starts
       this._clearPreview();
-      this._captureBeforeDraw();
       const { stroke, fill } = this._paint;
-      let desc = this._brushDescriptor, color = stroke, eraser = activeTool === 'eraser';
+      let brush = this._brushDescriptor, color = stroke, eraser = activeTool === 'eraser';
       if (eraser && target.mask) {
         // There is nothing to take off a mask: it paints the opposite, plainly.
         eraser = false;
         color = oppositeGrey(stroke);
-        desc = { ...desc, blendMode: 'normal', ink: { ...desc.ink, wetness: 0 }, color: getDefaultDescriptor().color };
+        brush = { ...brush, blendMode: 'normal', ink: { ...brush.ink, wetness: 0 }, color: getDefaultDescriptor().color };
       }
-      this._trace = this.newTrace?.() ?? null;
-      this._engine.begin(desc, color, eraser, this._docWidth, this._docHeight, {
-        stabilizerMs: stabilizerTimeConstant(this.ctx.state.stabilizer),
-        secondaryColor: fill,
-        alphaLocked: target.alphaLocked,
-        symmetry: this._strokeSymmetry,
-        limit: this._strokeLimit,
-        trace: this._trace,
-        // Client (screen) pixels per document pixel, through a host's CSS zoom too.
-        viewScale: this._zoom / this._clientScale(this._getCanvasRect()).x,
+      this._beginStroke({
+        brush, color, eraser,
+        options: {
+          seed: freshSeed(),
+          stabilizerMs: stabilizerTimeConstant(this.ctx.state.stabilizer),
+          secondaryColor: fill,
+          alphaLocked: target.alphaLocked,
+          symmetry: this._strokeSymmetry,
+          limit: this._strokeLimit,
+          viewScale: this._screenScale(),
+        },
       });
-      // The tint scratch canvas is only cleared inside the previous stroke's bounds,
-      // so wipe it once per stroke before reusing it.
-      this._strokeTintNeedsClear = true;
-      this._tintPreviewNeedsCopy = true;
-      this._stamped = noStamps();
-      const layerCtx = desc.ink.wetness > 0 ? target.ctx : undefined;
-      this._engine.stroke(p.x, p.y, normalizePointerPressure(e), layerCtx, e.timeStamp, penOnPage(e, this._view));
+      this._watchHold(e);
+      const at = this._sampleOf(e, p);
+      this._hold?.moveTo(at);
+      this._strokeTo(at);
       this._startAirbrush();
       this.composite();
     }
@@ -5426,6 +5609,7 @@ export class DrawingCanvas extends LitElement {
         for (const { type, event, view } of press.events) {
           this._view = view;
           passTime(event.timeStamp);
+          this._regular.passTime(event.timeStamp);
           if (type === 'down') this._onPointerDown(event);
           else if (type === 'move') this._onPointerMove(event);
           else this._onPointerUp(event);
@@ -5676,23 +5860,25 @@ export class DrawingCanvas extends LitElement {
 
     if (!this._drawing || !this._lastPoint) return;
     const p = this._getDocPoint(e);
+    this._regular.shift(e.shiftKey, e.timeStamp);
 
     if (activeTool === 'pencil' || activeTool === 'eraser') {
-      const desc = this._brushDescriptor;
-      const layerCtx = desc.ink.wetness > 0 ? this._target()?.ctx : undefined;
+      let drawn = false;
       // A fast pen reports several samples per frame; feed the brush each one
       // rather than letting the spline guess the curve between frames.
       // Samples that don't move still count: their time lets the stabilizer
       // catch up, and their pressure may be a lift.
       for (const sample of coalescedSamples(e)) {
-        const sp = sample === e ? p : this._getDocPoint(sample);
-        this._engine.stroke(sp.x, sp.y, normalizePointerPressure(sample), layerCtx, sample.timeStamp, penOnPage(sample, this._view));
+        const at = this._sampleOf(sample, sample === e ? p : undefined);
+        if (this._hold && !this._hold.moveTo(at)) continue;
+        this._strokeTo(at);
+        drawn = true;
       }
       this._lastPoint = p;
       // A blur stopped the loop; a pen still moving brings it back.
       this._startAirbrush();
       // The stroke stays in the engine's buffer until pointerup; the layer is unchanged.
-      this.scheduleComposite(false);
+      if (drawn) this.scheduleComposite(false);
     } else if (isShapeTool(activeTool)) {
       this._renderShapePreview(activeTool, p);
     }
@@ -5736,7 +5922,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _onPointerUp(e: PointerEvent) {
-    if (this._palmPointers.delete(e.pointerId)) return;
+    if (this._endPalm(e)) return;
     // Remove pointer from tracking
     this._pointers.delete(e.pointerId);
     this._refitIfReleased();
@@ -5946,9 +6132,9 @@ export class DrawingCanvas extends LitElement {
     this.composite();
   }
 
-  /** Draws the shape under way, let go of at `end`, on its layer. */
-  private _commitShape(tool: ShapeType, end: Point) {
-    const target = this._target(), { key } = this._liveShape(tool, end);
+  /** Draws the shape under way, let go of with the pointer at `to`, on its layer. */
+  private _commitShape(tool: ShapeType, to: Point) {
+    const end = this._shapeEndFor(tool, to), target = this._target(), { key } = this._liveShape(tool, end);
     // Capture before draw for shapes (they only commit on pointerup)
     this._captureBeforeDraw();
     let region: PixelRect | PixelRect[] | undefined;
@@ -6004,8 +6190,14 @@ export class DrawingCanvas extends LitElement {
     this._onPointerUp(e);
   }
 
+  /** Whether that was only a palm, or a finger beside one that holds a figure. */
+  private _endPalm({ pointerId, timeStamp }: PointerEvent): boolean {
+    this._regular.finger(pointerId, false, timeStamp);
+    return this._palmPointers.delete(pointerId);
+  }
+
   private _onPointerCancel(e: PointerEvent) {
-    if (this._palmPointers.delete(e.pointerId)) return;
+    if (this._endPalm(e)) return;
     this._pointers.delete(e.pointerId);
     this._refitIfReleased();
     if (this._pendingTap?.pointerId === e.pointerId) this._pendingTap = null;
@@ -6031,13 +6223,14 @@ export class DrawingCanvas extends LitElement {
 
     // Cancel brush/shape strokes
     this._stopAirbrush();
+    this._dropHold();
     this._engine.cancel();
     this._trace = null;
     if (this._drawing) {
       this._drawing = false;
       this._lastPoint = null;
       this._startPoint = null;
-      this._strokeLimit = null;
+      this._strokeLimit = this._stroke = null;
       // Restore layer to before the stroke
       if (this._beforeDrawCanvas) {
         const ctx = this._target()?.ctx;
@@ -7422,6 +7615,8 @@ export class DrawingCanvas extends LitElement {
     this._resizeObserver = null;
     this._unwatchDevicePixelRatio();
     this._stopAirbrush();
+    this._dropHold();
+    this._selectionTool.dropOffer();
     this._compositeScheduler.cancel();
     this._releaseLayerStacks();
     // drawing-app flushes a pending viewport change from its own disconnect,
@@ -7804,7 +7999,7 @@ export class DrawingCanvas extends LitElement {
    * selected or moved is finished or called off here.
    */
   private _renderChip() {
-    const { message, corners, moving, jobs: { busy } } = this._selectionTool;
+    const held = this._heldText, { offer, corners, moving, jobs: { busy } } = this._selectionTool, message = held ?? this._selectionTool.message;
     const unplaced = message || corners || moving || busy ? null : this._unplaced;
     const mask = message || corners || moving || busy || unplaced ? null : this._maskChip;
     const text = busy ? WORKING
@@ -7815,21 +8010,25 @@ export class DrawingCanvas extends LitElement {
       </button>
     `;
     const cancel = button('Cancel', 'Cancel (Esc)', this._onChipCancel);
-    const buttons = busy ? [cancel] : corners ? [
+    const buttons = held ? [] : busy ? [cancel] : corners ? [
       button('Done', 'Select it (Enter, or a double click)', this._onChipDone, false, corners < 3),
       button('Undo point', 'Undo point (Backspace)', this._onChipUndoPoint),
       cancel,
     ] : moving ? [button('Done', 'Keep it here (Enter)', this._onChipDone), cancel] : [
+      offer ? button(offer.label, '', e => this._fromChip(e, offer.run)) : nothing,
       unplaced === 'away' ? button('Edit text', '', this._onChipEditText) : nothing,
       mask?.alone ? button('Show drawing', '', this._onChipShowDrawing) : nothing,
       mask?.off ? button('Turn on', 'Turn mask on', this._onChipTurnOn) : nothing,
       mask?.back ? button(mask.back, `${mask.back} (Shift+M)`, this._onChipEditLayer) : nothing,
-      this._shownSelection && !this._floatHidesSelection ? button('Deselect', 'Deselect (Esc)', this._onChipDeselect, !unplaced && !mask) : nothing,
+      this._shownSelection && !this._floatHidesSelection ? button('Deselect', 'Deselect (Esc)', this._onChipDeselect, !unplaced && !mask && !offer) : nothing,
       unplaced === 'text' || unplaced === 'away' ? button('Discard text', '', this._onChipDiscardText) : nothing,
     ].filter(b => b !== nothing);
     return html`
-      <div class="selection-chip ${this.ctx.isMobile ? 'top' : ''} ${this._chipIsLong ? 'long' : ''}" role="group" aria-label=${mask ? 'Mask' : 'Selection'}>
-        <span class="mark ${mask ? 'mask' : ''}" aria-hidden="true"></span>
+      <div
+        class="selection-chip ${this.ctx.isMobile ? 'top' : ''} ${this._chipIsLong ? 'long' : ''} ${held ? 'held' : ''}"
+        role="group" aria-label=${held || offer ? 'Shape' : mask ? 'Mask' : 'Selection'}
+      >
+        ${held || offer ? nothing : html`<span class="mark ${mask ? 'mask' : ''}" aria-hidden="true"></span>`}
         <span class="text">${text}</span>
         ${buttons.length ? html`<span class="buttons">${buttons}</span>` : nothing}
       </div>

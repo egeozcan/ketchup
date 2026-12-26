@@ -107,6 +107,12 @@ interface Press {
   dragging: boolean;
 }
 
+/** A button beside a message, for as long as that shows. */
+export interface Offer {
+  label: string;
+  run: () => void;
+}
+
 /** A polygon being set point by point. */
 interface Polygon {
   /** Its corners so far, in the document. */
@@ -149,6 +155,7 @@ export class SelectionController {
   /** What was edited as it was said. */
   private _messageAbout = '';
   private _messageTimer: ReturnType<typeof setTimeout> | undefined;
+  private _offer: Offer | null = null;
   /** What a screen reader is told: the last message, or change of what is selected. */
   status = '';
   /** Work on a selection that can take long. What needs its result waits in line here. */
@@ -165,23 +172,36 @@ export class SelectionController {
 
   get message(): string | null { return this._message; }
 
-  /** Has the chip say `message` for a while. */
-  say(message: string) {
-    clearTimeout(this._messageTimer);
+  /** What the message offers to do. */
+  get offer(): Offer | null { return this._offer; }
+
+  /** Has the chip say `message` for a while, and with `offer` have that button. */
+  say(message: string, { offer = null, ms = MESSAGE_MS }: { offer?: Offer | null; ms?: number } = {}) {
+    this._forgetMessage();
     this._message = this.status = message;
+    this._offer = offer;
     this._messageAbout = this._host.edited();
-    this._messageTimer = setTimeout(() => this.hush(), MESSAGE_MS);
+    this._messageTimer = setTimeout(() => this.hush(), ms);
     this._host.changed();
+  }
+
+  private _forgetMessage() {
+    clearTimeout(this._messageTimer);
+    this._message = this._offer = null;
   }
 
   /** Takes a message off before its time: what it was about is over. */
   hush() {
     if (this._message === null) return;
-    clearTimeout(this._messageTimer);
     // Said again later, it is news again.
     if (this.status === this._message) this.status = '';
-    this._message = null;
+    this._forgetMessage();
     this._host.changed();
+  }
+
+  /** Takes off a message with an offer: something else is done now. */
+  dropOffer() {
+    if (this._offer) this.hush();
   }
 
   /** Takes off one that was about something else than what is edited now. */
@@ -191,8 +211,7 @@ export class SelectionController {
 
   /** Something else is selected now. */
   selectionChanged(mask: Mask | null) {
-    clearTimeout(this._messageTimer);
-    this._message = null;
+    this._forgetMessage();
     this.status = mask?.bounds ? `Selected ${mask.bounds.w} by ${mask.bounds.h} pixels` : 'Nothing selected';
     this._host.changed();
   }
@@ -201,8 +220,8 @@ export class SelectionController {
   reset() {
     this.jobs.cancel();
     this.drop();
-    clearTimeout(this._messageTimer);
-    this._message = this._press = this._lastClick = null;
+    this._forgetMessage();
+    this._press = this._lastClick = null;
     this.status = '';
     this._host.changed();
   }

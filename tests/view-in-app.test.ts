@@ -97,7 +97,7 @@ describe('the controls', () => {
     expect(box.checked).toBe(true);
     box.click();
     await s.drawn();
-    expect([s.context().gestures, box.checked]).toEqual([{ turn: false }, false]);
+    expect([s.context().gestures, box.checked]).toEqual([{ turn: false, snap: true }, false]);
     (bar.querySelectorAll('button.named')[2] as HTMLElement).click();
     // 800 × 600 in 600 × 400, with some room around it.
     expect(s.view().zoom).toBeCloseTo(0.6);
