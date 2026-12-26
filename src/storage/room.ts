@@ -6,8 +6,8 @@ import { StorageQuotaError } from './errors.js';
 /** Makes room for so many bytes, as far as it can; false if there was none to make. */
 export type MakeRoom = (bytes: number) => Promise<boolean>;
 
-/** So that not every save has to make room anew. */
-const LEAST_ROOM = 16e6;
+/** About what the frames of one record come to at least (`recorder.ts`), which one drawing can give. More where that wasn't enough: often only a few KB are lacking, and what is cut never comes back. */
+const LEAST_ROOM = 250e3;
 
 /** How much room to make for `size` bytes, or about that, where there was too little `rounds` times: browsers don't say how much is lacking, nor count as we do. */
 export const roomFor = (size: number, rounds: number): number => 2 ** rounds * Math.max(LEAST_ROOM, 2 * size);

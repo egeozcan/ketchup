@@ -232,7 +232,7 @@ describe('room that recordings give', () => {
 
 describe('what is to be stored where storage is full', () => {
   it('is stored again each time that there is more room, for twice as much as the time before', async () => {
-    expect([roomFor(0, 0), roomFor(8e6, 0), roomFor(50e6, 0), roomFor(50e6, 2)]).toEqual([16e6, 16e6, 100e6, 400e6]);
+    expect([roomFor(0, 0), roomFor(8e6, 0), roomFor(50e6, 0), roomFor(50e6, 2)]).toEqual([250e3, 16e6, 100e6, 400e6]);
     const makeRoom = vi.fn(async (bytes: number) => bytes < 400e6), store = vi.fn(async () => { throw new StorageQuotaError('full'); });
     await expect(withRoom(store, () => 50e6, makeRoom)).rejects.toThrow(StorageQuotaError);
     expect(makeRoom.mock.calls).toEqual([[100e6], [200e6], [400e6]]);

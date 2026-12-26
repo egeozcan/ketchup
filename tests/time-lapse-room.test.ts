@@ -69,6 +69,14 @@ describe('a save', () => {
     expect([await left(), said(s), backend.refused.length]).toEqual([{ Untitled: 'f', Old: 'pff', New: 'fff' }, null, 1]);
   });
 
+  it('takes one part of one recording where only a little is lacking, however short the recordings are', async () => {
+    const { s, backend, left } = await app({ Old: of(4, 0.4), New: of(4, 0.4) });
+    backend.fill();
+    await saved(s);
+    expect([await left(), backend.refused.length]).toEqual([{ Untitled: 'f', Old: 'pfff', New: 'ffff' }, 1]);
+    expect(said(s)).toBe('Storage is full. To make room for your drawing, the time-lapse of an older drawing was shortened.');
+  });
+
   it('goes on for as long as it lacks room, in that order, and says so once for all', async () => {
     const { s, backend, left, id } = await app({ Old: of(3, 20), New: of(3, 20) });
     backend.fill(-50 * MB);
@@ -80,7 +88,7 @@ describe('a save', () => {
     expect(await left()).toEqual({ Untitled: 'f', Old: '', New: '' });
     expect(said(s)).toBe('Storage is full. To make room for your drawing, the time-lapses of 2 older drawings were deleted.');
     expect([banner(s), await steps(backend, id)]).toEqual(['', 3]);
-    expect(backend.refused).toHaveLength(2 + 2);
+    expect(backend.refused).toHaveLength(3 + 3);
   });
 
   it('makes room whichever part of it finds none, and stores everything then', async () => {
