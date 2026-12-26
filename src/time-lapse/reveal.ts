@@ -21,8 +21,8 @@ import { gapOf, type StrokePath } from './stroke-path.js';
 const MOST_WORK = 1e8;
 /** From there on fewer points are no less work, as each has to reach further. */
 const FEWEST = 16;
-/** How much is done between pauses: about a millisecond's. */
-const WORK_AT_ONCE = 1 << 19;
+/** How much is done between pauses, about two milliseconds' of each: pixels that a point reaches, and pixels that are looked at or laid. */
+const WORK_AT_ONCE = 1 << 19, PIXELS_AT_ONCE = 1 << 17;
 
 const ITSELF: readonly SymmetryTransform[] = [{ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }];
 
@@ -125,7 +125,7 @@ export class Reveal {
         if (y < box.top) box.top = y;
         box.bottom = y + 1;
       }
-      if (i % WORK_AT_ONCE < w) yield;
+      if (i % PIXELS_AT_ONCE < w) yield;
     }
     this._others = others.slice(0, count);
   }
@@ -209,7 +209,7 @@ export class Reveal {
         if (n > 0 && (!owners || owners[i] === stroke)) this._lay(i, column, row, n * (N + soft) / (N * (n + soft)));
       }
       work += right - left;
-      if (work > WORK_AT_ONCE) {
+      if (work > PIXELS_AT_ONCE) {
         work = 0;
         yield;
       }
@@ -221,7 +221,7 @@ export class Reveal {
     for (let k = 0; k < others.length; k++) {
       const i = others[k], column = i % w;
       this._lay(i, column, (i - column) / w, share);
-      if (k % WORK_AT_ONCE === WORK_AT_ONCE - 1) yield;
+      if (k % PIXELS_AT_ONCE === PIXELS_AT_ONCE - 1) yield;
     }
   }
 

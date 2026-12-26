@@ -31,6 +31,8 @@ export interface FilmOptions {
   last: Picture | null;
   /** Told that part of `picture` is another now. */
   show(changed: PixelRect): void;
+  /** When the page has its turn, of whoever has work of its own between the pictures; else the film sees to that. */
+  slices?: Slices;
 }
 
 /** How long the drawing takes to come in the place of the last picture recorded. */
@@ -70,6 +72,8 @@ export class Film {
   readonly picture: Picture;
   /** Whether something of the recording can't be read. */
   isDamaged = false;
+  /** Why it can't be played on: there isn't the memory for its pictures, say. */
+  failure: unknown = null;
   /** Whether the background showed through anything recorded that has been on screen. */
   isSeeThrough = false;
   private _timeline: Timeline;
@@ -156,7 +160,7 @@ export class Film {
 
   private async _work() {
     this._isWorking = true;
-    this._slices = new Slices(AT_ONCE);
+    this._slices = this._options.slices ?? new Slices(AT_ONCE);
     try {
       while (!this._isClosed) {
         const time = this._wanted;
@@ -168,9 +172,12 @@ export class Film {
         if (this._wanted === time) break;
       }
     } catch (error) {
-      // There isn't the memory for its pictures, say.
-      console.warn('A time-lapse can\'t be played on:', error);
-      this.isDamaged = true;
+      // (Work that is called off closes it first.)
+      if (!this._isClosed) {
+        console.warn('A time-lapse can\'t be played on:', error);
+        this.isDamaged = true;
+        this.failure = error;
+      }
     }
     this._isWorking = false;
     if (this._isClosed) return;
@@ -290,13 +297,18 @@ export class Film {
     await this._lay();
     const box = next.patches.reduce<PixelRect | null>((all, patch) => unionRect(all ?? patch, patch), null);
     const from = box && crop(this._page, box);
+    await this._slices.pause();
     for (const patch of next.patches) await this._slices.run(applyPatch(this._recorded, patch));
     reel.played(++this._done, next, this._recorded);
     if (!box || !from) return true;
     this._layOn(box);
+    // (Of a whole page each of these takes a few milliseconds.)
+    await this._slices.pause();
     const to = crop(this._page, box);
     paste(this._page, box, from);
+    await this._slices.pause();
     const reveal = new Reveal(this._page, { box, from, to }, next.strokes, reel.ms(this._done));
+    await this._slices.pause();
     await this._slices.run(reveal.prepare());
     this._reveal = { reveal, box, to };
     this._isOther(await this._slices.run(reveal.show(share)));

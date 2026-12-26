@@ -9,6 +9,7 @@ import type { RecordHead } from '../src/storage/types.ts';
 import type { PixelRect } from '../src/utils/image-diff.ts';
 import { installStreams } from './helpers.ts';
 import { TimedMessageChannel } from './timed-message-channel.ts';
+import { Slices } from '../src/utils/slices.ts';
 import { Recording, at, pathAlong, type Colour, type Paint } from './time-lapse-recording.ts';
 
 /** A frame that was read before is there at once, so what is counted in turns doesn't depend on how busy the machine is. */
@@ -460,6 +461,22 @@ describe('Film', () => {
       await there;
       await new Promise(resolve => setTimeout(resolve, 20));
       expect(shown).toEqual([]);
+    });
+
+    it('says why it can’t go on, and works in the slices that it is given', async () => {
+      const { film } = filmOf(await longOne(), { slices: new Slices({ signal: AbortSignal.abort(new RangeError('Called off')) }) });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await film.seek(1);
+      expect([film.isDamaged, film.failure]).toEqual([true, new RangeError('Called off')]);
+      expect(warn).toHaveBeenCalledOnce();
+      expect(filmOf(await longOne()).film.failure).toBeNull();
+      // What is closed by then has nothing to say.
+      const { film: closed } = filmOf(await longOne(), { slices: new Slices({ signal: AbortSignal.abort() }) });
+      const there = closed.seek(1);
+      closed.close();
+      await there;
+      expect([closed.isDamaged, closed.failure, warn.mock.calls.length]).toEqual([false, null, 1]);
+      warn.mockRestore();
     });
   });
 });

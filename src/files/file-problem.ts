@@ -29,6 +29,8 @@ export const BRUSHES_UNREAD = "Your brushes can't be read now, so they aren't in
 export const STORAGE_FULL = 'Storage is full.';
 export const PROJECT_DAMAGED = 'It is damaged: none of its layers can be read.';
 export const IS_A_BACKUP = 'This is a backup of several projects, not a single one.';
+export const NO_VIDEO_ENCODER = "This browser can't make videos. Chrome, Edge, Safari 16.4 or later, and Firefox on a computer can.";
+export const VIDEO_NOT_FINISHED = "The video couldn't be finished. Try again.";
 
 export const NOTHING_IN_PSD = 'There is nothing in this file that Ketchup can read.';
 /** Why a PSD with layers can only be opened as one picture, as is `tooManyLayers`. */

@@ -4,7 +4,7 @@ import { live } from 'lit/directives/live.js';
 import type { DrawingContextValue } from '../contexts/drawing-context.js';
 import { quoted } from '../files/file-problem.js';
 import { Film, onBackground, type FilmSource } from '../time-lapse/film.js';
-import { isSmall, recordingSize, type Picture } from '../time-lapse/picture-codec.js';
+import { enlargement, recordingSize, type Picture } from '../time-lapse/picture-codec.js';
 import { hasSteps } from '../time-lapse/recorder.js';
 import { LENGTHS, type TimeLapseSettings } from '../time-lapse/settings.js';
 import { timeline } from '../time-lapse/timeline.js';
@@ -533,7 +533,7 @@ export class TimeLapseDialog extends EditorDialog {
     const canvas = this._canvas!, { picture } = film, { width, height } = picture;
     canvas.width = width;
     canvas.height = height;
-    canvas.classList.toggle('small', isSmall(picture));
+    canvas.classList.toggle('small', enlargement(picture) > 1);
     const ctx = canvas.getContext('2d', { alpha: false })!, image = new ImageData(picture.data as Uint8ClampedArray<ArrayBuffer>, width, height);
     paint = ({ x, y, w, h }) => ctx.putImageData(image, 0, 0, x, y, w, h);
     paint({ x: 0, y: 0, w: width, h: height });
