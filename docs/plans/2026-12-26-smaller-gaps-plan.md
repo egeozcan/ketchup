@@ -2,7 +2,7 @@
 
 Five things people miss who come from Procreate, Photoshop, Krita, Clip Studio or Kleki: turning the view, holding a stroke to snap it to a clean shape, perspective guides, a colour wheel with palettes, and stored projects that the browser keeps. With them go the small faults that finished features left behind. They share the canvas, its gestures, its keys and a bar that is nearly full, so §1 says where everything lives before anything else is decided.
 
-Numbers were measured with small Playwright scripts, a prototype of the turned view in a copy of the app, and prototypes of the other parts, in headless Chromium, 4 cores, **no GPU** (everything is rasterised on the CPU, so times are for comparing, not for promising). Each is the median of several runs. No other browser could be tried; §8 says what rests on documentation or on judgement.
+Numbers were measured with small Playwright scripts, a prototype of the turned view in a copy of the app, and prototypes of the other parts (the recognition on 32 000 figures that people drew), in headless Chromium, 4 cores, **no GPU** (everything is rasterised on the CPU, so times are for comparing, not for promising). Each is the median of several runs. No other browser could be tried; §8 says what rests on documentation or on judgement.
 
 ## 1. Where everything lives
 
@@ -28,8 +28,8 @@ In **Child Mode** none of this is there: two fingers pinch and pan without turni
 ### 1.2 Three rules
 
 1. **What is drawn lies along the document's axes; what is steered goes by the screen.** Shapes, crops, rectangle selections, text, stamps, boxes of transforms, Shift's constraints, the 15° steps and the guides are the document's: a crop can only be cut along pixels, a selected rectangle keeps hard edges, and the same command gives the same pixels however the paper lies. Panning, the arrow keys, the order of ✓ and ✗, labels, cursors and the wheel are the screen's.
-2. **A modifier held as you press says what kind of press it is; Shift pressed later makes the thing regular.** That is already so for selections; hold-to-snap, shapes and guides follow it.
-3. **An upright view takes the path it takes now**: the same canvas calls with the same numbers. Turned views are a branch beside it, never a generalisation through it.
+2. **Shift makes the thing regular, from the press on, unless it already had something to say at the press.** Where it has (it adds to a selection, or turns *Follow* round with guides on), it makes regular once it is let go of and pressed again. That is what the select tool does now (`constrain`: a square at once with nothing selected); shapes, hold-to-snap and guides follow it. So for everybody without guides, Shift and then a drag gives a square, a circle or a straight line, as in every other program.
+3. **An upright view takes the path it takes now**: the same canvas calls with the same numbers. A view at a quarter turn, or mirrored but not turned, takes that path too, and its picture is turned whole at the end (§2.7); other angles are a branch beside it, never a generalisation through it.
 
 ### 1.3 Gestures and keys
 
@@ -38,18 +38,26 @@ Every new one against what is there. "—" means it had no meaning in that place
 | New | Before | With other things |
 |---|---|---|
 | Two fingers turn | pinch and pan | the same gesture; turning only begins once it is clearly meant (§2.2). A pinch still takes back what its first finger began, so tap tools, held presses, Alt sampling and a float lifted by the press are as now. Palms: a touch during a pen stroke is ignored as now |
-| Space+drag pans, Shift+Space+drag turns | — (Space did nothing on the canvas) | a press with Space down never reaches a tool, so Shift and Alt for selection modes, a float's or a crop's Shift and Alt don't meet it. In a text box, a field or a dialog Space types or presses; on a button that has the focus it presses that. Ignored while a press is down. The key's default is prevented where it is taken, so a host's page doesn't scroll. macOS uses Ctrl/Cmd+Space, Windows Alt+Space, so neither is taken. Korean and Japanese input methods may take Shift+Space: pressing Space first and Shift after it works, and `4`/`6` do |
+| Space+drag pans, Shift+Space+drag turns | nothing on the canvas; on a button that has the focus it presses that | see below the table. macOS uses Ctrl/Cmd+Space, Windows Alt+Space, so neither is taken. Korean and Japanese input methods may take Shift+Space: pressing Space first and Shift after it works, and `4`/`6` do |
 | `4` `5` `6` turn left, upright, turn right | — (digits were free) | Krita's keys. By `code` (`Digit4`…), so AZERTY needs no Shift; not with Ctrl/Cmd/Alt (browser tabs), not in text |
 | `N` mirrors the view | — (a free letter) | `Shift+H` flips the image, for good; the tooltips of both name the other |
-| `O` opens and closes the colour panel | — | not in text; Ctrl/Cmd+O stays *Open a file* |
-| `Shift+Y` guides on and off | — | `Y` is symmetry; both may be on |
+| `O` opens and closes the colour panel (on the phone, the tool's sheet at its colour page) | — | not in text; Ctrl/Cmd+O stays *Open a file*. Only where the bar has a colour: with the eraser, stamp, select and hand tools, and while a mask is painted, the key isn't taken, as `Y` isn't where symmetry doesn't show |
+| `Shift+Y` guides on and off | — | `Y` is symmetry; both may be on. The kind stays chosen while they are off; before any was, it is 1-point. The status says which: "1-point perspective on". With the tools that show guides |
 | Holding a stroke still for 0.6 s | — for ordinary brushes; an airbrush sprays on | so it never fires with an airbrush. The hold of the layers list, the phone's context menu and the tap tools aren't strokes. Move, select, crop, stamp, text and fill have no hold |
 | Second finger while a shape is held | a second finger cancels the stroke | only once something has snapped, and only if the stroke is a finger's; before that it is a pinch as now |
-| Shift while a shape is held, or while a shape tool drags | — (shape tools ignore Shift) | circle, square, steps of 15°. A Shift that was down at the press counts from its next press, by rule 2 |
-| Shift as a stroke or shape begins, guides on | — | that one goes against the *Follow* switch. With guides off Shift at the press does nothing, as now. Alt at the press samples, as now |
+| Shift with a shape tool, before or during the drag; Shift while a stroke is held as a shape | — (shape tools ignore Shift) | square, circle, steps of 15°, by rule 2 also if it was down before the press |
+| Shift as a brush stroke, line, rectangle or ellipse begins, guides on | — | that one goes against the *Follow* switch; pressed anew it makes regular (with guides followed: §4.1). Alt at the press samples, as now |
 | Escape while a shape is held | cancels nothing of a stroke | puts the stroke back as drawn; then Escape means what it does now |
 | Enter, Escape, arrows in *Edit points* (§4.3) | a float, crop, polygon, symmetry centre | only one of these is ever under way: starting any of them ends *Edit points* with what there is, and starting it finishes them (`finishWork`) |
 | Browser and system | — | iPadOS: three-finger gestures and the pen's double tap aren't touched. Android: no edge gestures. `touch-action: none` on the canvas already keeps the page from zooming |
+
+**Space.** A mouse click leaves the focus on what was clicked, and Space presses that. Tried in the app as it is: after a click on *Undo*, tapping Space undid another step, and after a click on the pencil, Space and a drag painted. So:
+
+- The app remembers how the focus last moved: by a pointer's press, or by a key (Tab, or any key after which something else has it). After a pointer's press Space is the canvas's, also with the focus on a button, tick box, slider or list; both its `keydown` and its `keyup` are prevented, so nothing is pressed again, whichever of them a browser clicks on, and a host's page doesn't scroll. In the prototype no click came, and after Tab Space pressed as ever. Enter still presses a button, and Tab gives Space back to a tick box or list, so nothing is out of reach.
+- With Space down, wherever it was pressed in the editor, a press on the canvas pans and never reaches a tool, so Shift and Alt of selection modes, floats and crops don't meet it. The one exception is the text box on the canvas, where Space is a character and a press sets the caret or ends the text. In fields and dialogs Space types or presses as now.
+- Space pressed while a press is down does nothing to that press. The window losing the focus lets go of it. In Child Mode Space is as it is today.
+
+`utils/space-key.ts` (`SpaceKey`, given the editor and what counts as text) has all of it.
 
 Everything a gesture does has a button and a key or a number field: turning (§2.3), points of guides (number fields, §4.3), regular shapes (the shape tools with Shift; the shape need not be held). What changes is told in the canvas's status region, and nothing is told by colour alone.
 
@@ -57,23 +65,23 @@ Everything a gesture does has a button and a key or a number field: turning (§2
 
 ### 2.1 Behaviour
 
-- The view has an **angle** (−180° to 180°, clockwise) and may be **mirrored**. Neither changes the drawing, makes an undo step, marks it modified or reaches an export, a thumbnail, the time-lapse or a file.
+- The view has an **angle** (−180° to 180°, clockwise) and may be **mirrored**. Neither changes the drawing, makes an undo step, marks it modified or reaches an export, a thumbnail or the time-lapse.
 - **Mirroring** flips what is on screen about the middle of the view, at any angle: what leaned right leans left. It is nearly free, since the view is a matrix, and is what painters use to see mistakes.
-- The angle is kept with the view, per project, and is there again after a reload, as zoom and position are. A project that opens turned shows the badge. New projects, files and embedded documents open upright.
+- The angle is part of the view and goes wherever zoom and position go: it is there again after a reload, and in a `.ketchup` file and a backup, so a restored project looks as it was left. On a screen of another size, where today the whole page is shown instead of the stored position, the whole page is shown at its angle. A project that opens turned shows the badge. New projects, pictures and PSDs open upright, and so does everything in an embedded editor.
 - *Zoom to fit* (Ctrl/Cmd+0), the size commands and showing the whole document keep the angle and fit the turned page. **Upright** (`5`, the badge) sets angle 0 and not mirrored about the middle of the view, and leaves zoom alone.
 - Turning is refused during a press that draws or drags, in Child Mode and in a tab that is read-only behind its overlay; it is fine with a float, a crop, a polygon or text under way, which turn with the page.
 
 ### 2.2 With two fingers
 
 - Turning begins once the fingers have gone **28 CSS px along the circle through them** (its diameter being the least distance they have had in this gesture) and at least 10°: 16° for fingers 200 px apart, 11° at 300 px, 32° at 100 px. People who only pinch turn their fingers by some degrees without meaning to, less in pixels the closer they are; an angle alone would be wrong for one of the two. If the view is neither upright nor at a quarter turn, 10 px and 4° do.
-- What was turned until then isn't caught up with, so there is no jump. From there the page follows the fingers, with the point between them under them, and within 5° of upright and of each quarter turn it lies there exactly. The angle is shown on the badge meanwhile.
+- What was turned until then isn't caught up with, so there is no jump. From there the page follows the fingers, with the point between them under them, and within 5° of upright and of each quarter turn it lies there exactly (and, once they lift, on whole pixels: §2.5). The angle is shown on the badge meanwhile.
 - **Two fingers turn the view**, a tick box in More → View and in the hand tool's bar, turns it off on this device; keys and buttons go on working. Default on. Someone who never turns two fingers that far sees no difference.
 
 ### 2.3 By mouse, pen and keyboard
 
 - Shift+Space+drag turns about the middle of the view by the angle the pointer goes round it, with the same 5° catches; nearer than 24 px to the middle it waits. Space+drag pans, with any tool. The cursor is a hand or a turning arrow as soon as the keys are down.
 - `4` and `6` go to the next multiple of 15°, about the middle of the view. `5` is upright.
-- **The navigator's second row** (24 px high): turn left, a number field with the angle ("17°", −180 to 180, whole or tenths), turn right, *Mirror* (`aria-pressed`), *Upright* (`aria-disabled` while it is). With a window at most 500 px high it folds with the rest. The hand tool's bar and More → *View* have the same five with a slider (−180 to 180) in place of the field on the phone, at 44 px, and *Fit*.
+- **The navigator's second row** (24 px high): turn left, a number field with the angle ("17°", −180 to 180, whole or tenths), turn right, *Mirror* (`aria-pressed`), *Upright* (`aria-disabled` while it is). With a window at most 500 px high it folds with the rest. With `(pointer: coarse)` the row is 44 px high and has the four buttons at 44 px, which is what a sidebar of 200 px holds; the field is left out there, since the badge says the angle and the hand tool's bar has a field. The hand tool's bar and More → *View* have the same five, at 44 px by touch, with a slider (−180 to 180) in place of the field on the phone, and *Fit*.
 - **The badge**: a button, 32 px high (44 by touch), with a needle that points to the page's top and "17°", "Mirrored" or both; name "View turned by 17°. Turn upright". It is there only while turned or mirrored. It takes no press while a pointer is down on the canvas. Where a handle or button of a float, crop, selection or symmetry lies under it, it moves along its side as the chip does (`_placeChip` becomes `placeAlong(side, size, grips)`, for both). 4.5:1 contrast on its own dark ground.
 - Status: "View turned by 15°", "View upright", "View mirrored". No animation, so nothing to reduce.
 
@@ -81,7 +89,7 @@ Everything a gesture does has a button and a key or a number field: turning (§2
 
 | Tool | What it does |
 |---|---|
-| Brush, eraser | the same pixels for the same path on the page. The pen's tilt and barrel are the hand's, on the screen, so `tiltX`/`tiltY` go through the inverse of the view's matrix and `twist` through its angle (negated when mirrored) before the engine gets them. A tip's own fixed angle is the page's |
+| Brush, eraser | the same pixels for the same path on the page. The pen's tilt and barrel are the hand's, on the screen, so they are turned back before the engine gets them (`tiltOnPage`): `tiltX` and `tiltY` are angles whose tangents make the vector the pen leans by, so (tan `tiltX`, tan `tiltY`), each limited to 89.9° as in the engine, goes through the inverse of `viewLinear`, and the arc tangents of the result are the new angles. Turning the degrees themselves would give another lean (60° in a view at 17°: a dab at −11.4° in place of −17°). `twist` goes less the angle, and mirrored the other way round. A tip's own fixed angle is the page's |
 | Shapes, crop, rectangle and ellipse selection | boxes along the document's axes, so on screen they lie as the page does. Rounding to whole pixels is the document's |
 | Lasso, polygon, wand, fill, eyedropper | the pixel under the pointer: `floor` of the document point. The eyedropper and its loupe round today, which is half a pixel off; that becomes `floor` too, the one thing to change upright as well |
 | Text | runs along the page; caret, selection and box turn with it |
@@ -97,32 +105,36 @@ Everything a gesture does has a button and a key or a number field: turning (§2
 ```ts
 interface View { zoom: number; panX: number; panY: number; angle: number; mirrored: boolean }
 viewLinear(v): Linear             // R(angle)·M, without zoom; exact 0 and ±1 at quarter turns (as `turn` in symmetry.ts)
-isUpright(v); isSquare(v)         // angle 0 and not mirrored; a multiple of 90°
+isUpright(v); isSquare(v)         // angle 0 and not mirrored; a multiple of 90°, mirrored or not
 toView(v, p); toDocument(v, p)
 applyView(ctx, v)                 // upright: translate(panX, panY), scale(zoom, zoom), as now; else one transform(…)
 pageBox(v, w, h)                  // the page's bounding box, relative to its origin, in document pixels
 visibleRect(v, viewW, viewH)      // the part of the document's plane the view shows, as a box
 turnAbout(v, at, angle); mirrorAbout(v, x); zoomAbout(v, at, zoom)
+onPixels(v)                       // { view, dx, dy }: a square view on whole CSS pixels, and what that took off its pan
+shownShare(v, w, h, viewW, viewH) // of the page, relative to the most there could be
 stepOf(v, key)                    // an arrow key as a document vector
 ```
 
-`panX, panY` stay **where the document's origin is in the view**, so a view point is `pan + zoom·L·p`. Panning by a distance, zooming about a point and growing the view by half on each side are then the formulas of today at every angle. Turning keeps the document point under `at`. Fitting and centring use `pageBox`, whose corner is 0, 0 when upright, so the sums are the same. At quarter turns, and mirrored, the origin goes to whole CSS pixels where it does today; the page's pixels then lie on the screen's grid as they do upright.
+`panX, panY` stay **where the document's origin is in the view**, so a view point is `pan + zoom·L·p`. Panning by a distance, zooming about a point and growing the view by half on each side are then the formulas of today at every angle. Turning keeps the document point under `at`. Fitting and centring use `pageBox`, whose corner is 0, 0 when upright, so the sums are the same.
+
+**Whole pixels.** A quarter turn about the middle of the view puts the origin on half pixels whenever the view's width and height differ by an odd number, as they do in a window of 1280×800 (1019×744), and lines of 1 px come out grey. So a turn or mirroring that ends in a square view (by key, button, field, badge or the end of a gesture) rounds the origin with `onPixels`, as do centring, fitting and restoring, and `_resizePan` becomes `_rest`: what rounding took off, kept for as long as the view is the one it was taken off, and put back before the next resize, turn or mirroring. After 4000 turns by 15° the view was where it had begun, to the pixel; without `_rest` it had crept by 2 and 4 px. Panning and zooming round where they do now, at every angle.
 
 `drawing-canvas.ts` holds one `_view`; `_zoom`, `_panX`, `_panY` stay as accessors on it, so that untouched upright code reads as before. `ViewportValue` gets `angle` and `mirrored`. Held presses (`_recordHeld`) keep the whole view of each event.
 
 ### 2.6 Everything that takes the view to be upright
 
-Found by going through every use of zoom and pan (96 lines in `drawing-canvas.ts` alone).
+Found by going through every use of zoom, pan and the view's size (96 lines in `drawing-canvas.ts` alone). "As upright" means that a square view paints this upright and only the finished picture is turned (§2.7); the other angles need what is said here.
 
 | Place | What happens to it |
 |---|---|
-| `_composite` | `applyView` in place of translate and scale; page border and mask tint are drawn in document space as now |
-| `_compositeFlat` | nothing: it draws in document space |
-| `_drawCachedBase` | takes any matrix: box of the four corners, whole device pixels apart, phase kept; upright gives the numbers it gives now |
+| `_composite` | upright as now; a square view paints as upright on a canvas of its own; else `applyView` in place of translate and scale. What it calls takes the view and size being painted from `_painted`, not from the display. Page border and mask tint are drawn in document space as now |
+| `_compositeFlat` | nothing for the view: it draws in document space. Its changed regions come from `_stamped` (§2.7) |
+| `_drawCachedBase` | as upright; else any matrix: box of the four corners, whole device pixels apart, phase kept |
 | `_drawCheckerboard` | in document space, so it turns with the page |
-| `_compositeStack` | visible part = `visibleRect`; scale given to `StackView.draw` = zoom × device scale, not `getTransform().a`. `_drawWithout` likewise |
-| `StackView` | nothing: it takes a box and a scale. The tiles of a turned view's box are at most twice as many |
-| `_drawFloatInView`, `_drawLayerWithTransformInView` | the latter has an affine box already; the former gets it |
+| `_compositeStack` | as upright; else visible part = `visibleRect`, and the scale given to `StackView.draw` = zoom × device scale, not `getTransform().a`. `_drawWithout` likewise |
+| `StackView` | takes a box and a scale. The tiles of a turned view's box are at most twice as many. `draw` gets to say where it changed the picture (§2.7) |
+| `_drawFloatInView`, `_drawLayerWithTransformInView` | as upright; else the latter has an affine box already, and the former gets it |
 | `_drawLimitedInView` | `inView` uses all four corners |
 | Stroke preview, dirty regions, symmetry's copies | document space; §2.7 says what is redrawn |
 | Ants: `mask-outline.ts` | `edges` stays; a turned view fills `has` by `classifyTurned` (§2.7). `OutlineView` gets the linear part; `prepareOutline` builds the same cells |
@@ -143,10 +155,11 @@ Found by going through every use of zoom and pan (96 lines in `drawing-canvas.ts
 | Navigator | the picture stays upright and unmirrored, as the fixed point to find one's way by; the frame becomes the view's four corners, with a thick side where the screen's top is. A drag moves the frame with the pointer. `navigator-pan` carries the document point for the middle instead of a pan, and `drawing-canvas.centreOn` does the sums that the panel and `_onNavigatorPan` each did |
 | `zoomIn`, `zoomOut`, wheel, navigator's zoom | `zoomAbout` |
 | Fit, `minZoom`, `frameDocument`, `centerDocument` | with `pageBox`, angle kept |
-| `resetView`, a new document, `showWholeDocument` in Child Mode | upright |
+| `resetView`, a new document, `showWholeDocument` in Child Mode | upright. `showWholePage()` is the same with the angle kept |
+| `_visibleDocumentFraction`, asked last by `restoreViewport` | it takes the page for the box from the origin on, so a page of 800×600 in the middle of a view of 1019×744 counts as 25 % visible at 90° and 2 % at 180°, below the half at which the view is given up. It becomes `shownShare`: the area of the turned page inside the view over that of the same page in the view's middle, which is the most there can be. Upright it is the same number (tried on 100 000 views) |
 | `_resizeToFit`, its carry | unchanged (half the change of size), at any angle |
-| `restoreViewport`, half pixels | upright and square views: whole CSS pixels as now; other angles have no grid to be on, and keep the fraction |
-| `setViewport` | takes a `View`; without angle it keeps what there is |
+| `restoreViewport` | takes the `View`. Half the change of size is added as now; square views go to whole CSS pixels, others have no grid to be on and keep the fraction. Where it calls `resetView` today (another screen size, too little of the page in view), it calls `showWholePage()` |
+| `getViewport`, `setViewport`, `KeptDocument.viewport` | a `View`; set without angle it keeps what there is |
 | Playback of held presses | with the view of each event, whole |
 | `viewScale` of a stroke | zoom, unchanged: turning doesn't scale |
 | `_handleExternalImage`, paste, drop, stamp | centre from `toDocument` |
@@ -154,32 +167,48 @@ Found by going through every use of zoom and pan (96 lines in `drawing-canvas.ts
 
 ### 2.7 What it costs, and what is redrawn
 
-4096², four layers, a view of 1019×744 CSS pixels, milliseconds:
+4096², four layers, a view of 1019×744 CSS pixels, milliseconds a frame, at 1 and 2 device pixels per CSS pixel:
 
-| | upright | 90° | 180° | 17° | 45° |
-|---|---|---|---|---|---|
-| whole frame, 100 %, flat, 1 pixel per CSS px | 1.2 | 37 | 9.6 | 17 | 18 |
-| the same at 300 % | 8.9 | 20 | 8.9 | 13 | 14 |
-| the same, 100 %, 2 pixels per CSS px | 38 | 110 | 38 | 61 | 59 |
-| whole frame, 100 %, a layer in Multiply | 1.1 | 21 | 5.2 | 7.9 | 8.7 |
-| **a stroke's frame, only its part** (100 %, 1 px; 2 px) | 0.2; 0.4 | 0.2; 0.6 | 0.2; 0.3 | 0.2; 0.5 | 0.2; 0.5 |
-| **a pan's frame, shifted** (100 %, 1 px; 2 px) | 0.8; 3.7 | 1.0; 3.2 | 1.0; 3.1 | 1.5; 3.4 | 1.3; 3.4 |
-| `has` for the ants, 1036×760; 2000×1200 | as now | 4.6; 15 | as 90° | 6.1; 15 | 5.9; 15 |
+| | upright | 90°, 270° | 180°, mirrored | 17° |
+|---|---|---|---|---|
+| whole frame, 100 %, flat | 1.6; 35 | 4; 44 | 2; 40 | 22; 67 |
+| the same at 300 % | 16; 37 | 17; 43 | 16; 40 | 21; 56 |
+| whole frame, 100 %, a layer in Multiply | 0.7; 19 | 1.7; 26 | 1; 22 | 7; 29 |
+| **a stroke**, 100 % | as a whole frame | as a whole frame | as a whole frame | **0.2; 0.5** |
+| a stroke, whole page in view | 6; 14 | 8; 22 | 6; 18 | **1.9; 1.8** (whole: 20; 47) |
+| **a float of 300 px dragged**, 100 % | 1.4; 38 | 2.5; 44 | 1.7; 42 | **7.9; 28** (whole: 17; 63) |
+| a float of 1000 px, filling the view | 1.7; 46 | 2.7; 52 | 1.9; 49 | 22; 76 |
+| **a pan**, 100 % | as a whole frame | as a whole frame | as a whole frame | **1.5; 3.4** |
+| `has` for the ants, 1036×760; 2000×1200 | as now | 4.6; 15 | as 90° | 6.1; 15 |
 
-Drawn whole, a turned frame costs up to 30 times an upright one on the CPU. So **a turned view redraws only what changed**, which makes a stroke in it quicker than an upright one is today, whatever the size of the document:
+**Square views** (a quarter turn, mirrored, or both). Drawing the layers themselves at 90° takes the CPU 39 ms a frame in place of 1.6, and 147 in place of 35, since each row of the screen runs across the rows of the layer. So the frame is painted upright, by the code of today, as the view of a canvas of the turned size (`_squareCanvas`; for 90° its pan is `panY, width − panX`), and laid on the display by one draw that moves whole pixels, without smoothing. That is up to 2.5 ms on top of an upright frame, and up to 9 at 2 device pixels, for strokes, floats, moved layers and sliders alike; nothing about them has to be known. And what shows is, to the byte, what an upright view shows: none of its pixels differed, at 1, 1.25, 1.5 and 2 per CSS pixel. The canvas takes as much as the display's bitmap (3 MB; 12 at 2 per CSS pixel) and is freed in any other view. Overlays (`#preview`) are drawn through the matrix.
 
-- *Strokes*: `_composite` is told the regions that the preview has gained (`takePreviewRegions` or the dirty box, through the view, out to whole device pixels and 2 more) and clips to them. Only if the last frame was of the same view, layers, active layer, sizes and revisions (`_drawnKey`), else whole. The release draws whole.
-- *Pans*: the origin moves by whole device pixels, the canvas is drawn onto itself shifted, and the uncovered strips are drawn. The carry of the rounding goes into the next move. The end draws whole.
-- *Turning and pinching* draw whole frames, 1.5 times an upright pinch.
-- *Ants*: above 100 %, each view pixel takes the document pixel under its middle; below, each cell of 2ⁿ pixels goes to the view pixel its middle is in, with n one step finer than upright allows (`floor(log2(1/(zoom·√2)))`), since a cell's diagonal must fit: no view pixel on the page was left without one at 17°, 45° and 90°. That is within the time `_cost` already allows for.
+**Other angles** redraw only what changed, clipped to whole device pixels and 2 more around it. `_changedRegions()` says what that is, in document pixels, or null for the whole view:
 
-Redrawing in parts gave the same pixels as whole at 90°, and at 17° and 213° differences of 1 or 2 levels, but for zoomed-out views at 213°, where about nine values in ten thousand differed, by up to 44, until the release drew them whole. (It has no seams: clips are on whole device pixels.)
+- Null unless the last frame was of the same view, sizes, order, look of the layers and active layer (`_drawnKey`).
+- *Strokes*: what the dabs since the last frame touched.
+- *What floats or is moved* (`_float`, `_together`, a layer or group moved): its box in the last frame, its box now, and for a lifted part the box it came from. For a moved layer that is its `contentBox`, asked at the first move (42 ms at 4096² the first time, then kept).
+- *A shape, text or stamp in the stack's picture*: `LivePart.region` in the last frame and now. (Over flat layers they are on `#preview`, and nothing is composited.)
+- *A change of pixels* (a release, Undo, Redo, a fill): `getEditsSince` the last frame's revision, by which the stack's picture finds it already.
+- With a picture of the stack, the frame is drawn anew, whole, if `StackView.draw` says that it shows another of its pictures than last time (a reduced one, or the full one again); in a reduced one regions grow by two of its pixels.
+- *Pans*: the origin moves by whole device pixels, the canvas is drawn onto itself shifted, and the uncovered strips are drawn. The carry of the rounding goes into the next move.
+- Once nothing has been pressed for 0.3 s, one whole frame evens out what the parts have rounded otherwise.
 
-**Upright** nothing changes: same calls, same numbers, checked by `tests/plain-stack.test.ts` and by comparing frames with the build before. **Quarter turns** are as sharp: at 100 % every device pixel is its document pixel, exactly at 180° and within 1 of 255 at 90° and 270° (rounding of see-through layers), at 1 and 2 device pixels per CSS pixel; at 200 % they differ from the drawing by just as much as upright does. **At other angles** the browser's bilinear sampling applies; lines of 1 px at 17° stay unbroken and even.
+Whole frames at 17° remain: while turning and pinching, for a slider of opacity or of an adjustment and a float or moved layer that fills the view (as in the table: up to 22 ms, and 1.5 to 2 times upright at 2 device pixels), and when the stack's picture changes for a finer one. All that is on the CPU; a GPU has no trouble with any of it.
+
+The regions of a stroke have three readers: the clip, the copy that a stroke is merged on (`_tintPreviewCanvas`) and the stack's picture, whose `fresh` is also called by whoever draws a part of it between frames. The engine empties `takePreviewRegions` and `takePreviewDelta` as they are read. So only `_stamped` asks it: it puts what it gets on a list for each reader, and each empties its own. A frame that doesn't bring the merged copy up to date leaves its list as it is.
+
+Redrawing in parts gave the same pixels as whole, for floats too; at some angles 1 or 2 levels of difference, and in zoomed-out views at 213° up to 44 in nine of ten thousand values, until the whole frame. It has no seams, as the clips are on whole device pixels.
+
+*Ants*: above 100 %, each view pixel takes the document pixel under its middle; below, each cell of 2ⁿ pixels goes to the view pixel its middle is in, with n one step finer than upright allows (`floor(log2(1/(zoom·√2)))`), since a cell's diagonal must fit: no view pixel on the page was left without one at 17°, 45° and 90°. That is within the time `_cost` already allows for.
+
+**Upright** nothing changes: same calls, same numbers, checked by `tests/plain-stack.test.ts` and by comparing frames with the build before. **At angles between** the browser's bilinear sampling applies; lines of 1 px at 17° stay unbroken and even.
 
 ### 2.8 Storage
 
-`ProjectStateRecord` gets `viewTurn?: { angle: number; mirrored: boolean; panX: number; panY: number }`, written only while turned or mirrored; `zoom, panX, panY` then hold the upright view with the same document point in the middle, so a build before this shows the right place, upright, and drops the field at its next save. Read by range (angle finite, wrapped; pan finite). It is part of the view, which files leave out already. No `needs` line, no version.
+`ProjectStateRecord` gets `viewTurn?: { angle: number; mirrored: boolean; panX: number; panY: number }`, written only while turned or mirrored; `zoom, panX, panY` then hold the upright view with the same document point in the middle, so a build before this shows the right place, upright, and drops the field at its next save.
+
+Files and backups hold the state record, view included, and open with it; so they hold `viewTurn` too. `viewOf` in `normalize-state.ts` reads it with the rest of the view, by range (angle finite and wrapped, `mirrored` true or false, pan within `MAX_PAN`), or leaves it out alone; `_forHost` drops it beside `zoom` and `panX`; "knows every field of a state" in `ketchup-file.test.ts` and its fixture get it. No line of `needs`, no new version: a build before this rebuilds the record without it and shows the drawing upright.
 
 ## 3. Holding a stroke to snap it
 
@@ -187,9 +216,9 @@ Redrawing in parts gave the same pixels as whole at 90°, and at 17° and 213° 
 
 - Draw with the brush or the eraser, and at the end **hold still for 0.6 s with the pointer down**. If what was drawn is clearly a line, an arc, a circle or ellipse, a triangle, a rectangle or another figure of straight sides, it becomes that, painted with the same brush. Else nothing happens, and the stroke goes on.
 - *Still* is within 4 CSS px for a mouse or pen, 8 for a finger, since the pointer came there. The clock restarts on leaving that circle. The stroke must be at least 40 CSS px long. After a hold that recognised nothing it is asked again only once the pointer has left the circle and stopped anew.
-- **While held** the figure follows the pointer: of a line or arc the end, with the start fixed; of a closed one size and turn about its middle. **Shift** pressed now, or for a finger's stroke **a second finger**, makes it regular for as long as it is down: lines and chords in steps of 15°, a circle, a square, an equilateral or regular figure in steps of 15°. Escape puts the stroke back as drawn and ends it for this stroke.
+- **While held** the figure follows the pointer: of a line or arc the end, with the start fixed; of a closed one size and turn about its middle. **Shift**, or for a finger's stroke **a second finger**, makes it regular for as long as it is down: lines and chords in steps of 15°, a circle, a square, an equilateral or regular figure in steps of 15°. A Shift that has been down since the press counts as well, unless it freed the stroke from a guide (rule 2). Escape puts the stroke back as drawn and ends it for this stroke.
 - **Nearly regular is regular** without any of that: lines within 2° of level or upright (also while adjusting), boxes and ellipses within 6° of the page's axes, ellipses whose sides differ by less than 10 % become circles, rectangles by less than 7 % squares. So someone with only a pen, whose palm may lie on the screen and is ignored, gets there too.
-- **On release it is one undo step**, like any stroke. The chip says for 5 s "Snapped to an ellipse" with **As drawn**, which takes that step back and records the stroke as it was drawn instead. The first time ever, it says "…Hold at the end of a stroke to snap it. You can turn this off in the brush's settings." On while held: "Ellipse. Shift makes it a circle" ("A second finger makes…", or only "Ellipse" with a pen). Said to screen readers as well; a short `vibrate(10)` where there is one.
+- **On release it is one undo step**, like any stroke. The chip says for 5 s "Snapped to an ellipse" with **As drawn**, which takes that step back and records the stroke as it was drawn instead. The first time ever, it says "…Hold at the end of a stroke to snap it. You can turn this off in the brush's settings." While held: "Ellipse. Shift makes it a circle" ("A second finger makes…", or only "Ellipse" with a pen). Said to screen readers as well; a short `vibrate(10)` where there is one.
 - **On by default**, **Hold to snap to a shape** turns it off on this device. An existing user meets it only by resting for over half a second at the end of something that is a clean figure already, is told what it was, and has *As drawn* and the switch.
 
 ### 3.2 With everything else
@@ -209,15 +238,28 @@ Redrawing in parts gave the same pixels as whole at 90°, and at 17° and 213° 
 
 ### 3.3 Recognition
 
-`engine/shape-recognition.ts`: `recogniseShape(points, viewScale): CleanShape | null`, pure, no randomness, 0.3 ms for 4800 samples. The path is cut where the pointer entered the circle it is held in, and resampled to 96 points.
+`engine/shape-recognition.ts`: `recogniseShape(points, viewScale): CleanShape | null`, pure, no randomness, 0.5 ms for 4800 samples. The path is cut where the pointer entered the circle it is held in, and resampled to 96 points.
 
-1. *Open or closed*: closed if the ends are nearer than 18 % of the length and the path turned by 220° to 450° in all.
-2. *Line*: ends further apart than 90 % of the length and no point further from the chord than 5 % of it (or 2 CSS px).
-3. *Arc*: turning one way (net turn at least 80 % of all turn) and within 2.5 % of the length of the best circle.
-4. *Ellipse*: from the area's second moments; distance at most 4.5 % of the mean radius on average (root mean square), 15 % at worst.
-5. *Straight sides*: corners by Douglas–Peucker at 3.5 % of the length on the closed path, begun at its farthest point; a line fitted to each side without its ends, corners where they meet; 3 to 8 sides, on average within 1 %. It wins over an ellipse if it fits better by 40 %. Four corners within 12° of right angles are a rectangle; else the sides stay as fitted.
+1. *Line*: ends further apart than 90 % of the length and no point further from the chord than 5 % of it (or 2 CSS px).
+2. *Arc*, if it isn't closed: turning one way (net turn at least 80 % of all turn) and nowhere further than 2.5 % of the length from the best circle.
+3. *Closed*: the ends nearer than 18 % of the length, and a turn of 220° to 450° in all. What goes past the joint is cut off first, at the two points of the first and the last fifth that are nearest to each other (0.15 of the length lost by it counting as distance).
+4. *Ellipse*: from the area's second moments; distance at most 6.5 % of the mean radius on average (root mean square), 15 % at worst.
+5. *Straight sides*: corners by Douglas–Peucker at 3.5 % of the length on the closed path, begun at its farthest point; a line fitted to each side without its ends, corners where they meet. It counts with 3 to 8 corners that all turn the same way, each by 29° or more, no side under 7 % of the way round, and sides that are straight: on average within 2.5 % of their own length for 3 or 4, within 1.2 % for more, whose sides a circle's would pass for otherwise. It wins over an ellipse if it fits better by 40 %, with more than four corners by 60 %. Four corners within 12° of right angles are a rectangle; else the sides stay as fitted.
 
-With a hand's wobble and tremor added (1000 of each, a figure of 260 px, wobble of 2, 5 and 9 px), the prototype found: ellipses 100, 99, 92 %; triangles 100, 97, 84 %; rectangles 100, 99, 94 %; five and six sides 77 to 79 %; arcs 93, 58, 31 %; lines 100, 96, 60 %. What wasn't recognised stayed as drawn; taking one for another happened in at most 6 % (an ellipse for one with straight sides at 9 px of wobble). Of 1000 each of S, 2, 8, e, a, L, zigzags, hatching, spirals and hearts **none** became anything; random walks 0.8 %; flowing curves with little bend became arcs (15 %) or lines (11 %), and a leaf shape an ellipse or a figure of straight sides. The last two are why there is a hold, a message and *As drawn*.
+These numbers come from people's hands: 32 000 figures drawn in one stroke for 20 words of Google's web game *Quick, Draw!* (raw strokes, CC BY 4.0), half of them to set the numbers and the other half to try them. They were drawn in a hurry; who holds a stroke to have it snapped takes more care. Of that other half:
+
+| drawn | became | stayed |
+|---|---|---|
+| line (3032) | 88 % a line, 2 % an arc | 9 % |
+| circle (1534) | 85 % an ellipse, 1 % straight sides | 14 % |
+| square (1130) | 94 % four sides | 5 % |
+| triangle (1316) | 81 % a triangle, 3 % four sides | 17 % |
+| hexagon, octagon (1763) | 17 % straight sides, 30 % an ellipse, 2 % other | 51 % |
+| zigzag, squiggle, star, snake, cloud (4192) | 0.2 % anything | 99.8 % |
+| mountain, feather, banana, pear, leaf, string bean, river (1966) | 4 % anything | 96 % |
+| potato, moon (1146) | 27 % an ellipse, 2 % other | 71 % |
+
+So a figure of 5 to 8 sides snaps where its corners are sharp, and else stays or, being nearly round, becomes an ellipse. (Numbers set by synthetic wobble alone had turned a third of the circles and more than half of the potatoes into polygons.) There was no data for arcs; with synthetic wobble of 2, 5 and 9 px on 260 px, 86, 58 and 31 % were found. Of 1000 each of the letters S, 2, 8, e, a and L, spirals, hatching, hearts and random walks none became anything; of flowing curves with little bend 11 % a line and 2 % an arc. Those, and potatoes, are why there is a hold, a message and *As drawn*.
 
 ### 3.4 Painting it
 
@@ -225,7 +267,7 @@ With a hand's wobble and tremor added (1000 of each, a figure of 260 px, wobble 
 - `path` is the figure as points no further than 0.05 px from it (chords of circles by that sagitta, corners exact), and `PathSmoother.addLinear` walks them straight, without its spline and without the stabilizer. Measured: dabs of a circle of radius 1600 are within 0.0498 px of it; two layings are the same bytes.
 - Pressure, tilt, twist and time come from the drawn stroke at the same share of its length, without its part inside the hold's circle. A closed figure begins at the point nearest to the stroke's start and goes round the way it was drawn; its last tenth eases to the pressure it began with, so that there is no step at the joint.
 - **Cost** of laying one anew at 4096² (2500 px and 10 000 px long): round 18 and 66 ms, ink pen 16 and 67, soft round 15 and 60, wet brush 19 and 87, charcoal 26 and 127, confetti 26 and 109, spray 11 and 54. So while adjusting it is laid at most once a frame and never for more than a third of the time (the next waits twice what the last took); between, a thin two-tone line on `#preview` shows the figure at the pointer. The release lays the final one if that isn't there.
-- The preview's delta after a `relay` is the old region and the new. `LivePart.key` gets a count of relays. The recorded region is that of the last laying. `composite` needs nothing else.
+- **The old figure has to go from the screen.** After a `relay` what the engine gives as changed is the region it had and the new one (with symmetry, the old box beside the copies' regions). That is enough for the stack's picture, and for strokes drawn straight on the display. It isn't where a stroke is merged onto a copy of its layer first (the eraser, a layer below 100 %, a brush mode, alpha lock): there `_compositeFlat` makes only the stroke's present bounds anew, so the stroke as drawn would stay beside the figure until the release (tried: up to 35 000 values wrong). It takes the bounds joined with the changed region instead, which in a stroke without a `relay` are the bounds, so nothing changes for those; then nothing was left of the old figure in any of seven cases. The recorded region is that of the last laying.
 - *Time-lapse*: the trace is the new one, so the film shows the figure's own path growing; `tests/time-lapse-trace.test.ts` gets a case.
 - **As drawn**: the canvas keeps the raw samples (with times) of the last snapped stroke, its options and seed until the next press, step or 5 s. It takes the step back as Undo does and, with those, begins, feeds and commits the stroke through the ordinary path. Nothing else can have come between, or the button is gone.
 
@@ -241,12 +283,13 @@ One of: **1-point, 2-point, 3-point perspective, Grid, Isometric** or off. Symme
 - **Following**: a stroke with the brush or eraser goes along one line of the guides from where it began. Its first dab is laid at the press, so a tap makes a dot. Then it waits until the pointer is 8 CSS px away, takes the family of lines nearest to that direction, and from there every sample is put on that line at right angles. It keeps that family to the end, also through the vanishing point.
 - Families: 1-point: the horizon's direction, the one across it, and the point. 2-point: both points and the direction across the line through them. 3-point: the points. Grid: its two directions. Isometric: 30°, 90° and 150° to the horizon.
 - **Shift at the press** turns following round for that stroke: free with *Follow* on, guided with it off. That is how one draws a figure into a scene without going to the panel.
-- *Line tool*: from its start along the nearest family, chosen anew as it moves. *Rectangle and ellipse tools*: in perspective. The dragged diagonal lies between two neighbouring families as seen from where it began, and those are the figure's sides; an ellipse is the image of the circle in that box. So one drag to the left draws on the left wall, one to the right on the right, one down on the floor, with no plane to choose. Corners that would lie behind a vanishing point or further off than eight times the page keep the last end that worked. Other shapes ignore guides.
+- *Line tool*: from its start along the nearest family, chosen anew as it moves. *Rectangle and ellipse tools*: in perspective. The dragged diagonal lies between two neighbouring families as seen from where it began, and those are the figure's sides; an ellipse is the image of the circle in that box. So one drag to the left draws on the left wall, one to the right on the right, one down on the floor, with no plane to choose. Corners that would lie behind a vanishing point or further off than eight times the page keep the last end that worked. Other shapes ignore guides, and Shift is for them what it is without.
+- **Shift pressed during the drag of a figure that follows** makes a rectangle or ellipse equal-sided where that has a meaning: where both its directions are the same everywhere, so that a pixel is as long along one as along the other (Grid, Isometric, and with 1-point the wall that faces you). That gives an isometric circle, say. On a plane that runs to a vanishing point a square depends on how deep the scene is, which nobody has said, so there Shift does nothing; nor does it for a line, which lies along its family already. Of one that was freed by Shift at the press, Shift pressed anew makes a square, a circle or steps of 15° as without guides.
 - What isn't asked to follow: fill, text, stamps, selections, crop. The lines show with the tools that show symmetry's.
 
 ### 4.2 Setting it up
 
-Tiles for the five kinds and *Off*, in the panel's second section (44 px on the phone), then *Show lines*, *Follow*, and by kind: *Edit points*, or *Spacing* (4 to 1000 px) and *Angle* (−45° to 45°). A first choice is useful as it is: horizon at 45 % of the page's height, the point in the middle; two points half a page beside the page; the third two and a half pages below.
+Tiles for the five kinds and *Off* (`aria-pressed`; *Off* keeps the kind for `Shift+Y`), in the panel's second section (44 px on the phone), then *Show lines*, *Follow*, and by kind: *Edit points*, or *Spacing* (4 to 1000 px) and *Angle* (−45° to 45°). A first choice is useful as it is: horizon at 45 % of the page's height, the point in the middle; two points half a page beside the page; the third two and a half pages below.
 
 ### 4.3 Editing the points
 
@@ -261,7 +304,7 @@ Tiles for the five kinds and *Off*, in the panel's second section (44 px on the 
 
 ```ts
 interface GuideSettings {
-  kind: 'off' | 'one' | 'two' | 'three' | 'grid' | 'isometric';
+  on: boolean; kind: 'one' | 'two' | 'three' | 'grid' | 'isometric';   // the kind stays chosen while it is off; 'one' at first
   points: ({ x: number; y: number } | null)[];   // document pixels; null: where it is by default
   angle: number; spacing: number; origin: { x: number; y: number } | null;
   lines: boolean; follow: boolean;
@@ -275,7 +318,7 @@ interface GuideSettings {
 
 ### 4.5 The document changes, storage
 
-`transformGuides` and `restoreGuides` in `utils/document-guides.ts`, after `document-symmetry.ts`: points and origin go where the drawing goes, without being kept on the page; a turn turns the angle of grids; a flip negates it; scaling scales spacing by the width. `crop` entries get `guides?: GuideChange` beside `symmetry`. `DrawingState.guides` is stored in the tools' record of each project through `normalizeGuides` (off where absent). A `.ketchup` file has it as well, read in `normalize-state.ts`, with `needs: { feature: 'guides', says: 'the perspective guides or grid', essential: false }` only where a kind is set.
+`transformGuides` and `restoreGuides` in `utils/document-guides.ts`, after `document-symmetry.ts`: points and origin go where the drawing goes, without being kept on the page; a turn turns the angle of grids; a flip negates it; scaling scales spacing by the width. `crop` entries get `guides?: GuideChange` beside `symmetry`. `DrawingState.guides` is stored in the tools' record of each project through `normalizeGuides` (off where absent). A `.ketchup` file has it as well, since `normalizeState` reads the tools' record through the same `toolsFromRecord`, with `needs: { feature: 'guides', says: 'the perspective guides or grid', essential: false }` only while they are on.
 
 ## 5. Colour
 
@@ -290,12 +333,14 @@ interface GuideSettings {
 - **Recent**: the last 12 colours that were *painted* with, newest first. Kept on the device; embedded in memory; not fed by Child Mode.
 - Then the palette (§5.3).
 - *Stroke | Fill* tabs on top where the tool has a fill. In the bar the button shows both chips then, and the native field beside *Fill* becomes a button that opens the panel at *Fill*.
+- **By keyboard and screen reader** ring and square are real controls under their pictures: visually hidden range inputs, so that every screen reader, also a phone's, can turn them. The ring is one, "Hue", 0 to 359°, with a value text such as "210°, blue". The square is one tab stop, the group "Saturation and brightness", with two: ← and → change the saturation, ↑ and ↓ the brightness, whichever has the focus, which goes to the one that is changed; "Saturation 60 %", "Brightness 80 %". Steps are 1, with Shift 10, Home and End the ends. The focus shows as a ring of 2 px around the marker. *Numbers* isn't needed for it.
+- **On black, white and grey** the ring changes only the square's tint, since such a colour has no hue, and the first colour everybody has is black. So that it doesn't look broken, the square's marker, in its corner or on its grey side, swells to twice its size while the ring is turned, and the line under the wheel, whose room is always there, says "Black has no hue. Now choose in the square." (or "White", "Grey"); screen readers get it as the ring's value.
 - Panel: 296 px wide, as high as the window allows, scrolling below the wheel; on the phone the page scrolls. The wheel itself has `touch-action: none`; the ring takes a finger up to 14 px outside its edge and 4 px inside, 44 px in all, and a drag that began on ring or square stays with it wherever it goes.
 
 ### 5.2 Exactness
 
 - The state is the hex, as now: six digits, what is painted to the byte. The picker keeps h, s, v as real numbers beside it and makes them anew only if the hex becomes another than its own. **All 16 777 216 colours come back from h, s, v** (tried). A grey keeps the hue there was, black hue and saturation too, so dragging through black doesn't lose the colour.
-- **What the wheel shows at a point is the colour picked there**: ring and square are filled pixel by pixel, by the same function that a press uses, for the middle of the device pixel under it. (A canvas gradient would be interpolated and rounded in its own way.) The square is drawn when the hue changes, 1 ms at 288² device pixels, at most once a frame; the ring once per size.
+- **What the square shows at a point is the colour picked there**, to the byte, and what the ring shows is the hue picked there: a press on the ring changes the hue and keeps saturation and brightness, so its pixel, that hue at its fullest, is the colour itself only when both are 100 %. Both are filled pixel by pixel, by the same function that a press uses, for the middle of the device pixel under it. (A canvas gradient would be interpolated and rounded in its own way.) The square is drawn when the hue changes, 1 ms at 288² device pixels, at most once a frame; the ring once per size.
 - Whole numbers of h, s, v can't name every colour (rounded so, 88 % of colours would change, by up to 3 of 255). So fields show rounded numbers, and typing in one changes that one and leaves the other two as they really are; a field left as it was changes nothing. Hex takes 3 or 6 digits, with or without #; anything else stays marked until left, and then goes back.
 - Rounding everywhere is to the nearest byte, `round(255·x)`.
 
@@ -345,12 +390,14 @@ Browsers may clear a site's storage when space runs low, and Safari after seven 
 
 Checked against the code. **Settled in packages 6 and 7:**
 
-- *Work without a sign.* A long synchronous command (turning a transformed group: 0.5 s at 2048², 2 to 4 s at 4096²; whole-image commands, merging, and undo of these) shows one painted frame before it begins: a pill in the middle of the canvas, "Transforming…", "Turning the image…", "Merging…", "Undoing…", with `role="status"` and a ring that turns by a CSS transform, which the compositor carries on with while the page is busy (still with reduced motion). `utils/before-long-work.ts`: `soon(label, work, size)`. Where layers × pixels are under 8 megapixels `work` runs at once, as now. Else the sign shows, and `work` runs after two animation frames (or 100 ms in a hidden tab). **There is no state in between to know about: whatever comes in that gap runs the waiting work first, without a sign, and then does its own thing** (`runWaiting()`, first in every press, key, command, Undo, save, export, switch, hand-over and `finishWork`). Only `pagehide` drops it, as if it hadn't been pressed.
+- *Work without a sign.* A long synchronous command (turning a transformed group: 0.5 s at 2048², 2 to 4 s at 4096²; whole-image commands, merging, and undo of these) shows one painted frame before it begins: a pill in the middle of the canvas, "Transforming…", "Turning the image…", "Merging…", "Undoing…", with `role="status"` and a ring that turns by a CSS transform, which the compositor carries on with while the page is busy (still with reduced motion). `utils/before-long-work.ts`: `soon<T>(label, work: () => T, size): T | Promise<T>`.
+  - Where layers × pixels are under 8 megapixels `work` runs at once, and its answer is there, as now. Else the sign shows, `work` runs after two animation frames (or 100 ms in a hidden tab), and the promise has its answer or its error. **There is no state in between to know about: whatever comes in that gap runs the waiting work first, without a sign, and then does its own thing** (`runWaiting()`, first in every press, key, command, Undo, save, export, switch, hand-over, dismissal of dialogs and `finishWork`). Only `pagehide` drops it, as if it hadn't been pressed.
+  - *Why it couldn't be done* gets to where it goes now. What can be known at once (`_transformDocument` up to `canAllocateCanvas`: not editable, too large, no such canvas) is still answered at once and nothing waits. What only the work finds out comes by the promise: the image menu puts it in the notice; a size dialog's `apply` may give `string | null | Promise<string | null>`, and with a promise the dialog stays up as the sign itself, since it lies over the canvas: its button says "Resizing…" with the ring, fields and buttons are `aria-disabled`, and it closes, or shows the reason and is itself again, when the answer comes.
 - *Typed text lost.* A press with the Text tool that waits for a selection job (`_heldPress`) now keeps the characters, Backspace and Enter typed meanwhile, and gives them to the text box once it is there. Escape drops press and text.
 - *A stroke or shape without memory at its release* stays on the layer today, without an undo step. `_pushDrawHistory` catches the `RangeError`, puts `_beforeDrawCanvas` back (or the mask's surface), bumps the revision, and says "There isn't enough memory for this".
 - *Undo during a stroke that lies wholly outside the selection* takes back the step before. `undo` compares `_history` before and after `_endStroke`, as it does for a transform, and ends there if nothing was recorded.
 - "Only the selected area can be painted" after a mere click with a shape tool: only where the shape has a size. "This layer is hidden" after Undo has shown it: undo and redo `hush`. In Child Mode the status region says nothing of the selection. *Soften* is told although its box is the same. Shift+M on a group says "the mask of Group 1" or "Group 1 with its mask". The stamp's cursor is cut by the selection. The adjustment box hides while a crop is set up. The mask chip may be as wide as its side allows. The hint of the select tools: 4.5:1, and it keeps its place by width of the editor, not of the window. The shape tile's label breaks at 320 px.
-- *Symmetry set up before Child Mode* survives a reload within it: `symmetryBeforeChild` is stored beside `activeBeforeChild`.
+- *Symmetry set up before Child Mode* survives a reload within it: `symmetryBeforeChild` (the settings, through `normalizeSymmetry`) is stored beside `activeBeforeChild`, goes into files and backups with it (`normalizeState`, the test of its fields), and is what `_forHost`, which turns Child Mode off, puts in the place of `symmetry`.
 - *A copy just downloaded* counts when opening a file while saving fails: the download remembers the project's content version, and only later work asks.
 - *The time-lapse recorder* tries a store that didn't answer again at a later save instead of ending for the session; shortening stops at the first refusal for quota and deletes whole recordings from there.
 - The unused `_storageProvider` and `_serviceProvider` (the providers are kept alive by their host), `_saveInProgress`, `_clientToDoc`; the `flush` group of `docs/performance/profile.js`; the two tests near their time limit get smaller pages.
@@ -373,16 +420,17 @@ Checked against the code. **Settled in packages 6 and 7:**
 
 | Claim | Rests on |
 |---|---|
-| Costs of turned frames, parts, shifted pans; sharpness at quarter turns | measured here, on the CPU. With a GPU whole frames are quicker and the parts no slower; the design doesn't need it |
-| Drawing a canvas onto itself shifted | the HTML standard (as if copied first); same pixels here at 90° |
+| Costs of turned frames, of square views painted upright, parts, floats, shifted pans; sharpness and rounding at quarter turns | measured here, on the CPU. With a GPU whole frames are quicker and the parts no slower; the design doesn't need it |
+| Space on a clicked button | tried in Chromium, before and after; not in Firefox and Safari, where preventing both events has to do |
+| Drawing a canvas onto itself shifted | the HTML standard (as if copied first); same pixels here, by whole device pixels |
 | Seed, spacing, accuracy of re-laid and guided strokes | measured with the engine |
-| Rates of recognition | synthetic wobble, not people's hands: the thresholds are constants in one place, and package 2 begins by recording some by hand |
+| Rates of recognition | 16 000 figures of people's that the numbers weren't set by; arcs on synthetic wobble alone. How often somebody rests for 0.6 s at the end of such a figure without meaning it is judgement; the numbers err on the side of leaving a stroke as it is |
 | 28 px of turning before it counts | map libraries use the same measure (25 px); judgement |
 | Colours, `.ase` and `.aco` numbers | tried over all values |
 | `persist()` silent in Chromium | measured. Firefox asks, Safari doesn't, seven days: their documentation. A browser that isn't known is treated as one that asks |
 | Shift+Space with input methods | documentation; hence the other two ways |
 
-New in stored things: `viewTurn`, `guides`, `symmetryBeforeChild` in state records; `guides` in `crop` entries; `palettes` in backups. All are optional; older builds drop them. IndexedDB stays at 12, `.ketchup` at version 1. The fixtures of `version-1.test.ts` open as before.
+New in stored things: `viewTurn`, `guides`, `symmetryBeforeChild` in state records, and so in files and backups; `guides` in `crop` entries; `palettes` in backups. All are optional; older builds drop them. IndexedDB stays at 12, `.ketchup` at version 1. The fixtures of `version-1.test.ts` open as before.
 
 For hosts: `palettes`, `palettes-change`, `StorageBackend.palettes`; everything else works embedded without being asked for, and nothing new is stored there.
 
@@ -406,31 +454,38 @@ Each ends with the full check, a commit and the app as good as before or better.
 
 ### 1. Turning the view
 
-- *Files*: `utils/view.ts`, `utils/gesture-settings.ts` (localStorage `ketchup-gestures`: `turn`, `snap`), `components/view-controls.ts` (the render functions), `components/view-badge.ts`; `drawing-canvas.ts`, `drawing-app.ts`, `drawing-context.ts`, `navigator-panel.ts`, `app-toolbar.ts`, `tool-settings.ts`, `selection-controller.ts`, `selection-ants.ts`, `symmetry-overlay.ts`, `transform/{transform-manager,transform-handles}.ts`, `tools/{select,crop}.ts`, `engine/{mask-outline,mask-shade}.ts`, `utils/pointer-pressure.ts`, `storage/types.ts`.
-- *Order*: first `_view` and `applyView` with the angle always 0 and no change to be seen; then every row of §2.6; then drawing in parts; last the gestures, keys and controls.
+- *Files*: `utils/view.ts`, `utils/gesture-settings.ts` (localStorage `ketchup-gestures`: `turn`, `snap`), `utils/space-key.ts`, `components/view-controls.ts` (the render functions), `components/view-badge.ts`; `drawing-canvas.ts`, `drawing-app.ts`, `drawing-context.ts`, `navigator-panel.ts`, `app-toolbar.ts`, `tool-settings.ts`, `selection-controller.ts`, `selection-ants.ts`, `symmetry-overlay.ts`, `transform/{transform-manager,transform-handles}.ts`, `tools/{select,crop}.ts`, `engine/{mask-outline,mask-shade}.ts`, `components/stack-view.ts`, `utils/pointer-pressure.ts`, `storage/types.ts`, `files/normalize-state.ts`, `tests/ketchup-file.test.ts` with its fixture.
+- *Order*: first `_view` and `applyView` with the angle always 0 and no change to be seen; then every row of §2.6; then square views on their own canvas and the other angles in parts; last the gestures, keys and controls.
 - *Behaviour*: §2.
-- *Tests*: `toDocument(toView(p))` within 10⁻⁹ for random views; exact at quarter turns; 1000 turns, pinches and mirrorings about random points leave the point under the fingers within 10⁻⁶ px, and *Upright* ends at angle 0; upright canvas calls as recorded before (`plain-stack.test.ts`, plus frames with a float, crop, selection and symmetry); for random views, each tool pressed at the view point of a document pixel hits that pixel (brush dab, fill, wand, eyedropper, crop corner, each handle, ✓ and ✗, symmetry handle, text caret); the same strokes, shapes, transforms and selections by document points give the same bytes in every view; pen tilt and twist; `stepOf` at every multiple of 1°; the fingers' threshold and catches; ants and shade of a turned view against a pixel by pixel reference; parts drawn against whole; `viewTurn` stored, damaged, absent; Child Mode; held presses played back after the view was turned.
-- *Browser*: every tool at 17° and mirrored: what is seen before the release is what lies there after it; the timings of §2.7; the upright frames of the old build and the new compared byte for byte; pinch, turn, lift one finger, a third; badge against chip, crop's buttons and adjustment box; the bar at 1024 px; keyboard alone.
+- *Tests*:
+  - The view: `toDocument(toView(p))` within 10⁻⁹ for random views, exact at quarter turns; 1000 turns, pinches and mirrorings about random points leave the point under the fingers within 10⁻⁶ px, and within half a pixel each way once the view is square, whose origin is then whole; at odd and even sizes of the view, any number of turns and mirrorings and then *Upright* gives the first view back, to the pixel; `stepOf` at every multiple of 1°; the fingers' threshold and catches.
+  - Upright canvas calls as recorded before (`plain-stack.test.ts`, plus frames with a float, crop, selection and symmetry); a square view's calls are those of an upright view of the turned size, and one draw more.
+  - For random views, each tool pressed at the view point of a document pixel hits that pixel (brush dab, fill, wand, eyedropper, crop corner, each handle, ✓ and ✗, symmetry handle, text caret); the same strokes, shapes, transforms and selections by document points give the same bytes in every view; a pen's lean and direction against altitude and azimuth, at 5 leans and all angles, mirrored too, and its twist.
+  - Parts drawn against whole: strokes (plain, eraser, symmetry, limited), a float moved, scaled and warped, a moved layer and group, a shape and text in the stack's picture, release, Undo; `_stamped` read by one reader leaves the others theirs. Ants and shade of a turned view against a pixel by pixel reference.
+  - Reload at 17°, 90°, 180° and mirrored, at 100 % and in the middle of a large page, on the same screen and another size: the angle stays. `viewTurn` stored, damaged, absent, in a file, a backup, and dropped for a host.
+  - Space: after a click on *Undo*, a tool, a swatch, a tick box, a slider and a list it presses nothing and a drag pans; after Tab or an arrow key moved the focus it presses; with Space down on a button reached by Tab a press on the canvas still pans; in a field, a dialog, the text box and Child Mode it does what it does today; let go of outside the window.
+  - Child Mode; held presses played back after the view was turned.
+- *Browser*: every tool at 17° and mirrored: what is seen before the release is what lies there after it; lines of 1 px without a grey pixel at 100 % after turning to 90° by key, by fingers and from the badge, at 1280×800 and 1281×800; the timings of §2.7; the upright frames of the old build and the new compared byte for byte; pinch, turn, lift one finger, a third; badge against chip, crop's buttons and adjustment box; the bar at 1024 px; keyboard alone.
 
 ### 2. Holding a stroke
 
-- *Files*: `engine/shape-recognition.ts`, `engine/clean-shape.ts`, `components/hold-to-snap.ts`; `stamp-stroke.ts`, `path-smoother.ts`, `drawing-canvas.ts`, `selection-controller.ts` (a message with a button), `tool-settings.ts`, `tools/shapes.ts` (Shift).
-- *Behaviour*: §3.
-- *Tests*: figures of §3.3 with fixed seeds, at least at the rates given, none of the letters; the same points give the same figure, also turned by 90° and mirrored; `relay` against `begin` with the same path (bytes), for all presets, wetness, symmetry, limit, alpha lock and masks, twice in a row; dabs within 0.05 px; release, undo, redo and reload give the preview's pixels; *As drawn* gives the bytes of the stroke without a hold; no snap for an airbrush, below 40 px, within 0.6 s, while creeping by 5 px; a second finger before and after; Shift from the press; Escape; pointer cancelled; the trace; the mouse's, pen's and finger's circles.
-- *Browser*: figures drawn by script with each preset at 4096², adjusting for two seconds with frames counted; screenshots of the chip; writing and hatching for a minute with pauses of up to 0.5 s without a snap.
+- *Files*: `engine/shape-recognition.ts`, `engine/clean-shape.ts`, `components/hold-to-snap.ts`; `stamp-stroke.ts`, `path-smoother.ts`, `drawing-canvas.ts`, `selection-controller.ts` (a message with a button), `tool-settings.ts`, `tools/shapes.ts` (Shift); `tests/fixtures/drawn-strokes.json`.
+- *Behaviour*: §3, and Shift with the shape tools (§1.2).
+- *Tests*: that fixture has 40 one-stroke figures of each of the 20 words of §3.3 (from `storage.googleapis.com/quickdraw_dataset/full/raw/<word>.ndjson`, of which a range request gets the first megabytes; with its source and licence, CC BY 4.0): its rates are written down with it when it is made, near those of the table, and no change may make them worse unseen; synthetic figures and letters with fixed seeds; the same points give the same figure, also turned by 90° and mirrored; `relay` against `begin` with the same path (bytes), for all presets, wetness, symmetry, limit, alpha lock and masks, twice in a row; the regions a `relay` gives cover the old figure and the new, and `_compositeFlat` clears both; dabs within 0.05 px; release, undo, redo and reload give the preview's pixels; *As drawn* gives the bytes of the stroke without a hold; no snap for an airbrush, below 40 px, within 0.6 s, while creeping by 5 px; a second finger before and after; with the shape tools and a held stroke Shift from before the press, from the middle of the drag, and let go of; Escape; pointer cancelled; the trace; the mouse's, pen's and finger's circles.
+- *Browser*: a figure that shrinks as it snaps and as it is adjusted, with the eraser, on a layer at 50 %, with *behind*, *clear*, multiply and alpha lock, on a mask and in a stack that isn't flat: the frame before the release and the one after it are the same pixels; figures drawn by script with each preset at 4096², adjusting for two seconds with frames counted; screenshots of the chip; writing and hatching for a minute with pauses of up to 0.5 s without a snap.
 
 ### 3. Guides
 
-- *Files*: `engine/guides.ts`, `utils/document-guides.ts`, `components/guide-overlay.ts`, `components/guides-panel.ts`; `symmetry-panel.ts`, `drawing-canvas.ts`, `drawing-app.ts`, `tool-settings.ts`, `app-toolbar.ts`, `tools/shapes.ts`, `tools/symmetric-shapes.ts`, `types.ts`, `utils/tool-settings-record.ts`, `files/{normalize-state,ketchup-file}.ts`, history serialisation.
+- *Files*: `engine/guides.ts`, `utils/document-guides.ts`, `components/guide-overlay.ts`, `components/guides-panel.ts`; `symmetry-panel.ts`, `drawing-canvas.ts`, `drawing-app.ts`, `tool-settings.ts`, `app-toolbar.ts`, `tools/shapes.ts`, `tools/symmetric-shapes.ts`, `types.ts`, `utils/tool-settings-record.ts`, `files/ketchup-file.ts` (`needs`), history serialisation.
 - *Behaviour*: §4. What the overlay shows depends on nothing that changes while drawing.
-- *Tests*: every sample of a guided stroke on its line within 10⁻⁶ px for points up to 10⁶ px away and pages of 16384×64; the family chosen for all directions around the bisectors; a tap; a start on a vanishing point; Shift both ways; guided with stabilizer, symmetry, limit, masks, eraser; quads of rectangles have their sides through the points, for all three planes; the ellipse touches the middles of its box's sides as projected; preview and commit; crop, resize, turn, flip, undo and redo of each, also with points far off; normalising; file with and without; settings changed in the middle of a stroke count from the next.
+- *Tests*: every sample of a guided stroke on its line within 10⁻⁶ px for points up to 10⁶ px away and pages of 16384×64; the family chosen for all directions around the bisectors; a tap; a start on a vanishing point; Shift at the press both ways, and pressed anew with each kind and tool; `Shift+Y` before any kind was chosen, and after a reload with guides off; guided with stabilizer, symmetry, limit, masks, eraser; quads of rectangles have their sides through the points, for all three planes; the ellipse touches the middles of its box's sides as projected; preview and commit; crop, resize, turn, flip, undo and redo of each, also with points far off; normalising; file with and without; settings changed in the middle of a stroke count from the next.
 - *Browser*: setting up three points on the phone and by keyboard; points far out at 2 %; lines at every zoom; a cube drawn with nine strokes; time per frame with the lines on.
 
 ### 4. The colour picker
 
 - *Files*: `components/color-picker.ts`, `utils/colour.ts` (hex and HSV), `utils/recent-colours.ts`; `tool-settings.ts`, `drawing-app.ts`, `drawing-canvas.ts` (`floor` in sampling is package 1's), `app-toolbar.ts`.
 - *Behaviour*: §5.1, §5.2, with the 18 colours below the wheel as now. "Color" becomes "Colour" throughout, as in most of the app.
-- *Tests*: all colours through h, s, v; for every device pixel of ring and square at 1, 1.5 and 2 the byte shown is the byte picked; hue and saturation kept through grey and black; typing in each field; a field left alone; hex forms; before and now; recent only by painting, not on a mask, with the eraser or in Child Mode; closing the panel by a press paints nothing.
+- *Tests*: all colours through h, s, v; for every device pixel at 1, 1.5 and 2 the square's colour is the colour picked, and the ring's is its hue at its fullest, which is the hue picked; the ring on black, white and grey: the message, and the hue kept for the next press in the square; roles, names, value texts and arrow keys; `O` with every tool and on a mask; hue and saturation kept through grey and black; typing in each field; a field left alone; hex forms; before and now; recent only by painting, not on a mask, with the eraser or in Child Mode; closing the panel by a press paints nothing.
 - *Browser*: by finger, pen and keyboard; screen reader names and values; the bar at 1024 px for every tool; the panel at 1024×600; the phone's page and back; the painted pixel equals the chip.
 
 ### 5. Palettes
@@ -442,14 +497,14 @@ Each ends with the full check, a commit and the app as good as before or better.
 
 ### 6. Lost input, lost strokes, and a sign of long work
 
-- *Files*: `utils/before-long-work.ts`, `components/busy-sign.ts`; `drawing-canvas.ts`, `drawing-app.ts`, `layer-commands.ts`, `mask-surface.ts`.
+- *Files*: `utils/before-long-work.ts`, `components/busy-sign.ts`; `drawing-canvas.ts`, `drawing-app.ts`, `layer-commands.ts`, `mask-surface.ts`, `editor-dialog.ts`, `resize-{image,canvas}-dialog.ts`.
 - *Behaviour*: the first four points of §7.
-- *Tests*: for each long command, in the gap: Undo, Redo, a key, a press, a save, an export, a project switch, a hand-over and `finishWork` give what they would have after a command without a gap (`stack-session.test.ts` runs some of its steps so); `pagehide` in the gap; `RangeError` at `getImageData` for a stroke, shape, fill, mask and move, each with the layer as before and Undo as before; text typed during a job; Undo during a stroke outside the selection, with and without steps before.
+- *Tests*: for each long command, in the gap: Undo, Redo, a key, a press, a save, an export, a project switch, a hand-over and `finishWork` give what they would have after a command without a gap (`stack-session.test.ts` runs some of its steps so); `pagehide` in the gap; a refusal known at once and one of the work itself, from the menu and in a size dialog, which stays open with the reason, and Escape and Enter in that dialog's gap; `RangeError` at `getImageData` for a stroke, shape, fill, mask and move, each with the layer as before and Undo as before; text typed during a job; Undo during a stroke outside the selection, with and without steps before.
 - *Browser*: a transformed group at 4096²: the sign is painted before the long task, and turns during it; nothing flashes for quick commands.
 
 ### 7. Storage, and the small faults
 
-- *Files*: `utils/storage-keeping.ts`, `components/storage-dialog.ts`, `project-commands.ts`, `drawing-app.ts`; for §7: `selection-panel.ts`, `selection-controller.ts`, `drawing-canvas.ts`, `time-lapse/{recorder,keeper}.ts`, `docs/performance/profile.js`, the two tests; README and CLAUDE.md.
+- *Files*: `utils/storage-keeping.ts`, `components/storage-dialog.ts`, `project-commands.ts`, `drawing-app.ts`; for §7: `storage/types.ts` and `files/normalize-state.ts` (`symmetryBeforeChild`), `selection-panel.ts`, `selection-controller.ts`, `drawing-canvas.ts`, `time-lapse/{recorder,keeper}.ts`, `docs/performance/profile.js`, the two tests; README and CLAUDE.md.
 - *Behaviour*: §6 and the rest of §7.
 - *Tests*: `whatToDo` for each browser's answers, first visit, only looking, second day, answered, installed, embedded, Child Mode, private windows without `storage`; `persist` never called without a press where a question may come; each fault of §7 by a test that fails before.
 - *Browser*: the dialog in all its states; the notice at a start and never during a stroke; the last pass over all five features together: a guided and a snapped stroke with symmetry at 17°, mirrored, on a mask, in a colour of a palette, undone, redone, reloaded, and played as a time-lapse.
