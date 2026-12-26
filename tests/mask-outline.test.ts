@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { Mask, MASK_TILE, MASK_TILE_BYTES, type MaskTile } from '../src/engine/mask.ts';
 import { outline, prepareOutline, type OutlineView } from '../src/engine/mask-outline.ts';
-import { uprightView } from '../src/utils/view.ts';
+import { shade } from '../src/engine/mask-shade.ts';
+import { asUpright, laidAt, placed, toDocument, toView, uprightView, viewLinear } from '../src/utils/view.ts';
 
 /** A mask from a function of the pixel. */
 function maskOf(width: number, height: number, coverage: (x: number, y: number) => number): Mask {
@@ -171,5 +172,115 @@ describe('outline', () => {
     expect(drawn(mask, view)).toEqual(shown);
     // Zoomed in, only what shows is looked at anyway.
     expect([...prepareOutline(make(), uprightView(1, 0, 0))]).toHaveLength(0);
+  });
+});
+
+describe('in a view that is turned or mirrored', () => {
+  let seed = 11;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  const blobs = Array.from({ length: 9 }, () => ({ x: random() * 560, y: random() * 300, r: 8 + random() * 60 }));
+  const spotted = maskOf(560, 300, (x, y) => blobs.some(b => Math.hypot(x - b.x, y - b.y) < b.r) ? 255 : (x * 7 + y * 13) % 89 === 0 ? 90 : (x * 5 + y) % 97 === 0 ? 200 : 0);
+  /** A view with a point of the page in its middle. */
+  const seen = (zoom: number, angle: number, mirrored: boolean, at: { x: number; y: number }, width: number, height: number): OutlineView => ({
+    ...placed({ zoom, panX: 0, panY: 0, angle, mirrored }, at, { x: width / 2, y: height / 2 }), width, height,
+  });
+
+  /** What each pixel of the view has, by the definition, one after the other: 1 in, 2 out, 3 both. */
+  function whatHas(mask: Mask, view: OutlineView, square: boolean): (x: number, y: number) => number {
+    const { zoom } = view, reach = square ? 1 : Math.SQRT2, cell = 2 ** Math.max(0, Math.floor(Math.log2(1 / (zoom * reach))));
+    const cells = new Map<string, number>();
+    if (zoom < 1) {
+      for (let y = 0; y < mask.height; y++) {
+        for (let x = 0; x < mask.width; x++) {
+          const at = toView(view, { x: (Math.floor(x / cell) + 0.5) * cell, y: (Math.floor(y / cell) + 0.5) * cell });
+          const key = `${Math.floor(at.x)},${Math.floor(at.y)}`;
+          cells.set(key, (cells.get(key) ?? 0) | (mask.at(x, y) >= mask.level ? 1 : 2));
+        }
+      }
+    }
+    return (x, y) => {
+      const has = cells.get(`${x},${y}`) ?? 0, p = toDocument(view, { x: x + 0.5, y: y + 0.5 }), px = Math.floor(p.x), py = Math.floor(p.y);
+      // Where the middles of cells lie further apart than pixels of the view, what is under its middle counts too.
+      if ((zoom < 1 && cell * zoom * reach <= 1) || px < 0 || py < 0 || px >= mask.width || py >= mask.height) return has;
+      return has | (mask.at(px, py) >= mask.level ? 1 : 2);
+    };
+  }
+  function byDefinition(mask: Mask, view: OutlineView, square: boolean): string[] {
+    const at = whatHas(mask, view, square);
+    return Array.from({ length: view.height }, (_, y) => Array.from({ length: view.width }, (_, x) => {
+      const here = at(x, y);
+      return here === 3 || (here === 1 && !(at(x - 1, y) & at(x + 1, y) & at(x, y - 1) & at(x, y + 1) & 1)) ? '#' : '.';
+    }).join(''));
+  }
+
+  it('is what the definition says, across tiles, zooms and angles', () => {
+    for (const zoom of [3.3, 1, 0.85, 0.6, 0.31, 0.12]) {
+      for (const [angle, mirrored] of [[17, false], [-133.7, true], [45, false]] as const) {
+        const view = seen(zoom, angle, mirrored, { x: 250 + random() * 20, y: 150 + random() * 20 }, 130, 100);
+        const rows = drawn(spotted, view);
+        expect(rows, `at ${zoom}, ${angle}`).toEqual(byDefinition(spotted, view, false));
+        expect(rows.join('')).toContain('#');
+      }
+    }
+  });
+
+  it('is that of the upright view, turned with it, where the page lies square', () => {
+    for (const zoom of [3.3, 1, 0.77, 0.31]) {
+      for (const [angle, mirrored] of [[90, false], [180, false], [-90, true], [0, true]] as const) {
+        const view = seen(zoom, angle, mirrored, { x: 261.3, y: 144.8 }, 130, 100), { a, b, c, d } = viewLinear(view);
+        const { view: upright, width, height } = asUpright(view, 130, 100), rows = drawn(spotted, { ...upright, width, height });
+        const turned = Array.from({ length: 100 }, () => new Array<string>(130));
+        rows.forEach((row, y) => [...row].forEach((what, x) => {
+          turned[b * x + d * y + laidAt(b, d, width, height) - (b + d < 0 ? 1 : 0)][a * x + c * y + laidAt(a, c, width, height) - (a + c < 0 ? 1 : 0)] = what;
+        }));
+        expect(drawn(spotted, view), `at ${zoom}, ${angle}`).toEqual(turned.map(row => row.join('')));
+      }
+    }
+  });
+
+  it('runs along the page\'s edge alone when all is selected: no pixel of the view on it is passed over', () => {
+    const all = Mask.rect(700, 500, { x: 0, y: 0, w: 700, h: 500 });
+    for (const zoom of [2, 1, 0.9, 0.75, 0.72, 0.7, 0.5, 0.36, 0.2, 0.11, 0.03]) {
+      for (const angle of [17, 45, 90, -160]) {
+        const side = Math.ceil(900 * zoom) + 10, view = seen(zoom, angle, false, { x: 350.3, y: 250.7 }, side, side);
+        const far = [...outline(all, view)].filter(at => {
+          const p = toDocument(view, { x: at % side + 0.5, y: Math.floor(at / side) + 0.5 });
+          return Math.min(p.x, p.y, 700 - p.x, 500 - p.y) * zoom > 3;
+        });
+        expect(far, `at ${zoom}, ${angle}`).toEqual([]);
+      }
+    }
+  });
+
+  it('keeps a line one pixel thin unbroken however far it is zoomed out', () => {
+    const mask = maskOf(600, 600, (x, y) => (y === 300 ? 255 : 0)), { cos, sin, PI } = Math;
+    for (const zoom of [0.95, 0.7, 0.4, 0.13, 0.031]) {
+      for (const angle of [17, 60, 90]) {
+        const side = Math.ceil(600 * zoom * (Math.abs(cos(angle * PI / 180)) + Math.abs(sin(angle * PI / 180))));
+        const rows = drawn(mask, seen(zoom, angle, false, { x: 300, y: 300.5 }, side, side));
+        const across = angle < 45 ? Array.from({ length: side }, (_, x) => rows.some(row => row[x] === '#')) : rows.map(row => row.includes('#'));
+        const long = Math.max(cos(angle * PI / 180), sin(angle * PI / 180)) * 600 * zoom;
+        expect(across.filter(Boolean).length, `at ${zoom}, ${angle}`).toBeGreaterThan(long - 2);
+        // Without a gap on the way.
+        expect(across.lastIndexOf(true) - across.indexOf(true) + 1).toBe(across.filter(Boolean).length);
+      }
+    }
+  });
+
+  it('is shaded by how much is covered of the page\'s pixel under each of the view\'s, but beside the page and on the outline', () => {
+    const colours = Uint32Array.from({ length: 256 }, (_, i) => 1000 + i);
+    for (const zoom of [3.3, 1, 0.4]) {
+      for (const [angle, mirrored] of [[17, false], [90, false], [0, true], [-133.7, true]] as const) {
+        const view = seen(zoom, angle, mirrored, { x: 60, y: 40 }, 130, 100), pixels = new Uint32Array(130 * 100), lined = outline(spotted, view);
+        for (const at of lined) pixels[at] = 7;
+        const wanted = pixels.map((has, at) => {
+          const p = toDocument(view, { x: at % 130 + 0.5, y: Math.floor(at / 130) + 0.5 }), x = Math.floor(p.x), y = Math.floor(p.y);
+          return has || (x < 0 || y < 0 || x >= 560 || y >= 300 ? 0 : 1000 + spotted.at(x, y));
+        });
+        shade(spotted, view, pixels, colours);
+        expect(pixels.reduce((n, has, at) => n + Number(has !== wanted[at]), 0), `at ${zoom}, ${angle}`).toBe(0);
+        expect(new Set(pixels).size).toBeGreaterThan(3);
+      }
+    }
   });
 });
