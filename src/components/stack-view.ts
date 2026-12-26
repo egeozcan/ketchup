@@ -789,12 +789,17 @@ export class StackView {
 
   // ── For others ────────────────────────────────────────────
 
+  /** Whether the full picture is there within `rect` as it should be. */
+  isMade(rect: PixelRect): boolean {
+    this._lookOver();
+    return !!this._full?.isFresh(rect) && !this._full.isRough(rect);
+  }
+
   /** Draws `rect` of the full picture with its corner at the origin of `ctx`; false, and nothing is drawn, if it isn't there as it should be. */
   drawMade(ctx: CanvasRenderingContext2D, rect: PixelRect): boolean {
-    this._lookOver();
-    const { x, y, w, h } = rect, full = this._full;
-    if (!full?.isFresh(rect) || full.isRough(rect)) return false;
-    ctx.drawImage(full.canvas, x, y, w, h, 0, 0, w, h);
+    if (!this.isMade(rect)) return false;
+    const { x, y, w, h } = rect;
+    ctx.drawImage(this._full!.canvas, x, y, w, h, 0, 0, w, h);
     return true;
   }
 

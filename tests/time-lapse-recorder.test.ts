@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import type { TimeLapseStore } from '../src/storage/types.ts';
 import { Rng } from '../src/engine/rng.ts';
@@ -11,7 +11,7 @@ import { storedEditor } from './editor.ts';
 import { installStreams, makeLayer } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { inHand, stroke } from './selection-editor.ts';
-import { stackEditor, W } from './stack-editor.ts';
+import { apart, stackEditor, W } from './stack-editor.ts';
 import { hasColour, isPartWay, offBy, recordedEditor, recorderOf, settled, stored, switchRecording, tapeOf, taped, type RecordedEditor } from './time-lapse-editor.ts';
 
 beforeEach(() => {
@@ -1094,6 +1094,41 @@ describe('a film of what is recorded', () => {
     await recorder.store();
     expect(await source.record(record.n)).toBeNull();
     expect(recorder.source().records).toEqual([]);
+  });
+
+  it.each([
+    ['whose picture isn’t made yet', 'multiply', false],
+    ['whose picture has no room', 'multiply', true],
+    ['of flat layers', 'normal', false],
+  ] as const)('ends in the drawing as that is recorded, of a page that is reduced for it and %s', async (_, blendMode, cramped) => {
+    switchRecording(true);
+    const lines = (id: string, colours: number[]) => {
+      const layer = makeLayer(3840, 16, { id, name: id }), image = new ImageData(3840, 16);
+      new Uint32Array(image.data.buffer).forEach((_, i, all) => { all[i] = colours[i % colours.length]; });
+      layer.canvas.getContext('2d')!.putImageData(image, 0, 0);
+      return layer;
+    };
+    // The lines of one don't fall on the other's: with layers halved for themselves they would be of other colours.
+    const layers = () => [lines('a', [0xffffffff, 0xff202020, 0xff202020, 0xffffffff]), { ...lines('b', [0xff303030, 0xffffffff, 0xffc0c0c0]), blendMode }];
+    const s = inHand(await storedEditor(layers), { tool: 'pencil', live: true }) as unknown as RecordedEditor;
+    open.push(s);
+    s.app._state = { ...s.app._state, activeLayerId: 'b' };
+    const recorder = recorderOf(s), statics = s.app.constructor, patience = statics.PICTURE_PATIENCE;
+    await settled(s);
+    s.fill(0, 0, 5, 5, [9, 9, 9, 255]);
+    await settled(s);
+    onTestFinished(() => { statics.PICTURE_PATIENCE = patience; });
+    statics.PICTURE_PATIENCE = 1;
+    s.c._stackView._noRoom = cramped;
+    expect(s.c.isPictureMade).toBe(blendMode === 'normal');
+    const end = async () => (await s.app._filmOf(s.project.id, recorder, 1000)).last, last = await end();
+    expect([last.width, last.height]).toEqual([1920, 8]);
+    expect(apart(last.data, recorder._last.data)).toBeLessThanOrEqual(2);
+    // What isn't put down yet is on it, as it is on screen.
+    s.c._startFloat(new ImageData(new Uint8ClampedArray(4 * 80).map((_, i) => [255, 0, 255, 255][i % 4]), 20, 4), { x: 100, y: 4, w: 20, h: 4 }, 'inserted', 'stay');
+    const at = ({ data }: { data: Uint8ClampedArray }) => [...data.slice(4 * (3 * 1920 + 55)).slice(0, 4)], put = at(await end());
+    expect([put[1], put[3]]).toEqual([0, 255]);
+    expect(put).not.toEqual(at(last));
   });
 
   it('waits for what is being stored as it is made', async () => {

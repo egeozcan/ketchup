@@ -111,7 +111,9 @@ import { RecordingKeeper, Taken } from '../time-lapse/keeper.js';
 import { LONGEST_VIDEO, TIME_LAPSE_SETTINGS_KEY, loadTimeLapseSettings, storeTimeLapseSettings, type TimeLapseSettings } from '../time-lapse/settings.js';
 import { standingPart } from '../time-lapse/history-place.js';
 import { onBackground, type FilmSource } from '../time-lapse/film.js';
-import { recordingScale, type Picture } from '../time-lapse/picture-codec.js';
+import { newPicture, paste, recordingSize, type Picture } from '../time-lapse/picture-codec.js';
+import { Blocks } from '../time-lapse/blocks.js';
+import { Capture } from '../time-lapse/capture.js';
 import { letterOf, projectCommandForKey, projectCommands, type ProjectCommand } from './project-commands.js';
 
 /** A document state as the undo stack describes it; see `DrawingApp._savedDocument`. */
@@ -4990,6 +4992,8 @@ export class DrawingApp extends LitElement {
 
   /** How long the viewer waits for what is still to be recorded, at the most. */
   private static readonly TIME_LAPSE_PATIENCE = 10_000;
+  /** How long a film waits for the picture of the drawing's stack. Made for the film alone it takes as long, but in one go. */
+  private static readonly PICTURE_PATIENCE = 2000;
 
   /** Shows how the open drawing came about, up to what is on screen: a float or a crop being set up stays. A tab that only shows a drawing which another edits plays what is stored of it. */
   private _showTimeLapse() {
@@ -5023,6 +5027,7 @@ export class DrawingApp extends LitElement {
 
   /** What there is to play of the open drawing, once what is still to be recorded is, or so many milliseconds have gone by. */
   private async _filmOf(id: string, recorder: TimeLapseRecorder | null, patience: number): Promise<FilmParts> {
+    if (recorder && !this.canvas.isPictureMade) await Promise.race([this.canvas.whenShown(), new Promise(resolve => { setTimeout(resolve, DrawingApp.PICTURE_PATIENCE); })]);
     await recorder?.settle(patience);
     if (!recorder?.isOpen) return { source: await this._storedTimeLapse(id), isStored: () => true, last: null };
     const source = recorder.source();
@@ -5039,13 +5044,29 @@ export class DrawingApp extends LitElement {
     return { records, record: n => store.record(id, n) };
   }
 
-  /** The drawing as it is on screen, see-through where it is that, as large as it is recorded. */
+  /**
+   * The drawing as it is on screen, see-through where it is that, taken as it
+   * is recorded. What is reduced in another way, like a small copy of the
+   * drawing, differs from what was recorded of it: it would be seen to change
+   * as the film ends.
+   */
   private _finishedPicture(): Picture {
-    const { documentWidth, documentHeight } = this._state;
-    const canvas = this.canvas.renderFlattened(null, undefined, Math.max(documentWidth, documentHeight) * recordingScale(documentWidth, documentHeight));
-    const { width, height } = canvas, { data } = canvas.getContext('2d')!.getImageData(0, 0, width, height);
-    freeCanvas(canvas);
-    return { width, height, data };
+    const page = { width: this._state.documentWidth, height: this._state.documentHeight }, { width, height } = recordingSize(page.width, page.height);
+    const picture = newPicture(width, height), blocks = new Blocks(page, picture), capture = new Capture(page, picture);
+    try {
+      this.canvas.drawnAsShown(draw => {
+        for (let i = 0; i < blocks.count; i++) {
+          const rect = blocks.rect(i);
+          paste(picture, rect, capture.take(rect, (ctx, part) => {
+            draw(ctx, part);
+            return true;
+          })!);
+        }
+      });
+    } finally {
+      capture.dispose();
+    }
+    return picture;
   }
 
   private _entryKey(entry: HistoryEntry): string {

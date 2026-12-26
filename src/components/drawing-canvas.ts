@@ -1888,16 +1888,21 @@ export class DrawingCanvas extends LitElement {
       ctx.restore();
       return true;
     }
-    // As they are drawn for the display (`_compositeFlat`), and from the same two copies, which an editor out of its page has let go of.
-    const at = flat.findIndex(({ id }) => id === this.ctx.state.activeLayerId), active = at < 0 ? flat.length : at;
+    this._drawFlat(ctx, rect, flat);
+    return true;
+  }
+
+  /** Draws `rect` of flat layers as they are drawn for the display (`_compositeFlat`), and from the same two copies, which an editor out of its page has let go of; the active one as it is on `activeCanvas`, if that is given. */
+  private _drawFlat(ctx: CanvasRenderingContext2D, rect: PixelRect, flat: readonly PixelLayer[], activeCanvas?: HTMLCanvasElement) {
+    const { x, y, w, h } = rect, at = flat.findIndex(({ id }) => id === this.ctx.state.activeLayerId), active = at < 0 ? flat.length : at;
     const stacks = this._isAway ? null : this._layerStacks(flat, active);
-    const draw = (layers: readonly PixelLayer[], copy: HTMLCanvasElement | null | undefined) => {
+    const draw = (layers: readonly PixelLayer[], copy: HTMLCanvasElement | null | undefined, own?: HTMLCanvasElement) => {
       if (copy) ctx.drawImage(copy, x, y, w, h, 0, 0, w, h);
       else for (const { canvas, opacity, visible } of layers) {
         if (!visible) continue;
         ctx.globalAlpha = opacity;
         for (const tile of tilesOf(rect, STACK_TILE)) {
-          const part = partOfLayer(canvas, tile);
+          const part = partOfLayer(own ?? canvas, tile);
           ctx.drawImage(part.image, 0, 0, tile.w, tile.h, tile.x - x, tile.y - y, tile.w, tile.h);
           part.done?.();
         }
@@ -1905,9 +1910,39 @@ export class DrawingCanvas extends LitElement {
       }
     };
     draw(flat.slice(0, active), stacks?.below);
-    draw(flat.slice(active, active + 1), null);
+    draw(flat.slice(active, active + 1), null, activeCanvas);
     draw(flat.slice(active + 1), stacks?.above);
-    return true;
+  }
+
+  /** Whether the picture of the drawing's stack is made, or it has none: `drawnAsShown` then has little to do. */
+  public get isPictureMade(): boolean {
+    return !!this._flat() || this._stackView.isMade({ x: 0, y: 0, w: this._docWidth, h: this._docHeight });
+  }
+
+  /**
+   * Has `take` draw parts of the drawing as it is on screen, see-through and
+   * with what isn't committed yet, each with its corner at the origin of a
+   * context: from the picture of its stack where that is made, else anew.
+   */
+  public drawnAsShown(take: (draw: (ctx: CanvasRenderingContext2D, rect: PixelRect) => void) => void) {
+    this.finishPendingFill();
+    const flat = this._flat();
+    if (!flat) {
+      take((ctx, rect) => {
+        if (this._stackView.drawMade(ctx, rect)) return;
+        ctx.save();
+        ctx.translate(-rect.x, -rect.y);
+        this._stackView.drawPart(ctx, rect);
+        ctx.restore();
+      });
+      return;
+    }
+    const { activeLayerId } = this.ctx.state, active = flat.find(({ id }) => id === activeLayerId), canvas = active && this._layerWithTransform(active, activeLayerId);
+    try {
+      take((ctx, rect) => this._drawFlat(ctx, rect, flat, canvas));
+    } finally {
+      if (canvas && canvas !== active.canvas && canvas !== this._beforeDrawCanvas) freeCanvas(canvas);
+    }
   }
 
   /** Lets go of the canvases that only drawing flat layers takes. */
