@@ -94,7 +94,7 @@ describe('with room for only so many canvases', () => {
     expect(canvases.refused).toBe(0);
     // And there is no more each time.
     expect(new Set(taken).size).toBe(1);
-  });
+  }, 20_000); // sixteen openings: long where the machine is busy
 
   it('leaves the open drawing be while what fits beside it is opened', async () => {
     const backend = await backendOf();

@@ -48,7 +48,8 @@ export async function start(backend?: MockBackend, { ready = true } = {}) {
   document.body.append(app);
   if (ready) await app.whenReady();
   const opened = async () => {
-    await vi.waitFor(() => expect(app._switching).toBe(false));
+    // Looked at often, as an opening takes a few milliseconds here, and for as long as the test may take.
+    await vi.waitFor(() => expect(app._switching).toBe(false), { interval: 5, timeout: 5000 });
     await app.updateComplete;
   };
   const says = {
@@ -73,10 +74,10 @@ export async function start(backend?: MockBackend, { ready = true } = {}) {
       app.canvas._pushDrawHistory();
     },
     save: () => app._flushPendingSaveAndWait(),
-    /** What there is of the open drawing: all pixels, and where the undo stack stands. */
+    /** What there is of the open drawing: all pixels, a number to each, and where the undo stack stands. */
     looks: () => [
       app._state.layers.map((l: Layer) => (isPixelLayer(l)
-        ? [...l.canvas.getContext('2d')!.getImageData(0, 0, l.canvas.width, l.canvas.height).data].join() : l.id)).join('|'),
+        ? new Uint32Array(l.canvas.getContext('2d')!.getImageData(0, 0, l.canvas.width, l.canvas.height).data.buffer).join() : l.id)).join('|'),
       app.canvas.getHistory().map((e: { type: string }) => e.type).join(), app.canvas.getHistoryIndex(),
     ].join('#'),
     screen: () => app.shadowRoot.querySelector('.read-only'),

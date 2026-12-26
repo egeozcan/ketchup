@@ -215,11 +215,14 @@ describe('the phone\u2019s More menu', () => {
     expect(await s.names()).toEqual(['Dragon', 'Untitled']);
     bin('Untitled').click();
     await answer(s, 'Delete');
+    const listed = (names: string[]) => vi.waitFor(() => expect(s.app._projectList.map(({ name }: ProjectMeta) => name)).toEqual(names), { timeout: 5000 });
+    await listed(['Dragon']);
     expect(await s.names()).toEqual(['Dragon']);
     expect(root.querySelector('.popover')).toBeNull();
     const again = await menu(s);
     again.root.querySelector<HTMLButtonElement>('[aria-label="Delete Dragon"]')!.click();
     await answer(s, 'Delete');
+    await listed(['Untitled']);
     await s.opened();
     // One can always go on drawing.
     expect(await s.names()).toEqual(['Untitled']);
