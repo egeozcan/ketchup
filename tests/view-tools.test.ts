@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NO_GUIDES, normalizeGuides } from '../src/engine/guides.ts';
 import * as symmetricShapes from '../src/tools/symmetric-shapes.ts';
 import type { ToolType } from '../src/types.ts';
 import { asSeen, placed, toView, type View } from '../src/utils/view.ts';
@@ -206,6 +207,36 @@ describe('in every view', () => {
       s.drag([[70, 10], [80, 20], [100, 44]]);
       return drawn.mock.calls.at(-1)!.slice(1);
     });
+  });
+
+  it('strokes, lines, rectangles and ellipses follow the guides by where they run on the page', async () => {
+    const drawn = vi.spyOn(symmetricShapes, 'drawGuidedShape'), straight = vi.spyOn(symmetricShapes, 'drawSymmetricShape');
+    localStorage.setItem('ketchup-guides-told', '1');
+    const guides = (kind: 'two' | 'isometric') => normalizeGuides({ ...NO_GUIDES, on: true, kind }, W, H);
+    for (const kind of ['two', 'isometric'] as const) {
+      for (const tool of ['rectangle', 'circle'] as const) {
+        const [, , quad] = await sameInEvery(tool, s => {
+          s.set({ guides: guides(kind), strokeColor: '#00ff00', brushSize: 2 });
+          s.drag([[60, 70], [70, 60], [85, 58.5]]);
+          return drawn.mock.calls.at(-1)!.slice(1, 4);
+        });
+        expect(quad).toHaveLength(4);
+      }
+      const [, , , end] = await sameInEvery('line', s => {
+        s.set({ guides: guides(kind), strokeColor: '#00ff00', brushSize: 2 });
+        s.drag([[60, 70], [70, 60], [100, 61]]);
+        return straight.mock.calls.at(-1)!.slice(1, 5);
+      });
+      expect(end).not.toEqual({ x: 100, y: 61 });
+      const samples = await sameInEvery('pencil', s => {
+        s.set({ guides: guides(kind) });
+        const fed = vi.spyOn(s.c._engine, 'stroke');
+        // At 400%: the second is 8 px of the screen away, at any angle.
+        s.drag([[60, 70], [61.9, 70], [62.1, 69.9], [80, 66], [100, 61]]);
+        return fed.mock.calls.map(([x, y]) => [x, y]);
+      });
+      expect(samples).toHaveLength(4);
+    }
   });
 
   it('text begins where it is pressed, a press in it sets the caret, and it lands along the page', async () => {

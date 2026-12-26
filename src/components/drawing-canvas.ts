@@ -2530,8 +2530,8 @@ export class DrawingCanvas extends LitElement {
       this._dispatchViewportChange();
     }
     this._renderPreview();
-    this._guideOverlay.update();
     if (this._ctx.value) this.mainCanvas.style.cursor = this._toolCursor();
+    // The lines too, once what was put back is there.
     this.requestUpdate();
   }
 

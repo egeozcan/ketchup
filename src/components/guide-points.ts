@@ -34,6 +34,8 @@ const EDGE_HEIGHT = 28;
 const STEP = 4;
 /** How near (degrees) the horizon jumps to level or upright. */
 const LEAN_SNAP = 1.5;
+/** A press that hasn't gone further than this, in CSS pixels, only chooses the handle for the arrow keys. */
+const SLOP = 3;
 
 const dot = (p: Point, q: Point): number => p.x * q.x + p.y * q.y;
 const minus = (p: Point, q: Point): Point => ({ x: p.x - q.x, y: p.y - q.y });
@@ -139,6 +141,7 @@ export interface GuidePointsHost {
   right(): number;
   /** What else is there to be pressed. */
   taken(): PixelRect[];
+  /** `settings` has it once the app has rendered, for which everything is drawn again. */
   set(change: Pick<GuideSettings, 'placed'>): void;
   /** It looks different: draw it again. */
   changed(): void;
@@ -147,7 +150,7 @@ export interface GuidePointsHost {
 }
 
 /** A handle on its way: all it does is worked out from how things were as it was taken hold of. */
-interface Drag { handle: GuideHandle; from: Guide; grab: Point; guide: Guide }
+interface Drag { handle: GuideHandle; from: Guide; press: Point; guide: Guide }
 
 /**
  * "Edit points": the vanishing points and the horizon with handles on the
@@ -213,13 +216,12 @@ export class GuidePoints {
   /** The points where nobody has moved them yet, for the page as it is now. */
   reset() {
     const { docWidth, docHeight } = this._host.view();
-    if (this._guide) this._place(firstPlacement(this._guide.kind, docWidth, docHeight));
     this.said = null;
-    this._host.changed();
+    if (this._guide) this._place(firstPlacement(this._guide.kind, docWidth, docHeight));
   }
 
-  private _place(placement: Partial<Placement>) {
-    this._host.set({ placed: withPlacement(this._host.settings(), placement).placed });
+  private _place({ points, angle, spacing }: Placement) {
+    this._host.set({ placed: withPlacement(this._host.settings(), { points, angle, spacing }).placed });
   }
 
   handles(): GuideHandle[] {
@@ -234,7 +236,7 @@ export class GuidePoints {
   pointerDown(at: Point, touch: boolean): boolean {
     const guide = this._guide, handle = guide && guideHandleAt(this.handles(), at, touch);
     if (!guide || !handle) return false;
-    this._drag = { handle, from: guide, grab: minus(handle.at, at), guide };
+    this._drag = { handle, from: guide, press: at, guide };
     this._last = handle.id;
     this.said = null;
     this._host.changed();
@@ -244,7 +246,9 @@ export class GuidePoints {
   pointerMove(at: Point) {
     const drag = this._drag;
     if (!drag) return;
-    drag.guide = this._with(drag.from, this._dragged(drag, plus(at, drag.grab)));
+    const by = minus(at, drag.press);
+    if (drag.guide === drag.from && Math.hypot(by.x, by.y) < SLOP) return;
+    drag.guide = this._with(drag.from, this._dragged(drag, plus(drag.handle.at, by)));
     this._host.changed();
   }
 
@@ -252,8 +256,9 @@ export class GuidePoints {
     const drag = this._drag;
     if (!drag) return;
     this._drag = null;
-    if (drag.guide !== drag.from) this._place({ points: drag.guide.points, angle: drag.guide.angle });
-    this._host.changed();
+    // (Drawn once the state has it: until then it would be where it was.)
+    if (drag.guide !== drag.from) this._place(drag.guide);
+    else this._host.changed();
   }
 
   /** The handle goes back to where it was taken hold of. */
@@ -318,11 +323,10 @@ export class GuidePoints {
     if (typeof id === 'number') change = this._moved(guide, id, plus(guide.points[id], times(step, by)));
     else if (id === 'horizon') change = this._raised(guide, sign * by);
     else change = { angle: Math.round(guide.angle) + sign * by * (id === 'right' ? 1 : -1) };
-    this._place(change);
-    const now = this._guide ?? guide, { x, y } = now.points[typeof id === 'number' ? id : 0], number = (n: number) => String(Math.round(n * 10) / 10 + 0);
+    const now = this._with(guide, change), { x, y } = now.points[typeof id === 'number' ? id : 0], number = (n: number) => String(Math.round(n * 10) / 10 + 0);
     this.said = typeof id === 'number' ? `Point${now.points.length > 1 ? ` ${id + 1}` : ''} at ${number(x)}, ${number(y)}`
       : id === 'horizon' ? `Horizon through ${number(x)}, ${number(y)}` : `Horizon leans ${number(now.angle)}\u00b0`;
-    this._host.changed();
+    this._place(now);
     return true;
   }
 

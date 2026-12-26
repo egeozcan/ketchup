@@ -102,6 +102,11 @@ describe('a frame at an angle drawn in parts is the whole one', () => {
         s.set({ symmetry: { ...s.app._state.symmetry, mode: 'none' } });
         s.tool('rectangle');
         s.drag('a rectangle', [60, 20], [80, 35], [85, 50]);
+        s.context().setGuides({ on: true, kind: 'isometric' });
+        s.drag('a rectangle on a plane of the guides', [40, 40], [60, 42], [70, 70], [80, 40]);
+        s.tool('pencil');
+        s.drag('a stroke along the guides', [20, 60], [30, 55], [60, 45], [40, 50]);
+        s.context().setGuides({ on: false });
         s.select(20, 20, 40, 30);
         s.tool('pencil');
         s.drag('a stroke within the selection', [10, 40], [30, 42], [70, 30]);
