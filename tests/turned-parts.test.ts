@@ -127,6 +127,14 @@ describe('a frame at an angle drawn in parts is the whole one', () => {
     }
   }
 
+  it('while a layer is looked past, and once it shows again', async () => {
+    const s = await editor({ mode: 'multiply' });
+    s.canvas.showWithout('l2');
+    s.frame('without it');
+    s.canvas.showWithout(null);
+    s.frame('with it');
+  });
+
   it('through pans by whole pixels and by less', async () => {
     const s = await editor();
     for (const [x, y] of [[3, 0], [0, -5], [-2, 4], [0.4, 0], [0.4, 0.3], [-7.5, 2.2], [40, 30], [-400, 0]]) {

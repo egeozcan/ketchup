@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ToolType } from '../src/types.ts';
 import { installStreams } from './helpers.ts';
-import { installPixelCanvas } from './pixel-canvas.ts';
+import { failCanvas, installPixelCanvas } from './pixel-canvas.ts';
 import { selectionEditor } from './selection-editor.ts';
 import { asUpright, uprightView, type View } from '../src/utils/view.ts';
 
@@ -187,4 +187,17 @@ it('asks for the same in a square view as in an upright one of the turned size, 
       expect(calls).toContain('imageSmoothingEnabled=false');
     }
   }
+});
+
+it('draws a square view all the same where there is no memory for that canvas', async () => {
+  const s = await selectionEditor({ view: { width: 330, height: 250 } }), { c } = s;
+  s.fill(10, 10, 60, 40, [200, 40, 90, 255]);
+  c._view = { ...c._view, angle: 90 };
+  const refused = failCanvas(1, 250, 330), calls = listen(c.mainCanvas);
+  c._composite(false);
+  refused.restore();
+  expect(c._squareCanvas).toBeNull();
+  expect(calls()).toEqual(expect.arrayContaining(['transform(0,4,-4,0,40,20)', 'drawImage(canvas 120×90,0,0)']));
+  c._composite(false);
+  expect(calls().filter(call => call.startsWith('drawImage'))).toEqual(['drawImage(canvas 250×330,0,0)']);
 });

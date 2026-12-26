@@ -65,7 +65,7 @@ Turn the page as you would a sheet of paper, or mirror it to see mistakes: only 
 - **With a mouse or pen**, hold Space and drag to move the page with any tool, or Shift+Space to turn it.
 - **With buttons**, below the navigator, in the hand tool's bar and in a phone's menu; a field there takes any angle.
 
-While the page is turned or mirrored, a badge on the canvas says so; press it to go back.
+While the page is turned or mirrored, a badge on the canvas says so; press it to go back. A project opens again as you left it.
 
 ## Symmetry drawing
 

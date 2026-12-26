@@ -1734,7 +1734,13 @@ export class DrawingCanvas extends LitElement {
     const canvas = this._squareCanvas ??= document.createElement('canvas'), w = across ? width : height, h = across ? height : width;
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
-    const painted = asUpright(this._view, this._vw, this._vh), ctx = canvas.getContext('2d', OPAQUE_VIEW)!;
+    const painted = asUpright(this._view, this._vw, this._vh), ctx = canvas.getContext('2d', OPAQUE_VIEW);
+    if (!ctx) {
+      // Without memory for it, slowly.
+      this._freeSquare();
+      this._paintView(displayCtx, { view: this._view, width: this._vw, height: this._vh }, contentChanged);
+      return;
+    }
     ctx.setTransform(w / painted.width, 0, 0, h / painted.height, 0, 0);
     this._paintView(ctx, painted, contentChanged);
     displayCtx.save();
@@ -1814,7 +1820,7 @@ export class DrawingCanvas extends LitElement {
     const looks = flat ? [activeLayerId, alone && numberOf(this._edited(true)!.mask!.mask), alone && this._paintsInColour, ...layers.map(lookOf)] : ['stack'];
     return {
       view: this._view, size: { width: this._vw, height: this._vh }, bitmap: { width, height },
-      key: [this._docWidth, this._docHeight, ...looks].join('|'),
+      key: [this._docWidth, this._docHeight, this._without, ...looks].join('|'),
       revisions: flat && layers.map(({ id }) => this.getLayerRevision(id)),
       underWay: this._underWay(flat !== null),
     };
@@ -7855,7 +7861,9 @@ export class DrawingCanvas extends LitElement {
     this.ctx.setTool('text');
   };
 
-  /** Does what a button of the chip says. Pressed by key, that had the keyboard, and it goes. */
+  private _onBadge = (e: Event) => this._fromChip(e, () => this.ctx.viewCommand('upright'));
+
+  /** Does what a button of the chip, or the view's badge, says. Pressed by key, that had the keyboard, and it goes. */
   private _fromChip(e: Event, run: () => void) {
     const focused = this.shadowRoot?.activeElement === e.currentTarget;
     run();
@@ -7909,7 +7917,7 @@ export class DrawingCanvas extends LitElement {
         </div>
       ` : ''}
       ${this._chipShown ? this._renderChip() : nothing}
-      <view-badge class=${this._ctx.value?.isMobile ? 'bottom' : ''} @upright=${() => this.ctx.viewCommand('upright')}></view-badge>
+      <view-badge class=${this._ctx.value?.isMobile ? 'bottom' : ''} @upright=${this._onBadge}></view-badge>
       <span class="visually-hidden" role="status">${this._selectionTool.status}</span>
       <resize-dialog></resize-dialog>
     `;

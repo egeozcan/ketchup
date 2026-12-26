@@ -138,6 +138,14 @@ describe('the controls', () => {
     s.canvas.composite();
     await badge.updateComplete;
     expect(button()).toBeNull();
+    // Reached and pressed by key, it leaves the keyboard to the editor.
+    s.context().turnView(17);
+    s.canvas.composite();
+    await badge.updateComplete;
+    button().focus();
+    expect(document.activeElement!.shadowRoot!.activeElement).toBe(s.canvas);
+    button().click();
+    expect([document.activeElement, s.app.shadowRoot.activeElement]).toEqual([s.app, null]);
   });
 });
 
