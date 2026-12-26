@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { NO_STEP, placeOf, standingPart, stepName } from '../src/time-lapse/history-place.ts';
 import { MemoryBackend } from '../src/storage/memory/index.ts';
-import type { StepMark, TimeLapseHeader } from '../src/storage/types.ts';
+import type { RecordHead, StepMark, TimeLapseHeader } from '../src/storage/types.ts';
+import { withSmaller } from '../src/time-lapse/shorten.ts';
 import { Rng } from '../src/engine/rng.ts';
 import { installStreams } from './helpers.ts';
 import { Recording } from './time-lapse-recording.ts';
@@ -251,19 +252,23 @@ class Drawing {
     this.save(true);
   }
 
-  /** The oldest record is made smaller: at half its size it has all its frames, else only its first picture. */
+  /** An old record is made smaller, the way that `withSmaller` has it: at half its size it has all its frames, else only its first picture; or it goes, and there may be less of it than was thought. */
   makeSmaller() {
-    const at = this.records.findIndex(({ isShorter }) => !isShorter), record = this.records[at], next = this.records[at + 1];
-    if (!record || !next) return;
-    record.isShorter = true;
-    if (this.chance(0.5)) return;
-    const last = record.frames.length - 1;
-    record.frames.length = 1;
-    this.marks = this.marks.map(mark => {
-      if (mark.n !== record.n || mark.first === 0 || mark.last === 0) return mark;
-      // Its last picture is there still where the next record began with that.
-      if (next.goesOn && mark.last === last) return { ...mark, n: next.n, first: mark.first > last ? 1 : 0, last: 0 };
-      return { step: mark.step, n: mark.n, first: 1 };
+    const older = this.records.slice(0, -1), record = older[Math.floor(this._rng.next() * older.length)];
+    if (!record) return;
+    const heads = this.records.map(({ n, page, frames, goesOn, isShorter }, i): RecordHead => ({
+      n, w: 1, h: 1, begins: goesOn ? 'on' : this.records[i - 1]?.page === page ? 'start' : 'page', frames: frames.length, bytes: 0, ms: 0, detail: isShorter ? 'half' : 'full',
+    }));
+    const was = heads[this.records.indexOf(record)], kept = [was.frames, 1, 0, Math.floor(this._rng.next() * was.frames)][Math.floor(this._rng.next() * 4)];
+    const smaller = { was, is: kept ? { ...was, frames: kept, detail: 'half' as const } : null, cut: { n: was.n, frame: 0 }, add: [] };
+    const { records, steps } = withSmaller({ records: heads, steps: this.marks }, [smaller]);
+    this.marks = steps;
+    this.records = records.map(({ n, begins, frames }) => {
+      const same = this.records.find(old => old.n === n)!;
+      return { ...same, frames: same.frames.slice(0, frames), goesOn: begins === 'on', isShorter: same.isShorter || same === record };
+    });
+    this.records.forEach(({ goesOn, frames }, i) => {
+      if (goesOn && this.records[i - 1]?.frames.slice(-1)[0].join() !== frames[0].join()) throw new Error('A record goes on from a picture that is gone');
     });
   }
 }

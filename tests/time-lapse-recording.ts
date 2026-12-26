@@ -3,6 +3,7 @@ import type { RecordHead, TimeLapseRow } from '../src/storage/types.ts';
 import type { FilmSource } from '../src/time-lapse/film.ts';
 import { framesIn, packFrame } from '../src/time-lapse/frame.ts';
 import { encodePatch, newPicture, type Coding, type Patch, type Picture } from '../src/time-lapse/picture-codec.ts';
+import { makeSmaller, withSmaller, type Way } from '../src/time-lapse/shorten.ts';
 import { StrokeTrace, type StrokePath } from '../src/time-lapse/stroke-path.ts';
 
 export type Colour = [r: number, g: number, b: number, a: number];
@@ -59,6 +60,13 @@ export class Recording implements FilmSource {
     const head = this.records.find(record => record.n === n), rows = this.rows.get(n);
     return head && rows ? { head: { ...head }, rows } : null;
   };
+
+  /** Makes a record smaller, as whoever stores it does. */
+  async shorten(n: number, way: Way): Promise<void> {
+    const smaller = await makeSmaller((await this.record(n))!, way, async () => {});
+    this.records = withSmaller({ records: this.records, steps: [] }, [smaller]).records;
+    this.rows.set(n, [...this.rows.get(n)!.slice(0, smaller.cut.frame), ...smaller.add.map(({ data }) => data)]);
+  }
 
   /** This recording as something else changes it: heads and rows of its own. */
   copy(): Recording {

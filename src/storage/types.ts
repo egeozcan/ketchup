@@ -437,7 +437,8 @@ export interface RecordHead {
   /**
    * 'start': its first picture is the page captured whole, into which what was
    * before, if anything, dissolves; 'on': it is the last of the record before,
-   * to the bit; 'page': it is a page of another size, which cuts in.
+   * to the bit where both are 'full', else only as near as half the size is;
+   * 'page': it is a page of another size, which cuts in.
    */
   begins: 'start' | 'on' | 'page';
   /** With the first picture. */
