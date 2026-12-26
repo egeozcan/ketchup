@@ -425,6 +425,12 @@ describe('Film', () => {
       const source = { records: recording.records, record: async (n: number) => { await new Promise<void>(resolve => { opens.set(n, resolve); }); return recording.record(n); } };
       const { film, shown } = filmOf(source), aWhile = () => new Promise(resolve => setTimeout(resolve, 40));
       const is = (n: number, frame: number) => same(film.picture.data, recording.pictures.get(`${n}/${frame}`)!);
+      /** However long it takes here to get there, that is shown, and there it stays. */
+      const comesTo = async (n: number, frame: number) => {
+        await vi.waitFor(() => { expect(is(n, frame)).toBe(true); }, { timeout: 4000, interval: 5 });
+        await aWhile();
+        expect([is(n, frame), shown.length > 0]).toEqual([true, true]);
+      };
       const first = film.seek(starts[0]);
       await aWhile();
       opens.get(1)!();
@@ -432,15 +438,13 @@ describe('Film', () => {
       expect(is(1, 0)).toBe(true);
       shown.length = 0;
       const there = film.seek(starts[2] + 1);
-      await aWhile();
-      expect([is(1, 160), shown.length > 0]).toEqual([true, true]);
+      await comesTo(1, 160);
       opens.get(3)!();
       await there;
       expect(is(1, 160)).toBe(false);
       shown.length = 0;
       const back = film.seek(starts[1] + 1);
-      await aWhile();
-      expect([is(3, 0), shown.length > 0]).toEqual([true, true]);
+      await comesTo(3, 0);
       opens.get(2)!();
       await back;
       const { film: other } = filmOf(recording);

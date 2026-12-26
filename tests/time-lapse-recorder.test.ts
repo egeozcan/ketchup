@@ -537,15 +537,20 @@ describe('what is stored', () => {
 
   it('is the last frame of a drawing with nothing else to save, soon after or as it is left', async () => {
     const s = await begun(), were = frames(s);
+    /** Saves before the stroke can be recorded, however long that takes here. */
+    const saveFirst = async () => {
+      Object.defineProperty(s.canvas, 'isSettled', { configurable: true, get: () => false });
+      await s.save();
+      delete (s.canvas as any).isSettled;
+    };
     paint(s, ONE);
-    // Saved before the stroke could be recorded.
-    await s.save();
+    await saveFirst();
     expect(await film(s)).toHaveLength(were);
     s.app._dirty = false;
     await s.app._storeBeforeLeaving();
     expect(await film(s)).toHaveLength(were + 1);
     paint(s, OTHER, [10, 10], [40, 30]);
-    await s.save();
+    await saveFirst();
     await settled(s);
     expect(await film(s)).toHaveLength(were + 1);
     await vi.waitFor(async () => expect(await film(s)).toHaveLength(were + 2), { timeout: 3000, interval: 100 });
