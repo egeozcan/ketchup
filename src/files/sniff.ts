@@ -33,7 +33,7 @@ function says(view: DataView, at: number, text: string): boolean {
   return true;
 }
 
-export type FileKind = 'project' | 'psd' | 'brushes' | 'picture';
+export type FileKind = 'project' | 'psd' | 'brushes' | 'picture' | 'palette';
 
 /**
  * What a file is, by its first bytes, as browsers and phones know neither
@@ -49,6 +49,8 @@ export async function fileKind(file: Blob & { name?: string }): Promise<FileKind
   if (says(head, 0, '8BPS')) return size >= 6 && [1, 2].includes(head.getUint16(4)) ? 'psd' : null;
   if (isPicture(head)) return 'picture';
   if (isBrushes(head)) return 'brushes';
+  // (Photoshop's own kind of these has nothing to be known by.)
+  if (says(head, 0, 'ASEF') || says(head, 0, 'GIMP Palette') || says(head, 0, '\xef\xbb\xbfGIMP Palette')) return 'palette';
   return file.type.startsWith('image/') || /\.svg$/i.test(file.name ?? '') ? 'picture' : null;
 }
 

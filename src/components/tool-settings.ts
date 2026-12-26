@@ -34,14 +34,18 @@ import { MAX_NAME_LENGTH } from '../utils/project-contents.js';
 import { focusEditor, keyIsForEditorOf, leaveByEnter } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import { moveInMenu } from '../utils/menu-keys.js';
+import { openPalette } from '../utils/palettes.js';
 import { hasColour } from './color-picker.js';
 import type { ColourUse } from './colour-pick.js';
-import { BASIC_COLOURS } from './colour-swatches.js';
+import './colour-swatches.js';
 import './image-menu.js';
 import './view-controls.js';
 
 /** How the brush preview's imagined pen leans: toward the viewer, across the mostly level stroke, so tilt shows. */
 const PREVIEW_TILT = { tiltX: 0, tiltY: 50 };
+
+/** How many colours of the open palette the phone's sheet has. */
+const SHEET_SWATCHES = 18;
 
 const renameIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
 
@@ -1469,7 +1473,12 @@ export class ToolSettings extends LitElement {
       this._refocusAfterClose = !!wrap && wrap.contains(this.shadowRoot!.activeElement);
       this._closePanel();
     }
-    if (this._ctx.value) this._followTool(this._ctx.value.state);
+    if (this._ctx.value) {
+      this._followTool(this._ctx.value.state);
+      // The phone's sheet has the first of the open one.
+      const { isMobile, colours, palettes, loadPalettes } = this._ctx.value;
+      if (isMobile && colours?.palette && palettes === null) loadPalettes();
+    }
     this.toggleAttribute('page', this._colourPage);
     const projectId = this._ctx.value?.currentProject?.id ?? null;
     if (projectId && projectId !== this._lastProjectId) {
@@ -2063,9 +2072,9 @@ export class ToolSettings extends LitElement {
     else this.openColour('fill', { back: e.currentTarget as HTMLElement, toRing: isKey && !this.ctx.isMobile });
   };
 
-  /** Whether a node belongs to the open panel: it is in it, or the button beside "Fill", which opens and closes the colours too. */
+  /** Whether a node belongs to the open panel: it is in it, or of the colours', the button beside "Fill", which opens and closes them too, or a question about a palette. */
   private _isOfPanel(node: EventTarget | null): boolean {
-    if (this._openPanel === 'color' && node instanceof Element && node.matches('.fill-button')) return true;
+    if (this._openPanel === 'color' && node instanceof Element && node.matches('.fill-button, confirm-dialog')) return true;
     return node instanceof Node && this._openPanelWrap()?.contains(node) === true;
   }
 
@@ -2163,15 +2172,18 @@ export class ToolSettings extends LitElement {
   private _renderColour() {
     const { state, isMobile } = this.ctx, { strokeColor, fillColor } = state, fill = hasTwoColours(state) ? fillColor : undefined;
     const label = fill ? `Colour, stroke ${strokeColor}, fill ${fill}` : `Colour, ${strokeColor}`;
-    if (isMobile) return html`
-      <div class="section">
-        <label>Colour</label>
-        <button class="panel-trigger colour-button" data-opens="stroke" title="Choose a colour" aria-label=${label} aria-haspopup="true"
-          @click=${() => this.openColour('stroke')}>${this._renderChip(strokeColor, fill)}</button>
-        <colour-swatches role="group" aria-label="Colours" size="small" .colours=${BASIC_COLOURS} present=${strokeColor}
-          @take=${(e: CustomEvent<string>) => this.ctx.setStrokeColor(e.detail)}></colour-swatches>
-      </div>
-    `;
+    if (isMobile) {
+      const { colours } = openPalette(this.ctx.palettes, this.ctx.colours?.palette);
+      return html`
+        <div class="section">
+          <label>Colour</label>
+          <button class="panel-trigger colour-button" data-opens="stroke" title="Choose a colour" aria-label=${label} aria-haspopup="true"
+            @click=${() => this.openColour('stroke')}>${this._renderChip(strokeColor, fill)}</button>
+          <colour-swatches role="group" aria-label="Colours" size="small" .colours=${colours.slice(0, SHEET_SWATCHES).map(({ hex }) => hex)} present=${strokeColor}
+            @take=${(e: CustomEvent<string>) => this.ctx.setStrokeColor(e.detail)}></colour-swatches>
+        </div>
+      `;
+    }
     const open = this._openPanel === 'color';
     return html`
       <div class="section panel-wrap" data-panel="color" @focusout=${this._onPanelFocusOut}>

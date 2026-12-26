@@ -9,6 +9,8 @@ export interface ColourSettings {
   recent: readonly string[];
   /** Whether the picker shows its numbers. */
   numbers: boolean;
+  /** The id of the palette that is open; without one, or if that is gone, it is Basic. */
+  palette?: string;
 }
 
 /** So many of them are kept. */
@@ -21,9 +23,9 @@ export function loadColourSettings(): ColourSettings {
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(COLOUR_SETTINGS_KEY) ?? 'null');
     if (!stored || typeof stored !== 'object') return NO_COLOUR_SETTINGS;
-    const { recent, numbers } = stored as Partial<Record<keyof ColourSettings, unknown>>;
+    const { recent, numbers, palette } = stored as Partial<Record<keyof ColourSettings, unknown>>;
     const colours = Array.isArray(recent) ? recent.map(hex => (typeof hex === 'string' ? parseHex(hex) : null)).filter(hex => hex !== null) : [];
-    return { recent: [...new Set(colours)].slice(0, MAX_RECENT), numbers: numbers === true };
+    return { recent: [...new Set(colours)].slice(0, MAX_RECENT), numbers: numbers === true, ...(typeof palette === 'string' ? { palette } : {}) };
   } catch { /* blocked storage or a damaged entry */
     return NO_COLOUR_SETTINGS;
   }

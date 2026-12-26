@@ -7,6 +7,7 @@ import { copyDescriptor, getPresetById, MAX_BRUSH_SIZE, MIN_BRUSH_SIZE } from '.
 import { BrushLibrary, toBrushPreset } from '../engine/brush-library.js';
 import { AbrParseError } from '../engine/abr/errors.js';
 import type * as Psd from '../engine/psd/index.js';
+import type { Samples, takeSamples } from '../engine/palette-from-picture.js';
 import type { TipMask } from '../engine/tip-mask.js';
 import type { Mask } from '../engine/mask.js';
 import { transformSelection } from '../engine/mask-ops.js';
@@ -19,7 +20,10 @@ import {
 import type { CommittedPixels, DrawingCanvas } from './drawing-canvas.js';
 import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
 import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, ProjectStateRecord, SerializedLayer, SerializedLayerMask, SerializedMask, TimeLapseStore } from '../storage/types.js';
+import type { Palette, PaletteStore } from '../storage/types.js';
 import { stateBlobRefs } from '../storage/types.js';
+import { PALETTE_KEY } from '../storage/local-palettes.js';
+import { MemoryPaletteStore } from '../storage/memory/index.js';
 import { roomFor, withRoom, type MakeRoom } from '../storage/room.js';
 import { timely } from '../storage/timely-store.js';
 import { createLayerCanvas, canvasToBlob, freeCanvas, hasPaper, imageDataToBlob, makeLayerCanvas } from '../utils/canvas-helpers.js';
@@ -31,7 +35,7 @@ import { makeBackup, restoreBackup, roomInStorage, summaryOf } from '../files/ba
 import { readKetchupFile, writeKetchupFile, type KetchupBackup } from '../files/ketchup-file.js';
 import { checkContents, describeParts, whatIsLost, withoutParts } from '../files/check-contents.js';
 import { BRUSH_NOT_ADDED, FileProblem, NOTHING_RECORDED, NOT_READ, NO_ROOM_FOR_TIME_LAPSE, TIME_LAPSE_NOT_DELETED, UNKNOWN_KIND, asFileProblem, brushUnread, noRoomFor, partsDamaged, quoted, timeLapsesCanGo, withoutFeatures } from '../files/file-problem.js';
-import { nameOfFile, readPictureFile, readProjectFile, type ReadProject } from '../files/open-file.js';
+import { decodePictureFile, nameOfFile, readPictureFile, readProjectFile, type ReadProject } from '../files/open-file.js';
 import { noticeOf, openPsd, openPsdUnasked, type PsdKind, type ReadPsd } from '../files/open-psd.js';
 import { fileKind, pictureSize, type FileKind } from '../files/sniff.js';
 import { NotLoaded, loadPart } from '../utils/load-part.js';
@@ -42,7 +46,8 @@ import {
 import { snapshotLayer } from '../utils/layer-snapshot.js';
 import { freshTools, toolSettingsRecord, toolsFromRecord } from '../utils/tool-settings-record.js';
 import { sortableDay } from '../utils/dates.js';
-import { EXPORT_FORMATS, formatFileSize } from '../utils/export-image.js';
+import { downloadFile } from '../utils/download.js';
+import { EXPORT_FORMATS, exportFileBaseName, formatFileSize } from '../utils/export-image.js';
 import { Slices, type SliceOptions } from '../utils/slices.js';
 import { freeName, freeProjectName } from '../utils/free-name.js';
 import { ADJUSTMENTS, sameAdjustment, type Adjustment } from '../engine/adjustments.js';
@@ -79,6 +84,7 @@ import { generateUUID } from '../utils/uuid.js';
 import { containsAcrossShadows, deepActiveElement, focusEditor } from '../utils/focus-editor.js';
 import { FocusOrigin, isForFocused } from '../utils/focus-origin.js';
 import { COLOUR_SETTINGS_KEY, loadColourSettings, NO_COLOUR_SETTINGS, storeColourSettings, withPainted, type ColourSettings } from '../utils/colour-settings.js';
+import { PaletteShelf, countColours, newPalette } from '../utils/palettes.js';
 import { GESTURES_KEY, loadGestures, storeGestures, type GestureSettings } from '../utils/gesture-settings.js';
 import './drawing-canvas.js';
 import './layers-panel.js';
@@ -3140,6 +3146,111 @@ export class DrawingApp extends LitElement {
     if (!this.embedded && (e.key === null || e.key === COLOUR_SETTINGS_KEY)) this._colours = loadColourSettings();
   };
 
+  private _givePaletteStore!: (store: PaletteStore) => void;
+  /** The person's palettes. They are read as the colours are first opened, embedded with the first document. */
+  private _palettes = new PaletteShelf(new Promise(resolve => { this._givePaletteStore = resolve; }), isNews => {
+    this.requestUpdate();
+    if (isNews) this.dispatchEvent(new CustomEvent('palettes-change', { bubbles: true, composed: true }));
+  });
+
+  /** Another tab has changed one. */
+  private _onPalettesStored = (e: StorageEvent) => {
+    if (e.key === null || e.key.startsWith(PALETTE_KEY)) void this._palettes.reread();
+  };
+
+  /** Adds palettes under names that none has yet, and opens the first, whose name it gives, or why that couldn't be. */
+  private async _addPalettes(found: readonly Pick<Palette, 'name' | 'colours'>[]): Promise<{ name: string } | { problem: string }> {
+    await this._palettes.load();
+    const added: Palette[] = [];
+    for (const { name, colours } of found) added.push(newPalette(name, colours, [...this._palettes.list!, ...added]));
+    const problem = await this._palettes.put(added);
+    if (problem) return { problem };
+    this._setColours({ palette: added[0].id });
+    return added[0];
+  }
+
+  private _loadPaletteFile() {
+    return this._loadPart(() => import('../files/palette-file.js'), 'import and export palettes');
+  }
+
+  private async _importPalettes(file: File): Promise<string> {
+    try {
+      if (await fileKind(file) === 'picture') return 'This is a picture. \u201cFrom a picture\u2026\u201d takes its colours.';
+      const { readPaletteFile } = await this._loadPaletteFile();
+      const { palettes, notes } = await readPaletteFile(file, nameOfFile(file)), added = await this._addPalettes(palettes);
+      if ('problem' in added) return added.problem;
+      return [`Imported ${palettes.length > 1 ? `${palettes.length} palettes` : `the palette ${quoted(added.name)} with ${countColours(palettes[0].colours.length)}`}.`, ...notes].join(' ');
+    } catch (err) {
+      return (asFileProblem(err) as FileProblem).message;
+    }
+  }
+
+  private async _exportPalette(palette: Palette, format: 'gpl' | 'ase'): Promise<string | null> {
+    try {
+      const { aseOf, gplOf } = await this._loadPaletteFile();
+      downloadFile(new File([format === 'gpl' ? gplOf(palette) : aseOf(palette)], `${exportFileBaseName(palette.name)}.${format}`, { type: 'application/octet-stream' }));
+      return null;
+    } catch (err) {
+      return (asFileProblem(err) as FileProblem).message;
+    }
+  }
+
+  /** Makes a palette of a picture's colours, or of those of the drawing as it is on screen. */
+  private async _paletteFrom(picture: File | null): Promise<string> {
+    try {
+      const { coloursOf, takeSamples } = await this._loadPart(() => import('../engine/palette-from-picture.js'), 'take colours from a picture');
+      const hexes = coloursOf(picture ? await this._samplesOfPicture(picture, takeSamples) : await this._samplesOfDrawing(takeSamples));
+      if (!hexes.length) return picture ? 'There is no colour in this picture.' : 'There is no colour in the drawing yet.';
+      const name = picture ? nameOfFile(picture) : this._currentProject?.name ?? 'Drawing';
+      const added = await this._addPalettes([{ name, colours: hexes.map(hex => ({ hex })) }]);
+      return 'problem' in added ? added.problem : `${countColours(hexes.length)} from ${picture ? quoted(picture.name) : 'the drawing'}.`;
+    } catch (err) {
+      return (asFileProblem(err) as FileProblem).message;
+    }
+  }
+
+  /** Has `draw` lay rows of something `width` wide on a canvas, from its top on, and reads them back; `done` lets go of that. */
+  private _rowsOf(width: number, draw: (ctx: CanvasRenderingContext2D, y: number, rows: number) => void) {
+    const canvas = makeLayerCanvas(width, 3), ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+    return {
+      read: (y: number, rows: number) => {
+        ctx.clearRect(0, 0, width, rows);
+        draw(ctx, y, rows);
+        return ctx.getImageData(0, 0, width, rows).data;
+      },
+      done: () => freeCanvas(canvas),
+    };
+  }
+
+  private async _samplesOfPicture(file: File, take: typeof takeSamples): Promise<Samples> {
+    const { image, width, height, close } = await decodePictureFile(file);
+    try {
+      const rows = this._rowsOf(width, (ctx, y) => ctx.drawImage(image, 0, -y, width, height));
+      try {
+        return (await take({ width, height }, rows.read, new Slices()))!;
+      } finally {
+        rows.done();
+      }
+    } finally {
+      close();
+    }
+  }
+
+  /** Bit by bit; anew if somebody draws meanwhile, and the third time in one go. */
+  private async _samplesOfDrawing(take: typeof takeSamples): Promise<Samples> {
+    for (let tries = 1; ; tries++) {
+      const { documentWidth: width, documentHeight: height } = this._state, shown = this.canvas.drawnAsShown();
+      const rows = this._rowsOf(width, (ctx, y, h) => shown.draw(ctx, { x: 0, y, w: width, h }));
+      try {
+        const samples = await take({ width, height }, rows.read, new Slices({ inOneGo: tries >= 3 }), shown.isCurrent);
+        if (samples) return samples;
+      } finally {
+        rows.done();
+        shown.done();
+      }
+    }
+  }
+
   private _onPainted(e: CustomEvent<string[]>) {
     const recent = withPainted(this._colours.recent, e.detail);
     if (recent !== this._colours.recent) this._setColours({ recent });
@@ -4375,6 +4486,13 @@ export class DrawingApp extends LitElement {
       },
       colours: this._colours,
       setColours: (change: Partial<ColourSettings>) => this._setColours(change),
+      palettes: this._palettes.list,
+      loadPalettes: () => { void this._palettes.load(); },
+      putPalettes: palettes => this._palettes.put(palettes),
+      deletePalette: id => this._palettes.delete(id),
+      paletteFrom: picture => this._paletteFrom(picture),
+      importPalettes: file => this._importPalettes(file),
+      exportPalette: (palette, format) => this._exportPalette(palette, format),
       pickFromDrawing: (of: ColourUse) => this.canvas?.pickColour(of),
       setUseFill: (useFill: boolean) => {
         this._state = { ...this._state, useFill };
@@ -5511,12 +5629,17 @@ export class DrawingApp extends LitElement {
     if (!found || dialog.busy) return;
     const { file, kind } = found, isLayer = dropped && kind === 'picture';
     if (this._state.childMode && dropped && !isLayer) return;
+    const only = candidates.length > 1 ? `Ketchup opens one file at a time: this is ${quoted(file.name)}.` : '';
+    // Of no drawing, so nothing that is so with this one matters.
+    if (kind === 'palette') {
+      this._say([await this._importPalettes(file), ...(only ? [only] : [])].join(' '));
+      return;
+    }
     const refusal = this._whyNotOpened(kind, isLayer);
     if (refusal) {
       this._say(refusal);
       return;
     }
-    const only = candidates.length > 1 ? `Ketchup opens one file at a time: this is ${quoted(file.name)}.` : '';
     if (!isLayer) {
       await this._openFile(file, kind as OpenedKind, only);
       return;
@@ -5530,7 +5653,7 @@ export class DrawingApp extends LitElement {
     let first: { file: File; kind: FileKind | null } | null = null;
     for (const candidate of files) {
       const file = 'getFile' in candidate ? await candidate.getFile() : candidate, kind = await fileKind(file);
-      if (kind === 'project' || kind === 'psd' || kind === 'picture') return { file, kind };
+      if (kind === 'project' || kind === 'psd' || kind === 'picture' || kind === 'palette') return { file, kind };
       first ??= { file, kind };
     }
     return first;
@@ -5946,6 +6069,21 @@ export class DrawingApp extends LitElement {
   private _markExported(file: Blob, mark: DocumentMark) {
     this._exportedDocument = mark;
     this._exportMarks.set(file, mark);
+  }
+
+  /**
+   * The person's palettes, beside the one that is always there. Set, they take
+   * the place of all there are: a site can offer its own colours, each as hex
+   * digits (`#12ab34`; what is no colour is left out). `palettes-change` tells
+   * that somebody has changed them here. Standalone there are none here before
+   * the colours are first opened.
+   */
+  get palettes(): { name: string; colours: string[] }[] {
+    return (this._palettes.list ?? []).map(({ name, colours }) => ({ name, colours: colours.map(({ hex }) => hex) }));
+  }
+
+  set palettes(palettes: readonly { name: string; colours: readonly string[] }[]) {
+    this._palettes.replace(palettes);
   }
 
   /** True when the document differs from the one opened or last saved (see `markSaved`). */
@@ -6532,6 +6670,8 @@ export class DrawingApp extends LitElement {
     window.addEventListener('storage', this._onTimeLapseSettings);
     window.addEventListener('storage', this._onGestureSettings);
     window.addEventListener('storage', this._onColourSettings);
+    window.addEventListener('storage', this._onPalettesStored);
+    void this._palettes.reread();
     // (Where nothing can be stored they are what they were as it was moved in the page.)
     const colours = this.embedded ? NO_COLOUR_SETTINGS : loadColourSettings();
     if (colours !== NO_COLOUR_SETTINGS) this._colours = colours;
@@ -6601,6 +6741,9 @@ export class DrawingApp extends LitElement {
       this._ownsBackend = !callerSupplied;
       this._autosave = !(this.embedded && !callerSupplied);
       this._projectService = new ProjectService(backend);
+      this._givePaletteStore(backend.palettes ?? new MemoryPaletteStore());
+      // A host may ask for them.
+      if (this.embedded) await this._palettes.load();
       // Custom brushes are the user's, not a project's: loaded before any
       // project, so a brush restored with a sampled tip finds it.
       let brushStore;
@@ -6697,6 +6840,7 @@ export class DrawingApp extends LitElement {
     window.removeEventListener('storage', this._onTimeLapseSettings);
     window.removeEventListener('storage', this._onGestureSettings);
     window.removeEventListener('storage', this._onColourSettings);
+    window.removeEventListener('storage', this._onPalettesStored);
     for (const type of ['pointerdown', 'click']) this.removeEventListener(type, this._onPressWhilePicking, true);
     this._focusOrigin.unlisten();
     this._stopTellingTimer();

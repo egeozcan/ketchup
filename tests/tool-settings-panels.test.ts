@@ -71,7 +71,7 @@ describe('Desktop settings bar panels', () => {
     const picker = root.querySelector<ColorPicker>('.color-panel color-picker')!;
     await picker.updateComplete;
     expect([picker.of, picker.both, root.querySelector('.color-trigger')!.getAttribute('aria-expanded')]).toEqual(['stroke', false, 'true']);
-    picker.shadowRoot!.querySelector('colour-swatches')!.dispatchEvent(new CustomEvent('take', { detail: '#33cc33' }));
+    picker.shadowRoot!.querySelector('palette-view')!.dispatchEvent(new CustomEvent('take', { detail: '#33cc33' }));
     expect(setStrokeColor).toHaveBeenCalledWith('#33cc33');
   });
 

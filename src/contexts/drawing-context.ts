@@ -1,6 +1,6 @@
 import { createContext } from '@lit/context';
 import type { DrawingState, ToolType } from '../types.js';
-import type { ProjectMeta, BrushTipMeta } from '../storage/types.js';
+import type { ProjectMeta, BrushTipMeta, Palette } from '../storage/types.js';
 import type { GuideSettings } from '../engine/guides.js';
 import type { SymmetrySettings } from '../engine/symmetry.js';
 import type { ColourUse } from '../components/colour-pick.js';
@@ -50,6 +50,18 @@ export interface DrawingContextValue {
   /** What this browser remembers of colours, whatever the drawing. */
   colours: ColourSettings;
   setColours: (change: Partial<ColourSettings>) => void;
+  /** The person's palettes, whatever the drawing, beside Basic; null until they have been read, which `loadPalettes` does. */
+  palettes: readonly Palette[] | null;
+  loadPalettes: () => void;
+  /** Adds palettes, or puts them in the place of those with their ids. They are there at once; resolves to why they can't stay, for people, or null. */
+  putPalettes: (palettes: readonly Palette[]) => Promise<string | null>;
+  deletePalette: (id: string) => Promise<string | null>;
+  /** Makes a palette of the colours in the drawing as it is on screen, or in a picture, and opens it. Resolves to what came of it, for people. */
+  paletteFrom: (picture: File | null) => Promise<string>;
+  /** Adds the palettes of a file and opens the first. Resolves to what came of it, for people. */
+  importPalettes: (file: File) => Promise<string>;
+  /** Hands the browser a file of one to download; resolves to why that couldn't be, or null. */
+  exportPalette: (palette: Palette, format: 'gpl' | 'ase') => Promise<string | null>;
   /** Has the next press on the canvas give the stroke or the fill its colour. Whoever asks closes the panel over the canvas first. */
   pickFromDrawing: (of: ColourUse) => void;
   setUseFill: (useFill: boolean) => void;

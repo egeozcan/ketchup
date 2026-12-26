@@ -12,7 +12,8 @@ import { NO_COLOUR_SETTINGS } from '../utils/colour-settings.js';
 import { focusEditor, leaveByEnter, selectWhenPressed } from '../utils/focus-editor.js';
 import { isForFocused } from '../utils/focus-origin.js';
 import type { ColourUse } from './colour-pick.js';
-import { BASIC_COLOURS } from './colour-swatches.js';
+import './colour-swatches.js';
+import './palette-view.js';
 import { toolIcons } from './tool-icons.js';
 
 /** The wheel, in CSS pixels: the ring's outer edge, how wide it is, and the side of the square in it. */
@@ -342,11 +343,24 @@ export class ColorPicker extends LitElement {
         flex: none;
         overflow: visible;
       }
+
+      palette-view {
+        --above: 8px;
+        --below: 12px;
+        margin-top: 2px;
+      }
     }
 
     :host([sheet]) .below {
       flex: none;
       overflow: visible;
+    }
+
+    :host([sheet]) palette-view {
+      --ground: #2c2c2c;
+      --above: 8px;
+      --below: 8px;
+      margin-top: 2px;
     }
 
     h3 {
@@ -807,8 +821,7 @@ export class ColorPicker extends LitElement {
             <h3 id="recent">Recent</h3>
             <colour-swatches role="group" aria-labelledby="recent" .colours=${recent} present=${hex} @take=${this._onTake}></colour-swatches>
           ` : nothing}
-          <h3 id="basic">Basic</h3>
-          <colour-swatches role="group" aria-labelledby="basic" .colours=${BASIC_COLOURS} present=${hex} @take=${this._onTake}></colour-swatches>
+          <palette-view present=${hex} @take=${this._onTake}></palette-view>
         </div>
       </div>
     `;

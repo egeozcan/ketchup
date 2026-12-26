@@ -86,7 +86,8 @@ async function open({ stroke = '#000000', fill = '#ff0000', of = 'stroke' as Col
       await drawn();
     },
     texts: () => [...root.querySelectorAll<HTMLElement>('.wheel input')].map(el => `${el.getAttribute('aria-label')} ${el.getAttribute('aria-valuetext')}`),
-    swatches: () => [...root.querySelectorAll('colour-swatches')] as ColourSwatches[],
+    /** The recent ones, if there are any, and those of the palette. */
+    swatches: () => [root, root.querySelector('palette-view')!.shadowRoot!].flatMap(within => [...within.querySelectorAll('colour-swatches')]) as ColourSwatches[],
   };
 }
 const middle = 132;
