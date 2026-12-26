@@ -130,27 +130,32 @@ describe('a project', () => {
     expect([viewOf(s).angle, viewOf(s).mirrored]).toEqual([0, false]);
   });
 
-  it('comes back from a file and a backup as it was seen, and to a host upright', async () => {
+  /** A project that is turned and mirrored, as it is stored. */
+  async function turned() {
     installPictures();
     const s = await begin();
     lay(s, placed({ zoom: 0.5, panX: 0, panY: 0, angle: -17.5, mirrored: true }, { x: 1300, y: 900 }, middle()));
     await s.save();
-    const left = viewOf(s), stored = await storedContents(s.backend, s.app._currentProject.id);
-    const { state } = (await s.app._liveContents()).contents;
+    return { s, left: viewOf(s), stored: await storedContents(s.backend, s.app._currentProject.id) };
+  }
+
+  it('comes back from a file and a backup as it was seen', async () => {
+    const { s, left, stored } = await turned(), { state } = (await s.app._liveContents()).contents;
     expect(state.viewTurn).toEqual(stored.state.viewTurn);
     const { file } = await writeBackup([stored], { brushes: noBrushes(), blobs: new Map(), unread: [] });
     const restored = await (await openKetchupFile(file) as KetchupBackup).projects[0].read();
     expect(viewOfRecord(restored.state)).toEqual(left);
 
-    const copy = new File([await writeKetchupFile(stored)], 'Copy.ketchup');
-    await s.app.openFiles([copy]);
+    await s.app.openFiles([new File([await writeKetchupFile(stored)], 'Copy.ketchup')]);
     await s.opened();
     expect(s.name()).toBe('Large 2');
     expect(viewOf(s)).toEqual(left);
+  });
 
-    const host = await start();
+  it('comes to a host from a file upright', async () => {
+    const { stored } = await turned(), host = await start();
     host.context().viewCommand('turn-right');
-    await host.app.openProject(copy);
+    await host.app.openProject(new File([await writeKetchupFile(stored)], 'Copy.ketchup'));
     expect([viewOf(host).angle, viewOf(host).mirrored, host.app.modified]).toEqual([0, false, false]);
   });
 
