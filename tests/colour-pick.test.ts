@@ -357,6 +357,25 @@ describe('by keyboard', () => {
   });
 });
 
+it.each(['rectangle', 'crop', 'text', 'move'] as ToolType[])('the ring of the brush goes as %s is chosen by key, and while a colour is being picked', async tool => {
+  const s = await editor(), ring = vi.spyOn(s.c, '_renderBrushCursor'), clear = vi.spyOn(s.c, '_clearPreview');
+  s.c._pointerOnCanvas = true;
+  s.send('Move', 50, 50);
+  expect(ring).toHaveBeenCalledTimes(1);
+  s.pick();
+  s.send('Move', 60, 50);
+  s.c.willUpdate(new Map());
+  expect(ring).toHaveBeenCalledTimes(1);
+  s.key('Escape');
+  expect(ring).toHaveBeenCalledTimes(2);
+  s.tool(tool);
+  clear.mockClear();
+  s.c.willUpdate(new Map());
+  s.c.willUpdate(new Map());
+  // Once, and never again for nothing.
+  expect([ring.mock.calls.length, clear.mock.calls.length]).toEqual([2, 1]);
+});
+
 describe('the recent colours', () => {
   const recent = (s: Awaited<ReturnType<typeof editor>>): string[] => s.app._colours.recent;
   /** (This canvas draws no paths.) */

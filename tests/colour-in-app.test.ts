@@ -206,6 +206,22 @@ describe('while a colour is being picked', () => {
     expect([s.app._state.activeTool, s.canvas.isPicking]).toEqual(['move', false]);
   });
 
+  it('a button that was reached by other ways than a press has Enter and Space, with a float too', async () => {
+    const s = await open();
+    for (let i = 0; i < 9; i++) s.draw(i);
+    s.canvas.selectAll();
+    s.canvas._liftSelection();
+    s.context().setTool('move');
+    s.context().pickFromDrawing('stroke');
+    await s.drawn();
+    s.canvas.shadowRoot.querySelector('.selection-chip button').focus();
+    for (const name of ['Enter', ' ']) expect([(await s.key(name)).defaultPrevented, s.canvas.isPicking, s.canvas.isTransformActive()]).toEqual([false, true, true]);
+    // The browser presses it.
+    s.focused().click();
+    await s.drawn();
+    expect([s.canvas.isPicking, s.canvas.isTransformActive(), s.focused()]).toEqual([false, true, s.app]);
+  });
+
   it('with text open Space is the canvas\'s, not a character', async () => {
     const s = await open();
     await s.tool('text');

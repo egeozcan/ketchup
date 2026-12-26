@@ -827,6 +827,8 @@ export class DrawingCanvas extends LitElement {
   private _lastPointerScreenX = 0;
   private _lastPointerScreenY = 0;
   private _pointerOnCanvas = false;
+  /** The ring of the brush, or the stamp under the pointer, may be on the preview canvas. */
+  private _cursorDrawn = false;
 
   /** When and where ✓/✗ last ended a float, to ignore the second press of a double-click. */
   private _floatButtonEnd: { time: number; x: number; y: number } | null = null;
@@ -2605,6 +2607,7 @@ export class DrawingCanvas extends LitElement {
     const ctx = this.previewCanvas?.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, this._vw, this._vh);
+    this._cursorDrawn = false;
     this._freeLimitedView();
     this._drawOverlays(ctx);
   }
@@ -4970,7 +4973,7 @@ export class DrawingCanvas extends LitElement {
   public onPickKey(e: KeyboardEvent): boolean {
     if (!this._pick.on) return false;
     const from = e.composedPath()[0], command = e.ctrlKey || e.metaKey;
-    // A button that somebody went to by other ways than a press has them.
+    // A button that somebody went to by other ways than a press, its Cancel say, has them.
     if (isForFocused(e) && (e.key === 'Enter' || e.key === ' ')) return false;
     if (!command && !e.altKey) {
       if (e.key === 'Enter') {
@@ -5282,6 +5285,7 @@ export class DrawingCanvas extends LitElement {
         return;
       }
 
+      this._cursorDrawn = !this._drawing;
       if (activeTool === 'stamp') {
         this._renderStampCursor();
       } else if (!this._drawing) {
@@ -5291,8 +5295,8 @@ export class DrawingCanvas extends LitElement {
       }
     } else if (activeTool === 'select') {
       this._clearPreview();
-    } else if (this._guidesKey || this._overlayKey || this._symmetryOverlay.visible || activeTool === 'fill') {
-      // (Fill has its rings to clear even when no guides show.)
+    } else if (this._guidesKey || this._overlayKey || this._symmetryOverlay.visible || activeTool === 'fill' || this._cursorDrawn) {
+      // (Fill has its rings to clear even when no guides show, and the ring of the brush is there until another tool comes.)
       // The guides come and go with the shape tools too, under the shape being drawn.
       if (this._drawing && this._shapeTo && isShapeTool(activeTool)) this._renderShapePreview(activeTool, this._shapeTo);
       else this._clearPreview();

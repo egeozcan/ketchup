@@ -3317,6 +3317,10 @@ export class DrawingApp extends LitElement {
       e.preventDefault();
       return;
     }
+    // A button that Tab or the like went to has Enter and Space, or Bold couldn't be had by key.
+    const presses = isForFocused(e) && (e.key === 'Enter' || e.key === ' ');
+    // (One then is the pick's own Cancel, and Enter isn't for a float.)
+    if (presses && this.canvas?.isPicking) return;
     const projectCommand = this.embedded ? undefined : projectCommandForKey(e);
     if (projectCommand) {
       // These need no document that can be edited. A held key is one press.
@@ -3355,8 +3359,6 @@ export class DrawingApp extends LitElement {
     const moving = ['Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key);
     // (Alt with Backspace or Delete takes off a word on a Mac.)
     const plain = !e.altKey || e.key === 'Backspace' || e.key === 'Delete';
-    // A button that Tab or the like went to has Enter and Space, or Bold couldn't be had by key.
-    const presses = isForFocused(e) && (e.key === 'Enter' || e.key === ' ');
     if (!e.ctrlKey && !e.metaKey && plain && !presses && (typing || (moving && !usesKeys)) && !this.canvas?.isPicking
       && this.canvas?.focusText?.()) {
       return;
