@@ -4846,9 +4846,10 @@ export class DrawingApp extends LitElement {
   }
 
   /** Remembers what is recorded until then: only that goes where the answer is no, and nothing that came with a drawing from a file or was there before. */
-  private _noteUnanswered({ projectId, ownFrom }: TimeLapseRecorder) {
+  private _noteUnanswered({ projectId, ownFrom, hasUnstored }: TimeLapseRecorder) {
     const { unanswered } = this._timeLapseSettings;
-    if (this._knowsOfRecording || unanswered?.[projectId]) return;
+    // (Of a drawing that is only looked at nothing will be stored.)
+    if (this._knowsOfRecording || unanswered?.[projectId] || !hasUnstored) return;
     this._setTimeLapse({ unanswered: { ...unanswered, [projectId]: ownFrom } });
   }
 
@@ -4911,11 +4912,16 @@ export class DrawingApp extends LitElement {
     });
   }
 
+  /** Whether that question has been open in more drawings than this one, whose recordings go with the answer no. */
+  private _asksOfOthers(): boolean {
+    return Object.keys(this._timeLapseSettings.unanswered ?? {}).some(id => id !== this._currentProject?.id);
+  }
+
   private _answerRecording(goesOn: boolean) {
-    const { unanswered } = this._timeLapseSettings;
+    const { unanswered } = this._timeLapseSettings, others = this._asksOfOthers();
     this._answered(goesOn ? {} : { record: false });
     if (goesOn) return;
-    this._say(`Not recording, and what was recorded since you were asked is deleted. You can turn it on under Time-lapse in the ${this._menuOfProjects} menu.`);
+    this._say(`Not recording, and what was recorded before you answered is deleted${others ? ', in other drawings too' : ''}. You can turn it on under Time-lapse in the ${this._menuOfProjects} menu.`);
     void this._forgetRecordings(unanswered ?? {});
   }
 
@@ -6865,7 +6871,7 @@ export class DrawingApp extends LitElement {
               ` : ''}
               ${this._tellsOfRecording ? html`
                 <div class="notice telling" role="status">
-                  <span>Ketchup records how you draw, so that you can watch it again or share it as a video: under Time-lapse in the ${this._menuOfProjects} menu. The recording stays on this device.</span>
+                  <span>Ketchup records how you draw, to watch again or share as a video: under Time-lapse in the ${this._menuOfProjects} menu. It stays on this device. \u201cDon't record\u201d also deletes what was recorded so far${this._asksOfOthers() ? ', in other drawings too' : ''}.</span>
                   <div class="save-actions">
                     <button class="notice-action" @click=${() => this._answerRecording(true)}>OK</button>
                     <button class="notice-action" @click=${() => this._answerRecording(false)}>Don't record</button>

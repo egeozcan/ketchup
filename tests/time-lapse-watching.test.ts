@@ -38,6 +38,9 @@ describe('the first notice', () => {
   it('comes with the first step, not under a hand that draws, and nothing is stored until it is on screen', async () => {
     const backend = await backendOf(), write = vi.spyOn(backend.timeLapses!, 'write'), s = await start(backend);
     await firstPicture(s);
+    // (Nothing goes of a drawing that nobody drew on, so that isn't one of the others.)
+    await s.create('Dragon');
+    await firstPicture(s);
     await s.save();
     await later(30);
     expect([told(s), write.mock.calls.length]).toEqual([null, 0]);
@@ -52,7 +55,7 @@ describe('the first notice', () => {
     expect([told(s), write.mock.calls.length]).toEqual([null, 0]);
     held.mockReturnValue(false);
     await vi.waitFor(() => expect(told(s)).not.toBeNull(), { timeout: 3000 });
-    expect(told(s)!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Ketchup records how you draw, so that you can watch it again or share it as a video: under Time-lapse in the project menu. The recording stays on this device. OK Don\'t record');
+    expect(told(s)!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Ketchup records how you draw, to watch again or share as a video: under Time-lapse in the project menu. It stays on this device. “Don\'t record” also deletes what was recorded so far. OK Don\'t record');
     await vi.waitFor(async () => expect(await headers(backend)).toEqual([{ on: true, frames: [2] }]));
     // It stays until it is answered, and the drawing goes on.
     s.draw(2);
@@ -164,12 +167,14 @@ describe('the first notice', () => {
     await drawnAndTold(s, 2);
     await s.save();
     expect(await headers(backend)).toEqual([{ on: true, frames: [2] }, { on: true, frames: [2] }]);
+    // It says beforehand whose go.
+    expect(told(s)!.textContent).toContain('“Don\'t record” also deletes what was recorded so far, in other drawings too.');
     const say = vi.spyOn(s.app, '_say');
     press(s, 'Don\'t record');
     await vi.waitFor(async () => expect(await headers(backend)).toEqual([{ on: false, frames: [] }]));
     await s.app.updateComplete;
     expect([told(s), settings().record, settings().told]).toEqual([null, false, true]);
-    expect(say.mock.calls).toEqual([['Not recording, and what was recorded since you were asked is deleted. You can turn it on under Time-lapse in the project menu.']]);
+    expect(say.mock.calls).toEqual([['Not recording, and what was recorded before you answered is deleted, in other drawings too. You can turn it on under Time-lapse in the project menu.']]);
     expect(s.notice()!.textContent).toContain('Not recording,');
     // From then on nothing is, in this drawing, in one that was there before, or in a new one.
     for (const where of ['Dragon', 'Older', 'New']) {
