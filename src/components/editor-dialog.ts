@@ -263,7 +263,7 @@ export abstract class EditorDialog extends LitElement {
       height: 100%;
       border-radius: inherit;
       background: #5b8cf7;
-      transition: width 0.15s linear;
+      /* No transition: each new number would begin it anew, and the bar stay behind until the last. */
     }
 
     @media (max-width: 800px), (max-height: 500px), (pointer: coarse) {
