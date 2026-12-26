@@ -34,14 +34,19 @@ describe('IndexedDB upgrade to the current format', () => {
     for (const b of backends.splice(0)) await b.dispose();
   });
 
-  it.each([4, 8, 9, 10])('opens a v%i database with projects in it and loads them at the current version', async version => {
+  it.each([4, 8, 9, 10, 11])('opens a v%i database with projects in it and loads them at the current version', async version => {
     const name = 'upgrade-v' + version + '-' + Math.random();
     // Simulate the open call of the older build for the fixture only.
     const open = indexedDB.open.bind(indexedDB);
     vi.spyOn(indexedDB, 'open').mockImplementationOnce(db => open(db, version));
+    const { createObjectStore } = IDBDatabase.prototype;
+    const stores = vi.spyOn(IDBDatabase.prototype, 'createObjectStore').mockImplementation(function (this: IDBDatabase, store, options) {
+      return store.startsWith('time-lapse') ? null! : createObjectStore.call(this, store, options);
+    });
     const old = new IndexedDBBackend({ dbName: name });
     backends.push(old);
     await old.init();
+    stores.mockRestore();
     const project = await old.projects.create({ name: 'Old', thumbnailRef: null });
     const { app: oldApp } = appOn(old, [patch(1), patch(2), patch(3)], 1);
     (oldApp as any)._currentProject = project;
@@ -56,8 +61,9 @@ describe('IndexedDB upgrade to the current format', () => {
     const current = new IndexedDBBackend({ dbName: name, version: 10 });
     backends.push(current);
     await current.init();
-    expect(await versionOf(name)).toBe(11);
+    expect(await versionOf(name)).toBe(12);
     expect((await current.projects.list()).map(p => p.name)).toEqual(['Old']);
+    expect([await current.timeLapses.headers(), await current.timeLapses.record(project.id, 0)]).toEqual([[], null]);
 
     const { app, canvas } = appOn(current, [], -1, 'fresh');
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -78,9 +84,11 @@ describe('IndexedDB upgrade to the current format', () => {
     await current.projects.create({ name: 'New', thumbnailRef: null });
     await current.dispose();
 
-    // v5 cannot read alpha-lock history, v8 cannot replay sparse layer overlays
-    // and v9 would drop a selection step with everything older.
-    for (const version of [4, 5, 6, 7, 8, 9]) {
+    // v5 cannot read alpha-lock history, v8 cannot replay sparse layer
+    // overlays, v9 would drop a selection step with everything older, and v11
+    // would draw on without recording it and leave a deleted project's
+    // time-lapse behind.
+    for (const version of [4, 5, 6, 7, 8, 9, 10, 11]) {
       const opened = await new Promise<string>(resolve => {
         const req = indexedDB.open(name, version);
         req.onsuccess = () => { req.result.close(); resolve('opened'); };

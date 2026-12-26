@@ -253,6 +253,18 @@ export abstract class EditorDialog extends LitElement {
       color: #eee;
       font-weight: 600;
     }
+    .bar {
+      height: 0.375rem;
+      overflow: hidden;
+      border-radius: 0.1875rem;
+      background: #1e1e1e;
+    }
+    .bar div {
+      height: 100%;
+      border-radius: inherit;
+      background: #5b8cf7;
+      /* No transition: each new number would begin it anew, and the bar stay behind until the last. */
+    }
 
     @media (max-width: 800px), (max-height: 500px), (pointer: coarse) {
       footer button,
@@ -338,6 +350,11 @@ export abstract class EditorDialog extends LitElement {
   /** Does what the form says and closes it, or says why it can't. */
   protected abstract _apply(): void;
 
+  /** Whether it has a use of its own for a key, wherever in it that was pressed, which it does then. */
+  protected _takesKey(_e: KeyboardEvent): boolean {
+    return false;
+  }
+
   protected _show() {
     this._failure = null;
     this._open = true;
@@ -405,14 +422,15 @@ export abstract class EditorDialog extends LitElement {
   private _onKeydown = (e: KeyboardEvent) => {
     // Typed here, a key is no shortcut of the app's or its host's.
     e.stopPropagation();
+    if (this._takesKey(e)) e.preventDefault();
     if (e.key !== 'Enter') return;
     // A held key (from the menu that opened it, say) presses nothing, a focused button included.
     if (e.repeat) e.preventDefault();
     // Nor does one that ends an IME composition; Safari sends that one after the composition, as key 229.
     if (e.repeat || e.isComposing || e.keyCode === 229) return;
-    const target = e.composedPath()[0];
-    // A button does its own thing; a radio's is done by selecting it.
-    if (target instanceof HTMLButtonElement && target.getAttribute('role') !== 'radio') return;
+    const target = e.composedPath()[0] as HTMLElement;
+    // A button does its own thing, and so does what unfolds a part; a radio's is done by selecting it.
+    if (target.localName === 'summary' || (target instanceof HTMLButtonElement && target.getAttribute('role') !== 'radio')) return;
     e.preventDefault();
     this._apply();
   };
@@ -438,6 +456,15 @@ export abstract class EditorDialog extends LitElement {
     return html`<button type="button" class="swap" aria-label="Swap width and height" title="Swap width and height" @click=${swap}>
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4L3 8l4 4M3 8h18M17 12l4 4-4 4M21 16H3"/></svg>
     </button>`;
+  }
+
+  /** How far something is that takes long. */
+  protected _renderBar(label: string, share: number) {
+    return html`
+      <div class="bar" role="progressbar" aria-label=${label} aria-valuemin="0" aria-valuemax="100" aria-valuenow=${Math.round(share * 100)}>
+        <div style="width: ${share * 100}%"></div>
+      </div>
+    `;
   }
 
   /** The dialog around `body`; `apply` labels the button that goes ahead, or is all the buttons there are. */

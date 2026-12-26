@@ -2,7 +2,7 @@ import { html, css, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import { brushesAdded, countOf, sizeOfChoice, summaryOf, type RestoreChoice, type Restored } from '../files/backup.js';
-import { brushesNotRestored, cannotBeRestored, mayNotFit, withoutFeatures } from '../files/file-problem.js';
+import { NO_ROOM_FOR_TIME_LAPSE, brushesNotRestored, cannotBeRestored, mayNotFit, withoutFeatures } from '../files/file-problem.js';
 import type { BackupProject, KetchupBackup } from '../files/ketchup-file.js';
 import type { FileQuestion } from '../files/open-file.js';
 import type { PsdReport, PsdWay } from '../files/open-psd.js';
@@ -72,18 +72,6 @@ export class OpenFileDialog extends EditorDialog {
     }
     p + p {
       margin-top: 0.75rem;
-    }
-    .bar {
-      height: 0.375rem;
-      overflow: hidden;
-      border-radius: 0.1875rem;
-      background: #1e1e1e;
-    }
-    .bar div {
-      height: 100%;
-      border-radius: inherit;
-      background: #5b8cf7;
-      transition: width 0.15s linear;
     }
     .step {
       min-height: 1.4em;
@@ -281,11 +269,15 @@ export class OpenFileDialog extends EditorDialog {
     if (!this._reading) return Promise.resolve(false);
     this._question = question;
     this._showNow();
+    // What had the focus gives way to the question, and that to what was there.
+    const takeFocus = () => { void this.updateComplete.then(() => { if (this.open) this._takeFocus(); }); };
+    takeFocus();
     return new Promise(resolve => {
       this._answer = goOn => {
         this._answer = null;
         this._question = null;
         resolve(goOn);
+        takeFocus();
       };
     });
   }
@@ -443,8 +435,12 @@ export class OpenFileDialog extends EditorDialog {
     reading?.abort();
   }
 
-  /** While projects are restored it says how many are by then. */
+  /** While projects are restored it says how many are by then; what is asked meanwhile is only answered. */
   protected override _cancel() {
+    if (this._offer && this._answer) {
+      this._answer(false);
+      return;
+    }
     if (!this._reading || !this._offer || this._chosen) {
       this._close();
       return;
@@ -526,9 +522,7 @@ export class OpenFileDialog extends EditorDialog {
         <button type="button" class="primary" @click=${() => this._apply()}>Open</button>` : closeAlone);
     }
     return face(html`
-      <div class="bar" role="progressbar" aria-label=${this._title} aria-valuemin="0" aria-valuemax="100" aria-valuenow=${Math.round(this._share * 100)}>
-        <div style="width: ${this._share * 100}%"></div>
-      </div>
+      ${this._renderBar(this._title, this._share)}
       <p class="step" aria-hidden="true">${this._step}</p>
     `, html`<button type="button" class="cancel" aria-disabled=${this._isStopping} @click=${() => this._cancel()}>${this._isStopping ? 'Stopping\u2026' : 'Cancel'}</button>`);
   }
@@ -594,7 +588,7 @@ export class OpenFileDialog extends EditorDialog {
   }
 
   private _renderRestored({ projects, failed, wanted, brushes, brushesLeftOut, ended }: Restored) {
-    const row = (picture: Blob | null, name: string, note: string | null, button: TemplateResult | '') => html`
+    const row = (picture: Blob | null, name: string, note: string, button: TemplateResult | '') => html`
       <li class="row done">
         ${this._renderPicture(picture)}
         <span>
@@ -609,7 +603,9 @@ export class OpenFileDialog extends EditorDialog {
       ${brushesLeftOut.length ? html`<p class="damaged">${brushesNotRestored(brushesLeftOut)}</p>` : ''}
       ${failed.length || projects.length ? html`<ul @keydown=${this._onListKeydown}>
         ${failed.map(({ thumbnail, name, why }) => row(thumbnail, name, `Not restored. ${why}`, ''))}
-        ${projects.map(({ id, thumbnail, name, damage }) => row(thumbnail, name, damage && `Part of it was damaged. ${damage}`, html`
+        ${projects.map(({ id, thumbnail, name, damage, lacksTimeLapse }) => row(thumbnail, name, [
+          ...(damage ? [`Part of it was damaged. ${damage}`] : []), ...(lacksTimeLapse ? [NO_ROOM_FOR_TIME_LAPSE] : []),
+        ].join(' '), html`
           <button type="button" class="open stop" aria-label=${`Open ${name}`} @click=${() => {
             const open = this._openRestored;
             this._close();

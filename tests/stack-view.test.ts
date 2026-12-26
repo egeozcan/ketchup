@@ -62,6 +62,7 @@ function view(layers: Layer[], { side = 1024, scale = 1, visible = page(side) } 
     /** What is live as it would be committed, where that is another thing than what is quick to make. */
     exact: null as LiveContent | null,
     changed: vi.fn(),
+    onWhole: vi.fn(),
   };
   const asked: StackViewHost = {
     layers: () => host.layers,
@@ -72,6 +73,7 @@ function view(layers: Layer[], { side = 1024, scale = 1, visible = page(side) } 
     held: () => host.isHeld,
     stroking: () => host.isStroking,
     changed: host.changed,
+    onWhole: host.onWhole,
   };
   const stack = new StackView(asked), shown = vi.fn();
   const ctx = new Proxy({ drawImage: shown } as any, { get: (target, prop) => target[prop] ?? (() => undefined) }) as CanvasRenderingContext2D;
@@ -785,6 +787,29 @@ describe('the picture for others', () => {
     expect(v.made()).toEqual([{ scale: 1, rect: at(5, 6, 7, 8), items: 2, onBase: false }]);
     // Still out of date.
     expect(area(v.redone())).toBe(1024 * 1024);
+  });
+
+  it('is given as it is only where that is right, and says when all of a large one is', () => {
+    const v = view(two());
+    expect(v.stack.drawMade(v.ctx, at(5, 6, 7, 8))).toBe(false);
+    v.draw();
+    v.made();
+    expect(v.stack.drawMade(v.ctx, at(5, 6, 7, 8))).toBe(true);
+    v.edit('b', [at(300, 300, 10, 10)]);
+    expect(v.stack.drawMade(v.ctx, at(300, 300, 100, 100))).toBe(false);
+    expect(v.stack.drawMade(v.ctx, at(600, 300, 100, 100))).toBe(true);
+    expect(v.made()).toEqual([]);
+    // What is made at once needs no telling.
+    v.draw();
+    expect(v.host.onWhole).not.toHaveBeenCalled();
+    // One that follows bit by bit does, once at its end.
+    const layers = [0, 1, 2, 3, 4, 5].map(i => makeLayer(1, 1, { id: `l${i}`, ...(i === 5 ? multiply : {}) })), large = view(layers, { side: 4096, scale: 0.2 });
+    large.draw();
+    expect(large.stack.drawMade(large.ctx, page(4096))).toBe(false);
+    expect(large.host.onWhole).not.toHaveBeenCalled();
+    large.finish();
+    expect(large.host.onWhole).toHaveBeenCalledTimes(1);
+    expect(large.stack.drawMade(large.ctx, page(4096))).toBe(true);
   });
 
   it('is given small from the full one if that is right, else from reduced layers', () => {

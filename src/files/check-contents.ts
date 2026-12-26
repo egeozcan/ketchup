@@ -3,9 +3,10 @@
 
 import { PixelDecodeError, checkImage, decodePicture, imageDataToBlob } from '../utils/canvas-helpers.js';
 import { checkMask } from '../utils/mask-codec.js';
-import { mapBlobRefs, newBlobRef, noBrushes, withoutUnnamed, type BlobPlace, type ProjectContents } from '../utils/project-contents.js';
+import { mapBlobRefs, newBlobRef, noBrushes, withoutUnnamed, type BlobPlace, type ProjectContents, type StoredTimeLapse } from '../utils/project-contents.js';
 import { Slices, type SliceOptions } from '../utils/slices.js';
 import type { BlobRef } from '../storage/types.js';
+import { hasFrame } from '../time-lapse/frame.js';
 import { DAMAGED, FileProblem, listed, quoted } from './file-problem.js';
 import { pictureSize, storedImageSize } from './sniff.js';
 
@@ -14,23 +15,24 @@ export const MAX_STAMP_BYTES = 10 * 1024 * 1024, MAX_STAMP_SIDE = 4096;
 
 /** A part of a project that can't be read. */
 export interface DamagedPart {
-  kind: 'layer' | 'mask' | 'selection' | 'stamp' | 'brush';
-  /** Of the layer whose pixels or mask it is, or of the brush. */
+  kind: 'layer' | 'mask' | 'selection' | 'stamp' | 'brush' | 'time-lapse';
+  /** Of the layer whose pixels or mask it is, or of the brush; of a time-lapse how much of it that is, in words. */
   name: string;
   /** The blobs of it that are damaged. */
   refs: ReadonlySet<BlobRef>;
 }
 
-const PART_OF: Record<Exclude<BlobPlace['kind'], 'thumbnail'>, DamagedPart['kind']> = {
+const PART_OF: Record<Exclude<BlobPlace['kind'], 'thumbnail' | 'time-lapse'>, DamagedPart['kind']> = {
   image: 'layer', patch: 'layer', mask: 'mask', selection: 'selection', stamp: 'stamp', tip: 'brush', pattern: 'brush',
 };
 
 /**
  * Decodes each blob once, one after another and in slices, and keeps nothing
  * of it. The parts that are damaged come back, in the order they have in the
- * drawing; a thumbnail isn't looked at, as the next save makes another. A
- * project of which no layer's pixels can be read is a `FileProblem`. Of
- * progress it tells in layers.
+ * drawing; a thumbnail isn't looked at, as the next save makes another, and of
+ * a time-lapse only whether there is anything in it (`lostRecording`). A project
+ * of which no layer's pixels can be read is a `FileProblem`. Of progress it
+ * tells in layers.
  */
 export async function checkContents(contents: ProjectContents, options: SliceOptions = {}): Promise<DamagedPart[]> {
   const slices = new Slices(options), { layers } = contents.state;
@@ -48,7 +50,7 @@ export async function checkContents(contents: ProjectContents, options: SliceOpt
   };
   for (const { ref, place } of blobs) {
     const { kind, at, size } = place;
-    if (kind === 'thumbnail') continue;
+    if (kind === 'thumbnail' || kind === 'time-lapse') continue;
     const isOfLayer = kind === 'image' || kind === 'patch' || kind === 'mask';
     tell(isOfLayer ? at : layers.length);
     const key = [ref, kind === 'patch' ? 'image' : kind, size?.width, size?.height].join(' ');
@@ -62,10 +64,22 @@ export async function checkContents(contents: ProjectContents, options: SliceOpt
     parts.get(part)!.refs.add(ref);
   }
   tell(layers.length);
-  const damaged = [...parts.values()];
+  const recording = contents.timeLapse && await lostRecording(contents.timeLapse, contents.blobs, slices);
+  const damaged = [...parts.values(), ...(recording ? [recording] : [])];
   const lost = blobs.filter(({ ref, place }) => place.kind === 'image' && parts.get(`layer ${place.at}`));
   if (lost.length === blobs.filter(({ place }) => place.kind === 'image').length) throw new FileProblem(DAMAGED);
   return damaged;
+}
+
+/** What there is to say of a recording: that records are lost of which there is nothing to watch. One that has something ends where it is damaged, and the viewer says so. */
+async function lostRecording({ records, isDamaged }: StoredTimeLapse, blobs: ReadonlyMap<BlobRef, Blob>, slices: Slices): Promise<DamagedPart | null> {
+  const refs = new Set<BlobRef>();
+  for (const { blobRef } of records) {
+    if (!await hasFrame(blobs.get(blobRef)!)) refs.add(blobRef);
+    await slices.pause();
+  }
+  if (!isDamaged && refs.size === 0) return null;
+  return { kind: 'time-lapse', name: refs.size < records.length ? 'a part of the time-lapse' : 'the time-lapse', refs };
 }
 
 /** Whether a blob is what its place says. That it can't be read at all just now, or not by this browser, is an error. */
@@ -99,11 +113,11 @@ async function canBeRead(blob: Blob, { kind, size }: BlobPlace): Promise<boolean
  */
 export async function withoutParts(contents: ProjectContents, parts: readonly DamagedPart[]): Promise<ProjectContents> {
   const refsOf = (...kinds: DamagedPart['kind'][]) => new Set(parts.filter(({ kind }) => kinds.includes(kind)).flatMap(({ refs }) => [...refs]));
-  const pixels = refsOf('layer'), masks = refsOf('mask'), others = refsOf('selection', 'stamp');
+  const pixels = refsOf('layer'), masks = refsOf('mask'), others = refsOf('selection', 'stamp', 'time-lapse');
   const isGone = (refs: Set<BlobRef>, ref: BlobRef | undefined) => ref !== undefined && refs.has(ref);
   // A single pixel does: what a layer's image doesn't reach is see-through.
   const blank = newBlobRef(), blobs = new Map(contents.blobs).set(blank, await imageDataToBlob(new ImageData(1, 1)));
-  const { selection, ...state } = contents.state;
+  const { selection, ...state } = contents.state, { on, records = [] } = contents.timeLapse ?? {}, left = records.filter(({ blobRef }) => !isGone(others, blobRef));
   return withoutUnnamed({
     ...contents, blobs,
     state: {
@@ -120,18 +134,21 @@ export async function withoutParts(contents: ProjectContents, parts: readonly Da
     },
     stamps: contents.stamps.filter(({ blobRef }) => !isGone(others, blobRef)),
     brushes: parts.some(({ kind }) => kind === 'brush') ? noBrushes() : contents.brushes,
+    timeLapse: on === false || left.length ? { version: 1, ...(on === false ? { on } : {}), records: left } : null,
   });
 }
 
 const namesOf = (parts: readonly DamagedPart[], kind: DamagedPart['kind']) => parts.filter(part => part.kind === kind).map(({ name }) => quoted(name));
+const recordingsIn = (parts: readonly DamagedPart[]) => parts.filter(({ kind }) => kind === 'time-lapse').map(({ name }) => name);
 
 /** What a project is, or `will` be, like without its damaged parts, as a sentence: "The layer "Ink" will be empty, what was selected is missing." */
 export function whatIsLost(parts: readonly DamagedPart[], tense: 'will' | 'is' = 'will'): string {
-  const layers = namesOf(parts, 'layer'), others = parts.filter(({ kind }) => kind !== 'layer');
+  const layers = namesOf(parts, 'layer'), recordings = recordingsIn(parts), others = parts.filter(({ kind }) => kind !== 'layer' && kind !== 'time-lapse');
   const kinds = new Set(others.map(({ kind }) => kind)).size, stamps = namesOf(others, 'stamp').length;
   const said = [
     ...(layers.length ? [`the ${layers.length > 1 ? 'layers' : 'layer'} ${listed(layers)} ${tense === 'will' ? 'will be' : layers.length > 1 ? 'are' : 'is'} empty`] : []),
     ...(others.length ? [`${describeParts(others)} ${kinds > 1 || stamps > 1 ? 'are' : 'is'} missing`] : []),
+    ...recordings.map(name => `${name} can't be read`),
   ].join(', ');
   return `${said[0].toUpperCase()}${said.slice(1)}.`;
 }
@@ -146,5 +163,6 @@ export function describeParts(parts: readonly DamagedPart[]): string {
     ...(of('selection').length ? ['what was selected'] : []),
     ...(stamps ? [stamps > 1 ? `${stamps} recent stamps` : 'a recent stamp'] : []),
     ...(brush ? [`the brush ${brush}`] : []),
+    ...recordingsIn(parts),
   ]);
 }

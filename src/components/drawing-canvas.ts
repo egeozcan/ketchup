@@ -35,6 +35,8 @@ import { snapshotLayer } from '../utils/layer-snapshot.js';
 import type { LiveContent, LivePart } from '../engine/stack-source.js';
 import type { PsdDrawing } from '../engine/psd/index.js';
 import { StackView } from './stack-view.js';
+import { STACK_TILE, partOfLayer, tilesOf } from '../engine/stack-renderer.js';
+import { strokePaths, type StrokePath, type StrokeTrace } from '../time-lapse/stroke-path.js';
 import { DEFAULT_FILL_TOLERANCE, layerPixels } from '../tools/fill.js';
 import type { SelectMode } from '../tools/selection-options.js';
 import { flattenedPixels } from '../tools/wand.js';
@@ -510,6 +512,11 @@ export class DrawingCanvas extends LitElement {
   private _engine = new StampStrokeEngine();
   /** The transforms the stroke or shape under way is laid under, as symmetry was when it began. */
   private _strokeSymmetry: SymmetryTransform[] = [];
+  /** Gives what follows a stroke's way for the drawing's recording, or null; none without a recorder. */
+  newTrace: (() => StrokeTrace | null) | null = null;
+  /** That of the stroke under way, and the way it took, until its step is recorded. */
+  private _trace: StrokeTrace | null = null;
+  private _strokePath: StrokePath | null = null;
   /** What the stroke or shape under way is limited by, as it was selected when it began. */
   private _strokeLimit: MaskLimit | null = null;
   /** Where a shape being drawn has got to, to draw its preview again when the view moves. */
@@ -575,9 +582,10 @@ export class DrawingCanvas extends LitElement {
     revision: id => this.getLayerRevision(id),
     editsSince: (id, revision) => this.getEditsSince(id, revision),
     live: exact => this._liveContent(exact),
-    held: () => this._pointers.size > 0 || this._heldPointers.any,
+    held: () => this.isHeld,
     stroking: () => this._drawing && this._engine.getStrokePreview() !== null,
     changed: () => this.scheduleComposite(false),
+    onWhole: () => { this.dispatchEvent(new Event('picture-whole')); },
   });
   /** The group for which the picture is kept, though its layers may be flat now, until another layer is active. */
   private _pictureFor: string | null = null;
@@ -1457,10 +1465,12 @@ export class DrawingCanvas extends LitElement {
   /** Records what has been drawn on a target, and has the layer keep its mask as that leaves it. */
   private _pushPatches(target: Target, [first, ...parts]: Pick<PatchStep, 'x' | 'y' | 'before' | 'after'>[], selection?: SelectionChange, mask?: MaskChange) {
     this._keepMask(target);
-    this._pushHistoryEntry({
+    const entry: HistoryEntry = {
       type: 'patch', layerId: target.layer.id, ...first,
       ...(target.mask ? { onMask: true } : {}), ...(parts.length ? { parts } : {}), ...(mask ? { mask } : {}), ...(selection ? { selection } : {}),
-    });
+    };
+    if (this._strokePath) strokePaths.set(entry, this._strokePath);
+    this._pushHistoryEntry(entry);
   }
 
   /** Has the picture take over what was live on the target as just committed (`StackView.settle`). */
@@ -1834,6 +1844,105 @@ export class DrawingCanvas extends LitElement {
     ctx.clip('evenodd');
     tm.renderTransformed(ctx);
     ctx.restore();
+  }
+
+  // --- The drawing as it is committed, for its recording ---
+
+  /** Whether a pointer is down, wherever on the page. */
+  public get isHeld(): boolean {
+    return this._pointers.size > 0 || this._heldPointers.any;
+  }
+
+  /** For how many ms none has been. */
+  public get quietFor(): number {
+    return this.isHeld ? 0 : this._heldPointers.quietFor;
+  }
+
+  /** Whether the layers hold all there is to see of the drawing, and nobody is about to change them: nothing is held, floats, is being filled or set. */
+  public get isSettled(): boolean {
+    return !this.isHeld && !this._drawing && !this._move
+      && !this._transformManager && !this._openStep && !this._fill && !(this._textEditing && this.hasPendingText() && !this._flat());
+  }
+
+  /** Whether there is no picture for `drawCommitted` to take from, and it makes what it draws each time. */
+  public get makesCommitted(): boolean {
+    return !this._flat() && (this._stackView.cramped || this._ctx.value?.state.maskAlone === true);
+  }
+
+  /**
+   * Draws `rect` of the drawing as its layers have it, see-through, with its
+   * corner at the origin of `ctx`. Only while it `isSettled`. Where the picture
+   * of its stack is still being made there, nothing is drawn, and it returns
+   * false (`picture-whole` says when there is nothing left to make of that),
+   * unless it is wanted `now`.
+   */
+  public drawCommitted(ctx: CanvasRenderingContext2D, rect: PixelRect, now = false): boolean {
+    const { x, y, w, h } = rect, flat = this._flat();
+    if (!flat) {
+      const makes = this.makesCommitted;
+      if (!makes && this._stackView.drawMade(ctx, rect)) return true;
+      if (!makes && !now) return false;
+      ctx.save();
+      ctx.translate(-x, -y);
+      this._stackView.drawPart(ctx, rect);
+      ctx.restore();
+      return true;
+    }
+    this._drawFlat(ctx, rect, flat);
+    return true;
+  }
+
+  /** Draws `rect` of flat layers as they are drawn for the display (`_compositeFlat`), and from the same two copies, which an editor out of its page has let go of; the active one as it is on `activeCanvas`, if that is given. */
+  private _drawFlat(ctx: CanvasRenderingContext2D, rect: PixelRect, flat: readonly PixelLayer[], activeCanvas?: HTMLCanvasElement) {
+    const { x, y, w, h } = rect, at = flat.findIndex(({ id }) => id === this.ctx.state.activeLayerId), active = at < 0 ? flat.length : at;
+    const stacks = this._isAway ? null : this._layerStacks(flat, active);
+    const draw = (layers: readonly PixelLayer[], copy: HTMLCanvasElement | null | undefined, own?: HTMLCanvasElement) => {
+      if (copy) ctx.drawImage(copy, x, y, w, h, 0, 0, w, h);
+      else for (const { canvas, opacity, visible } of layers) {
+        if (!visible) continue;
+        ctx.globalAlpha = opacity;
+        for (const tile of tilesOf(rect, STACK_TILE)) {
+          const part = partOfLayer(own ?? canvas, tile);
+          ctx.drawImage(part.image, 0, 0, tile.w, tile.h, tile.x - x, tile.y - y, tile.w, tile.h);
+          part.done?.();
+        }
+        ctx.globalAlpha = 1;
+      }
+    };
+    draw(flat.slice(0, active), stacks?.below);
+    draw(flat.slice(active, active + 1), null, activeCanvas);
+    draw(flat.slice(active + 1), stacks?.above);
+  }
+
+  /** Whether the picture of the drawing's stack is made, or it has none: `drawnAsShown` then has little to do. */
+  public get isPictureMade(): boolean {
+    return !!this._flat() || this._stackView.isMade({ x: 0, y: 0, w: this._docWidth, h: this._docHeight });
+  }
+
+  /**
+   * Has `take` draw parts of the drawing as it is on screen, see-through and
+   * with what isn't committed yet, each with its corner at the origin of a
+   * context: from the picture of its stack where that is made, else anew.
+   */
+  public drawnAsShown(take: (draw: (ctx: CanvasRenderingContext2D, rect: PixelRect) => void) => void) {
+    this.finishPendingFill();
+    const flat = this._flat();
+    if (!flat) {
+      take((ctx, rect) => {
+        if (this._stackView.drawMade(ctx, rect)) return;
+        ctx.save();
+        ctx.translate(-rect.x, -rect.y);
+        this._stackView.drawPart(ctx, rect);
+        ctx.restore();
+      });
+      return;
+    }
+    const { activeLayerId } = this.ctx.state, active = flat.find(({ id }) => id === activeLayerId), canvas = active && this._layerWithTransform(active, activeLayerId);
+    try {
+      take((ctx, rect) => this._drawFlat(ctx, rect, flat, canvas));
+    } finally {
+      if (canvas && canvas !== active.canvas && canvas !== this._beforeDrawCanvas) freeCanvas(canvas);
+    }
   }
 
   /** Lets go of the canvases that only drawing flat layers takes. */
@@ -2990,7 +3099,10 @@ export class DrawingCanvas extends LitElement {
     this._startPoint = null;
     this._strokeLimit = null;
     const wasStroke = this._beforeDrawCanvas !== null;
+    this._strokePath = this._trace?.end(this._strokeSymmetry) ?? null;
+    this._trace = null;
     const recorded = this._pushDrawHistory(force && !limit, region);
+    this._strokePath = null;
     // The picture has all of it but the last dabs.
     if (recorded && target) this._settle(target, { redo: this._takeStamped() });
     if (recorded && region && target) this._sayIfUnseen(target);
@@ -4899,12 +5011,14 @@ export class DrawingCanvas extends LitElement {
         color = oppositeGrey(stroke);
         desc = { ...desc, blendMode: 'normal', ink: { ...desc.ink, wetness: 0 }, color: getDefaultDescriptor().color };
       }
+      this._trace = this.newTrace?.() ?? null;
       this._engine.begin(desc, color, eraser, this._docWidth, this._docHeight, {
         stabilizerMs: stabilizerTimeConstant(this.ctx.state.stabilizer),
         secondaryColor: fill,
         alphaLocked: target.alphaLocked,
         symmetry: this._strokeSymmetry,
         limit: this._strokeLimit,
+        trace: this._trace,
         // Client (screen) pixels per document pixel, through a host's CSS zoom too.
         viewScale: this._zoom / this._clientScale(this._getCanvasRect()).x,
       });
@@ -5575,6 +5689,7 @@ export class DrawingCanvas extends LitElement {
     // Cancel brush/shape strokes
     this._stopAirbrush();
     this._engine.cancel();
+    this._trace = null;
     if (this._drawing) {
       this._drawing = false;
       this._lastPoint = null;

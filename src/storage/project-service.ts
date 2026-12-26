@@ -51,6 +51,7 @@ export class ProjectService {
       this._storage.state.delete(projectId),
       this._storage.history.deleteForProject(projectId),
       this._storage.stamps.deleteForProject(projectId),
+      this._storage.timeLapses?.delete(projectId),
     ]).catch((e) => console.error('Cascade delete partial failure:', e));
 
     // Best-effort blob cleanup — deterministic, no GC sweep needed.

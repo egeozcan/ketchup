@@ -3,9 +3,10 @@
 
 import type { BrushLibrary } from '../engine/brush-library.js';
 import { StorageClosedError, StorageNotFoundError, StorageQuotaError } from '../storage/errors.js';
+import { withRoom, type MakeRoom } from '../storage/room.js';
 import type { ProjectMeta, StorageBackend } from '../storage/types.js';
 import { freeName } from '../utils/free-name.js';
-import { addProject, libraryContents, noBrushes, type LibraryContents, type ProjectContents } from '../utils/project-contents.js';
+import { addProjectIfRoom, libraryContents, noBrushes, storedSize, withoutRecording, type LibraryContents, type ProjectContents } from '../utils/project-contents.js';
 import { Slices, type SliceOptions } from '../utils/slices.js';
 import { checkContents, whatIsLost, withoutParts } from './check-contents.js';
 import {
@@ -73,6 +74,8 @@ export interface RestoredProject {
   name: string;
   /** What of it was damaged, as a sentence. */
   damage: string | null;
+  /** There was only room for the drawing. */
+  lacksTimeLapse: boolean;
 }
 
 /** What came of restoring from a backup. */
@@ -103,6 +106,8 @@ export interface RestoreOptions {
   signal?: AbortSignal;
   /** Told what is being done, and how much of all that is done, 0 to 1. */
   onStep?: (what: string, share: number) => void;
+  /** Gives what makes room for something, named as in a sentence, that takes so many bytes, where there is none. */
+  makeRoom?: (what: string, size: number) => MakeRoom;
 }
 
 /** What is to be restored takes in the file, and so about in storage. */
@@ -133,7 +138,7 @@ const ENDS_ALL: readonly string[] = [NOT_READ, NOT_STORED, TOO_OLD_BROWSER];
  * has to end stays, and is told.
  */
 export async function restoreBackup(
-  backup: KetchupBackup, choice: RestoreChoice, { backend, library }: { backend: StorageBackend; library: BrushLibrary | undefined }, { signal, onStep }: RestoreOptions = {},
+  backup: KetchupBackup, choice: RestoreChoice, { backend, library }: { backend: StorageBackend; library: BrushLibrary | undefined }, { signal, onStep, makeRoom }: RestoreOptions = {},
 ): Promise<Restored> {
   const { projects } = choice, all = sizeOfChoice(backup, choice) || 1;
   const result: Restored = { wanted: projects.length, projects: [], failed: [], brushes: null, brushesLeftOut: [], ended: null, isCancelled: false };
@@ -145,13 +150,17 @@ export async function restoreBackup(
       onStep?.(step, 0);
       // Anew, as it would take those that are here for missing if it couldn't be read before.
       await library.load();
-      const leftOut = await library.restore(backup.brushes, backup.blobs, {
-        signal,
-        onProgress: (added, missing) => {
-          result.brushes = added;
-          onStep?.(step, size / all * added / missing);
-        },
-      });
+      const leftOut = await withRoom(() => {
+        // Those that are in by now aren't missing the next time.
+        const before = result.brushes!;
+        return library.restore(backup.brushes, backup.blobs, {
+          signal,
+          onProgress: (added, missing) => {
+            result.brushes = before + added;
+            onStep?.(step, size / all * (before + added) / (before + missing));
+          },
+        });
+      }, () => size, makeRoom?.('your brushes', size));
       result.brushesLeftOut = [...new Set([...backup.leftOut, ...leftOut])];
       done = size;
     }
@@ -163,7 +172,7 @@ export async function restoreBackup(
       tell(0);
       try {
         const toCome = projects.slice(i + 1).map(({ meta }) => meta.name);
-        result.projects.push(await restoreProject(project, backend, { names, toCome }, signal, tell));
+        result.projects.push(await restoreProject(project, backend, { names, toCome, makeRoom }, signal, tell));
       } catch (error) {
         signal?.throwIfAborted();
         const { message, cause } = asFileProblem(error, { size: project.size }) as FileProblem;
@@ -183,8 +192,8 @@ export async function restoreBackup(
 const CHECKING_SHARE = 0.8;
 
 async function restoreProject(
-  project: BackupProject, backend: StorageBackend, { names, toCome }: { names: string[]; toCome: readonly string[] }, signal: AbortSignal | undefined,
-  tell: (share: number) => void,
+  project: BackupProject, backend: StorageBackend, { names, toCome, makeRoom }: Pick<RestoreOptions, 'makeRoom'> & { names: string[]; toCome: readonly string[] },
+  signal: AbortSignal | undefined, tell: (share: number) => void,
 ): Promise<RestoredProject> {
   const contents = await project.read({ signal });
   const damaged = await checkContents(contents, { signal, onProgress: (done, total) => tell(CHECKING_SHARE * done / total) });
@@ -194,7 +203,8 @@ async function restoreProject(
   const name = freeName(own, names) === own ? own : freeName(own, [...names, ...toCome]);
   // Without a part it isn't the one in the file any more, and that list tells them apart by when they were changed.
   const meta = { ...sound.meta, name, updatedAt: damaged.length ? Date.now() : updatedAt };
-  const added = await addProject(backend, { ...sound, meta }, signal);
+  const { project: { id }, lacksTimeLapse } = await addProjectIfRoom(
+    backend, { ...sound, meta }, { signal, makeRoom: makeRoom?.(quoted(name), storedSize(withoutRecording(sound))) });
   names.push(name);
-  return { id: added.id, thumbnail: project.thumbnail, name, damage: damaged.length ? whatIsLost(damaged, 'is') : null };
+  return { id, thumbnail: project.thumbnail, name, damage: damaged.length ? whatIsLost(damaged, 'is') : null, lacksTimeLapse };
 }

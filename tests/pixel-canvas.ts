@@ -151,7 +151,15 @@ class PixelContext {
   private _fillBox(x: number, y: number, w: number, h: number) {
     const colour = this._colour();
     if (!colour || this._scaled || ![x, y, w, h].every(Number.isInteger)) return;
-    this._lay(x, y, w, h, colour, () => 0);
+    if (this.globalCompositeOperation !== 'source-over' || this.globalAlpha !== 1 || this._hole) {
+      this._lay(x, y, w, h, colour, () => 0);
+      return;
+    }
+    // A row at a time, which comes to the same: the ground of the view, which every frame begins with, is most of what whole apps draw here.
+    const words = new Uint32Array(this.pixels().buffer), [word] = new Uint32Array(colour.buffer), [cx0, cy0, cx1, cy1] = this._clip;
+    const left = Math.max(x, cx0), top = Math.max(y, cy0), right = Math.min(x + w, cx1), bottom = Math.min(y + h, cy1);
+    if (right <= left || bottom <= top) return;
+    this._rows(left, top, right - left, bottom - top, (at, _, length) => words.fill(word, at / 4, (at + length) / 4));
   }
   /**
    * Lays pixels of `data` with the present operation and alpha: `pixel` says

@@ -1,7 +1,7 @@
 // src/storage/indexeddb/indexeddb-brushes.ts
 import type { BrushLibraryStore, BrushTipMeta, UserBrushPreset, StoredPattern } from '../types.js';
 import { isTipMask, type TipMask } from '../../engine/tip-mask.js';
-import { mapDOMException, txAbortError, txRequestError, openTx, type Connection } from './error-utils.js';
+import { mapDOMException, txAbortError, txDone, openTx, type Connection } from './error-utils.js';
 import { packAlpha, unpackAlpha } from './alpha-codec.js';
 
 const TIPS_STORE = 'brush-tips';
@@ -26,14 +26,6 @@ interface PatternRecord {
   createdAt: number;
   encoding: 'raw' | 'deflate';
   data: ArrayBuffer;
-}
-
-function done(tx: IDBTransaction): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = e => reject(txRequestError(e, tx));
-    tx.onabort = () => reject(txAbortError(tx));
-  });
 }
 
 function isMeta(v: unknown): v is BrushTipMeta {
@@ -106,7 +98,7 @@ export class IndexedDBBrushStore implements BrushLibraryStore {
   async deleteMany(batch: { presets?: string[]; tips?: string[]; unusedPatterns?: string[] }): Promise<{ patterns: string[] }> {
     const db = await this._connection();
     const tx = openTx(db, ALL, 'readwrite');
-    const finished = done(tx);
+    const finished = txDone(tx);
     const presets = tx.objectStore(PRESETS_STORE);
     for (const id of batch.presets ?? []) presets.delete(id);
     for (const id of batch.tips ?? []) {
@@ -144,7 +136,7 @@ export class IndexedDBBrushStore implements BrushLibraryStore {
     }
     const db = await this._connection();
     const tx = openTx(db, ALL, 'readwrite');
-    const finished = done(tx);
+    const finished = txDone(tx);
     for (const record of patterns) tx.objectStore(PATTERNS_STORE).put(record);
     const tips = tx.objectStore(TIPS_STORE);
     const maskStore = tx.objectStore(MASKS_STORE);
@@ -160,7 +152,7 @@ export class IndexedDBBrushStore implements BrushLibraryStore {
   async deletePreset(id: string): Promise<void> {
     const db = await this._connection();
     const tx = openTx(db, ALL, 'readwrite');
-    const finished = done(tx);
+    const finished = txDone(tx);
     const presets = tx.objectStore(PRESETS_STORE);
     const get = presets.get(id);
     get.onsuccess = () => {
@@ -181,7 +173,7 @@ export class IndexedDBBrushStore implements BrushLibraryStore {
   async deleteTip(id: string): Promise<void> {
     const db = await this._connection();
     const tx = openTx(db, ALL, 'readwrite');
-    const finished = done(tx);
+    const finished = txDone(tx);
     tx.objectStore(TIPS_STORE).delete(id);
     tx.objectStore(MASKS_STORE).delete(id);
     const cursor = tx.objectStore(PRESETS_STORE).index('tipId').openCursor(IDBKeyRange.only(id));

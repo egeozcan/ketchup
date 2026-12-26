@@ -14,18 +14,20 @@ import type { BlobRef, SerializedMask } from '../src/storage/types.ts';
 import { isPixelLayer, type Layer } from '../src/types.ts';
 import { blobToImageData } from '../src/utils/canvas-helpers.ts';
 import { decodeMask } from '../src/utils/mask-codec.ts';
-import { storedContents, type ProjectContents } from '../src/utils/project-contents.ts';
+import { addProject, storedContents, type ProjectContents } from '../src/utils/project-contents.ts';
 import { expectSame } from './contents.ts';
 import { fixture } from './fixture.ts';
 import { installStreams } from './helpers.ts';
 import { crc32, installPictures } from './pictures.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { layersOf } from './psd-opened.ts';
+import { stored } from './time-lapse-editor.ts';
 
-// Files that the first build with files wrote (`fixtures/README.md`). People
-// have such files, so every later build must open them: never make these anew,
-// and never change what is expected here to suit a build. One may know more
-// than this says of what it reads (hence `toMatchObject`), but not less.
+// Files that the first build with files wrote, and the first with time-lapses
+// one that has such (`fixtures/README.md`). People have such files, so every
+// later build must open them: never make these anew, and never change what is
+// expected here to suit a build. One may know more than this says of what it
+// reads (hence `toMatchObject`), but not less.
 
 beforeEach(() => {
   installStreams();
@@ -40,7 +42,7 @@ afterEach(() => {
 });
 
 const WIDTH = 160, HEIGHT = 120;
-const sumOf = (bytes: Uint8Array | Uint8ClampedArray): string => crc32(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length)).toString(16);
+const sumOf = (bytes: Uint8Array | Uint8ClampedArray | Float64Array): string => crc32(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)).toString(16);
 const covered = (mask: Mask): string => sumOf(mask.read(0, 0, mask.width, mask.height));
 
 /** The coverage or heights that a record of `contents` names. */
@@ -215,5 +217,66 @@ describe('files of version 1', () => {
         "fd455598",
       ]
     `);
+  });
+
+  it('open: a project with a time-lapse, each of whose frames makes the very same picture', async () => {
+    const file = await fixture('version-1-time-lapse.ketchup'), { contents, unknown } = await readKetchupFile(file);
+    expect([sumOf(new Uint8Array(await file.arrayBuffer())), unknown, await checkContents(contents)]).toEqual(['8f42caef', [], []]);
+    expect(contents.meta.name).toBe('Version 1 \u{1F39E}');
+    expect(contents.timeLapse!.records.map(({ blobRef: _ref, ...head }) => Object.values(head).join(' '))).toMatchInlineSnapshot(`
+      [
+        "1 160 120 start 12 30677 3890 full",
+        "2 60 80 page 5 7574 1233 half",
+        "3 80 60 page 1 3414 0 picture",
+        "4 120 160 page 3 14306 873 full",
+        "5 120 160 on 5 27251 1608 full",
+      ]
+    `);
+    const backend = new MemoryBackend();
+    await backend.init();
+    const { id } = await addProject(backend, contents), frames = await stored(backend, id);
+    // What each took, the picture after it, and of its strokes how many points, all of them, how they are to grow, and in how many copies.
+    expect(frames.map(({ ms, data, strokes }) => [ms, sumOf(data), ...strokes.map(({ x, y, reach, time, apart, solid, ms, symmetry }) => (
+      [x.length, sumOf(Float64Array.of(...x, ...y, ...reach, ...time)), apart, solid, ms, ...(symmetry ? [symmetry.length] : [])].join('/')))].join(' '))).toMatchInlineSnapshot(`
+        [
+          "0 aa069491",
+          "413 fcae05cb 54/21b5d602/1/60/413",
+          "436 7ca70f11 27/e052647b/1/60/436/10",
+          "300 8e8ea01a",
+          "436 b59d0e32 36/cc8d9dab/1/0/436",
+          "60 5be9e686 1/b847c808/1/0/60",
+          "600 f76bd386",
+          "300 ad769fee",
+          "172 395f601d 15/d5687e46/1/100/86 15/a1f67fdc/1/100/86",
+          "436 c6e2c80c 59/45bb8ccf/1/0/436",
+          "300 7d01f87f",
+          "437 59922803 40/647b8261/1/0/437",
+          "0 f4ee31cc",
+          "437 cae7378b 58/ef079f76/1/100/437",
+          "60 80a2f411 1/44b45c2/1/100/60",
+          "300 e5c00ce",
+          "436 ab9327c5 43/ae1f0ab8/1/100/436",
+          "0 682c1b6",
+          "0 87f0fb34",
+          "437 c87b6c52 76/56ab28e4/1/100/437",
+          "436 1786b124 76/c46d69f6/1/100/436",
+          "0 1786b124",
+          "436 efb06a4 31/6107daa3/1/100/436/2",
+          "436 754a9441 58/7ca6eaf1/1/100/436",
+          "300 fb858996",
+          "436 b6b14e14 60/c48171f9/1/100/436",
+        ]
+      `);
+
+    // It ends in the drawing, as near as a recording is and as this canvas rounds.
+    const layers = await layersOf(contents), { width, height, data } = frames.at(-1)!, canvas = document.createElement('canvas');
+    Object.assign(canvas, { width, height });
+    const ctx = canvas.getContext('2d')!;
+    for (const layer of layers) if (isPixelLayer(layer)) ctx.drawImage(layer.canvas, 0, 0);
+    const off = ctx.getImageData(0, 0, width, height).data.reduce((most, value, i) => Math.max(most, Math.abs(value - data[i])), 0);
+    expect(layers.map(({ name }) => name)).toEqual(['Layer 1', 'Layer 2']);
+    expect(off).toBeLessThanOrEqual(4);
+    // What this build writes of it is the same again.
+    await expectSame((await readKetchupFile(await writeKetchupFile(await storedContents(backend, id, null, { timeLapse: true })))).contents, contents);
   });
 });

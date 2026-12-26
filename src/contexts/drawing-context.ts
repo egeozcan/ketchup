@@ -178,6 +178,13 @@ export interface DrawingContextValue {
   projectCommand: (command: ProjectCommand, projectId?: string) => void;
   /** The project is being switched, replaced or handed over: nothing comes of a project command. */
   betweenProjects: boolean;
+  /**
+   * The open drawing's recording: whether it is `on` (null where this tab
+   * doesn't know, as it doesn't edit the drawing), whether there is anything to
+   * watch, and whether it waits, as storage is too full for it. Null where
+   * there is none to offer. The same object until one of these changes.
+   */
+  timeLapse: { on: boolean | null; hasSteps: boolean; lacksRoom?: boolean } | null;
   deleteProject: (id: string) => void;
   renameProject: (id: string, name: string) => void;
   /** What is selected: the box round it in document pixels, and whether that is the whole document in full. Null when nothing is. */

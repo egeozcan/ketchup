@@ -13,6 +13,7 @@ import { wrapDegrees } from './angle.js';
 import { TiledSnapshot, SNAPSHOT_WHOLE_PIXELS } from './tiled-snapshot.js';
 import { applyTransform, multiply, sameFootprint, CopyRegions, type Linear, type SymmetryTransform } from './symmetry.js';
 import { limitedAlpha, type MaskLimit } from './mask-limit.js';
+import type { StrokeTrace } from '../time-lapse/stroke-path.js';
 import { intersectRect } from '../utils/image-diff.js';
 import { initInkState, applyDepletion, applyBuildup, applyPickup, lerpOklab, varyColor, type ColorRolls } from './ink-model.js';
 
@@ -69,6 +70,8 @@ export interface StrokeOptions {
   symmetry?: readonly SymmetryTransform[];
   /** Only what this lets through is laid on the layer (every copy where it lands); the dabs, and what a wet brush picks up, don't know of it. */
   limit?: MaskLimit | null;
+  /** Told of every dab of the stroke itself, not of its copies, while the drawing is recorded; the stroke is the same without. */
+  trace?: StrokeTrace | null;
 }
 
 /** A dab as it is laid, but for where. */
@@ -176,6 +179,20 @@ function dabMatrix(rotation: number, lean: DabStretch, squash: number): Linear {
  */
 const BAR_TIPS = new Set(['flat', 'chisel', 'calligraphy']);
 
+/** Tips that reach no further than half their long side, however they are turned; the others have corners. */
+const OVAL_TIPS = new Set(['round', 'calligraphy']);
+/** Tips with holes: no part of what they reach is sure to be filled by one dab. */
+const LOOSE_TIPS = new Set(['fan', 'splatter', 'image']);
+/** A size at which a tip has its own proportions. */
+const LARGE_DAB = 1000;
+
+/** How much of what it reaches a dab fills at once, 0 to 100 (`StrokePath`). */
+function solidityOf({ tip, hardness, flow }: BrushDescriptor): number {
+  if (LOOSE_TIPS.has(tip.shape)) return 0;
+  const { w, h } = tipFootprint(LARGE_DAB, tip);
+  return 100 * hardness * flow * h / w;
+}
+
 /** Headings tried for a dab with none yet, the first of a stroke. */
 const ANY_HEADING = Array.from({ length: 8 }, (_, i) => i * Math.PI / 8);
 
@@ -273,6 +290,9 @@ export class StampStrokeEngine {
   private _eraser = false;
   private _alphaLocked = false;
   private _limit: MaskLimit | null = null;
+  private _trace: StrokeTrace | null = null;
+  /** When what is being laid was drawn: the time `stroke` or `tick` was last given. */
+  private _now = 0;
   /** What the last commit laid the stroke from, the limit applied (see landed). */
   private _laid: AnyCanvas | null = null;
   private _colorMode = false;
@@ -374,6 +394,8 @@ export class StampStrokeEngine {
     this._eraser = eraser;
     this._alphaLocked = options.alphaLocked === true;
     this._limit = options.limit ?? null;
+    this._trace = options.trace ?? null;
+    if (this._trace) this._trace.solid = solidityOf(this._descriptor);
     this._secondary = options.secondaryColor && options.secondaryColor.length === 9 ? options.secondaryColor.slice(0, 7) : options.secondaryColor ?? '';
     this._dynamicColor = !eraser && colorDynamicsActive(descriptor.color);
     // The per-dab colour path serves both what is picked up and what varies.
@@ -417,6 +439,7 @@ export class StampStrokeEngine {
 
   stroke(x: number, y: number, pressure: number, layerCtx?: CanvasRenderingContext2D, timestamp = 0, tilt: PenTilt = UPRIGHT) {
     if (!this._descriptor || !this._inkState) return;
+    this._now = timestamp;
     const d = this._descriptor;
     let inputPressure = pressure;
     if (!Number.isFinite(pressure) || pressure <= 0) {
@@ -556,6 +579,7 @@ export class StampStrokeEngine {
     const d = this._descriptor;
     if (!d || !d.airbrush || !this._inkState || !this._prevStamp || this._airClock === null) return 0;
     if (!Number.isFinite(timestamp) || !(timestamp > this._airClock)) return 0;
+    this._now = timestamp;
 
     const interval = 1000 / d.airbrushRate;
     // A pen that is moving, however slowly, reports every few ms; one that
@@ -755,6 +779,8 @@ export class StampStrokeEngine {
         const reach = Math.sqrt(w * w + h * h) / 2 * lean.stretch + 1;
         const dab: Dab = { tip, w, h, reach, rotation, lean, squash, alpha: stampAlpha, pressure: stamp.pressure };
         this._layDab(ctx, dab, px, py, state.currentColor);
+        // (A box needs its corners, too, paint only what there is of the tip.)
+        this._trace?.add(px, py, OVAL_TIPS.has(d.tip.shape) ? Math.max(w, h) / 2 * lean.stretch + 1 : reach, this._now);
         if (this._copies.length > 0) this._layCopies(ctx, dab, px, py, k === 0 ? stamp : null, stampSize / 2);
       }
 
@@ -1097,6 +1123,7 @@ export class StampStrokeEngine {
     this._laid = bounds && (grained ?? this._bufferPool.current);
     this._descriptor = null;
     this._inkState = null;
+    this._trace = null;
     this._unpinTip();
     this._clearTintCache();
     return true;
@@ -1144,6 +1171,7 @@ export class StampStrokeEngine {
   cancel() {
     this._descriptor = null;
     this._inkState = null;
+    this._trace = null;
     this._unpinTip();
     this._clearTintCache();
     this._smoother.reset();

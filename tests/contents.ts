@@ -7,7 +7,8 @@ import { BLEND_MODE_LABELS } from '../src/engine/types.ts';
 import type { BlobRef, SerializedLayer, SerializedMask } from '../src/storage/types.ts';
 import { encodeMask } from '../src/utils/mask-codec.ts';
 import { imageDataToBlob } from '../src/utils/canvas-helpers.ts';
-import { HeldBlobs, mapBlobRefs, withoutUnnamed, type ProjectContents, type StoredBrushes } from '../src/utils/project-contents.ts';
+import type { FilmSource } from '../src/time-lapse/film.ts';
+import { HeldBlobs, mapBlobRefs, timeLapseContents, withoutUnnamed, type ProjectContents, type StoredBrushes } from '../src/utils/project-contents.ts';
 import { serializeLayerMask } from '../src/utils/storage-serialization.ts';
 import { freshTools, toolSettingsRecord } from '../src/utils/tool-settings-record.ts';
 import { readBlob } from './helpers.ts';
@@ -46,7 +47,7 @@ export function contentsOf(layers: SerializedLayer[], blobs: HeldBlobs, width = 
       toolSettings: toolSettingsRecord(freshTools()), canvasWidth: width, canvasHeight: height, layers,
       activeLayerId: layers.find(layer => layer.imageBlobRef)?.id ?? '', layersPanelOpen: true,
     },
-    stamps: [], thumbnailRef: null, brushes: { tips: [], patterns: [], presets: [] }, blobs: blobs.blobs,
+    stamps: [], thumbnailRef: null, brushes: { tips: [], patterns: [], presets: [] }, timeLapse: null, blobs: blobs.blobs,
   };
 }
 
@@ -123,4 +124,10 @@ export async function expectSame(got: ProjectContents, wanted: ProjectContents) 
   const inBytes = (contents: ProjectContents, bytes: Map<BlobRef, string>) => mapBlobRefs(contents, ref => bytes.get(ref) ?? `lost ${ref}`);
   expect(inBytes(got, g)).toEqual(inBytes(wanted, w));
   expect([...g.values()].sort()).toEqual([...w.values()].sort());
+}
+
+/** The same project with a recording, of which `isOff` says that it goes no further. */
+export async function recordedAs(contents: ProjectContents, source: FilmSource | null, isOff = false): Promise<ProjectContents> {
+  const own = new HeldBlobs(), timeLapse = await timeLapseContents(() => ({ source, isOff }), own);
+  return { ...contents, timeLapse, blobs: new Map([...contents.blobs, ...own.blobs]) };
 }

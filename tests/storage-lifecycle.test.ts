@@ -66,7 +66,7 @@ describe('IndexedDB backend lifecycle', () => {
     await backend.init();
 
     let upgraded = false;
-    const upgrade = upgradeElsewhere(name, 12).then(db => { upgraded = true; opened.push(db); });
+    const upgrade = upgradeElsewhere(name, 13).then(db => { upgraded = true; opened.push(db); });
     await vi.waitFor(() => expect(onVersionChange).toHaveBeenCalled());
     // Still open for the work being stored.
     await backend.state.save({ projectId: 'p' } as any);
@@ -86,7 +86,7 @@ describe('IndexedDB backend lifecycle', () => {
     const name = `upgrade-now-${Math.random()}`;
     backend = new IndexedDBBackend({ dbName: name });
     await backend.init();
-    opened.push(await upgradeElsewhere(name, 12));
+    opened.push(await upgradeElsewhere(name, 13));
     await expect(backend.projects.list()).rejects.toMatchObject({ name: 'StorageClosedError', versionChange: true });
   });
 
@@ -103,7 +103,7 @@ describe('IndexedDB backend lifecycle', () => {
     });
 
     let upgraded = false;
-    const upgrade = upgradeElsewhere(name, 12).then(db => { upgraded = true; opened.push(db); });
+    const upgrade = upgradeElsewhere(name, 13).then(db => { upgraded = true; opened.push(db); });
     await new Promise(r => setTimeout(r, 50));
     expect(upgraded).toBe(false);
     // Nothing new starts once closing.
@@ -120,7 +120,7 @@ describe('IndexedDB backend lifecycle', () => {
     backend = new IndexedDBBackend({ dbName: name });
     await backend.init();
     await backend.dispose();
-    const db = await upgradeElsewhere(name, 12);
+    const db = await upgradeElsewhere(name, 13);
     db.close();
     await expect(backend.init()).rejects.toMatchObject({ name: 'StorageClosedError', versionChange: true });
     await expect(backend.projects.list()).rejects.toMatchObject({ versionChange: true });

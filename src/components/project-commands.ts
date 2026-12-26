@@ -1,10 +1,10 @@
 import { svg, type SVGTemplateResult } from 'lit';
 import type { DrawingContextValue } from '../contexts/drawing-context.js';
 import { MOD_KEY } from '../utils/platform.js';
-import { backupIcon, copyIcon, folderIcon } from './tool-icons.js';
+import { backupIcon, copyIcon, folderIcon, timeLapseIcon } from './tool-icons.js';
 
 /** What the menus offer for projects, below the list of them. */
-export type ProjectCommand = 'new' | 'open' | 'save-copy' | 'back-up';
+export type ProjectCommand = 'new' | 'open' | 'save-copy' | 'time-lapse' | 'back-up';
 
 export interface ProjectCommandInfo {
   id: ProjectCommand;
@@ -21,8 +21,17 @@ export const PROJECT_COMMANDS: readonly ProjectCommandInfo[] = [
   { id: 'new', label: 'New project', short: 'New project', icon: svg`<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>` },
   { id: 'open', label: 'Open a file\u2026', short: 'Open a file\u2026', key: 'O', icon: folderIcon },
   { id: 'save-copy', label: 'Save a copy to a file\u2026', short: 'Save a copy\u2026', key: 'Shift+S', icon: copyIcon(18) },
+  { id: 'time-lapse', label: 'Time-lapse\u2026', short: 'Time-lapse\u2026', icon: timeLapseIcon },
   { id: 'back-up', label: 'Back up all projects\u2026', short: 'Back up all\u2026', icon: backupIcon },
 ];
+
+/** Those there are: no time-lapse where nothing keeps one. */
+export const projectCommands = ({ timeLapse }: Pick<DrawingContextValue, 'timeLapse'>): readonly ProjectCommandInfo[] => (
+  timeLapse ? PROJECT_COMMANDS : PROJECT_COMMANDS.filter(({ id }) => id !== 'time-lapse'));
+
+/** The word at the end of a command in the menus: whether the drawing is being recorded, where that is known. */
+export const stateOf = ({ id }: ProjectCommandInfo, { timeLapse }: Pick<DrawingContextValue, 'timeLapse'>): string | null => (
+  id !== 'time-lapse' || !timeLapse || timeLapse.on === null ? null : timeLapse.on ? 'On' : 'Off');
 
 export const shortcutOf = ({ key }: ProjectCommandInfo): string | undefined => key && MOD_KEY + key;
 

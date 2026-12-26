@@ -29,6 +29,12 @@ export const BRUSHES_UNREAD = "Your brushes can't be read now, so they aren't in
 export const STORAGE_FULL = 'Storage is full.';
 export const PROJECT_DAMAGED = 'It is damaged: none of its layers can be read.';
 export const IS_A_BACKUP = 'This is a backup of several projects, not a single one.';
+export const NO_VIDEO_ENCODER = "This browser can't make videos. Chrome, Edge, Safari 16.4 or later, and Firefox on a computer can.";
+export const VIDEO_NOT_FINISHED = "The video couldn't be finished. Try again.";
+export const NOTHING_RECORDED = 'Nothing of this drawing is recorded.';
+export const TIME_LAPSE_NOT_DELETED = "The time-lapse couldn't be deleted. Try again.";
+/** Of a project that came from a file, whose drawing is there. */
+export const NO_ROOM_FOR_TIME_LAPSE = 'There was no room for its time-lapse.';
 
 export const NOTHING_IN_PSD = 'There is nothing in this file that Ketchup can read.';
 /** Why a PSD with layers can only be opened as one picture, as is `tooManyLayers`. */
@@ -91,6 +97,12 @@ export function noRoom(bytes: number): string {
   return `There isn't enough room in this browser for this project (${formatFileSize(bytes)}). `
     + 'Delete a project you no longer need and try again.';
 }
+
+/** Of something that comes from a file, named as in a sentence, where time-lapses could make room for it. */
+export const noRoomFor = (what: string, bytes: number): string => `There isn't enough room in this browser for ${what} (${formatFileSize(bytes)}).`;
+/** What those of other drawings take, and that they can go. */
+export const timeLapsesCanGo = (bytes: number): string => (
+  `The time-lapses of your other drawings take ${formatFileSize(bytes)}. Make room by shortening or deleting the oldest of them? The drawings themselves stay.`);
 
 const MAX_SHOWN_NAME = 60;
 const MAX_LISTED = 20;

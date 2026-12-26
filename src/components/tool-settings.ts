@@ -21,7 +21,7 @@ import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { CROP_RATIOS } from '../tools/crop.js';
 import { FONT_FAMILIES, MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
 import { copyIcon, projectsIcon, toolIcons, toolLabels, toolShortcuts, trashIcon } from './tool-icons.js';
-import { PROJECT_COMMANDS, askToDelete, shortcutOf, type ProjectCommand } from './project-commands.js';
+import { askToDelete, projectCommands, shortcutOf, stateOf, type ProjectCommand, type ProjectCommandInfo } from './project-commands.js';
 import { usesSymmetry } from './symmetry-overlay.js';
 import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
 import { SELECTION_COMMANDS, type SelectionCommand } from './selection-commands.js';
@@ -522,7 +522,8 @@ export class ToolSettings extends LitElement {
       flex: 1;
     }
 
-    .project-command kbd {
+    .project-command kbd,
+    .project-command small {
       color: #999;
       font: inherit;
       font-size: 0.75rem;
@@ -2854,6 +2855,16 @@ export class ToolSettings extends LitElement {
     `;
   }
 
+  private _renderProjectCommand(command: ProjectCommandInfo) {
+    const state = stateOf(command, this.ctx);
+    return html`
+      <button class="project-command" aria-disabled=${this.ctx.betweenProjects} aria-label=${state ? `${command.label}, ${state.toLowerCase()}` : nothing}
+        @click=${() => this._onProjectCommand(command.id)}>
+        ${command.icon}<span>${command.label}</span>${command.key ? html`<kbd>${shortcutOf(command)}</kbd>` : ''}${state ? html`<small>${state}</small>` : ''}
+      </button>
+    `;
+  }
+
   /** The first of the bar with every tool: the project's menu, but not embedded, and the image's. */
   private _renderDocumentMenus() {
     const name = this.ctx.currentProject?.name ?? 'Untitled';
@@ -2907,11 +2918,7 @@ export class ToolSettings extends LitElement {
                   `)}
                 </div>
                 <div class="project-dropdown-divider"></div>
-                ${PROJECT_COMMANDS.map(command => html`
-                  <button class="project-command" aria-disabled=${this.ctx.betweenProjects} @click=${() => this._onProjectCommand(command.id)}>
-                    ${command.icon}<span>${command.label}</span>${command.key ? html`<kbd>${shortcutOf(command)}</kbd>` : ''}
-                  </button>
-                `)}
+                ${projectCommands(this.ctx).map(command => this._renderProjectCommand(command))}
               </div>
             ` : ''}
           </div>
