@@ -20,12 +20,13 @@ import type { CommittedPixels, DrawingCanvas } from './drawing-canvas.js';
 import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
 import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, ProjectStateRecord, SerializedLayer, SerializedLayerMask, SerializedMask, TimeLapseStore } from '../storage/types.js';
 import { stateBlobRefs } from '../storage/types.js';
+import { roomFor, withRoom, type MakeRoom } from '../storage/room.js';
 import { createLayerCanvas, canvasToBlob, freeCanvas, hasPaper, imageDataToBlob, makeLayerCanvas } from '../utils/canvas-helpers.js';
 import { FIRST_PAGE, HeldBlobs, addProject, brushInUse, noBrushes, storedContents, storedSize, withoutUnnamed, type ProjectContents, type StoredState } from '../utils/project-contents.js';
 import { makeBackup, restoreBackup, roomInStorage, summaryOf } from '../files/backup.js';
 import { readKetchupFile, writeKetchupFile, type KetchupBackup } from '../files/ketchup-file.js';
 import { checkContents, describeParts } from '../files/check-contents.js';
-import { BRUSH_NOT_ADDED, FileProblem, NOT_READ, UNKNOWN_KIND, asFileProblem, brushUnread, partsDamaged, quoted, withoutFeatures } from '../files/file-problem.js';
+import { BRUSH_NOT_ADDED, FileProblem, NOT_READ, UNKNOWN_KIND, asFileProblem, brushUnread, noRoomFor, partsDamaged, quoted, timeLapsesCanGo, withoutFeatures } from '../files/file-problem.js';
 import { nameOfFile, readPictureFile, readProjectFile, type ReadProject } from '../files/open-file.js';
 import { noticeOf, openPsd, openPsdUnasked, type PsdKind, type ReadPsd } from '../files/open-psd.js';
 import { fileKind, pictureSize, type FileKind } from '../files/sniff.js';
@@ -37,7 +38,7 @@ import {
 import { snapshotLayer } from '../utils/layer-snapshot.js';
 import { freshTools, toolSettingsRecord, toolsFromRecord } from '../utils/tool-settings-record.js';
 import { sortableDay } from '../utils/dates.js';
-import { EXPORT_FORMATS } from '../utils/export-image.js';
+import { EXPORT_FORMATS, formatFileSize } from '../utils/export-image.js';
 import type { SliceOptions } from '../utils/slices.js';
 import { freeName, freeProjectName } from '../utils/free-name.js';
 import { ADJUSTMENTS, sameAdjustment, type Adjustment } from '../engine/adjustments.js';
@@ -101,6 +102,7 @@ import { FileDrops } from './file-drops.js';
 import './time-lapse-dialog.js';
 import type { TimeLapseDialog } from './time-lapse-dialog.js';
 import { TimeLapseRecorder, hasSteps } from '../time-lapse/recorder.js';
+import { RecordingKeeper, Taken } from '../time-lapse/keeper.js';
 import { TIME_LAPSE_SETTINGS_KEY, loadTimeLapseSettings, storeTimeLapseSettings, type TimeLapseSettings } from '../time-lapse/settings.js';
 import { standingPart } from '../time-lapse/history-place.js';
 import type { FilmSource } from '../time-lapse/film.js';
@@ -175,6 +177,10 @@ function hasOpaqueCorner(image: HTMLCanvasElement): boolean {
   const ctx = image.getContext('2d')!;
   return [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]].some(([x, y]) => ctx.getImageData(x, y, 1, 1).data[3] > 250);
 }
+
+const sizeOfData = (data: Blob | ArrayBuffer): number => (data instanceof Blob ? data.size : data.byteLength);
+
+const NO_ROOM_FOR_PROJECT = 'There is no room for a new project. Delete projects or brushes you no longer need.';
 
 /** Ctrl/Cmd+S. */
 const isSaveKey = (e: KeyboardEvent): boolean => (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && letterOf(e) === 'S';
@@ -1038,10 +1044,11 @@ export class DrawingApp extends LitElement {
     return tracked;
   }
 
-  private _brushStorageMessage(err: unknown): string {
-    return err instanceof StorageQuotaError
-      ? 'There is no room to store brushes. Delete some projects or brushes to make room.'
-      : 'Could not store the brush.';
+  private async _brushStorageMessage(err: unknown): Promise<string> {
+    if (!(err instanceof StorageQuotaError)) return 'Could not store the brush.';
+    const bytes = this.embedded ? 0 : await this._keeper.total().catch(() => 0);
+    return bytes === 0 ? 'There is no room to store brushes. Delete some projects or brushes to make room.'
+      : `There is no room to store brushes. Time-lapses take ${formatFileSize(bytes)}: delete some under Time-lapse in the ${this._menuOfProjects} menu, or projects or brushes you no longer need.`;
   }
 
   /** Stores a sampled tip with a brush made on the current one, and selects it. Resolves to a message on failure. */
@@ -1083,7 +1090,7 @@ export class DrawingApp extends LitElement {
       };
     } catch (err) {
       if (err instanceof AbrParseError || err instanceof FileProblem) return { ok: false, message: err.message };
-      if (err instanceof StorageQuotaError) return { ok: false, message: this._brushStorageMessage(err) };
+      if (err instanceof StorageQuotaError) return { ok: false, message: await this._brushStorageMessage(err) };
       console.error('Could not import the brushes:', err);
       return { ok: false, message: err instanceof DOMException && err.name === 'NotReadableError' ? 'That file could not be read.' : 'Could not import the brushes.' };
     }
@@ -1419,13 +1426,23 @@ export class DrawingApp extends LitElement {
     return list.find(p => !left.includes(p)) ?? null;
   }
 
+  /** Makes a project, for which recordings of other drawings give their room where storage is full, and that `of` the one it is a copy of at last. */
+  private async _createProject(name: string, copy: { of: string; taken: Taken } | null = null): Promise<StorageProjectMeta> {
+    const { projects } = this._backend!, taken = copy?.taken ?? new Taken();
+    try {
+      return await withRoom(() => projects.create({ name, thumbnailRef: null }), () => 0, bytes => this._keeper.giveRoom(bytes, copy?.of ?? null, taken).catch(this._onNoRoom));
+    } finally {
+      if (!copy) this._sayTaken(taken, 'the new project');
+    }
+  }
+
   /** Makes a project with a blank document, where there is none to open. */
   private async _enterNewProject(load = async () => {
     await this._resetToFreshProject();
     this.canvas?.resetView();
   }) {
     const name = freeProjectName(this._projectList.map(p => p.name));
-    const meta = await this._backend!.projects.create({ name, thumbnailRef: null });
+    const meta = await this._createProject(name);
     this._projectList = [meta, ...this._projectList];
     try {
       await this._enterProject(meta, load);
@@ -2135,6 +2152,7 @@ export class DrawingApp extends LitElement {
     // Puts the kept work back on screen, as it was, when the copy fails.
     let rollback: (() => void) | null = null;
     let kept = false;
+    const taken = new Taken();
     try {
       // This tab's save under way when the project was taken finishes, and
       // may store the work after all.
@@ -2142,7 +2160,8 @@ export class DrawingApp extends LitElement {
       if (!this._stranded) return;
       let meta: StorageProjectMeta;
       try {
-        meta = await this._backend.projects.create({ name: `${from.name} (copy)`, thumbnailRef: null });
+        meta = await this._createProject(`${from.name} (copy)`, { of: from.id, taken });
+        this._copyKept = { id: meta.id, from, taken };
       } catch (err) {
         this._keepError = err instanceof StorageQuotaError
           ? 'Storage is full, so the copy could not be saved.'
@@ -2219,6 +2238,8 @@ export class DrawingApp extends LitElement {
         (rollback as () => void)();
       }
     } finally {
+      this._copyKept = null;
+      this._sayTaken(taken, 'the copy', `the time-lapse of ${quoted(from.name)}`);
       this._claiming = false;
       this._keeping = false;
       // A save refused while this ran isn't scheduled by anything else.
@@ -2431,7 +2452,12 @@ export class DrawingApp extends LitElement {
 
     const enterGeneration = this._enterGeneration;
     this._flushingSave = flushing;
-    this._savePromise = (async () => {
+    /** How often there was too little room, and what recordings gave to make some. */
+    let rounds = 0;
+    const kept = this._copyKept?.id === savingId ? this._copyKept : null, taken = kept?.taken ?? new Taken();
+    /** Saves, and says whether to do so anew, as there wasn't the room for it but is some now. */
+    const save = async (): Promise<boolean> => {
+      let size = 0;
       this._saveInProgress = true;
       this._saveFailed = false;
       if (this._backendReopen) {
@@ -2628,6 +2654,7 @@ export class DrawingApp extends LitElement {
           // Track blob refs as they're created during serialization so partial
           // failures (e.g. quota hit on the Nth blob) can still be rolled back.
           const pendingBlobRefs: BlobRef[] = [];
+          size = 0;
           let serializationFailed = false;
           const trackingBlobs: BlobStore = {
             get: (ref) => blobs.get(ref),
@@ -2635,12 +2662,14 @@ export class DrawingApp extends LitElement {
             deleteMany: (refs) => blobs.deleteMany(refs),
             gc: blobs.gc ? (activeRefs) => blobs.gc!(activeRefs) : undefined,
             putMany: blobs.putMany && (async data => {
+              size += data.reduce((sum, blob) => sum + sizeOfData(blob), 0);
               const refs = await blobs.putMany!(data);
               if (serializationFailed) await blobs.deleteMany(refs).catch(() => {});
               else pendingBlobRefs.push(...refs);
               return refs;
             }),
             async put(data: Blob | ArrayBuffer): Promise<BlobRef> {
+              size += sizeOfData(data);
               const ref = await blobs.put(data);
               if (serializationFailed) await blobs.delete(ref).catch(() => {});
               else pendingBlobRefs.push(ref);
@@ -2943,6 +2972,7 @@ export class DrawingApp extends LitElement {
         // A project since replaced is no news about this one; storage closed
         // for an upgrade can't be retried (its overlay says so).
         if (this._currentProject?.id === savingId && this._enterGeneration === enterGeneration && !this._storageClosed) {
+          if (err instanceof StorageQuotaError && await this._keeper.giveRoom(roomFor(size, rounds), kept?.from.id ?? savingId, taken).catch(this._onNoRoom)) return true;
           this._saveFailed = true;
           this._lastSaveError = err;
           this._saveError = true;
@@ -2963,6 +2993,11 @@ export class DrawingApp extends LitElement {
         // Taken mid-save, but the save got the work in after all.
         if (this._stranded && !this._hasUnsavedWork()) this._stranded = false;
       }
+      return false;
+    };
+    this._savePromise = (async () => {
+      while (await save()) rounds++;
+      if (!kept) this._sayTaken(taken, 'your drawing');
     })();
 
     try {
@@ -3589,7 +3624,7 @@ export class DrawingApp extends LitElement {
       // id would replace it (and drop its images). Carry on in a new project,
       // or, if not even that can be made, without saving.
       try {
-        const meta = await this._backend!.projects.create({ name: freeProjectName(this._projectList.map(p => p.name)), thumbnailRef: null });
+        const meta = await this._createProject(freeProjectName(this._projectList.map(p => p.name)));
         if (superseded()) {
           void this._projectService?.deleteProject(meta.id).catch(() => undefined);
           return;
@@ -4410,7 +4445,7 @@ export class DrawingApp extends LitElement {
         try {
           await this._trackBrushOp(Promise.resolve(this._library?.removeGroup(group)));
         } catch (err) {
-          this._notice = this._brushStorageMessage(err);
+          this._notice = await this._brushStorageMessage(err);
         }
       },
       selectUserTip: (tipId: string) => {
@@ -4435,7 +4470,7 @@ export class DrawingApp extends LitElement {
         try {
           await this._trackBrushOp(Promise.resolve(this._library?.removePreset(presetId)));
         } catch (err) {
-          this._notice = this._brushStorageMessage(err);
+          this._notice = await this._brushStorageMessage(err);
         }
       },
       deleteUserTip: async (tipId: string) => {
@@ -4451,7 +4486,7 @@ export class DrawingApp extends LitElement {
         try {
           await this._trackBrushOp(Promise.resolve(this._library?.removeTip(tipId)));
         } catch (err) {
-          this._notice = this._brushStorageMessage(err);
+          this._notice = await this._brushStorageMessage(err);
         }
       },
       setEyedropperSampleAll: (v: boolean) => { this._state = { ...this._state, eyedropperSampleAll: v }; this._markDirty('setting'); },
@@ -4480,7 +4515,10 @@ export class DrawingApp extends LitElement {
           // Announced once this tab has it open (and locked), not before: a
           // tab that listed it meanwhile could open it, and the delete below
           // doesn't check for that.
-          const meta = await this._backend!.projects.create({ name, thumbnailRef: null });
+          const meta = await this._createProject(name).catch(err => {
+            if (err instanceof StorageQuotaError) this._notice = [...(this._notice ? [this._notice] : []), NO_ROOM_FOR_PROJECT].join(' ');
+            throw err;
+          });
           this._projectList = await this._backend!.projects.list();
           if (request !== this._switchRequest) {
             // Never opened, so nothing is in it: don't leave an empty project behind.
@@ -4728,8 +4766,9 @@ export class DrawingApp extends LitElement {
   /** Finds out what there is to say of the recording; false if that is what was said already, which is the same object then, or each stroke would have all components render. */
   private _findTimeLapse(): boolean {
     const recorder = this._recorder?.isOpen ? this._recorder : null, was = this._timeLapse;
-    const next = this.embedded || !this._timeLapses ? null : { on: recorder ? recorder.isOn : null, hasSteps: recorder?.hasSteps ?? false };
-    if (was?.on === next?.on && was?.hasSteps === next?.hasSteps) return false;
+    const next = this.embedded || !this._timeLapses ? null
+      : { on: recorder ? recorder.isOn : null, hasSteps: recorder?.hasSteps ?? false, ...(recorder?.lacksRoom ? { lacksRoom: true } : {}) };
+    if (was?.on === next?.on && was?.hasSteps === next?.hasSteps && was?.lacksRoom === next?.lacksRoom) return false;
     this._timeLapse = next;
     return true;
   }
@@ -4785,7 +4824,7 @@ export class DrawingApp extends LitElement {
     this._stopTellingTimer();
     this._setTimeLapse(goesOn ? { told: true } : { told: true, record: false });
     if (goesOn) return;
-    this._say(`Not recording. You can turn it on under Time-lapse in the ${this._isMobile ? 'More' : 'project'} menu.`);
+    this._say(`Not recording. You can turn it on under Time-lapse in the ${this._menuOfProjects} menu.`);
     void this._forgetRecordings();
   }
 
@@ -4836,6 +4875,26 @@ export class DrawingApp extends LitElement {
     return recorder.hasOrders ? 'failed' : 'deleted';
   }
 
+  /** All drawings go on being recorded, or not, as they were. */
+  private async _deleteAllTimeLapses(drawings: number): Promise<'deleted' | 'kept' | 'failed'> {
+    const isSure = await this._confirm({
+      message: `Delete the time-lapses of ${drawings > 1 ? `all ${drawings} drawings` : 'another drawing'}? The drawings themselves stay. This cannot be undone.`,
+      confirmLabel: 'Delete all', danger: true,
+    });
+    if (!isSure) return 'kept';
+    const areGone = await this._keeper.deleteOthers().catch(err => {
+      console.warn('Could not delete all time-lapses:', err);
+      return false;
+    });
+    const recorder = this._recorder;
+    if (recorder?.heads.length) {
+      await recorder.deleteAll();
+      await this._storeTimeLapse();
+    }
+    if (this._findTimeLapse()) this.requestUpdate();
+    return areGone && !recorder?.hasOrders ? 'deleted' : 'failed';
+  }
+
   /** How long the viewer waits for what is still to be recorded, at the most. */
   private static readonly TIME_LAPSE_PATIENCE = 10_000;
 
@@ -4860,6 +4919,8 @@ export class DrawingApp extends LitElement {
         return { source, last: hasSteps(source.records) ? this._finishedPicture() : null };
       },
       changes: recorder && { record: on => { void this._recordThis(on); }, delete: () => this._deleteTimeLapse(name) },
+      others: () => this._keeper.others(),
+      deleteAll: drawings => this._deleteAllTimeLapses(drawings),
       recordNew: on => { void this._recordNew(on); },
       remember: look => this._setTimeLapse(look),
       videos: () => this._loadPart(() => import('../time-lapse/video/make-video.js'), 'make videos'),
@@ -4923,13 +4984,20 @@ export class DrawingApp extends LitElement {
       makesParts: () => canvas.makesCommitted,
       draw: (ctx, rect, now) => canvas.drawCommitted(ctx, rect, now),
       mayStore: () => this._hasTold || this._timeLapseSettings.told,
-      opened: () => { if (this._findTimeLapse()) this.requestUpdate(); },
+      opened: () => {
+        if (this._findTimeLapse()) this.requestUpdate();
+        this._keeper.look();
+      },
       recorded: () => {
         if (this._findTimeLapse()) this.requestUpdate();
         this._tellOfRecording();
         // (Without saves everything counts as stored that is done.)
         if (!this._autosave) void recorder.store(recorder.standing());
         else this._timeLapseTimer ??= setTimeout(() => { void this._storeTimeLapse(); }, DrawingApp.TIME_LAPSE_PAUSE);
+      },
+      stored: () => {
+        if (this._findTimeLapse()) this.requestUpdate();
+        this._keeper.look();
       },
     }, { records: this._recordsNew, isPaused: this._state.childMode, blank: this._blankPage ?? undefined });
     return recorder;
@@ -4945,6 +5013,7 @@ export class DrawingApp extends LitElement {
   private _endRecorder() {
     this._stopTimeLapseTimer();
     if (!this._recorder) return;
+    this._keeper.rest();
     this._lastSwitch = { projectId: this._recorder.projectId, on: this._recorder.ownSwitch };
     this._recorder.end();
     this._recorder = null;
@@ -4964,6 +5033,34 @@ export class DrawingApp extends LitElement {
     } catch (err) {
       console.warn('A time-lapse couldn\'t be stored:', err);
     }
+  }
+
+  /** Keeps all recordings within what they may take, and has them give their room to what matters more. */
+  private _keeper = new RecordingKeeper((app => ({
+    get store() { return app._timeLapses; },
+    projects: () => app._backend!.projects.list(),
+    get openProject() { return app._currentProject?.id ?? null; },
+    get recorder() { return app._recorder; },
+    isBusy: () => !!app.canvas?.isHeld || !!app._timeLapseDialog?.open,
+  }))(this));
+
+  /** The copy that a drawing is kept as while that is done, and what recordings gave for it: at last that of the drawing itself. */
+  private _copyKept: { id: string; from: StorageProjectMeta; taken: Taken } | null = null;
+
+  /** Room could not be made. What was to be stored fails with its own error. */
+  private _onNoRoom = (err: unknown): boolean => {
+    console.warn('Time-lapses couldn\'t be deleted to make room:', err);
+    return false;
+  };
+
+  /** Says what recordings gave to make room, if they did, until it is dismissed: there is less to watch now. */
+  private _sayTaken(taken: Taken, purpose: string, own?: string) {
+    const said = taken.say(purpose, own);
+    if (said) this._notice = said;
+  }
+
+  private get _menuOfProjects(): string {
+    return this._isMobile ? 'More' : 'project';
   }
 
   /** Has the project that keeps the work of another recorded, or not, as somebody said of that one. */
@@ -5174,10 +5271,14 @@ export class DrawingApp extends LitElement {
     this._noteWait(dialog);
     const options = { signal, onStep: (step: string, share: number) => dialog.progress(step, share * READING_SHARE), ask: dialog.ask.bind(dialog) };
     let size = 0;
+    const asks = this._askForRoom(dialog);
     const open = (read: ReadProject) => {
       size = storedSize(read.contents);
-      return this._openContents(read, signal, (done, total) => (
-        dialog.progress(`Opening layer ${Math.min(done + 1, total)} of ${total}`, READING_SHARE + (1 - READING_SHARE) * done / total)));
+      return this._openContents(read, {
+        signal, makeRoom: asks(quoted(read.contents.meta.name), size),
+        onProgress: (done, total) => (
+          dialog.progress(`Opening layer ${Math.min(done + 1, total)} of ${total}`, READING_SHARE + (1 - READING_SHARE) * done / total)),
+      });
     };
     try {
       if (kind === 'psd') {
@@ -5216,6 +5317,25 @@ export class DrawingApp extends LitElement {
       dialog.fail((asFileProblem(err, { signal, size }) as FileProblem).message, !(err instanceof NotLoaded) ? null
         : err.isUpdated ? { label: 'Reload', press: () => { void this._reloadForUpdate(); } } : { label: 'Try again', press: () => { void this.openFiles([file]); } });
     }
+  }
+
+  /**
+   * What makes room for something that comes from a file, by its name in a
+   * sentence and its size: time-lapses of other drawings, if the person says so
+   * when it is lacking for the first time. Never that of the open one, which
+   * may be what they came for. Nobody is asked where that would be of no use.
+   */
+  private _askForRoom(dialog: OpenFileDialog): (what: string, size: number) => MakeRoom {
+    const taken = new Taken();
+    let answer: boolean | null = null;
+    return (what, size) => async bytes => {
+      if (answer === null) {
+        const [others, free] = await Promise.all([this._keeper.others(), roomInStorage()]);
+        if (others.bytes === 0 || (free !== null && size > free + others.bytes)) return false;
+        answer = await dialog.ask({ sentences: [noRoomFor(what, size), timeLapsesCanGo(others.bytes)], goOn: 'Make room' });
+      }
+      return answer && this._keeper.giveRoom(bytes, null, taken).catch(this._onNoRoom);
+    };
   }
 
   /** What few people need isn't there from the start. */
@@ -5266,7 +5386,7 @@ export class DrawingApp extends LitElement {
     });
     if (!choice) return;
     const result = await this._trackBrushOp(restoreBackup(backup, choice, { backend: backend!, library }, {
-      signal, onStep: (step, share) => dialog.progress(step, share),
+      signal, onStep: (step, share) => dialog.progress(step, share), makeRoom: this._askForRoom(dialog),
     }));
     if (result.projects.length) {
       this._announceProjects();
@@ -5279,14 +5399,16 @@ export class DrawingApp extends LitElement {
   }
 
   /** Opens the project of a file once the open one is stored. Gives what the person should know of it. */
-  private async _openContents({ contents, leftOut }: ReadProject, signal: AbortSignal, onProgress: LayersOptions['onProgress']): Promise<string[]> {
+  private async _openContents(
+    { contents, leftOut }: ReadProject, options: { signal: AbortSignal; onProgress: LayersOptions['onProgress']; makeRoom: MakeRoom },
+  ): Promise<string[]> {
     const request = ++this._switchRequest;
     this._openingFile = request;
     try {
       if (!(await this._beginSwitch(request))) this._openFileDialog!.dismiss();
-      signal.throwIfAborted();
+      options.signal.throwIfAborted();
       const name = freeName(contents.meta.name, this._projectList.map(p => p.name));
-      const { notes, added } = await this._storeAndEnter({ ...contents, meta: { ...contents.meta, name } }, { signal, onProgress });
+      const { notes, added } = await this._storeAndEnter({ ...contents, meta: { ...contents.meta, name } }, options);
       await this._listOpened();
       return [
         ...(added ? [`Opened ${quoted(name)}. Its brush ${quoted(added)} was added to your brushes.`] : []),
@@ -5660,7 +5782,7 @@ export class DrawingApp extends LitElement {
     try {
       await this._replaceWith(async (previous, goBack) => {
         // Announced once this tab has it open (see createProject).
-        const meta = await this._backend!.projects.create({ name, thumbnailRef: null });
+        const meta = await this._createProject(name);
         // Recent stamps are the user's, not the document's; they follow along
         // before the previous project, and its stamps, are discarded.
         if (this.embedded && previous) await this._carryStamps(previous.id, meta.id);
@@ -5834,11 +5956,11 @@ export class DrawingApp extends LitElement {
    */
   private async _storeAndEnter(
     contents: ProjectContents,
-    { signal, onProgress, goBack }: { signal?: AbortSignal; onProgress?: LayersOptions['onProgress']; goBack?: () => Promise<void> } = {},
+    { signal, onProgress, goBack, makeRoom }: { signal?: AbortSignal; onProgress?: LayersOptions['onProgress']; goBack?: () => Promise<void>; makeRoom?: MakeRoom } = {},
   ): Promise<{ notes: string[]; added: string | null }> {
     // One of its own, whatever it is a copy of, and first in the list, and in a new tab, as the one opened last.
     const { name, createdAt } = contents.meta;
-    const meta = await addProject(this._backend!, { ...contents, meta: { name, createdAt } }, signal);
+    const meta = await withRoom(() => addProject(this._backend!, { ...contents, meta: { name, createdAt } }, signal), () => storedSize(contents), makeRoom);
     await this._enterOrReturn(meta, loading => this._loadStored(meta.id, { strict: true, signal: loading, onProgress }), { stored: true, signal, goBack });
     this._announceProjects();
     const { brushes, blobs } = contents;

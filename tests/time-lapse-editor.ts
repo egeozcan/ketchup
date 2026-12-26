@@ -73,8 +73,8 @@ export interface Played extends Frame {
 /** All frames that are stored of a project's recording, with the picture after each. */
 export async function stored(backend: StorageBackend, projectId: string): Promise<Played[]> {
   const store = backend.timeLapses!, header = await store.header(projectId), played: Played[] = [];
-  let picture: Picture | null = null;
-  for (const { n, w, h, begins, frames } of header?.records ?? []) {
+  let picture: Picture | null = null, wasWhole = false;
+  for (const { n, w, h, begins, frames, detail } of header?.records ?? []) {
     const { rows } = (await store.record(projectId, n))!, before = picture;
     picture = newPicture(w, h);
     const packed = [];
@@ -83,9 +83,11 @@ export async function stored(backend: StorageBackend, projectId: string): Promis
     for (const [i, one] of packed.entries()) {
       const frame: Frame = await readFrame(one, picture);
       for (const patch of frame.patches) finish(applyPatch(picture, patch));
-      if (i === 0 && begins === 'on') expect(picture.data).toEqual(before!.data);
+      // (Once one of the two is made smaller they are only about the same.)
+      if (i === 0 && begins === 'on' && wasWhole && detail === 'full') expect(picture.data).toEqual(before!.data);
       played.push({ ...frame, n, frame: i, ms: one.ms, data: picture.data.slice(), width: w, height: h });
     }
+    wasWhole = detail === 'full';
   }
   return played;
 }

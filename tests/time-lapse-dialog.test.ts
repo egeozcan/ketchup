@@ -56,8 +56,9 @@ async function opened(source: FilmSource | Promise<FilmSource>, { settings = {} 
   const changes = { record: vi.fn((on: boolean) => { dialog.recording = { on, hasSteps: true }; }), delete: vi.fn(async (): Promise<'deleted' | 'kept' | 'failed'> => 'deleted') };
   const recordNew = vi.fn((record: boolean) => { dialog.settings = { ...dialog.settings, record }; });
   const remember = vi.fn(look => { dialog.settings = { ...dialog.settings, ...look }; });
+  const others = vi.fn(async () => ({ bytes: 0, drawings: 0 })), deleteAll = vi.fn(async (): Promise<'deleted' | 'kept' | 'failed'> => 'deleted');
   const reload = vi.fn(), videos = vi.fn(async (): Promise<any> => ({ makeVideo: vi.fn() }));
-  dialog.show({ name: 'Dragon', page: { width: 20, height: 16 }, open: async () => ({ source: await source, last }), changes, recordNew, remember, videos, reload, ...viewing });
+  dialog.show({ name: 'Dragon', page: { width: 20, height: 16 }, open: async () => ({ source: await source, last }), changes, others, deleteAll, recordNew, remember, videos, reload, ...viewing });
   const root: ShadowRoot = dialog.shadowRoot, $ = <E extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<E>(selector)!;
   if (view) await vi.waitFor(() => expect(dialog._view).toBe(view));
   const settle = async () => {
@@ -67,7 +68,7 @@ async function opened(source: FilmSource | Promise<FilmSource>, { settings = {} 
   };
   await settle();
   return {
-    dialog, root, $, changes, recordNew, remember, reload, settle,
+    dialog, root, $, changes, others, deleteAll, recordNew, remember, reload, settle,
     button: (name: string) => [...root.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === name) as HTMLButtonElement,
     chip: (text: string) => [...root.querySelectorAll('label.chip')].find(c => c.textContent!.trim().startsWith(text))!.querySelector('input')!,
     text: () => $('.body').textContent!.replace(/\s+/g, ' ').trim(),
@@ -418,6 +419,45 @@ describe('Recording', () => {
     await s.settle();
     expect(s.text()).toMatch(/^Nothing recorded yet\..*Nothing is stored$/);
     expect([s.button('Delete time-lapse…'), s.$('.error'), s.root.activeElement]).toEqual([undefined, null, s.button('Close')]);
+  });
+
+  it('has what all drawings take where others have one too, and deletes them all once that is confirmed', async () => {
+    const others = vi.fn(async () => ({ bytes: 240e6, drawings: 2 })), recording = await drawn(10);
+    recording.records[0].bytes = 10e6;
+    const s = await opened(recording, { others }), rows = () => [...s.root.querySelectorAll('.stored')].map(row => row.textContent!.replace(/\s+/g, ' ').trim());
+    expect(rows()).toEqual(['10 MB, on this device Delete time-lapse…', 'All drawings: 250 MB Delete all…']);
+    s.deleteAll.mockResolvedValueOnce('kept').mockResolvedValueOnce('failed');
+    for (const failure of [null, 'Not all time-lapses could be deleted. Try again.']) {
+      s.button('Delete all…').click();
+      await s.settle();
+      expect([s.dialog._view, s.$('.error')?.textContent ?? null, rows().length]).toEqual(['film', failure, 2]);
+    }
+    // One of the two is gone.
+    others.mockResolvedValue({ bytes: 100e6, drawings: 1 });
+    s.changes.delete.mockResolvedValueOnce('deleted');
+    s.button('Delete time-lapse…').click();
+    await vi.waitFor(() => expect(s.dialog._view).toBe('empty'));
+    await s.settle();
+    expect(rows()).toEqual(['Nothing is stored', 'All drawings: 100 MB Delete all…']);
+    others.mockResolvedValue({ bytes: 0, drawings: 0 });
+    s.button('Delete all…').click();
+    await vi.waitFor(() => expect(rows()).toEqual(['Nothing is stored']));
+    expect(s.deleteAll.mock.calls).toEqual([[3], [3], [1]]);
+  });
+
+  it('says where it was made smaller, and where it waits for room', async () => {
+    const recording = await drawn(10);
+    recording.records[0].detail = 'half';
+    const s = await opened(recording), stored = () => s.$('.stored > span').textContent!.replace(/\s+/g, ' ').trim();
+    expect(stored()).toMatch(/^\d+ bytes, on this device\. The oldest part is kept in less detail\.$/);
+    s.dialog.recording = { on: true, hasSteps: true, lacksRoom: true };
+    await s.settle();
+    expect(stored()).toMatch(/in less detail\. Paused: storage is full\.$/);
+    expect(s.$('summary').textContent).toMatch(/^Recording\s*Paused · /);
+    // Switched off it doesn't wait for any.
+    s.dialog.recording = { on: false, hasSteps: true, lacksRoom: true };
+    await s.settle();
+    expect([stored().includes('Paused'), s.$('summary').textContent!.includes('Off')]).toEqual([false, true]);
   });
 
   it('is another tab’s where that edits the drawing', async () => {

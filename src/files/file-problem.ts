@@ -94,6 +94,12 @@ export function noRoom(bytes: number): string {
     + 'Delete a project you no longer need and try again.';
 }
 
+/** Of something that comes from a file, named as in a sentence, where time-lapses could make room for it. */
+export const noRoomFor = (what: string, bytes: number): string => `There isn't enough room in this browser for ${what} (${formatFileSize(bytes)}).`;
+/** What those of other drawings take, and that they can go. */
+export const timeLapsesCanGo = (bytes: number): string => (
+  `The time-lapses of your other drawings take ${formatFileSize(bytes)}. Make room by shortening or deleting the oldest of them? The drawings themselves stay.`);
+
 const MAX_SHOWN_NAME = 60;
 const MAX_LISTED = 20;
 

@@ -8,6 +8,7 @@
 // (§3.2, §3.4, §3.5).
 
 import { giveSurface, takeSurface, tilesOf } from '../engine/stack-renderer.js';
+import { StorageQuotaError } from '../storage/errors.js';
 import type { FramePlace, RecordHead, StepMark, TimeLapseHeader, TimeLapseRow, TimeLapseStore } from '../storage/types.js';
 import type { HistoryEntry, Layer } from '../types.js';
 import { canCompress } from '../utils/canvas-helpers.js';
@@ -19,6 +20,7 @@ import type { FilmSource } from './film.js';
 import { bytesOf, firstFrames, framesIn, packFrame, readFrame, sizeOf, type PackedFrame } from './frame.js';
 import { NO_STEP, placeOf, stepName } from './history-place.js';
 import { applyPatch, encodePatch, newPicture, paste, putBack, recordingSize, type Coding, type Encoded, type Patch, type Picture } from './picture-codec.js';
+import { smallerHeader, smallerOf, withSmaller, type Choice, type Smaller } from './shorten.js';
 import { StrokeTrace, strokePaths, type StrokePath } from './stroke-path.js';
 
 /** How long the page is kept from other things at a time: half a frame at the most, and nobody waits for this. */
@@ -68,6 +70,8 @@ export interface RecorderHost {
   opened(): void;
   /** There may be something to store. */
   recorded(): void;
+  /** It was stored as far as it can be now, or that failed. */
+  stored(): void;
 }
 
 export interface RecorderOptions {
@@ -178,6 +182,8 @@ export class TimeLapseRecorder {
   /** Until when something waits for all of it to be recorded. */
   private _settlesUntil: number | null = null;
   private _writing: Promise<void> = Promise.resolve();
+  /** The last time there was no room to store it. */
+  private _lackedRoom = false;
   /** The steps that the stored drawing has, or had; null as long as that isn't known. */
   private _covered: ReadonlySet<string> | null = null;
 
@@ -230,6 +236,21 @@ export class TimeLapseRecorder {
   /** Whether something that the person has said of the recording isn't stored. */
   get hasOrders(): boolean {
     return this._orders.on || this._orders.deletes;
+  }
+
+  /** Whether what was recorded waits in memory, as storage is full. */
+  get lacksRoom(): boolean {
+    return this._lackedRoom && this.hasUnstored;
+  }
+
+  /** Whether storage has any of it: what only waits in memory can give no room. */
+  get isStored(): boolean {
+    return this._stored.size > 0;
+  }
+
+  /** What there is of the recording, stored or not. */
+  get heads(): readonly Readonly<RecordHead>[] {
+    return this._records;
   }
 
   /** Whether it only follows history for the time being, as in Child Mode. */
@@ -331,10 +352,35 @@ export class TimeLapseRecorder {
           await this._opened;
           if (await this._write(covered ?? this._covered ?? new Set()) || !this.hasOrders) break;
         }
+        this._lackedRoom = false;
       } catch (error) {
         console.warn('A time-lapse couldn\'t be stored:', error);
+        this._lackedRoom = error instanceof StorageQuotaError;
       }
+      if (!this._isEnded) this._host.stored();
     });
+  }
+
+  /**
+   * Makes records smaller, in storage and here at once, all of them or none,
+   * and says how many bytes less that is; null, and nothing is done, where
+   * they aren't what they were any more, or another tab has changed the
+   * recording. The newest record always stays as it is. Only the last part of
+   * this keeps `store` waiting.
+   */
+  async shorten(choices: readonly Choice[], pause: () => Promise<void>): Promise<number | null> {
+    await this._opened;
+    await this._writing;
+    if (!this.isOpen) return null;
+    const { projectId, store } = this._host, smaller: Smaller[] = [];
+    for (const { n, way } of choices) {
+      const head = this._records.find(record => record.n === n), made = head && await smallerOf(store, projectId, { ...head }, way, pause);
+      if (!made) return null;
+      smaller.push(made);
+    }
+    const written = this._writing.then(() => this._replace(smaller));
+    this._writing = written.then(() => {}, () => {});
+    return written;
   }
 
   /**
@@ -924,8 +970,8 @@ export class TimeLapseRecorder {
       stored.set(made.n, made.frame + 1);
     }
     const records = this._headsWith(stored);
-    // The marks up to the last frame that is stored then.
-    const end = this._marks.findIndex(({ step, n, first, last }) => (last ?? first) >= (stored.get(n) ?? 0) || (step !== NO_STEP && !covered.has(step)));
+    // The marks up to the last frame that is stored then. (One past the last of its record has none to wait for.)
+    const end = this._marks.findIndex(({ step, n, first, last }) => Math.min((last ?? first) + 1, this._head(n).frames) > (stored.get(n) ?? 0) || (step !== NO_STEP && !covered.has(step)));
     const steps = this._marks.slice(0, end < 0 ? undefined : end), said = JSON.stringify(steps);
     if (add.length === 0 && cuts.size === 0 && said === this._storedSteps && !this.hasOrders) return true;
     const { projectId, store } = this._host, from = this._revision, on = this._own ?? (this.isRecording ? true : undefined);
@@ -962,6 +1008,37 @@ export class TimeLapseRecorder {
     // What can neither be put back nor has to be stored is of no more use.
     while (this._made.length > 0 && !this._made[0].undo && !this._made[0].content && !this._made[0].data) this._made.shift();
     return true;
+  }
+
+  /** Has records be smaller, unless anything has come between since these were read. */
+  private async _replace(smaller: readonly Smaller[]): Promise<number | null> {
+    const { projectId, store } = this._host;
+    const areTheSame = () => this.isOpen && smaller.every(({ was }) => {
+      const at = this._records.findIndex(({ n }) => n === was.n), record = this._records[at];
+      return record !== undefined && record !== this._newest && record.frames === was.frames && record.detail === was.detail;
+    });
+    const header = await store.header(projectId), newest = header?.records.at(-1)?.n ?? 0;
+    if (!header || header.revision !== this._revision || !areTheSame() || smaller.some(({ was }) => was.n >= newest)) return null;
+    const next = smallerHeader(header, smaller);
+    if (!await store.write({ header: next, from: header.revision, cut: smaller.map(({ cut }) => cut), add: smaller.flatMap(({ add }) => add) })) return null;
+    if (!areTheSame()) {
+      // Undone up to there within that very moment.
+      if (this.isOpen) this._startAgain();
+      return header.bytes - next.bytes;
+    }
+    const { records, steps } = withSmaller({ records: this._records, steps: this._marks }, smaller);
+    this._records = records;
+    this._marks = steps;
+    this._revision = next.revision;
+    this._storedSteps = JSON.stringify(next.steps);
+    for (const { was: { n }, is } of smaller) {
+      this._forget(n);
+      if (is) this._stored.set(n, is.frames);
+    }
+    // What the frames up to there wrote over is of no more use.
+    const last = Math.max(...smaller.map(({ was }) => was.n));
+    this._made = this._made.filter(({ n }) => n > last);
+    return header.bytes - next.bytes;
   }
 
   /** Someone else has changed what is stored: it is read again, and history placed in it as when a project opens. */

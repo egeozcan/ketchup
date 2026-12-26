@@ -37,6 +37,10 @@ export interface TimeLapseViewing {
     /** Asks, and deletes what was recorded. */
     delete: () => Promise<'deleted' | 'kept' | 'failed'>;
   } | null;
+  /** What the recordings of other drawings take, and of how many there are any. */
+  others: () => Promise<{ bytes: number; drawings: number }>;
+  /** Asks, and deletes what was recorded of all `drawings`. */
+  deleteAll: (drawings: number) => Promise<'deleted' | 'kept' | 'failed'>;
   /** Has drawings be recorded, or not, that nobody has switched it on or off for. */
   recordNew: (on: boolean) => void;
   /** Has the next film be as this one. */
@@ -329,6 +333,13 @@ export class TimeLapseDialog extends EditorDialog {
       color: #aaa;
       font-size: 0.8125rem;
     }
+    .stored > span {
+      flex: 1 1 10rem;
+    }
+    .paused {
+      display: block;
+      color: #ffc46b;
+    }
     .chip.delete {
       color: #ff9d9d;
     }
@@ -489,6 +500,10 @@ export class TimeLapseDialog extends EditorDialog {
   /** As long as it took to draw, in seconds. */
   @state() private _asDrawn = 0;
   @state() private _bytes = 0;
+  /** Whether some of it was made smaller. */
+  @state() private _isReduced = false;
+  /** What the recordings of other drawings take, once that is known. */
+  @state() private _others = { bytes: 0, drawings: 0 };
   @state() private _isDamaged = false;
   /** Whether what is see-through has to lie on something. */
   @state() private _isSeeThrough = false;
@@ -522,6 +537,13 @@ export class TimeLapseDialog extends EditorDialog {
     this._plays = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     this._show();
     void this._read(viewing);
+    void this._addUp(viewing);
+  }
+
+  /** Finds out what those of other drawings take. (Where that can't be told nothing is said of it: this one's can be watched all the same.) */
+  private async _addUp(viewing: TimeLapseViewing) {
+    const others = await viewing.others().catch(() => null);
+    if (viewing === this._viewing && others) this._others = others;
   }
 
   protected override _close() {
@@ -532,7 +554,8 @@ export class TimeLapseDialog extends EditorDialog {
     this._viewing = this._parts = this._shown = null;
     this._view = 'reading';
     this._second = this._spokenSecond = this._length = this._bytes = 0;
-    this._isSeeThrough = this.larger = false;
+    this._isSeeThrough = this._isReduced = this.larger = false;
+    this._others = { bytes: 0, drawings: 0 };
     if (this._canvas) freeCanvas(this._canvas);
     super._close();
   }
@@ -564,6 +587,7 @@ export class TimeLapseDialog extends EditorDialog {
       if (!parts) return this._showNothing('unable');
       const { records } = parts.source;
       this._bytes = records.reduce((sum, { bytes }) => sum + bytes, 0);
+      this._isReduced = records.some(({ detail }) => detail !== 'full');
       if (!hasSteps(records)) return this._showNothing('empty');
       this._asDrawn = timeline(records, null).length;
       await (this._begun = this._begin(this._look.background, film => (this._plays ? 0 : film.length)));
@@ -786,18 +810,19 @@ export class TimeLapseDialog extends EditorDialog {
     return true;
   }
 
-  private async _delete() {
+  private async _delete(all: boolean) {
     const viewing = this._viewing!;
     if (this._plays) this._toggle();
     this._failure = null;
-    const came = await viewing.changes!.delete();
+    const came = await (all ? viewing.deleteAll(this._others.drawings + (this._bytes ? 1 : 0)) : viewing.changes!.delete());
     if (viewing !== this._viewing || came === 'kept') return;
+    void this._addUp(viewing);
     if (came === 'failed') {
-      this._failure = "The time-lapse couldn't be deleted. Try again.";
+      this._failure = all ? 'Not all time-lapses could be deleted. Try again.' : "The time-lapse couldn't be deleted. Try again.";
       return;
     }
     this._bytes = 0;
-    void this._showNothing('empty');
+    if (this._view !== 'unable') void this._showNothing('empty');
   }
 
   // ── The video ─────────────────────────────────────────────
@@ -944,18 +969,27 @@ export class TimeLapseDialog extends EditorDialog {
   }
 
   private _renderRecording({ changes, recordNew }: TimeLapseViewing) {
-    const size = this._bytes ? formatFileSize(this._bytes) : null, on = this.recording?.on ?? null;
+    const size = this._bytes ? formatFileSize(this._bytes) : null, on = this.recording?.on ?? null, isPaused = on === true && this.recording?.lacksRoom;
     return html`
       <details @toggle=${(e: Event) => { if ((e.target as HTMLDetailsElement).open) (e.target as HTMLElement).scrollIntoView({ block: 'nearest' }); }}>
-        <summary>Recording<span>${[...(on === null ? [] : [on ? 'On' : 'Off']), ...(size ? [size] : [])].join(' · ')}</span></summary>
+        <summary>Recording<span>${[...(on === null ? [] : [isPaused ? 'Paused' : on ? 'On' : 'Off']), ...(size ? [size] : [])].join(' · ')}</span></summary>
         <div class="recording">
           ${changes ? this._renderSwitch('Record this drawing', on === true, changes.record)
             : html`<p class="note">Another tab has this drawing open. That is where its recording is switched on and off, or deleted.</p>`}
           ${this._renderSwitch('Record new drawings', this.settings.record, recordNew, 'Also older ones that have no time-lapse yet.')}
           ${changes || size ? html`
             <div class="stored">
-              <span>${size ? `${size}, on this device` : 'Nothing is stored'}</span>
-              ${changes && size ? html`<button type="button" class="chip delete" @click=${() => this._delete()}>Delete time-lapse…</button>` : ''}
+              <span>
+                ${size ? `${size}, on this device${this._isReduced ? '. The oldest part is kept in less detail.' : ''}` : 'Nothing is stored'}
+                ${isPaused ? html`<span class="paused">Paused: storage is full.</span>` : ''}
+              </span>
+              ${changes && size ? html`<button type="button" class="chip delete" @click=${() => this._delete(false)}>Delete time-lapse…</button>` : ''}
+            </div>
+          ` : ''}
+          ${this._others.drawings > 0 ? html`
+            <div class="stored">
+              <span>All drawings: ${formatFileSize(this._others.bytes + this._bytes)}</span>
+              <button type="button" class="chip delete" @click=${() => this._delete(true)}>Delete all…</button>
             </div>
           ` : ''}
         </div>

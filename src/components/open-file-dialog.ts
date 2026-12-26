@@ -269,11 +269,15 @@ export class OpenFileDialog extends EditorDialog {
     if (!this._reading) return Promise.resolve(false);
     this._question = question;
     this._showNow();
+    // What had the focus gives way to the question, and that to what was there.
+    const takeFocus = () => { void this.updateComplete.then(() => { if (this.open) this._takeFocus(); }); };
+    takeFocus();
     return new Promise(resolve => {
       this._answer = goOn => {
         this._answer = null;
         this._question = null;
         resolve(goOn);
+        takeFocus();
       };
     });
   }
@@ -431,8 +435,12 @@ export class OpenFileDialog extends EditorDialog {
     reading?.abort();
   }
 
-  /** While projects are restored it says how many are by then. */
+  /** While projects are restored it says how many are by then; what is asked meanwhile is only answered. */
   protected override _cancel() {
+    if (this._offer && this._answer) {
+      this._answer(false);
+      return;
+    }
     if (!this._reading || !this._offer || this._chosen) {
       this._close();
       return;

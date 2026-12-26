@@ -118,7 +118,8 @@ Ketchup records how a drawing comes about: what each step changed in the picture
 
 - What you undo isn't in it, but what you painted over, hid or deleted later is, and so it is in a video. Layers, selections and clock times aren't recorded as such, and nothing is while Child Mode is on.
 - The recording stays in this browser: it isn't in the images you export, nor in a project you save to a file.
-- Under *Recording* you can turn it off for this drawing or for new ones, see how much room it takes, and delete it. Deleting it leaves the drawing as it is.
+- Under *Recording* you can turn it off for this drawing or for new ones, see how much room it takes, and delete it, or those of all drawings. Deleting them leaves the drawings as they are.
+- A recording takes at most 100 MB, and all of them together a tenth of what the browser gives Ketchup. Beyond that the oldest parts are kept in less detail. If storage is full, time-lapses are shortened or deleted to make room for your drawings, and Ketchup tells you.
 
 Embedded editors record nothing.
 
