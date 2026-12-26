@@ -44,6 +44,8 @@ const UNSTORED_BYTES = 32 * 1024 * 1024;
 /** What a step takes in the film that isn't a stroke, and what was missed. */
 const STEP_MS = 300, MISSED_MS = 600;
 /** The side of what is taken at a time where all of it has to be made for that. */
+/** What the frame that is being made may have when more comes on top: with all of the largest picture once more it still is one that can be read. */
+const MOST_BEFORE_MORE = 4 * 1024 * 1024;
 const SMALL_PART = 64;
 
 const NOTHING: Uint8Array = new Uint8Array(0);
@@ -792,6 +794,10 @@ export class TimeLapseRecorder {
     const rect = this._blocks!.rect(block), isNow = this._settlesUntil !== null;
     const parts = this._host.makesParts() ? tilesOf(rect, SMALL_PART, SMALL_PART) : [rect];
     for (const part of parts) {
+    // Steps can come faster than the page is looked at, as a held key has them
+    // do, and each would add all of it to the frame once more. (Nothing of that
+    // can be left out: each patch foretells from those before.)
+    if (this._waiting.some(({ isIn }) => !isIn) && this._making.reduce((sum, { patch: { runs, values } }) => sum + runs.length + values.length, 0) > MOST_BEFORE_MORE) this._takeBack();
       const pixels = this._capture!.take(part, (ctx, rect) => this._host.draw(ctx, rect, isNow));
       if (!pixels) return false;
       if (this._picture) {

@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import type { TimeLapseStore } from '../src/storage/types.ts';
+import { Rng } from '../src/engine/rng.ts';
 import { Film, type FilmSource } from '../src/time-lapse/film.ts';
+import { bytesOf, framesIn, readFrame } from '../src/time-lapse/frame.ts';
+import { TimeLapseRecorder } from '../src/time-lapse/recorder.ts';
 import type { HistoryEntry, Layer } from '../src/types.ts';
 import * as historySize from '../src/utils/history-size.ts';
 import { storedEditor } from './editor.ts';
@@ -232,6 +235,44 @@ describe('a recording', () => {
 
   it('is pixel for pixel of a page that is smaller than a block', async () => {
     switchRecording(true);
+  it('has frames that can be read where steps change all of a grainy page faster than it is looked at, and holds on to no more than that', async () => {
+    const side = 1080, rng = new Rng(3), grain = Uint8ClampedArray.from({ length: 2 * side * 4 * 200 }, (_, i) => (i % 4 === 3 ? 255 : rng.next() * 255));
+    const entries: HistoryEntry[] = [], keys = new Map<HistoryEntry, string>(), { timeLapses } = new MockBackend();
+    let drawn = 0;
+    const recorder = new TimeLapseRecorder({
+      projectId: 'grain', store: timeLapses!, page: () => ({ width: side, height: side }), layers: () => [],
+      history: () => ({ entries, index: entries.length - 1, trimmed: 0 }), keyOf: entry => keys.get(entry)!,
+      isSettled: () => true, makesParts: () => false, mayStore: () => true, opened: () => {}, recorded: () => {}, stored: () => {},
+      draw(ctx, { y, w, h }) {
+        drawn++;
+        // Another part of the grain for each step.
+        const from = 4 * (entries.length * 4099 + 7 * y);
+        ctx.putImageData(new ImageData(grain.slice(from, from + 4 * w * h), w, h), 0, 0);
+        return true;
+      },
+    }, { records: true, isPaused: false }) as any;
+    await vi.waitFor(() => expect(recorder._waits).toBe(false), { timeout: 10_000 });
+    const all = drawn, taken = () => recorder._making.reduce((sum: number, { patch }: any) => sum + patch.values.length + patch.runs.length, 0);
+    let most = 0;
+    for (let i = 1; i <= 8; i++) {
+      const entry = { type: 'visibility', layerId: 'a', before: true, after: false } as unknown as HistoryEntry, from = drawn;
+      entries.push(entry);
+      keys.set(entry, `step ${i} of them`);
+      recorder.historyChanged();
+      // The next comes just before all of the page has been looked at.
+      if (i < 8) await vi.waitFor(() => expect(drawn).toBeGreaterThan(from + all * 0.7), { timeout: 10_000, interval: 1 });
+      most = Math.max(most, taken());
+    }
+    await recorder.settle(Infinity);
+    await recorder.store(recorder.standing());
+    expect(most).toBeGreaterThan(2e6);
+    expect(most).toBeLessThan(13e6);
+    const { rows } = (await timeLapses!.record('grain', recorder._newest.n))!, { frames } = framesIn(await bytesOf(rows.at(-1)!));
+    expect(frames.at(-1)!.size).toBeLessThan(13e6);
+    await expect(readFrame(frames.at(-1)!, { width: side, height: side })).resolves.toBeTruthy();
+    recorder.end();
+  }, 60_000);
+
     const editor = await storedEditor(() => [makeLayer(33, 33, { id: 'l1' })]), s = editor as unknown as RecordedEditor;
     editor.canvas.composite();
     recorderOf(s);
