@@ -232,6 +232,116 @@ describe('a press while a selection is worked out', () => {
   });
 });
 
+describe('text typed before its box is there', () => {
+  /** A press with the text tool that waits, and the text field that what is typed goes to. */
+  async function waiting(touch = false) {
+    const s = await setup({ tool: 'text' });
+    // It gets its text field as it enters a page, but isn't in one: nothing is rendered, and focus stays where it is.
+    s.c.scheduleUpdate = () => undefined;
+    s.canvas.connectedCallback();
+    const field = s.c._textAreaEl as HTMLTextAreaElement, focused = vi.spyOn(field, 'focus');
+    s.begin();
+    s.send('Down', 45, 25, touch ? { type: 'touch' } : {});
+    return {
+      ...s, field, focused,
+      up: () => s.send('Up', 45, 25, touch ? { type: 'touch' } : {}),
+      /** As the browser does while the field has the keyboard. */
+      type(text: string, caret = text.length) {
+        field.value = text;
+        field.setSelectionRange(caret, caret);
+        field.dispatchEvent(new Event('input'));
+      },
+      press: (key: string) => { const e = new KeyboardEvent('keydown', { key, cancelable: true, bubbles: true }); field.dispatchEvent(e); return e; },
+      box: () => ({ open: s.canvas.isTextEditing(), text: field.value, caret: field.selectionStart, at: s.c._textPosition }),
+      leave: () => s.canvas.disconnectedCallback(),
+    };
+  }
+
+  it('is in it once it is, with its caret, and goes on', async () => {
+    const s = await waiting();
+    s.up();
+    expect(s.focused).toHaveBeenCalledTimes(1);
+    // A tool's letter, a shortcut and what Enter is for otherwise: all of it is text.
+    s.type('Bv\nz', 2);
+    expect(s.canvas.focusText()).toBe(true);
+    expect([s.canvas.isTextEditing(), s.canvas.hasPendingText()]).toEqual([false, false]);
+    const heard = vi.fn();
+    s.canvas.addEventListener('pending-text-change', heard);
+    await s.finish();
+    expect(s.box()).toMatchObject({ open: true, text: 'Bv\nz', caret: 2, at: { x: 45, y: 25 } });
+    expect(heard.mock.calls.at(-1)![0].detail).toEqual({ pending: true });
+    s.type('Bv\nzz');
+    s.canvas.finishWork();
+    expect(s.types()).toEqual(['selection', 'patch']);
+    // Another box is empty.
+    s.click(60, 25);
+    expect(s.box()).toMatchObject({ open: true, text: '' });
+    s.leave();
+  });
+
+  it('goes there from a finger, too, whose box opens as it lifts', async () => {
+    const s = await waiting(true);
+    expect(s.focused).not.toHaveBeenCalled();
+    s.up();
+    expect(s.focused).toHaveBeenCalledTimes(1);
+    s.type('Hi');
+    await s.finish();
+    expect(s.box()).toMatchObject({ open: true, text: 'Hi' });
+    s.leave();
+  });
+
+  it('is dropped with the press by Escape, and the selection comes all the same', async () => {
+    const s = await waiting();
+    s.up();
+    s.type('Hi');
+    expect(s.press('Escape').defaultPrevented).toBe(true);
+    expect([s.field.value, s.canvas.focusText()]).toEqual(['', false]);
+    expect(s.jobs.running).toBe(true);
+    await s.finish();
+    expect([s.box().open, s.types()]).toEqual([false, ['selection']]);
+    // What is typed now is for shortcuts again, so is the next Escape.
+    expect(s.press('Escape').defaultPrevented).toBe(false);
+    s.leave();
+  });
+
+  it('goes with the press where nothing comes of that', async () => {
+    const ways: Record<string, (s: Awaited<ReturnType<typeof waiting>>) => void> = {
+      'the job is called off': s => { s.canvas.undo(); },
+      'another document': s => { s.canvas.setHistory([], -1); },
+      'its layer is hidden by then': s => { s.app._state.layers[0].visible = false; },
+    };
+    for (const [way, happens] of Object.entries(ways)) {
+      const s = await waiting();
+      s.up();
+      s.type('Hi');
+      happens(s);
+      await s.finish();
+      expect(s.box(), way).toMatchObject({ open: false, text: '' });
+      expect(s.canvas.focusText(), way).toBe(false);
+      s.leave();
+    }
+  });
+
+  it('ends with another press, which closes the box, or another tool, and is on the layer then', async () => {
+    for (const how of ['press', 'tool'] as const) {
+      const s = await waiting();
+      s.up();
+      s.type('Hi');
+      if (how === 'press') s.click(80, 60);
+      else {
+        s.tool('pencil');
+        s.c._syncText();
+      }
+      // Whatever is typed from here on isn't text.
+      expect([s.field.value, s.canvas.focusText()], how).toEqual(['', false]);
+      await s.finish();
+      expect(s.types(), how).toEqual(['selection', 'patch']);
+      expect(s.box(), how).toMatchObject({ open: false, text: '' });
+      s.leave();
+    }
+  });
+});
+
 describe('a command while a selection is worked out', () => {
   it('waits, and those that follow it come in order', async () => {
     const s = await setup();

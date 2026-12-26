@@ -3139,7 +3139,7 @@ export class DrawingApp extends LitElement {
   /** Whether Space is the canvas's, to pan with. While text is typed there it is a character, whatever was pressed since, unless a colour is being picked. */
   private _takesSpace(e: KeyboardEvent): boolean {
     const path = e.composedPath(), at = path.indexOf(this);
-    return (at >= 0 || this._isStrayKey(e)) && this._viewTurns && !this._isTextEntryTarget(e) && (!this.canvas.isTextEditing?.() || this.canvas.isPicking)
+    return (at >= 0 || this._isStrayKey(e)) && this._viewTurns && !this._isTextEntryTarget(e) && (!(this.canvas.isTextEditing?.() || this.canvas.isTypingAhead) || this.canvas.isPicking)
       && !path.slice(0, Math.max(0, at)).some(node => node instanceof HTMLElement && node.matches('[role=menu]'));
   }
 

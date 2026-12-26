@@ -299,6 +299,14 @@ interface HeldPress {
   epoch: number;
   /** It turned into a pinch, or was called off. */
   dropped: boolean;
+  /** What has been typed since for the text box it will open, once that is complete. */
+  typed?: Typed;
+}
+
+/** The text of a text box, and what is selected in it. */
+interface Typed {
+  text: string;
+  caret: [number, number];
 }
 
 @customElement('drawing-canvas')
@@ -858,8 +866,12 @@ export class DrawingCanvas extends LitElement {
   private _replayingTap = false;
   /** The press still down that waits for what is being selected; those let go of wait too, in line with the commands (`whenSettled`). */
   private _heldPress: HeldPress | null = null;
-  /** A press that waited is being played back now. */
+  /** A press that waited is being played back now, */
   private _playingBack = false;
+  /** with this for the text box it opens. */
+  private _playedText: Typed | null = null;
+  /** The press that waits whose text box what is typed now is for: the text field takes it already. */
+  private _typingFor: HeldPress | null = null;
   /** Shift, Ctrl (or Cmd) and Alt as last seen held: the select tool's cursor goes by them. */
   private _modifiers: TransformModifiers = { shift: false, ctrl: false, alt: false };
 
@@ -915,7 +927,7 @@ export class DrawingCanvas extends LitElement {
   private _textCursorVisible = false;
   private _textCursorInterval = 0;
   /** Typed text of which nothing could land, all of it outside the selection, while another tool is in use: Text brings it back as it was. */
-  private _textAway: { text: string; position: Point; caret: [number, number] } | null = null;
+  private _textAway: Typed & { position: Point } | null = null;
   /** The text (`_textKey`) a commit found nothing of in the selection, though a box round a line of it reaches in. */
   private _textMissed = '';
   /** What the chip says lies where nothing is selected, or waits for the text tool; see `UNPLACED`. */
@@ -1027,10 +1039,10 @@ export class DrawingCanvas extends LitElement {
 
   /**
    * While text is being edited, puts the keyboard back in it (a click on a
-   * font control took it away). Returns whether text is being edited.
+   * font control took it away), or typed ahead. Returns whether it is.
    */
   focusText(): boolean {
-    if (!this._textEditing || !this._textAreaEl) return false;
+    if ((!this._textEditing && !this._typingFor) || !this._textAreaEl) return false;
     this._textAreaEl.focus({ preventScroll: true });
     return true;
   }
@@ -1039,6 +1051,9 @@ export class DrawingCanvas extends LitElement {
   isTextEditing(): boolean {
     return this._textEditing;
   }
+
+  /** Whether what is typed is for a text box that is still to open. */
+  get isTypingAhead(): boolean { return this._typingFor !== null; }
 
   /** Puts text still being typed onto its layer (before an export, say). */
   commitPendingText() {
@@ -1063,8 +1078,7 @@ export class DrawingCanvas extends LitElement {
   /** Typed text that is not on a layer yet, for `restoreText`; null if there is none. */
   public unplacedText(): DrawingCanvas['_textAway'] {
     if (!this.hasPendingText()) return this._textAway;
-    const { value: text, selectionStart, selectionEnd } = this._textAreaEl!;
-    return { text, position: this._textPosition, caret: [selectionStart, selectionEnd] };
+    return { ...this._typed(), position: this._textPosition };
   }
 
   /** Has such text wait for its place again, open if the text tool is in use, in the document it was typed on. */
@@ -5878,7 +5892,8 @@ export class DrawingCanvas extends LitElement {
         this._commitText();
         return;
       }
-      this._openText({ text: '', position: p, caret: [0, 0] });
+      this._openText({ text: '', caret: [0, 0], ...this._playedText, position: p });
+      if (this._playedText) this._dispatchPendingTextChange();
       return;
     }
 
@@ -5947,7 +5962,12 @@ export class DrawingCanvas extends LitElement {
     const press: HeldPress = { pointerId: e.pointerId, events: [], context: this.ctx, epoch: this._revisionEpoch, dropped: false };
     this._heldPress = press;
     this._recordHeld('down', e);
-    this._selectionTool.jobs.whenSettled(() => this._playBack(press), () => this._dropHeld(press));
+    // (A finger's box opens as that lifts.)
+    if (e.pointerType !== 'touch') this._typeAhead(press);
+    this._selectionTool.jobs.whenSettled(() => {
+      this.longWork?.runWaiting();
+      this._playBack(press);
+    }, () => this._dropHeld(press));
   }
 
   /** Adds an event to the press that waits, with the view it was made in. */
@@ -5959,6 +5979,37 @@ export class DrawingCanvas extends LitElement {
     if (!press) return;
     press.dropped = true;
     if (this._heldPress === press) this._heldPress = null;
+    if (this._typingFor === press) this._stopTypingAhead();
+  }
+
+  /**
+   * Has the text field take what is typed from now on, for the box that a
+   * press which waits will open. (On a phone, only now does the keyboard come
+   * up for it.) A press after that lies beside that box, and closes it.
+   */
+  private _typeAhead(press: HeldPress) {
+    if (press.context.state.activeTool !== 'text' || this._textEditing || !this._textAreaEl) return;
+    if (this._typingFor) {
+      this._stopTypingAhead();
+      return;
+    }
+    this._typingFor = press;
+    this._textAreaEl.value = '';
+    this._textAreaEl.focus({ preventScroll: true });
+  }
+
+  /** The box is as it is by now: what else is typed isn't for it. */
+  private _stopTypingAhead() {
+    if (!this._typingFor) return;
+    this._typingFor.typed = this._typed();
+    this._typingFor = null;
+    this._emptyTextField();
+  }
+
+  /** What is in the text field. */
+  private _typed(): Typed {
+    const { value: text, selectionStart, selectionEnd } = this._textAreaEl!;
+    return { text, caret: [selectionStart, selectionEnd] };
   }
 
   /**
@@ -5970,7 +6021,12 @@ export class DrawingCanvas extends LitElement {
     const released = this._heldPress !== press;
     if (!released) this._heldPress = null;
     // Another document, or one of another size, has other pixels under it.
-    if (press.dropped || press.epoch !== this._revisionEpoch) return;
+    if (press.dropped || press.epoch !== this._revisionEpoch) {
+      this._dropHeld(press);
+      return;
+    }
+    // What is typed stays in the field, which may be in the middle of a composition.
+    this._playedText = this._typingFor === press ? this._typed() : press.typed ?? null;
     this._asAsked(press.context, () => {
       const { _view, _pointers, _panning, _dragTurn, _pinching, _lastPointerScreenX, _lastPointerScreenY } = this;
       this._playingBack = true;
@@ -5999,6 +6055,12 @@ export class DrawingCanvas extends LitElement {
         this._transformManager?.updateViewport(_view);
       }
     });
+    this._playedText = null;
+    if (this._typingFor === press) {
+      this._typingFor = null;
+      // No box came of it: on a layer that can't be painted on, say.
+      if (!this._textEditing) this._emptyTextField();
+    }
     this._renderPreview();
     this.composite();
   }
@@ -6331,6 +6393,7 @@ export class DrawingCanvas extends LitElement {
 
     if (this._heldPress?.pointerId === e.pointerId) {
       this._recordHeld('up', e);
+      if (e.pointerType === 'touch') this._typeAhead(this._heldPress);
       this._heldPress = null;
       return;
     }
@@ -8289,11 +8352,12 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _onTextKeydown(e: KeyboardEvent) {
-    if (!this._textEditing) return;
+    if (!this._textEditing && !this._typingFor) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      this.escapeText();
+      if (this._textEditing) this.escapeText();
+      else this._dropHeld(this._typingFor);
     } else if (e.key === 'Tab') {
       // Prevent Tab from moving focus out of the hidden textarea
       e.preventDefault();
@@ -8354,8 +8418,9 @@ export class DrawingCanvas extends LitElement {
     this._textPosition = position;
     this._textEditing = true;
     if (this._textAreaEl) {
-      this._textAreaEl.value = text;
-      this._textAreaEl.setSelectionRange(...caret);
+      // (Typed ahead, it is there already.)
+      if (this._textAreaEl.value !== text) this._textAreaEl.value = text;
+      if (!this._typingFor) this._textAreaEl.setSelectionRange(...caret);
       if (focus) this._textAreaEl.focus({ preventScroll: true });
     }
     this._startTextCursorBlink();
@@ -8370,6 +8435,7 @@ export class DrawingCanvas extends LitElement {
   private _syncText(focus = true) {
     const inUse = this._ctx.value?.state.activeTool === 'text' && !this._transformManager;
     if (!inUse) {
+      this._stopTypingAhead();
       this._putTextAway();
     } else if (this._textAway && !this._textEditing && this.previewCanvas) {
       const text = this._textAway;
@@ -8403,15 +8469,18 @@ export class DrawingCanvas extends LitElement {
     this._showLive();
     this._textMissed = '';
     this._stopTextCursorBlink();
-    if (this._textAreaEl) {
-      this._textAreaEl.value = '';
-      // Give the keyboard back to the app (its shortcuts listen there), not
-      // the page; unless the user already moved focus somewhere else.
-      if (this.shadowRoot?.activeElement === this._textAreaEl) focusEditor(this);
-      this._textAreaEl.blur();
-    }
+    this._emptyTextField();
     this._dispatchPendingTextChange();
     this._clearPreview();
+  }
+
+  private _emptyTextField() {
+    if (!this._textAreaEl) return;
+    this._textAreaEl.value = '';
+    // Give the keyboard back to the app (its shortcuts listen there), not
+    // the page; unless the user already moved focus somewhere else.
+    if (this.shadowRoot?.activeElement === this._textAreaEl) focusEditor(this);
+    this._textAreaEl.blur();
   }
 
   /**
