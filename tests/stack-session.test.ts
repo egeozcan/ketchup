@@ -15,7 +15,7 @@ import { installStreams, makeCanvas } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { stroke } from './selection-editor.ts';
 import { apart, drawing, H, picture, stackEditor, stackNames, W } from './stack-editor.ts';
-import { offBy, recorderOf, settled, stored, switchRecording } from './time-lapse-editor.ts';
+import { isPartWay, offBy, recorderOf, settled, stored, switchRecording, taped } from './time-lapse-editor.ts';
 
 // A long session with everything there is to a stack: groups, clipping, masks
 // and adjustments, painted on, moved, turned, merged, cropped. After each step
@@ -186,6 +186,7 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
   };
   const often = [...Object.keys(does), 'make', 'make', 'order', 'order', 'stroke', 'stroke', 'stroke', 'choose', 'chooseMask', 'move', 'transform', 'adjust', 'opacity'];
   const done: string[] = [], unseen: string[] = [];
+  let sameAgain = 0;
   s.app._state = { ...s.app._state, useFill: true };
 
   for (let i = 1; i <= 60; i++) {
@@ -201,7 +202,12 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
       for (const { id } of layers()) expect(itemOf(layers(), id), id).not.toBeNull();
       expect(apart(picture(s), madeAnew(s))).toBe(0);
       if (isTime()) await recorded(s);
-      const was = thereAndBack(s);
+      const tape = recorderOf(s)._waits || isPartWay(s) ? null : await taped(s), was = thereAndBack(s);
+      // Redo gives the recording back what Undo took off it.
+      if (tape) {
+        expect(await taped(s)).toEqual(tape);
+        sameAgain++;
+      }
       if (isTime()) await recorded(s);
       // What Child Mode's Undo takes for a step that shows in nothing shows in nothing.
       const last = s.canvas.getHistory()[s.canvas.getHistoryIndex()], looked = picture(s);
@@ -247,5 +253,6 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
   }
   expect(s.canvas.getHistory().length).toBeGreaterThan(20);
   expect(new Set(unseen).size).toBeGreaterThan(2);
+  expect(sameAgain).toBeGreaterThan(20);
   s.canvas.disconnectedCallback();
 }, 60_000);

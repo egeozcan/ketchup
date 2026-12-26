@@ -2,7 +2,8 @@
 // the page that this can have changed, a few milliseconds at a time, and what
 // is another there becomes a frame. The frames are stored after the drawing,
 // never ahead of it. What is undone leaves the recording again
-// (`history-place.ts`), so that what it ends with is always the drawing.
+// (`history-place.ts`), so that what it ends with is always the drawing, and
+// is kept beside it for Redo (`undone.ts`).
 //
 // `docs/plans/2026-12-25-time-lapse-plan.md` says why things are as they are
 // (§3.2, §3.4, §3.5).
@@ -18,11 +19,12 @@ import { isCorruptRecord } from '../utils/storage-serialization.js';
 import { Blocks, markChanged, markTouched, type Size } from './blocks.js';
 import { Capture } from './capture.js';
 import type { FilmSource } from './film.js';
-import { bytesOf, firstFrames, framesIn, packFrame, readFrame, sizeOf, type PackedFrame } from './frame.js';
+import { bytesOf, firstFrames, framesIn, packFrame, readFrame, rowOf, sizeOf, type PackedFrame } from './frame.js';
 import { NO_STEP, placeOf, stepName } from './history-place.js';
 import { applyPatch, encodePatch, newPicture, paste, putBack, recordingSize, type Coding, type Encoded, type Patch, type Picture } from './picture-codec.js';
 import { smallerHeader, smallerOf, withSmaller, type Choice, type Smaller } from './shorten.js';
 import { StrokeTrace, strokePaths, type StrokePath } from './stroke-path.js';
+import { Undone, type Piece } from './undone.js';
 
 /** How long the page is kept from other things at a time: half a frame at the most, and nobody waits for this. */
 const SLICE_MS = 4;
@@ -44,6 +46,8 @@ const MOST_MARKS = 120;
 const UNDO_BYTES = 8 * 1024 * 1024;
 /** What frames may take that nobody has stored. */
 const UNSTORED_BYTES = 32 * 1024 * 1024;
+/** What undone frames may take once storage hasn't them any more: half of that, as nobody has stored them when they come back. */
+const UNDONE_BYTES = UNSTORED_BYTES / 2;
 /** What the frame that is being made may have when more comes on top: with all of the largest picture once more it still is one that can be read. */
 const MOST_BEFORE_MORE = 4 * 1024 * 1024;
 /** What a step takes in the film that isn't a stroke, and what was missed. */
@@ -121,6 +125,19 @@ interface Made {
   undo: Pick<Encoded, 'patch' | 'before'>[] | null;
 }
 
+/** A frame that was undone. */
+interface Kept {
+  n: number;
+  frame: number;
+  made: Made;
+  /** Whether storage has it, and its bytes, until the next write. */
+  isStored: boolean;
+  /** Null where that isn't known, or what is in it still has to be packed. */
+  size: { bytes: number; ms: number } | null;
+  /** The record that it was cut off, as that was. */
+  of: { head: RecordHead; isClosed: boolean; isLost: boolean };
+}
+
 /** What came of a job: `waits`, as the drawing isn't let go of or its picture isn't there. */
 type Outcome = 'done' | 'too soon' | 'waits' | 'failed';
 
@@ -152,11 +169,16 @@ export class TimeLapseRecorder {
   private _lost = new Set<number>();
   /** The recorded picture as whoever plays the recording has it at its end; null if it has to be found first. */
   private _last: Picture | null = null;
+  /** That of a record's first `frames`, from which it is found once others have come back. */
+  private _behind: { picture: Picture; n: number; frames: number } | null = null;
   /** The newest frames, unbroken: all that aren't stored, and those that can be put back. */
   private _made: Made[] = [];
-  /** How many frames of a record storage has, or is about to have, and what is to be cut off there. */
+  /** How many frames of a record storage has, or is about to have, and where some are to be cut off there: how many stay, `of` how many. */
   private _stored = new Map<number, number>();
-  private _cuts = new Map<number, number>();
+  private _cuts = new Map<number, { to: number; of: number }>();
+  /** What was undone and can be redone, and whether the page was to be compared whole before that. */
+  private _undone = new Undone<Kept>();
+  private _comparedWhole = false;
   /** The frames of a record, just read. */
   private _tape: { n: number; frames: PackedFrame[] } | null = null;
 
@@ -463,6 +485,7 @@ export class TimeLapseRecorder {
     this._made = [];
     this._marks = [];
     this._waiting = [];
+    this._undone.clear();
   }
 
   // ── Where history stands ──────────────────────────────────
@@ -504,7 +527,8 @@ export class TimeLapseRecorder {
   /** Lets go of the records `from` one on, of which what is stored is to be cut off. */
   private _empty(from: number) {
     this._takeBack();
-    this._last = null;
+    this._undone.clear();
+    this._last = this._behind = null;
     const first = this._records.find(({ n }) => n >= from);
     if (first) this._cut({ n: first.n, frame: 0 });
     this._made = this._made.filter(({ n }) => n < from);
@@ -546,12 +570,15 @@ export class TimeLapseRecorder {
     return { applied, redo, trimmed, entries: byName };
   }
 
-  /** Finds out what the recording has to do for history to be where it is (`placeOf`): cut off what was undone, and record what came. `fell`: how many steps have just fallen out at the bottom. */
+  /** Finds out what the recording has to do for history to be where it is (`placeOf`): cut off what was undone, put back what was redone, and record what else came. `fell`: how many steps have just fallen out at the bottom. */
   private _place(fell: number) {
     const { applied, redo, trimmed, entries } = this._history(), fallen = this._applied.slice(0, fell), before = this._waiting;
     this._applied = applied;
     this._redo = redo;
     this._trimmed = trimmed;
+    const back = this._undone.take(new Set(applied)), canCome = new Set(redo);
+    if (back) this._bringBack(back);
+    this._undone.keep(canCome);
     if (this._records.length === 0 && !this.isRecording) return;
     const { cut, marks, add, whole } = placeOf(this._marks, { applied, redo, starting: this._isStarting });
     this._isStarting = false;
@@ -565,11 +592,16 @@ export class TimeLapseRecorder {
     const next = steps.map((step): Waiting => waited.get(step) ?? {
       step, entry: entries.get(step) ?? null, path: strokePaths.get(entries.get(step)!) ?? null, blocks: null, isIn: false, isMissed: !this.isRecording || !this._isTouched,
     });
-    if (whole) this._comparesWhole = true;
     // What was taken so far stays where more comes on top of it.
     const goesOn = before.every(({ step }, i) => next[i]?.step === step);
     if (!goesOn) this._takeBack();
-    if (cut) this._cut(cut);
+    if (cut) {
+      if (this._undone.isEmpty) this._comparedWhole = this._comparesWhole;
+      const frames = this._cut(cut), newest = this._newest;
+      this._undone.add({ from: { n: newest?.n ?? 0, frame: newest?.frames ?? 0 }, after: marks[marks.length - 1]?.step ?? null, marks: this._marks.slice(marks.length), frames });
+      this._undone.keep(canCome);
+    }
+    if (whole) this._comparesWhole = true;
     this._marks = marks;
     this._waiting = next;
     for (const waiting of next) if (waiting.entry && !entries.has(waiting.step)) this._letGoOf(waiting);
@@ -584,30 +616,37 @@ export class TimeLapseRecorder {
     waiting.entry = null;
   }
 
-  /** Cuts frames off the end, and puts the picture back that was there before them if it can. */
-  private _cut({ n, frame }: FramePlace) {
-    const isGone = (record: number, at: number) => record > n || (record === n && at >= frame);
-    let count = 0;
-    for (const record of this._records) for (let i = record.frames - 1; i >= 0 && isGone(record.n, i); i--) count++;
-    if (count === 0) return;
+  /** Cuts frames off the end, and puts the picture back that was there before them if it can. It gives them, as they may come back. */
+  private _cut({ n, frame }: FramePlace): Kept[] {
+    const isGone = (record: number, at: number) => record > n || (record === n && at >= frame), gone: Omit<Kept, 'made'>[] = [];
+    for (const record of this._records) {
+      if (record.n < n) continue;
+      const sizes = this._sizes.get(record.n), stored = this._stored.get(record.n) ?? 0;
+      const of = { head: { ...record }, isClosed: this._closed.has(record.n), isLost: this._lost.has(record.n) };
+      for (let i = record.n > n ? 0 : frame; i < record.frames; i++) gone.push({ n: record.n, frame: i, isStored: i < stored, size: sizes?.[i] ?? null, of });
+    }
+    if (gone.length === 0) return [];
     this._takeBack();
+    const made: Made[] = [];
     while (this._made.length > 0) {
-      const made = this._made[this._made.length - 1];
-      if (!isGone(made.n, made.frame)) break;
+      const newest = this._made[this._made.length - 1];
+      if (!isGone(newest.n, newest.frame)) break;
       this._made.pop();
-      count--;
+      made.unshift(newest);
       // (One that began with the last picture of the record before ends with that as well.)
-      if (made.frame === 0 && this._head(made.n).begins === 'on') continue;
-      if (this._last && made.undo) for (const { patch, before } of [...made.undo].reverse()) putBack(this._last, patch, before!);
+      if (newest.frame === 0 && this._head(newest.n).begins === 'on') continue;
+      if (this._last && newest.undo) for (const { patch, before } of [...newest.undo].reverse()) putBack(this._last, patch, before!);
       else this._last = null;
     }
-    if (count > 0) this._last = null;
+    // Of those before nothing is here but that they are there.
+    const others = gone.length - made.length;
+    if (others > 0) this._last = null;
     for (const record of [...this._records].reverse()) {
       if (record.n < n) break;
-      const stays = record.n > n ? 0 : frame;
+      const stays = record.n > n ? 0 : frame, stored = this._stored.get(record.n) ?? 0;
       if (stays >= record.frames) continue;
-      if (stays < (this._stored.get(record.n) ?? 0)) {
-        this._cuts.set(record.n, Math.min(this._cuts.get(record.n) ?? Infinity, stays));
+      if (stays < stored) {
+        this._cuts.set(record.n, { to: stays, of: this._cuts.get(record.n)?.of ?? stored });
         this._stored.set(record.n, stays);
       }
       if (stays === 0) {
@@ -618,6 +657,49 @@ export class TimeLapseRecorder {
       record.frames = stays;
       const sizes = this._sizes.get(record.n);
       if (sizes) this._measure(record, sizes.slice(0, stays));
+    }
+    const behind = this._behind;
+    if (behind && isGone(behind.n, behind.frames - 1)) this._behind = null;
+    else if (behind && behind.n === this._newest?.n && behind.frames === this._newest.frames) {
+      this._last = behind.picture;
+      this._behind = null;
+    }
+    return gone.map((kept, i) => ({ ...kept, made: made[i - others] ?? { n: kept.n, frame: kept.frame, ms: 0, steps: [], content: null, data: null, undo: null } }));
+  }
+
+  /** Puts back what was cut off, as it was, in the place of whatever was recorded there meanwhile. */
+  private _bringBack({ from, after, marks, frames }: Piece<Kept>) {
+    this._takeBack();
+    this._cut(from);
+    this._marks = [...this._marks.slice(0, 1 + this._marks.findIndex(({ step }) => step === after)), ...marks];
+    this._comparesWhole = this._comparedWhole;
+    if (frames.length === 0) return;
+    // The last picture is found once it is needed (`_findLast`), as more may come back before.
+    if (this._last) this._behind = { picture: this._last, n: this._newest!.n, frames: this._newest!.frames };
+    this._last = this._tape = null;
+    for (const { n, frame, made, isStored, size, of } of frames) {
+      if (this._newest?.n !== n) {
+        this._records.push({ ...of.head, frames: 0 });
+        this._sizes.set(n, []);
+        if (of.isClosed) this._closed.add(n);
+        if (of.isLost) this._lost.add(n);
+      }
+      const record = this._newest!, sizes = this._sizes.get(n);
+      record.frames = frame + 1;
+      if (size && sizes) this._measure(record, [...sizes, size]);
+      else if (!made.content) {
+        // It is all there again, or has to be read to be measured.
+        this._sizes.delete(n);
+        if (record.frames === of.head.frames) Object.assign(record, of.head);
+      }
+      // What was only read is stored with the step that it came with.
+      if (made.steps.length === 0) made.steps = [marks.find(mark => mark.last !== undefined && (mark.n > n || (mark.n === n && mark.last >= frame)))!.step];
+      this._made.push(made);
+      if (!isStored) continue;
+      this._stored.set(n, record.frames);
+      const cut = this._cuts.get(n);
+      if (cut && record.frames < cut.of) this._cuts.set(n, { ...cut, to: record.frames });
+      else this._cuts.delete(n);
     }
   }
 
@@ -644,10 +726,10 @@ export class TimeLapseRecorder {
 
   private _letGoOfPictures() {
     this._takeBack();
-    this._last = this._tape = null;
+    this._last = this._behind = this._tape = null;
     this._capture?.dispose();
     this._capture = this._blocks = null;
-    for (const made of this._made) made.undo = null;
+    for (const made of [...this._made, ...this._undone.frames.map(kept => kept.made)]) made.undo = null;
   }
 
   /** Whether there is anything to do: to record, or to pack of what was. */
@@ -929,6 +1011,7 @@ export class TimeLapseRecorder {
     if (unstored.reduce((sum, { data }) => sum + (data?.byteLength ?? 0), 0) <= UNSTORED_BYTES) return;
     const { n, frame } = unstored[0], from = this._marks.findIndex(({ n: record, first, last }) => record > n || (record === n && (last ?? first) >= frame));
     const { entries } = this._history(), steps = from < 0 ? [] : this._marks.splice(from).map(({ step }) => step);
+    this._undone.clear();
     this._cut({ n, frame });
     this._waiting = [...steps.map((step): Waiting => ({ step, entry: entries.get(step) ?? null, path: null, blocks: null, isIn: false, isMissed: true })), ...this._waiting];
     this._comparesWhole = true;
@@ -955,6 +1038,7 @@ export class TimeLapseRecorder {
     const frames = rows.flat().slice(0, newest.frames);
     if (frames.length < newest.frames) {
       const stood = this._marks.length;
+      this._undone.clear();
       if (frames.length === 0) {
         this._records.pop();
         this._forget(n);
@@ -977,20 +1061,20 @@ export class TimeLapseRecorder {
     if (this.isRecording) this._tape = { n, frames };
   }
 
-  /** Finds the last picture by playing its record. */
+  /** Finds the last picture by playing its record, or what came back of that. */
   private async _findLast(slices: Slices) {
     const { n, w, h, frames: count } = this._newest!, version = this._version;
     // What is stored just now is there once that is done.
     const own = new Map(this._made.filter(made => made.n === n && made.data).map(({ frame, data }) => [frame, framesIn(new Uint8Array(data!)).frames[0]]));
+    const behind = this._behind?.n === n ? this._behind : null, from = behind?.frames ?? 0, picture = behind?.picture ?? newPicture(w, h);
     let tape = this._tape?.n === n ? this._tape.frames : null;
-    this._tape = null;
-    if (!tape) {
+    this._behind = this._tape = null;
+    if (!tape && Array.from({ length: count - from }, (_, i) => from + i).some(i => !own.has(i))) {
       await this._writing;
       tape = (await framesOf((await this._host.store.record(this._host.projectId, n))?.rows ?? []))?.flat() ?? [];
     }
-    const picture = newPicture(w, h);
-    for (let i = 0; i < count; i++) {
-      const packed = own.get(i) ?? tape[i], frame = packed && await readFrame(packed, picture).catch(() => null);
+    for (let i = from; i < count; i++) {
+      const packed = own.get(i) ?? tape?.[i], frame = packed && await readFrame(packed, picture).catch(() => null);
       if (version !== this._version) return;
       if (!frame) {
         // The next record begins with the page as it is.
@@ -1014,9 +1098,17 @@ export class TimeLapseRecorder {
   /** Writes what the steps in `covered` have made, as far as it is finished, and cuts off what was undone. False if someone else had changed what is stored: then nothing is written, and that is read. */
   private async _write(covered: ReadonlySet<string>): Promise<boolean> {
     const isTouched = this._isTouched && this._host.mayStore();
-    // (What was cut has to be measured before its header can say how much is left.)
-    while (this._newest && !this._isEnded && !this._sizes.has(this._newest.n) && isTouched) await this._readNewest();
-    if (this._isEnded || !(isTouched || this.hasOrders)) return true;
+    for (;;) {
+      if (this._isEnded || !(isTouched || this.hasOrders)) return true;
+      const undone = this._undone.frames.find(({ isStored, made }) => isStored && !made.data);
+      // (What was cut has to be measured before its header can say how much is left.)
+      if (isTouched && this._newest && !this._sizes.has(this._newest.n)) await this._readNewest();
+      else if (undone) await this._readUndone(undone.n);
+      else break;
+      this._keepUndoneWithin();
+    }
+    this._keepUndoneWithin();
+    this._forgetStored();
     const add: { n: number; frame: number; data: TimeLapseRow }[] = [], stored = new Map(this._stored), cuts = this._cuts;
     for (const made of isTouched ? this._made : []) {
       if (this._isStored(made)) continue;
@@ -1035,6 +1127,7 @@ export class TimeLapseRecorder {
     };
     // Whatever is undone meanwhile is cut off what will be there then.
     const before = this._stored, orders = this._orders;
+    for (const kept of this._undone.frames) kept.isStored = false;
     this._stored = stored;
     this._cuts = new Map();
     this._orders = NO_ORDERS;
@@ -1046,10 +1139,11 @@ export class TimeLapseRecorder {
     };
     let isWritten: boolean;
     try {
-      isWritten = await store.write({ header, from, cut: [...cuts].map(([n, frame]) => ({ n, frame })), add });
+      isWritten = await store.write({ header, from, cut: [...cuts].map(([n, { to }]) => ({ n, frame: to })), add });
     } catch (error) {
-      for (const [n, frame] of cuts) this._cuts.set(n, Math.min(this._cuts.get(n) ?? Infinity, frame));
+      for (const [n, { to, of }] of cuts) this._cuts.set(n, { to: Math.min(this._cuts.get(n)?.to ?? Infinity, to), of });
       this._stored = new Map([...before].map(([n, frames]) => [n, Math.min(frames, this._stored.get(n) ?? 0)]));
+      for (const kept of this._undone.frames) kept.isStored &&= kept.frame < (before.get(kept.n) ?? 0);
       comeBack();
       throw error;
     } finally {
@@ -1064,11 +1158,37 @@ export class TimeLapseRecorder {
     this._revision = header.revision;
     if (!this._orders.on) this._own = on;
     this._storedSteps = said;
-    const written = new Set(add.map(({ data }) => data));
-    for (const made of this._made) if (made.data && written.has(made.data)) made.data = null;
+    this._forgetStored();
+    return true;
+  }
+
+  /** Lets go of the bytes that storage has. Not while they are being written, as that can fail. */
+  private _forgetStored() {
+    for (const made of this._made) if (this._isStored(made)) made.data = null;
     // What can neither be put back nor has to be stored is of no more use.
     while (this._made.length > 0 && !this._made[0].undo && !this._made[0].content && !this._made[0].data) this._made.shift();
-    return true;
+  }
+
+  /** Reads what was undone of a record before it is cut off in storage. What can't be read isn't kept, nor what comes after it. */
+  private async _readUndone(n: number) {
+    const found = await this._host.store.record(this._host.projectId, n).catch(() => null), frames = (await framesOf(found?.rows ?? []))?.flat() ?? [];
+    // (Some of it may have come back meanwhile.)
+    for (const kept of this._undone.frames) {
+      const { made, of: { head } } = kept;
+      if (kept.n !== n || !kept.isStored || made.data) continue;
+      const packed = found?.head.w === head.w ? frames[kept.frame] : null;
+      if (!packed) return this._undone.drop(kept);
+      made.data = rowOf(packed);
+      made.ms = packed.ms;
+      kept.size = { bytes: made.data.byteLength, ms: packed.ms };
+    }
+  }
+
+  /** Keeps no more of what was undone than there is room for: the steps that come first. The others are recorded again if they are redone. */
+  private _keepUndoneWithin() {
+    let bytes = 0;
+    const tooMuch = this._undone.frames.find(({ made }) => (bytes += made.data?.byteLength ?? 0) > UNDONE_BYTES);
+    if (tooMuch) this._undone.drop(tooMuch);
   }
 
   /** Has records be smaller, unless anything has come between since these were read. */
@@ -1096,8 +1216,11 @@ export class TimeLapseRecorder {
       this._forget(n);
       if (is) this._stored.set(n, is.frames);
     }
-    // What the frames up to there wrote over is of no more use.
+    // What the frames up to there wrote over is of no more use, nor is a picture of theirs.
+    this._behind = null;
     const last = Math.max(...smaller.map(({ was }) => was.n));
+    // (What was undone can only go on from where it was if that is as it was.)
+    if (this._undone.from && this._undone.from.n <= last) this._undone.clear();
     this._made = this._made.filter(({ n }) => n > last);
     return header.bytes - next.bytes;
   }
@@ -1109,6 +1232,7 @@ export class TimeLapseRecorder {
     this._made = [];
     this._waiting = [];
     this._comparesWhole = false;
+    this._undone.clear();
     for (const map of [this._sizes, this._cuts, this._stored]) map.clear();
     this._closed.clear();
     this._lost.clear();

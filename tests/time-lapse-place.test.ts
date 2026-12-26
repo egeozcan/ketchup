@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { NO_STEP, placeOf, standingPart, stepName } from '../src/time-lapse/history-place.ts';
 import { MemoryBackend } from '../src/storage/memory/index.ts';
-import type { RecordHead, StepMark, TimeLapseHeader } from '../src/storage/types.ts';
+import type { FramePlace, RecordHead, StepMark, TimeLapseHeader } from '../src/storage/types.ts';
 import { withSmaller } from '../src/time-lapse/shorten.ts';
+import { Undone } from '../src/time-lapse/undone.ts';
 import { Rng } from '../src/engine/rng.ts';
 import { installStreams } from './helpers.ts';
 import { Recording } from './time-lapse-recording.ts';
@@ -28,6 +29,12 @@ interface Record {
   isShorter: boolean;
 }
 
+/** A picture that was undone, and the record that it was in. */
+interface Kept extends FramePlace {
+  picture: string[];
+  of: Record;
+}
+
 interface Options {
   /** How many steps history holds, and how many marks are kept. */
   holds?: number;
@@ -38,7 +45,7 @@ interface Options {
   failing?: number;
 }
 
-/** A drawing, its history, what is stored of both, and a recorder that does as the plan says (§3.2, §3.4): with it, `placeOf` is put to the test. */
+/** A drawing, its history, what is stored of both, and a recorder that does as the plan says (§3.2, §3.4): with it, `placeOf` and `Undone` are put to the test. */
 class Drawing {
   /** All steps that made the drawing, of which the last `held` are in history, and those undone. */
   chain: Step[] = [];
@@ -56,6 +63,12 @@ class Drawing {
   private _add: string[] = [];
   private _fellOut = new Set<string>();
   private _comparesWhole = false;
+  private _undone = new Undone<Kept>();
+  private _comparedWhole = false;
+  /** What the recording was as each of the steps was the last, for as long as history can stand there again. */
+  private _were = new Map<string, string>();
+  /** How often it has stood there again, by Redo. */
+  returned = 0;
   /** Whether nothing waits: a step that comes then must not have the page compared whole. */
   private _isSettled = false;
   private _keys = 0;
@@ -95,7 +108,7 @@ class Drawing {
 
   /** A recorder begins to follow the drawing. */
   start() {
-    Object.assign(this, { _isStarting: true, _before: [], _float: null, _fellOut: new Set(), _comparesWhole: false, _add: [] });
+    Object.assign(this, { _isStarting: true, _before: [], _float: null, _fellOut: new Set(), _comparesWhole: false, _add: [], _undone: new Undone(), _were: new Map() });
     this.change();
   }
 
@@ -103,15 +116,26 @@ class Drawing {
   change(fell = 0, isNew = false) {
     const applied = this.applied, redo = this.redo.map(({ key }) => key), waited = this._add, fallen = this._before.slice(0, fell);
     this._before = applied;
+    const back = this._undone.take(new Set(applied)), canCome = new Set(redo);
+    if (back) {
+      this.cut(back.from);
+      for (const { n, picture, of } of back.frames) {
+        if (this.records[this.records.length - 1]?.n !== n) this.records.push({ ...of, frames: [] });
+        this.records[this.records.length - 1].frames.push(picture);
+      }
+      this.marks = [...this.marks.slice(0, 1 + this.marks.findIndex(({ step }) => step === back.after)), ...back.marks];
+      this._comparesWhole = this._comparedWhole;
+    }
+    this._undone.keep(canCome);
     const { cut, marks, add, whole } = placeOf(this.marks, { applied, redo, starting: this._isStarting });
     if (isNew && this._isSettled && whole) throw new Error('A step after a marked one has the page compared whole');
     this._isSettled = false;
     this._isStarting = false;
     if (cut) {
-      const parted = this.records.find(({ n }) => n === cut.n);
-      if (parted?.isFromFile && cut.frame > 0 && cut.frame < parted.frames.length) throw new Error('A record from a file is cut into');
-      this.records = this.records.filter(({ n }) => n < cut.n || (n === cut.n && cut.frame > 0));
-      if (parted && cut.frame > 0) parted.frames.length = Math.min(parted.frames.length, cut.frame);
+      if (this._undone.isEmpty) this._comparedWhole = this._comparesWhole;
+      const frames = this.cut(cut), newest = this.records[this.records.length - 1];
+      this._undone.add({ from: { n: newest?.n ?? 0, frame: newest?.frames.length ?? 0 }, after: marks[marks.length - 1]?.step ?? null, marks: this.marks.slice(marks.length), frames });
+      this._undone.keep(canCome);
     }
     this.marks = marks;
     if (whole) this._comparesWhole = true;
@@ -131,6 +155,26 @@ class Drawing {
     if (untold) throw new Error(`Nobody was told that ${untold} changed the page`);
   }
 
+  /** Cuts frames off the end, and gives them. */
+  cut(cut: FramePlace): Kept[] {
+    const parted = this.records.find(({ n }) => n === cut.n);
+    if (parted?.isFromFile && cut.frame > 0 && cut.frame < parted.frames.length) throw new Error('A record from a file is cut into');
+    const gone = this.records.filter(({ n }) => n >= cut.n).flatMap(of => of.frames.map((picture, frame) => ({ n: of.n, frame, picture, of })));
+    this.records = this.records.filter(({ n }) => n < cut.n || (n === cut.n && cut.frame > 0));
+    if (parted && cut.frame > 0) parted.frames = parted.frames.slice(0, cut.frame);
+    return gone.filter(({ n, frame }) => n > cut.n || frame >= cut.frame);
+  }
+
+  /** Looks whether the recording is what it was as this step was the last one before. */
+  private _compare() {
+    // (Among steps that were recorded together nothing was, before one was undone.)
+    if (!this._undone.isEmpty && this._undone.after !== this.marks[this.marks.length - 1]?.step) return;
+    const step = this.chain[this.chain.length - 1]?.key ?? NO_STEP, was = this._were.get(step), is = JSON.stringify(this.records);
+    if (was === undefined) this._were.set(step, is);
+    else if (was !== is) throw new Error(`The recording was ${was} with ${step}, and is ${is}`);
+    else if (this.redo.length === 0) this.returned++;
+  }
+
   /** The recorder does what waits. */
   record() {
     if (!this.isOn || this.inChildMode || this._float) return;
@@ -139,6 +183,7 @@ class Drawing {
     const whole = this._comparesWhole || !newest;
     if (!whole && this._add.length === 0) {
       this._isSettled = this.marks.length > 0;
+      this._compare();
       return;
     }
     const begin = (frame: string[], goesOn = false) => {
@@ -172,16 +217,23 @@ class Drawing {
     this._isSettled = true;
     if (newest.frames[last].join() !== picture.join()) throw new Error(`The last picture is ${newest.frames[last]}, and the drawing ${picture}`);
     if (this.records.some(({ frames }) => frames.some(frame => frame.some(step => !picture.includes(step))))) this.untrue++;
+    this._compare();
   }
 
   push(step = this.step()) {
-    this.redo = [];
+    this._forgetRedo();
     this.chain.push(step);
     this.held++;
     // Mostly it is the oldest that has no room any more, now and then a large step takes the place of all.
     const holds = this._options.holds < 1000 && this.chance(0.05) ? 1 : this._options.holds, fell = Math.max(0, this.held - holds);
     this.held -= fell;
     this.change(fell, true);
+  }
+
+  /** What was undone never comes back. */
+  private _forgetRedo() {
+    for (const { key } of this.redo) this._were.delete(key);
+    this.redo = [];
   }
 
   undo() {
@@ -197,6 +249,23 @@ class Drawing {
     this.chain.push(this.redo.shift()!);
     this.held++;
     this.change();
+  }
+
+  /** As far as a key that is held goes: here and there it pauses for long enough to be recorded, or for a save. */
+  hold(key: 'undo' | 'redoOne') {
+    for (let i = Math.floor(this._rng.next() * 8); i >= 0; i--) {
+      this[key]();
+      if (this.chance(0.2)) this.record();
+      if (this.chance(0.1)) this.save();
+    }
+  }
+
+  /** What was undone takes too much memory for all of it to be kept. */
+  loseUndone() {
+    const { frames } = this._undone;
+    if (frames.length === 0) return;
+    this._undone.drop(frames[Math.floor(this._rng.next() * frames.length)]);
+    this._were.clear();
   }
 
   /** Its layer is a step of which nothing shows. */
@@ -219,13 +288,15 @@ class Drawing {
     if (at < this.chain.length - this.held || at < 0) return;
     this.chain.splice(at, 1);
     this.held--;
-    this.redo = [];
+    this._forgetRedo();
     this.change();
   }
 
   save(isFirst = false) {
     if (this._float) return;
-    const { chain, held, redo, records, marks } = this, isStored = isFirst || !this.chance(this._options.failing);
+    const { chain, held, redo, records, marks } = this;
+    if (records.some(({ frames }) => frames.some(frame => frame.some(step => redo.some(({ key }) => key === step))))) throw new Error('What is undone is stored');
+    const isStored = isFirst || !this.chance(this._options.failing);
     this._stored = structuredClone({ drawing: { chain, held, redo }, recording: isStored ? { records, marks } : this._stored!.recording });
   }
 
@@ -263,6 +334,8 @@ class Drawing {
     const smaller = { was, is: kept ? { ...was, frames: kept, detail: 'half' as const } : null, cut: { n: was.n, frame: 0 }, add: [] };
     const { records, steps } = withSmaller({ records: heads, steps: this.marks }, [smaller]);
     this.marks = steps;
+    this._were.clear();
+    if (this._undone.from && this._undone.from.n <= was.n) this._undone.clear();
     this.records = records.map(({ n, begins, frames }) => {
       const same = this.records.find(old => old.n === n)!;
       return { ...same, frames: same.frames.slice(0, frames), goesOn: begins === 'on', isShorter: same.isShorter || same === record };
@@ -277,6 +350,7 @@ const ALWAYS: ((drawing: Drawing) => void)[] = [
   ...Array(4).fill((d: Drawing) => d.push(d.step(undefined, d.chance(0.05)))), ...Array(3).fill((d: Drawing) => d.undo()), d => d.redoOne(), d => d.save(),
   d => d.paste(), d => d.putDown(), d => d.callOff(),
 ];
+const HOLDING: ((drawing: Drawing) => void)[] = [d => d.hold('undo'), d => d.hold('undo'), d => d.hold('redoOne'), d => d.hold('redoOne')];
 const REOPENING: ((drawing: Drawing) => void)[] = [
   d => { d.record(); d.save(); d.open(); }, d => d.open(),
   d => { d.record(); d.isOn = !d.isOn; d.change(); }, d => { d.record(); d.inChildMode = !d.inChildMode; d.change(); }, d => d.openFromFile(),
@@ -312,6 +386,18 @@ describe('placeOf, in drawings that are recorded', () => {
     ['of which old records are made smaller', {}, [...ALWAYS, ...ALWAYS, ...REOPENING, d => d.makeSmaller(), d => d.makeSmaller()]],
   ])('keeps no undone work: %s', (_, options, happenings) => {
     expect(sum(drawings(400, options, happenings).map(({ untrue }) => untrue))).toBe(0);
+  });
+
+  // The model says if it is otherwise than it was at any step that it had been recorded up to.
+  it.each<[string, Options, ((drawing: Drawing) => void)[]]>([
+    ['of which history holds everything', { holds: 1000, marks: 1000 }, HOLDING],
+    ['of which history holds little', {}, HOLDING],
+    ['that are closed, left in Child Mode, copied, and lost in a crash', {}, [...HOLDING, ...REOPENING]],
+    ['of which old records are made smaller, and that have undone more than is kept', {}, [...HOLDING, ...REOPENING, d => d.makeSmaller(), d => d.loseUndone()]],
+  ])('is by Redo what it was before Undo: %s', (_, options, happenings) => {
+    const all = drawings(400, options, [...ALWAYS, ...happenings]);
+    expect(sum(all.map(({ untrue }) => untrue))).toBe(0);
+    expect(sum(all.map(({ returned }) => returned))).toBeGreaterThan(400);
   });
 
   it('has the drawing’s picture at the end though history or a write of the recording was lost', () => {

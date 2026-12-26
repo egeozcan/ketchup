@@ -12,7 +12,7 @@ import { installStreams, makeLayer } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { inHand, stroke } from './selection-editor.ts';
 import { stackEditor, W } from './stack-editor.ts';
-import { hasColour, offBy, recordedEditor, recorderOf, settled, stored, switchRecording, type RecordedEditor } from './time-lapse-editor.ts';
+import { hasColour, isPartWay, offBy, recordedEditor, recorderOf, settled, stored, switchRecording, tapeOf, taped, type RecordedEditor } from './time-lapse-editor.ts';
 
 beforeEach(() => {
   installStreams();
@@ -127,18 +127,24 @@ describe('a recording', () => {
     expect(frames(s)).toBe(were + 1);
     await vi.waitFor(() => expect(recorderOf(s)._waits).toBe(false), { timeout: 2000 });
     expect(frames(s)).toBe(were + 2);
-    // Everything that is on the page by a held Redo is looked at once.
+    // What a held Redo brings back is only looked at if its frames aren't kept,
+    // and then all that is on the page by it once.
     const whole = recorderOf(s)._blocks.count;
-    for (let i = 0; i < 4; i++) s.canvas.undo();
-    await settled(s);
-    made.mockClear();
-    for (let i = 0; i < 4; i++) {
-      s.canvas.redo();
-      await later(30);
+    for (const [isKept, times] of [[true, 0], [false, whole]] as const) {
+      for (let i = 0; i < 4; i++) s.canvas.undo();
+      await settled(s);
+      expect(frames(s)).toBe(were + 1);
+      if (!isKept) recorderOf(s)._undone.clear();
+      made.mockClear();
+      for (let i = 0; i < 4; i++) {
+        s.canvas.redo();
+        await later(30);
+      }
+      await vi.waitFor(() => expect(recorderOf(s)._waits).toBe(false), { timeout: 2000 });
+      expect(made).toHaveBeenCalledTimes(times);
+      await settled(s);
+      expect(offBy(s)).toBeLessThanOrEqual(4);
     }
-    await vi.waitFor(() => expect(recorderOf(s)._waits).toBe(false), { timeout: 2000 });
-    expect(made).toHaveBeenCalledTimes(whole);
-    expect(offBy(s)).toBeLessThanOrEqual(4);
   });
 
   it('waits as long as a pointer is down or something floats', async () => {
@@ -462,6 +468,269 @@ describe('what is undone', () => {
     expect((await header(s))!.steps.at(-1)!.last).toBe(all.at(-1)!.frame);
     expect(offBy(s)).toBeLessThanOrEqual(4);
   });
+});
+
+describe('what is redone', () => {
+  const tapeStored = async (s: RecordedEditor) => tapeOf({ records: (await header(s))?.records ?? [], record: n => s.backend.timeLapses!.record(s.project.id, n) });
+  /** Six strokes beside each other, each with a frame. */
+  async function sixStrokes(s: RecordedEditor) {
+    for (let i = 0; i < 6; i++) {
+      paint(s, i % 2 ? ONE : OTHER, [10 + 15 * i, 15], [20 + 15 * i, 60]);
+      await settled(s);
+    }
+  }
+  const undo = (s: RecordedEditor, n: number) => { for (let i = 0; i < n; i++) s.canvas.undo(); };
+  const redo = (s: RecordedEditor, n: number) => { for (let i = 0; i < n; i++) s.canvas.redo(); };
+
+  it.each(['before a save', 'after one', 'after a reload', 'after a reload and a save'])('has the very frames that it had, one for each stroke, however fast it comes: %s', async when => {
+    let s = await begun();
+    vi.spyOn(TimeLapseRecorder.prototype as any, '_isFull').mockImplementation(function (this: any, head: any) { return head.frames > 3; } as never);
+    await sixStrokes(s);
+    await s.save();
+    if (when.startsWith('after a reload')) s = await reloaded(s);
+    const was = await taped(s), looked = vi.spyOn(s.canvas, 'drawCommitted'), written = vi.spyOn(s.backend.timeLapses!, 'write');
+    const isSaved = ['after one', 'after a reload and a save'].includes(when);
+    expect(was).toHaveLength(8);
+    for (const n of [6, 1, 4]) {
+      undo(s, n);
+      if (isSaved) await s.save();
+      const { length } = await taped(s);
+      expect(length).toBeLessThan(was.length);
+      for (const tape of [taped, ...isSaved ? [tapeStored] : []]) expect(await tape(s)).toEqual(was.slice(0, length));
+      redo(s, n);
+      expect(await taped(s)).toEqual(was);
+      await settled(s);
+      expect(looked).not.toHaveBeenCalled();
+      expect(offBy(s)).toBeLessThanOrEqual(4);
+    }
+    // Nothing has to be stored where nothing was cut off.
+    if (!isSaved) {
+      await recorderOf(s).store(recorderOf(s).standing());
+      expect(written).not.toHaveBeenCalled();
+    }
+    await s.save();
+    expect(await tapeStored(s)).toEqual(was);
+    // It goes on from there, also as it is opened next.
+    paint(s, THIRD, [10, 65], [100, 80]);
+    await settled(s);
+    await s.save();
+    expect((await tapeStored(s)).slice(0, was.length)).toEqual(was);
+    const next = await reloaded(s);
+    await settled(next);
+    expect(offBy(next)).toBeLessThanOrEqual(4);
+    expect(has((await film(next)).at(-1)!, THIRD)).toBe(true);
+  });
+
+  it('is in nothing that is stored, played or said to be there while it is undone, and never once another step has taken its place or it was deleted', async () => {
+    const s = await begun(), recorder = recorderOf(s), were = await taped(s);
+    paint(s, ONE);
+    await settled(s);
+    await s.save();
+    const step = recorder._marks.at(-1).step, written = vi.spyOn(s.backend.timeLapses!, 'write');
+    s.canvas.undo();
+    const isNowhere = async () => {
+      expect(await taped(s)).toEqual(were);
+      expect(recorder.standing().has(step)).toBe(false);
+      await s.save();
+      expect(await tapeStored(s)).toEqual(were);
+      expect(JSON.stringify(await header(s))).not.toContain(step);
+      for (const [{ add }] of written.mock.calls) expect(add).toEqual([]);
+    };
+    await isNowhere();
+    expect(recorder._undone.frames.map(({ made }: any) => made.data.byteLength > 0)).toEqual([true]);
+    s.canvas.redo();
+    s.canvas.undo();
+    await isNowhere();
+    paint(s, OTHER);
+    expect(recorder._undone.isEmpty).toBe(true);
+    await settled(s);
+    await s.save();
+    s.canvas.redo();
+    await settled(s);
+    expect((await film(s)).some(frame => has(frame, ONE))).toBe(false);
+    s.canvas.undo();
+    await recorder.deleteAll();
+    s.canvas.redo();
+    await settled(s);
+    expect(await taped(s)).toHaveLength(1);
+    expect(offBy(s)).toBeLessThanOrEqual(4);
+  });
+
+  it('comes back together where it was recorded together, whatever was recorded of some of it meanwhile', async () => {
+    const s = await begun(), before = await taped(s);
+    paint(s, ONE, [10, 10], [40, 30]);
+    paint(s, OTHER, [60, 10], [90, 30]);
+    await settled(s);
+    await s.save();
+    const both = await taped(s);
+    expect(both).toHaveLength(before.length + 1);
+    for (const isStored of [false, true]) {
+      s.canvas.undo();
+      await settled(s);
+      if (isStored) await s.save();
+      const [one] = (await taped(s)).slice(before.length);
+      expect(one).not.toBe(both.at(-1));
+      s.canvas.undo();
+      expect(await taped(s)).toEqual(before);
+      s.canvas.redo();
+      await settled(s);
+      expect((await taped(s)).slice(before.length)).toEqual([one]);
+      s.canvas.redo();
+      expect(await taped(s)).toEqual(both);
+      expect(recorderOf(s)._waits).toBe(false);
+      await s.save();
+      expect(await tapeStored(s)).toEqual(both);
+    }
+  });
+
+  it('is what it was where the write fails that cuts it off, or is under way as it comes back', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const s = await begun(), store = s.backend.timeLapses!, write = store.write.bind(store);
+    await sixStrokes(s);
+    await s.save();
+    const was = await taped(s);
+    for (const isLost of [true, false]) {
+      let goOn!: () => void;
+      undo(s, 4);
+      vi.spyOn(store, 'write').mockImplementationOnce(async change => {
+        await new Promise<void>(resolve => { goOn = resolve; });
+        if (isLost) throw new Error('No');
+        return write(change);
+      });
+      const saved = s.save();
+      await vi.waitFor(() => expect(goOn).toBeTruthy());
+      redo(s, 3);
+      s.canvas.undo();
+      goOn();
+      await saved;
+      redo(s, 2);
+      expect(await taped(s)).toEqual(was);
+      await s.save();
+      expect(await tapeStored(s)).toEqual(was);
+      await settled(s);
+      expect(offBy(s)).toBeLessThanOrEqual(4);
+    }
+  });
+
+  it('is kept as far as there is room for it, or it can be read, and recorded again beyond that', async () => {
+    const s = await begun(), store = s.backend.timeLapses!, record = store.record.bind(store);
+    await sixStrokes(s);
+    await s.save();
+    const was = await taped(s), first = was.length - 6;
+    for (const how of ['as good as 7 MB each', 'damaged'] as const) {
+      const looked = vi.spyOn(s.canvas, 'drawCommitted');
+      undo(s, 5);
+      vi.spyOn(store, 'record').mockImplementationOnce(async (id, n) => {
+        const found = (await record(id, n))!, size = 7 * 1024 * 1024;
+        return { ...found, rows: found.rows.flatMap((row, i) => {
+          if (how === 'damaged') return i < first + 3 ? [row] : [];
+          const large = new ArrayBuffer(12 + size);
+          new DataView(large).setUint32(0, size);
+          return [i > first ? large : row];
+        }) };
+      });
+      await s.save();
+      expect(recorderOf(s)._undone.frames).toHaveLength(2);
+      // (Nothing is in those that are only as large.)
+      if (how !== 'damaged') for (const { made } of recorderOf(s)._undone.frames) made.data = made.data.slice(0, 100);
+      redo(s, 2);
+      expect([frames(s), recorderOf(s)._waits]).toEqual([first + 3, false]);
+      redo(s, 3);
+      expect([frames(s), recorderOf(s)._waits]).toEqual([first + 3, true]);
+      if (how === 'damaged') {
+        await settled(s);
+        expect(looked).toHaveBeenCalled();
+        expect(await taped(s)).toHaveLength(first + 4);
+        expect(offBy(s)).toBeLessThanOrEqual(4);
+      }
+      if (how !== 'damaged') {
+        // They are let go of, and all of it is recorded anew.
+        undo(s, 5);
+        recorderOf(s)._undone.clear();
+        await s.save();
+        for (let i = 0; i < 5; i++) {
+          s.canvas.redo();
+          await settled(s);
+        }
+        await s.save();
+      }
+    }
+  });
+
+  it.each([1, 2, 3, 4])('is what it was, by undoing and redoing any number of steps between strokes, saves and reloads, in full records and full history (%i)', async seed => {
+    let s = await begun();
+    vi.spyOn(TimeLapseRecorder.prototype as any, '_isFull').mockImplementation(function (this: any, head: any) { return this._closed.has(head.n) || head.frames > 4; } as never);
+    // (The PNG of a small opaque patch must not pass for the smaller one: it holds nothing here.)
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(done => done(new Blob([new Uint8Array(1e5)])));
+    // (There is room for some ten strokes.)
+    vi.spyOn(historySize, 'historyByteBudget').mockReturnValue(seed % 2 ? 60_000 : 1e9);
+    const rng = new Rng(seed), int = (n: number) => Math.floor(rng.next() * n);
+    /** The recording as each step was the last, as far as history can stand there again. */
+    let tapes = new Map<string, string[]>(), cameBack = 0;
+    const steps = () => s.canvas.getHistory().map(entry => s.app._entryKey(entry).slice(0, 8)), at = () => s.canvas.getHistoryIndex();
+    const look = async () => {
+      await settled(s);
+      // (Undone back into a record that was made smaller, that picture is all there is.)
+      if (recorderOf(s)._newest.detail === 'full') expect(offBy(s)).toBeLessThanOrEqual(4);
+      if (isPartWay(s)) return;
+      const { step } = recorderOf(s)._marks.at(-1), is = await taped(s), was = tapes.get(step);
+      if (was) {
+        expect(is).toEqual(was);
+        cameBack++;
+      } else tapes.set(step, is);
+    };
+    const save = async () => {
+      // (There may be nothing new but what was recorded.)
+      s.app._markDirty();
+      await s.save();
+    };
+    const does: Record<string, () => unknown> = {
+      stroke: () => {
+        for (const step of steps().slice(at() + 1)) tapes.delete(step);
+        paint(s, [ONE, OTHER, THIRD][int(3)], [int(100), int(80)], [int(100), int(80)]);
+      },
+      fill: () => {
+        for (const step of steps().slice(at() + 1)) tapes.delete(step);
+        s.fill(int(90), int(70), 5 + int(20), 5 + int(20), [int(255), int(255), int(255), 255]);
+      },
+      undo: () => undo(s, 1 + int(9)),
+      redo: () => redo(s, 1 + int(9)),
+      look,
+      save: async () => {
+        await save();
+        // What is stored is what there is, as far as the drawing goes that was.
+        expect(await tapeStored(s)).toEqual((await taped(s)).slice(0, (await tapeStored(s)).length));
+      },
+      reload: async () => {
+        await look();
+        await save();
+        const undone = steps().slice(at() + 1), isShorter = recorderOf(s)._newest.detail !== 'full';
+        s = await reloaded(s);
+        for (const step of undone) tapes.delete(step);
+        // (That one picture may not be of the drawing as it was undone, which then begins a record.)
+        if (isShorter) tapes = new Map();
+      },
+      shorten: async () => {
+        await look();
+        await save();
+        const records = recorderOf(s)._records;
+        if (records.length < 2) return;
+        await recorderOf(s).shorten([{ n: records[int(records.length - 1)].n, way: int(2) ? 'half' : 'picture' }], async () => {});
+        tapes = new Map();
+      },
+    };
+    const often = [...Object.keys(does), 'stroke', 'stroke', 'stroke', 'undo', 'undo', 'redo', 'redo', 'look', 'look', 'look', 'save'], done: string[] = [];
+    for (let i = 0; i < 90; i++) {
+      const what = often[int(often.length)];
+      done.push(what);
+      try {
+        await does[what]();
+      } catch (cause) {
+        throw new Error(`After ${done.join(' ')}`, { cause });
+      }
+    }
+    expect(cameBack).toBeGreaterThan(5);
+  }, 60_000);
 });
 
 describe('what was missed', () => {

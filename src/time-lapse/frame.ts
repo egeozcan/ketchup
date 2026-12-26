@@ -150,6 +150,9 @@ export async function firstFrames(row: TimeLapseRow, count: number): Promise<Arr
   return bytes.slice(0, sizeOf(frames.slice(0, count))).buffer;
 }
 
+/** A frame by itself, as bytes of its own. */
+export const rowOf = ({ body }: PackedFrame): ArrayBuffer => body.buffer.slice(body.byteOffset - HEAD_BYTES, body.byteOffset + body.length);
+
 /** A place in a body that has been inflated: every read is checked against its end. */
 class Body {
   private _view: DataView;

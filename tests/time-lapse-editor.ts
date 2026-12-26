@@ -1,5 +1,6 @@
 import { expect } from 'vitest';
 import type { StorageBackend } from '../src/storage/types.ts';
+import type { FilmSource } from '../src/time-lapse/film.ts';
 import { bytesOf, framesIn, readFrame, type Frame } from '../src/time-lapse/frame.ts';
 import { applyPatch, newPicture, type Picture } from '../src/time-lapse/picture-codec.ts';
 import type { TimeLapseRecorder } from '../src/time-lapse/recorder.ts';
@@ -94,6 +95,26 @@ export async function stored(backend: StorageBackend, projectId: string): Promis
     wasWhole = detail === 'full';
   }
   return played;
+}
+
+/** Each frame of these records, by its place, its time and its bytes. */
+export async function tapeOf({ records, record }: FilmSource): Promise<string[]> {
+  const all: string[] = [];
+  for (const { n, w, h, begins, frames, detail } of records) {
+    const { rows } = (await record(n))!, own = (await Promise.all(rows.map(bytesOf))).flatMap(row => framesIn(row).frames).slice(0, frames);
+    expect(own, `frames of record ${n}`).toHaveLength(frames);
+    all.push(...own.map(({ ms, body }, i) => `${n}/${i} ${i ? '' : `${w}x${h} ${begins} ${detail} `}${ms} ms ${body.length} ${body.reduce((sum, value) => (sum * 31 + value) % 1e9, 7)}`));
+  }
+  return all;
+}
+
+/** What whoever plays the recording gets now, stored or not. */
+export const taped = (s: Recorded): Promise<string[]> => tapeOf(recorderOf(s).source());
+
+/** Whether it stands among steps that were recorded together, of which some are undone: only since then there is a recording that ends there. */
+export function isPartWay(s: Recorded): boolean {
+  const { _undone: undone, _marks: marks } = recorderOf(s);
+  return !undone.isEmpty && undone.after !== (marks.at(-1)?.step ?? null);
 }
 
 /** Whether a pixel of about this colour is anywhere in a picture. */
