@@ -1,19 +1,39 @@
 // What a person has set about time-lapses in this browser, for all drawings.
 
-const SETTINGS_KEY = 'ketchup-time-lapse';
+export const TIME_LAPSE_SETTINGS_KEY = 'ketchup-time-lapse';
+
+/** How long a film can be made, in seconds, where it would be longer as it was drawn. */
+export const LENGTHS: readonly number[] = [15, 30, 60, 120];
 
 export interface TimeLapseSettings {
   /** Whether drawings are recorded that haven't their own switch (`TimeLapseHeader.on`). */
   record: boolean;
+  /** Whether the person knows that drawings are recorded. */
+  told: boolean;
+  /** How long films are, one of `LENGTHS`; null: as long as it took to draw. */
+  seconds: number | null;
+  /** What see-through pages lie on. */
+  background: 'white' | 'black';
 }
 
 /** Those stored; whatever is missing or no such thing is as if nobody had set it. */
 export function loadTimeLapseSettings(): TimeLapseSettings {
   let stored: Partial<Record<keyof TimeLapseSettings, unknown>> = {};
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}');
+    const parsed: unknown = JSON.parse(localStorage.getItem(TIME_LAPSE_SETTINGS_KEY) ?? '{}');
     if (parsed && typeof parsed === 'object') stored = parsed;
   } catch { /* blocked storage or a damaged entry */ }
-  // Nobody is recorded before there is a way to see that and to stop it.
-  return { record: stored.record === true };
+  const { record, told, seconds, background } = stored;
+  return {
+    record: record !== false,
+    told: told === true,
+    seconds: seconds === null || LENGTHS.includes(seconds as number) ? seconds as number | null : 30,
+    background: background === 'black' ? 'black' : 'white',
+  };
+}
+
+export function storeTimeLapseSettings(settings: TimeLapseSettings) {
+  try {
+    localStorage.setItem(TIME_LAPSE_SETTINGS_KEY, JSON.stringify(settings));
+  } catch { /* they hold for as long as the page is open */ }
 }

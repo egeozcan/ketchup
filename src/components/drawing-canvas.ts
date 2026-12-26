@@ -582,7 +582,7 @@ export class DrawingCanvas extends LitElement {
     revision: id => this.getLayerRevision(id),
     editsSince: (id, revision) => this.getEditsSince(id, revision),
     live: exact => this._liveContent(exact),
-    held: () => this._pointers.size > 0 || this._heldPointers.any,
+    held: () => this.isHeld,
     stroking: () => this._drawing && this._engine.getStrokePreview() !== null,
     changed: () => this.scheduleComposite(false),
     onWhole: () => { this.dispatchEvent(new Event('picture-whole')); },
@@ -1848,9 +1848,14 @@ export class DrawingCanvas extends LitElement {
 
   // --- The drawing as it is committed, for its recording ---
 
+  /** Whether a pointer is down, wherever on the page. */
+  public get isHeld(): boolean {
+    return this._pointers.size > 0 || this._heldPointers.any;
+  }
+
   /** Whether the layers hold all there is to see of the drawing, and nobody is about to change them: nothing is held, floats, is being filled or set. */
   public get isSettled(): boolean {
-    return this._pointers.size === 0 && !this._heldPointers.any && !this._drawing && !this._move
+    return !this.isHeld && !this._drawing && !this._move
       && !this._transformManager && !this._openStep && !this._fill && !(this._textEditing && this.hasPendingText() && !this._flat());
   }
 

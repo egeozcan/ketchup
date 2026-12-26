@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProjectService } from '../src/storage/project-service.ts';
-import type { MockBackend } from '../src/storage/testing/mock-backend.ts';
-import { loadTimeLapseSettings } from '../src/time-lapse/settings.ts';
 import * as historySize from '../src/utils/history-size.ts';
 import { makeCanvas } from './helpers.ts';
 import { FakeChannel, fakeLocks } from './tabs.ts';
-import { stored, switchRecording } from './time-lapse-editor.ts';
+import { film, recorded, stored, switchRecording } from './time-lapse-editor.ts';
 import { backendOf, installWholeApp, PAGE, room, settle, SIDE, start } from './whole-app.ts';
 
 // When the whole app records: from the first step of a drawing on, for as long
@@ -20,29 +18,6 @@ afterEach(() => { FakeChannel.open.clear(); });
 
 type App = Awaited<ReturnType<typeof start>>;
 const WHITE = [255, 255, 255, 255];
-
-/** Everything there is to record, recorded; the recorder. */
-async function recorded(s: App) {
-  const recorder = s.app._recorder;
-  expect(recorder).toBeTruthy();
-  await recorder._opened;
-  for (let i = 0; i < 20 && recorder._waits; i++) {
-    recorder._isTouched ||= recorder._waits;
-    await recorder.settle();
-  }
-  expect(recorder._waits).toBe(false);
-  return recorder;
-}
-
-/** The pixels that `draw` painted, by `n`, in each frame that is stored of a drawing: `[1, 2]` has those of the first two steps. */
-async function film(backend: MockBackend, id: string) {
-  const frames = await stored(backend, id);
-  return frames.map(({ data }) => {
-    const painted: number[] = [];
-    for (let n = 1; n < 100; n++) if (data[4 * n] !== 255 && data[4 * n + 3] > 0 && data[4 * n + 2] > 250) painted.push(n);
-    return painted;
-  });
-}
 
 const at = (frame: { data: Uint8ClampedArray }, n: number) => [...frame.data.subarray(4 * n, 4 * n + 4)];
 
@@ -162,7 +137,7 @@ describe('a recording begins', () => {
 });
 
 describe('nothing is recorded', () => {
-  it('as long as nobody switched it on, embedded, or where a host’s storage has no room for it', async () => {
+  it('while that is switched off, embedded, or where a host’s storage has no room for it', async () => {
     const strokes = async (s: App) => {
       await s.app.updateComplete;
       expect(s.app._newTrace()).toBeNull();
@@ -173,10 +148,6 @@ describe('nothing is recorded', () => {
     switchRecording(false);
     const backend = await backendOf();
     await strokes(await start(backend));
-    localStorage.clear();
-    const s = await start(await backendOf());
-    await strokes(s);
-    expect(await s.app._backend.timeLapses.headers()).toEqual([]);
     expect(await backend.timeLapses!.headers()).toEqual([]);
     switchRecording(true);
     const embedded = await start();
@@ -189,16 +160,6 @@ describe('nothing is recorded', () => {
     await strokes(other);
     expect(other.app._recorder).toBeNull();
     expect(other.app._saveError).toBeFalsy();
-  });
-
-  it('of what the settings say but by a plain yes', () => {
-    expect(loadTimeLapseSettings()).toEqual({ record: true });
-    for (const said of ['{"record":false}', '{"record":1}', '{}', 'null', '[]', 'no']) {
-      localStorage.setItem('ketchup-time-lapse', said);
-      expect(loadTimeLapseSettings()).toEqual({ record: false });
-    }
-    localStorage.clear();
-    expect(loadTimeLapseSettings()).toEqual({ record: false });
   });
 });
 

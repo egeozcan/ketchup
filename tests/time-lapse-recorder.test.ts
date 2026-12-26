@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import type { TimeLapseStore } from '../src/storage/types.ts';
+import { Film, type FilmSource } from '../src/time-lapse/film.ts';
 import type { HistoryEntry } from '../src/types.ts';
 import * as historySize from '../src/utils/history-size.ts';
 import { storedEditor } from './editor.ts';
@@ -621,6 +622,117 @@ describe('what is stored', () => {
     const all = await film(s);
     expect(all).toHaveLength(were + 1);
     expect(has(all.at(-1)!, ONE) && has(all.at(-1)!, OTHER)).toBe(true);
+  });
+});
+
+describe('what the person says of a recording', () => {
+  it('is stored at once, and leaves what there is as it is: also of steps that history has lost', async () => {
+    vi.spyOn(historySize, 'historyByteBudget').mockReturnValue(5_000);
+    const s = await begun(), colours = [ONE, OTHER, THIRD, '#00ffff', '#0000ff'];
+    for (const [i, colour] of colours.entries()) {
+      paint(s, colour, [70, 20 + 10 * i], [105, 40 + 10 * i]);
+      await settled(s);
+    }
+    await s.save();
+    const { on, revision, steps, ...was } = (await header(s))!, all = await film(s);
+    expect(steps.length).toBeGreaterThan(s.canvas.getHistory().length);
+    expect(on).toBe(true);
+    const next = await reloaded(s);
+    await recorderOf(next).setOwnSwitch(false);
+    expect(recorderOf(next).hasOrders).toBe(true);
+    await recorderOf(next).store();
+    expect(recorderOf(next).hasWork).toBe(false);
+    expect(await header(s)).toEqual({ ...was, steps, on: false, revision: revision + 1 });
+    // Nothing is recorded of what comes then, and what is undone goes out of the film still.
+    paint(next, '#ff8800', [10, 10], [40, 30]);
+    await next.save();
+    expect(await film(s)).toHaveLength(all.length);
+    next.ctx().undo();
+    next.ctx().undo();
+    await next.save();
+    expect((await film(s)).map(({ data }) => data)).toEqual(all.slice(0, -1).map(({ data }) => data));
+  });
+
+  it('waits for storage that couldn’t take it, with whatever was said since', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const s = await begun(), recorder = recorderOf(s), store = s.backend.timeLapses!, write = vi.spyOn(store, 'write').mockRejectedValue(new Error('no'));
+    await recorder.setOwnSwitch(false);
+    await recorder.store();
+    await recorder.deleteAll();
+    await recorder.store();
+    expect([recorder.hasOrders, (await header(s))!.on]).toEqual([true, true]);
+    write.mockRestore();
+    await recorder.setOwnSwitch(true);
+    await recorder.store();
+    expect(recorder.hasOrders).toBe(false);
+    expect(await header(s)).toMatchObject({ on: true, bytes: 0, records: [], steps: [] });
+  });
+
+  it('is told of nobody who isn’t to be told of it yet: nothing is stored but what was said', async () => {
+    const s = await begun(), recorder = recorderOf(s), may = vi.spyOn(recorder._host, 'mayStore').mockReturnValue(false), before = await header(s);
+    paint(s, ONE);
+    await settled(s);
+    await s.save();
+    expect([await header(s), recorder.hasUnstored]).toEqual([before, true]);
+    may.mockReturnValue(true);
+    await s.save();
+    await recorder.store();
+    expect(has((await film(s)).at(-1)!, ONE)).toBe(true);
+  });
+});
+
+describe('a film of what is recorded', () => {
+  /** The last picture of it, and what that is off the drawing's then. */
+  async function lastOf(source: FilmSource) {
+    const film = new Film(source, { seconds: null, background: 255, last: null, show: () => {} });
+    await film.seek(film.length);
+    return film.isDamaged ? null : film.picture;
+  }
+
+  it('has what is stored and what isn’t, and stays that as more is recorded, stored, undone and deleted', async () => {
+    const s = await begun(), recorder = recorderOf(s);
+    paint(s, ONE);
+    await settled(s);
+    await s.save();
+    paint(s, OTHER, [10, 10], [40, 30]);
+    await settled(s);
+    const source: FilmSource = recorder.source(), [record] = source.records, stored = frames(s) - 1;
+    expect(record.frames).toBe(stored + 1);
+    const picture = (await lastOf(source))!;
+    expect(hasColour(picture, [255, 0, 255], 60) && hasColour(picture, [0, 255, 0], 60)).toBe(true);
+    // Stored since, and then another in its place.
+    await s.save();
+    expect((await lastOf(source))!.data).toEqual(picture.data);
+    s.ctx().undo();
+    paint(s, THIRD, [60, 10], [90, 30]);
+    await settled(s);
+    await s.save();
+    const { data } = (await lastOf(source))!;
+    expect(data).toEqual(picture.data);
+    expect(hasColour((await lastOf(recorder.source()))!, [255, 255, 0], 60)).toBe(true);
+    // Deleted, it has only what was never stored as it began, which can't be played without the rest.
+    await recorder.deleteAll();
+    await recorder.store();
+    expect(await source.record(record.n)).toBeNull();
+    expect(recorder.source().records).toEqual([]);
+  });
+
+  it('waits for what is being stored as it is made', async () => {
+    const s = await begun(), recorder = recorderOf(s), store = s.backend.timeLapses!, write = store.write.bind(store);
+    paint(s, ONE);
+    await settled(s);
+    let goOn!: () => void;
+    vi.spyOn(store, 'write').mockImplementation(async change => {
+      await new Promise<void>(resolve => { goOn = resolve; });
+      return write(change);
+    });
+    const saved = s.save();
+    await vi.waitFor(() => expect(goOn).toBeTruthy());
+    const film = lastOf(recorder.source());
+    await later(20);
+    goOn();
+    await saved;
+    expect(hasColour((await film)!, [255, 0, 255], 60)).toBe(true);
   });
 });
 

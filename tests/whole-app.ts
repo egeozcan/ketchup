@@ -23,11 +23,14 @@ export function installWholeApp() {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     localStorage.clear();
     sessionStorage.clear();
+    // Someone who has been told of it: drawings are recorded, as they are unless that is switched off.
+    localStorage.setItem('ketchup-time-lapse', JSON.stringify({ told: true }));
   });
   afterEach(async () => {
     for (const app of apps) app.remove();
-    // Whatever leaving starts, on the backend it has.
+    // Whatever leaving starts, on the backend it has. (What is still to be recorded is taken from the layers, which another test may count.)
     await settle();
+    for (let i = 0; i < 100 && apps.some(app => (app as any)._recorder); i++) await settle(1);
     apps = [];
     vi.unstubAllGlobals();
     vi.restoreAllMocks();

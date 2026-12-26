@@ -37,7 +37,7 @@ describe('the desktop\u2019s project menu', () => {
   it('has the commands below the list, which scrolls without them, with their keys', async () => {
     const s = await app();
     const { root, commands, settings } = await menu(s);
-    expect(labels(commands())).toEqual(['New project', 'Open a file\u2026Ctrl+O', 'Save a copy to a file\u2026Ctrl+Shift+S', 'Back up all projects\u2026']);
+    await vi.waitFor(() => expect(labels(commands())).toEqual(['New project', 'Open a file\u2026Ctrl+O', 'Save a copy to a file\u2026Ctrl+Shift+S', 'Time-lapse\u2026On', 'Back up all projects\u2026']));
     expect(root.querySelector('.project-items')!.contains(commands()[0])).toBe(false);
     const click = mocked(s);
     commands()[1].click();
@@ -138,12 +138,42 @@ describe('the desktop\u2019s project menu', () => {
     await s.app.updateComplete;
     await settings.updateComplete;
     const all = [...commands(), root.querySelector('[aria-label^="Save a copy of"]') as HTMLButtonElement];
-    expect(all.map(b => b.getAttribute('aria-disabled'))).toEqual(['true', 'true', 'true', 'true', 'true']);
+    expect(all.map(b => b.getAttribute('aria-disabled'))).toEqual(['true', 'true', 'true', 'true', 'true', 'true']);
     const click = mocked(s);
     for (const button of all) button.click();
     expect(click).not.toHaveBeenCalled();
     expect(openDialogs(s)).toEqual([]);
     expect(root.querySelector('.project-dropdown')).not.toBeNull();
+  });
+});
+
+describe('Time-lapse\u2026', () => {
+  it('says in both menus whether the drawing is recorded, by its name too, and is in neither where nothing keeps recordings', async () => {
+    const s = await app();
+    const entry = (commands: Iterable<Element>) => [...commands].filter(b => b.textContent!.includes('Time-lapse')).map(b => [b.getAttribute('aria-label'), b.querySelector('small')?.textContent]);
+    const inBoth = async (timeLapse: { on: boolean | null; hasSteps: boolean } | null) => {
+      vi.spyOn(s.app, '_findTimeLapse').mockImplementation(() => { s.app._timeLapse = timeLapse; return true; });
+      s.app._updateMobileLayout(1280);
+      s.app.requestUpdate();
+      await s.app.updateComplete;
+      const settings = s.app.shadowRoot.querySelector('tool-settings');
+      settings._projectDropdownOpen = true;
+      await settings.updateComplete;
+      const desktop = entry(settings.shadowRoot.querySelectorAll('.project-command'));
+      settings._projectDropdownOpen = false;
+      await onPhone(s);
+      const toolbar = s.app.shadowRoot.querySelector('app-toolbar');
+      toolbar.shadowRoot.querySelector('button[title="More"]').click();
+      await toolbar.updateComplete;
+      const phone = entry(toolbar.shadowRoot.querySelectorAll('.project-commands button'));
+      toolbar.shadowRoot.querySelector('button[title="More"]').click();
+      expect(phone).toEqual(desktop);
+      return desktop;
+    };
+    expect(await inBoth({ on: true, hasSteps: true })).toEqual([['Time-lapse\u2026, on', 'On']]);
+    expect(await inBoth({ on: false, hasSteps: true })).toEqual([['Time-lapse\u2026, off', 'Off']]);
+    expect(await inBoth({ on: null, hasSteps: false })).toEqual([[null, undefined]]);
+    expect(await inBoth(null)).toEqual([]);
   });
 });
 
@@ -167,7 +197,8 @@ describe('the phone\u2019s More menu', () => {
   it('has them below its list', async () => {
     const s = await app();
     const { root } = await menu(s);
-    expect(labels(root.querySelectorAll('.project-commands button'))).toEqual(['New project', 'Open a file\u2026', 'Save a copy\u2026', 'Back up all\u2026']);
+    await vi.waitFor(() => expect(labels(root.querySelectorAll('.project-commands button')))
+      .toEqual(['New project', 'Open a file\u2026', 'Save a copy\u2026', 'Time-lapse\u2026On', 'Back up all\u2026']));
     (root.querySelectorAll('.project-commands button')[2] as HTMLButtonElement).click();
     await settle();
     expect(openDialogs(s)).toEqual(['save-file-dialog']);
@@ -207,7 +238,7 @@ describe('the keys', () => {
     expect(of({ key: 'o', altKey: true })).toBeUndefined();
     expect(of({ key: 'o', ctrlKey: false })).toBeUndefined();
     expect(of({ key: 'o', ctrlKey: false, metaKey: true })).toBe('open');
-    expect(PROJECT_COMMANDS.map(shortcutOf)).toEqual([undefined, 'Ctrl+O', 'Ctrl+Shift+S', undefined]);
+    expect(PROJECT_COMMANDS.map(shortcutOf)).toEqual([undefined, 'Ctrl+O', 'Ctrl+Shift+S', undefined, undefined]);
   });
 
   it('let what is typed in a field apply first', async () => {
@@ -470,7 +501,7 @@ describe('while another tab\u2019s save of the project is waited for', () => {
 });
 
 describe('a phone\u2019s screen over a drawing that can\u2019t be edited', () => {
-  const others = ['New project', 'Open a file\u2026', 'Save a copy\u2026', 'Back up all\u2026'];
+  const others = ['New project', 'Open a file\u2026', 'Save a copy\u2026', 'Time-lapse\u2026', 'Back up all\u2026'];
   const click = (s: App, label: string) => s.buttons().find(b => b.textContent!.trim() === label)!.click();
 
   it('has them all for one there isn\u2019t memory for, the only one there is', async () => {

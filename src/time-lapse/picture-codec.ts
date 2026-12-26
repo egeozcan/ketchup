@@ -22,11 +22,18 @@ export interface Picture {
 const SHORT_SIDE = 1080;
 const LONG_SIDE = 1920;
 
-/** How large a page is recorded: as it is, or reduced until it is no larger than a video. */
+/** How much a page is reduced as it is recorded: until it is no larger than a video, if it is. */
+export const recordingScale = (width: number, height: number): number => Math.min(1, SHORT_SIDE / Math.min(width, height), LONG_SIDE / Math.max(width, height));
+
+/** How large a page is recorded. */
 export function recordingSize(width: number, height: number): { width: number; height: number } {
-  const scale = Math.min(1, SHORT_SIDE / Math.min(width, height), LONG_SIDE / Math.max(width, height));
+  const scale = recordingScale(width, height);
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }
+
+/** Whether a picture has at most half the sides of the largest: such a one is shown larger with its pixels as they are. */
+export const isSmall = ({ width, height }: Pick<Picture, 'width' | 'height'>): boolean => (
+  Math.min(width, height) <= SHORT_SIDE / 2 && Math.max(width, height) <= LONG_SIDE / 2);
 
 export function newPicture(width: number, height: number): Picture {
   return { width, height, data: new Uint8ClampedArray(width * height * 4) };

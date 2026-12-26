@@ -98,9 +98,14 @@ import './open-file-dialog.js';
 import type { OpenFileDialog } from './open-file-dialog.js';
 import type { EditorDialog } from './editor-dialog.js';
 import { FileDrops } from './file-drops.js';
-import { TimeLapseRecorder } from '../time-lapse/recorder.js';
-import { loadTimeLapseSettings } from '../time-lapse/settings.js';
-import { PROJECT_COMMANDS, letterOf, projectCommandForKey, type ProjectCommand } from './project-commands.js';
+import './time-lapse-dialog.js';
+import type { TimeLapseDialog } from './time-lapse-dialog.js';
+import { TimeLapseRecorder, hasSteps } from '../time-lapse/recorder.js';
+import { TIME_LAPSE_SETTINGS_KEY, loadTimeLapseSettings, storeTimeLapseSettings, type TimeLapseSettings } from '../time-lapse/settings.js';
+import { standingPart } from '../time-lapse/history-place.js';
+import type { FilmSource } from '../time-lapse/film.js';
+import { recordingScale, type Picture } from '../time-lapse/picture-codec.js';
+import { letterOf, projectCommandForKey, projectCommands, type ProjectCommand } from './project-commands.js';
 
 /** A document state as the undo stack describes it; see `DrawingApp._savedDocument`. */
 interface DocumentMark {
@@ -388,6 +393,23 @@ export class DrawingApp extends LitElement {
       white-space: nowrap;
     }
 
+    /* That drawings are recorded: as wide as the save banner, and like that on a phone. */
+    .telling {
+      box-sizing: border-box;
+      max-width: 30rem;
+    }
+
+    .telling .notice-action {
+      min-height: 32px;
+    }
+
+    @media (pointer: coarse) {
+      .telling .notice-action {
+        min-height: 44px;
+        padding: 0 16px;
+      }
+    }
+
     .notice button {
       border: none;
       background: none;
@@ -469,14 +491,14 @@ export class DrawingApp extends LitElement {
       bottom: auto;
     }
 
-    :host([mobile]) .save-banner {
+    :host([mobile]) :is(.save-banner, .telling) {
       max-width: none;
       /* Its buttons below the text, where that would be squeezed beside them. */
       flex-wrap: wrap;
       justify-content: flex-end;
     }
 
-    :host([mobile]) .save-banner span {
+    :host([mobile]) :is(.save-banner, .telling) span {
       flex: 1 1 11rem;
     }
 
@@ -710,6 +732,7 @@ export class DrawingApp extends LitElement {
   @query('export-dialog') private _exportDialog!: ExportDialog | null;
   @query('save-file-dialog') private _saveFileDialog!: SaveFileDialog | null;
   @query('open-file-dialog') private _openFileDialog!: OpenFileDialog | null;
+  @query('time-lapse-dialog') private _timeLapseDialog!: TimeLapseDialog | null;
   @query('input[type=file]') private _filePicker!: HTMLInputElement | null;
 
   /** Asks the user in the editor's own dialog; false if it can't be shown (storage not ready). */
@@ -728,7 +751,7 @@ export class DrawingApp extends LitElement {
   }
 
   private get _forms(): (EditorDialog | null)[] {
-    return [this._newProjectDialog, this._resizeImageDialog, this._resizeCanvasDialog, this._saveFileDialog, this._openFileDialog];
+    return [this._newProjectDialog, this._resizeImageDialog, this._resizeCanvasDialog, this._saveFileDialog, this._openFileDialog, this._timeLapseDialog];
   }
 
   /**
@@ -4485,6 +4508,7 @@ export class DrawingApp extends LitElement {
       },
       projectCommand: (command: ProjectCommand, projectId?: string) => this._projectCommand(command, projectId),
       betweenProjects: this._betweenProjects,
+      timeLapse: this._timeLapse,
       deleteProject: (id: string) => {
         const deletingCurrent = id === this._currentProject?.id;
         const request = deletingCurrent ? ++this._switchRequest : this._switchRequest;
@@ -4594,6 +4618,7 @@ export class DrawingApp extends LitElement {
       this._confirmDialog?.dismiss();
       this._dismissForms();
     }
+    if (this._tellsOfRecording) this._watchTelling();
     // Nor is a document exported that is on its way out (a switch included).
     if (this._readOnly || this._handingOver || this._switching || this._replacing) this._exportDialog?.dismiss();
   }
@@ -4615,8 +4640,9 @@ export class DrawingApp extends LitElement {
     // On a phone it doesn't come back by itself with the next one.
     if (this._isMobile && this._adjusting && this._state.layers.find(l => l.id === this._state.activeLayerId)?.kind !== 'adjustment') this._adjusting = false;
     this._editorLeaves = !this._adjusted && !!this._adjustmentEditor && this.shadowRoot!.activeElement === this._adjustmentEditor;
-    this._provider.setValue(this._buildContextValue());
     this._syncRecorder();
+    this._findTimeLapse();
+    this._provider.setValue(this._buildContextValue());
     this.toggleAttribute('mobile', this._isMobile);
     // The overlay's project list belongs to one showing of the overlay.
     if (this._overlayProjects && !this._readOnly) this._overlayProjects = false;
@@ -4663,9 +4689,200 @@ export class DrawingApp extends LitElement {
 
   private _newTrace = () => this._recorder?.newTrace() ?? null;
 
+  /** What the person has set about them, in all tabs: here too where localStorage is blocked. */
+  @state() private _timeLapseSettings = loadTimeLapseSettings();
+  /** What the context says of the recording. */
+  private _timeLapse: DrawingContextValue['timeLapse'] = null;
+
   /** Whether drawings are recorded that nobody has switched that on or off for. Never embedded: that is for the host to say, not for this page's settings. */
   private get _recordsNew(): boolean {
-    return !this.embedded && loadTimeLapseSettings().record;
+    return !this.embedded && this._timeLapseSettings.record;
+  }
+
+  private _setTimeLapse(change: Partial<TimeLapseSettings>) {
+    this._timeLapseSettings = { ...this._timeLapseSettings, ...change };
+    storeTimeLapseSettings(this._timeLapseSettings);
+    if (this._recorder) this._recorder.records = this._recordsNew;
+  }
+
+  /** Another tab has set something, or the editor is back in the page. */
+  private _onTimeLapseSettings = (e?: StorageEvent) => {
+    // (No key: all of it was cleared.)
+    if (this.embedded || (e && e.key !== null && e.key !== TIME_LAPSE_SETTINGS_KEY)) return;
+    const settings = loadTimeLapseSettings();
+    // What is only held here, since nothing can be stored, still is so.
+    if (!e && this._timeLapseSettings.told && !settings.told) return;
+    this._timeLapseSettings = settings;
+    if (e && settings.told) this._isTelling = false;
+    if (this._recorder) this._recorder.records = this._recordsNew;
+  };
+
+  private get _timeLapses(): TimeLapseStore | undefined {
+    try {
+      return this._backend?.timeLapses;
+    } catch {
+      // A backend that isn't open keeps nothing.
+      return undefined;
+    }
+  }
+
+  /** Finds out what there is to say of the recording; false if that is what was said already, which is the same object then, or each stroke would have all components render. */
+  private _findTimeLapse(): boolean {
+    const recorder = this._recorder?.isOpen ? this._recorder : null, was = this._timeLapse;
+    const next = this.embedded || !this._timeLapses ? null : { on: recorder ? recorder.isOn : null, hasSteps: recorder?.hasSteps ?? false };
+    if (was?.on === next?.on && was?.hasSteps === next?.hasSteps) return false;
+    this._timeLapse = next;
+    return true;
+  }
+
+  // Nothing of a recording is stored before the person was told that drawings
+  // are recorded, which is as soon as there is something that would be.
+
+  /** They are being told, until they answer. */
+  @state() private _isTelling = false;
+  /** What says so has been on screen. */
+  private _hasTold = false;
+  private _tellingTimer: ReturnType<typeof setTimeout> | undefined;
+  /** For how many seconds that was in view. */
+  private _toldFor = 0;
+  /** After so many it counts as read, and doesn't come back. */
+  private static readonly READ_AFTER = 10;
+
+  private get _tellsOfRecording(): boolean {
+    return this._isTelling && !this._state.childMode && !this._readOnly && !this._switching && !this._replacing;
+  }
+
+  /** Tells them, unless they know; not under a hand that draws. */
+  private _tellOfRecording = () => {
+    if (this._isTelling || this._timeLapseSettings.told || !this._recorder?.hasUnstored) return;
+    this._stopTellingTimer();
+    if (this.canvas.isHeld) this._tellingTimer = setTimeout(this._tellOfRecording, 200);
+    else this._isTelling = true;
+  };
+
+  private _stopTellingTimer() {
+    clearTimeout(this._tellingTimer);
+    this._tellingTimer = undefined;
+  }
+
+  /** Once it has been drawn, which it isn't in a hidden page, what was recorded is stored; and it is seen for how long it is there. */
+  private _watchTelling() {
+    if (this._timeLapseSettings.told || this._tellingTimer !== undefined) return;
+    this._tellingTimer = setTimeout(() => {
+      this._tellingTimer = undefined;
+      if (this._tellsOfRecording && !this._forms.some(form => form?.open) && !this._exportDialog?.open && !document.hidden) this._toldFor++;
+      if (this._toldFor >= DrawingApp.READ_AFTER) this._setTimeLapse({ told: true });
+      else if (this._tellsOfRecording && this.isConnected) this._watchTelling();
+    }, 1000);
+    if (!this._hasTold) requestAnimationFrame(() => {
+      if (this._hasTold || !this._tellsOfRecording) return;
+      this._hasTold = true;
+      void this._storeTimeLapse();
+    });
+  }
+
+  private _answerRecording(goesOn: boolean) {
+    this._isTelling = false;
+    this._stopTellingTimer();
+    this._setTimeLapse(goesOn ? { told: true } : { told: true, record: false });
+    if (goesOn) return;
+    this._say(`Not recording. You can turn it on under Time-lapse in the ${this._isMobile ? 'More' : 'project'} menu.`);
+    void this._forgetRecordings();
+  }
+
+  /** Switches the open drawing's off, and deletes all that was recorded before the person knew of it: of this drawing, and of others where they left it unanswered. */
+  private async _forgetRecordings() {
+    const recorder = this._recorder, store = this._timeLapses;
+    try {
+      await recorder?.setOwnSwitch(false);
+      await recorder?.deleteAll();
+      await this._storeTimeLapse();
+      for (const { projectId, on } of await store?.headers() ?? []) {
+        if (on && projectId !== recorder?.projectId) await store!.delete(projectId);
+      }
+    } catch (err) {
+      console.warn('Could not delete a time-lapse:', err);
+    }
+    this.requestUpdate();
+  }
+
+  /** Has the open drawing be recorded, or no longer. */
+  private async _recordThis(on: boolean) {
+    const recorder = this._recorder;
+    this._isTelling = false;
+    this._setTimeLapse({ told: true });
+    await recorder?.setOwnSwitch(on);
+    this.requestUpdate();
+    await this._storeTimeLapse();
+  }
+
+  /** Has all those be recorded, or not, that haven't a switch of their own. The open one gets that now, as it is. */
+  private async _recordNew(on: boolean) {
+    const recorder = this._recorder;
+    this._isTelling = false;
+    if (recorder && recorder.ownSwitch === undefined) await recorder.setOwnSwitch(recorder.isOn);
+    this._setTimeLapse({ told: true, record: on });
+    await this._storeTimeLapse();
+  }
+
+  private async _deleteTimeLapse(name: string): Promise<'deleted' | 'kept' | 'failed'> {
+    const recorder = this._recorder;
+    const isSure = await this._confirm({
+      message: `Delete how ${quoted(name)} was drawn? The drawing itself stays. This cannot be undone.`, confirmLabel: 'Delete', danger: true,
+    });
+    if (!isSure || !recorder || recorder !== this._recorder) return 'kept';
+    await recorder.deleteAll();
+    await this._storeTimeLapse();
+    if (this._findTimeLapse()) this.requestUpdate();
+    return recorder.hasOrders ? 'failed' : 'deleted';
+  }
+
+  /** How long the viewer waits for what is still to be recorded, at the most. */
+  private static readonly TIME_LAPSE_PATIENCE = 10_000;
+
+  /** Shows how the open drawing came about, up to what is on screen: a float or a crop being set up stays. A tab that only shows a drawing which another edits plays what is stored of it. */
+  private _showTimeLapse() {
+    const dialog = this._timeLapseDialog, project = this._currentProject, recorder = this._hasContent ? this._recorder : null;
+    if (!dialog || !project || dialog.open || !this._timeLapses) return;
+    if (recorder) {
+      this.canvas.finishStroke();
+      this.canvas.commitPendingText();
+      this.canvas.finishPendingFill();
+    }
+    const { id, name } = project, { documentWidth: width, documentHeight: height } = this._state;
+    this._noteWait(dialog);
+    dialog.show({
+      name,
+      page: { width, height },
+      open: async () => {
+        await recorder?.settle(DrawingApp.TIME_LAPSE_PATIENCE);
+        if (!recorder?.isOpen) return { source: await this._storedTimeLapse(id), last: null };
+        const source = recorder.source();
+        return { source, last: hasSteps(source.records) ? this._finishedPicture() : null };
+      },
+      changes: recorder && { record: on => { void this._recordThis(on); }, delete: () => this._deleteTimeLapse(name) },
+      recordNew: on => { void this._recordNew(on); },
+      remember: look => this._setTimeLapse(look),
+    });
+  }
+
+  /** The recording as far as the drawing goes that is stored beside it. */
+  private async _storedTimeLapse(id: string): Promise<FilmSource> {
+    const { state } = this._backend!, store = this._timeLapses!;
+    const records = await this._holdingSaveLock(id, async () => {
+      const header = await store.header(id);
+      return header ? standingPart(store, header, await state.get(id)) : [];
+    });
+    return { records, record: n => store.record(id, n) };
+  }
+
+  /** The drawing as it is on screen, see-through where it is that, as large as it is recorded. */
+  private _finishedPicture(): Picture {
+    const { documentWidth, documentHeight } = this._state;
+    const canvas = this.canvas.renderFlattened(null, undefined, Math.max(documentWidth, documentHeight) * recordingScale(documentWidth, documentHeight));
+    const { width, height } = canvas, { data } = canvas.getContext('2d')!.getImageData(0, 0, width, height);
+    freeCanvas(canvas);
+    return { width, height, data };
   }
 
   private _entryKey(entry: HistoryEntry): string {
@@ -4691,9 +4908,7 @@ export class DrawingApp extends LitElement {
   }
 
   private _beginRecorder(projectId: string): TimeLapseRecorder | null {
-    const { canvas } = this;
-    let store: TimeLapseStore | undefined;
-    try { store = this._backend!.timeLapses; } catch { /* a backend that isn't open records nothing */ }
+    const { canvas, _timeLapses: store } = this;
     // (A host's drawing has no switch of its own that could have been turned on.)
     if (!canvas || !store || (this.embedded && !this._recordsNew)) return null;
     const recorder: TimeLapseRecorder = new TimeLapseRecorder({
@@ -4706,7 +4921,11 @@ export class DrawingApp extends LitElement {
       isSettled: () => canvas.isSettled,
       makesParts: () => canvas.makesCommitted,
       draw: (ctx, rect, now) => canvas.drawCommitted(ctx, rect, now),
+      mayStore: () => this._hasTold || this._timeLapseSettings.told,
+      opened: () => { if (this._findTimeLapse()) this.requestUpdate(); },
       recorded: () => {
+        if (this._findTimeLapse()) this.requestUpdate();
+        this._tellOfRecording();
         // (Without saves everything counts as stored that is done.)
         if (!this._autosave) void recorder.store(recorder.standing());
         else this._timeLapseTimer ??= setTimeout(() => { void this._storeTimeLapse(); }, DrawingApp.TIME_LAPSE_PAUSE);
@@ -4748,7 +4967,7 @@ export class DrawingApp extends LitElement {
 
   /** Has the project that keeps the work of another recorded, or not, as somebody said of that one. */
   private async _carrySwitch(from: string, to: string) {
-    const on = this._lastSwitch?.projectId === from ? this._lastSwitch.on : undefined, store = this._backend!.timeLapses;
+    const on = this._lastSwitch?.projectId === from ? this._lastSwitch.on : undefined, store = this._timeLapses;
     if (on === undefined || !store) return;
     const header = { projectId: to, version: 1 as const, revision: 1, bytes: 0, on, records: [], steps: [] };
     await store.write({ header, from: null, cut: [], add: [] }).catch(err => console.warn('Could not keep whether the drawing is recorded:', err));
@@ -4767,6 +4986,7 @@ export class DrawingApp extends LitElement {
     // The rest leaves the open project, which this tab may only show, or stores and reads all of them.
     else if (this._storageClosed) return;
     else if (this._stranded) this._say(KEEP_FIRST);
+    else if (command === 'time-lapse') this._showTimeLapse();
     else if (command === 'back-up') this._backUpAll();
     else if (command === 'new') this._askForNewProject();
     else this._pickFile();
@@ -5840,6 +6060,8 @@ export class DrawingApp extends LitElement {
     window.addEventListener('beforeunload', this._onBeforeUnload);
     window.addEventListener('online', this._onOnline);
     window.addEventListener('pagehide', this._onPageHide);
+    window.addEventListener('storage', this._onTimeLapseSettings);
+    this._onTimeLapseSettings();
     document.addEventListener('visibilitychange', this._onVisibilityChange);
     // A host's page keeps what is dropped beside the editor.
     this._drops.listen(this.embedded ? this : window);
@@ -5990,6 +6212,8 @@ export class DrawingApp extends LitElement {
     this._doublePresses.stop();
     this._cancelSaveRetry();
     window.removeEventListener('pagehide', this._onPageHide);
+    window.removeEventListener('storage', this._onTimeLapseSettings);
+    this._stopTellingTimer();
     document.removeEventListener('visibilitychange', this._onVisibilityChange);
     // Deliver a coalesced wheel/pinch viewport change while it can still be saved.
     this.canvas?.flushViewportChange?.();
@@ -6204,7 +6428,7 @@ export class DrawingApp extends LitElement {
       ` : ''}
       ${this.embedded || this._state.childMode ? '' : html`
         <div class="read-only-actions">
-          ${PROJECT_COMMANDS.map(({ id, short }) => html`<button class="other-way" @click=${() => this._projectCommand(id)}>${short}</button>`)}
+          ${projectCommands({ timeLapse: this._timeLapse }).map(({ id, short }) => html`<button class="other-way" @click=${() => this._projectCommand(id)}>${short}</button>`)}
         </div>
       `}
     `;
@@ -6316,7 +6540,7 @@ export class DrawingApp extends LitElement {
         ${this._drops.offered !== null ? html`<div class="drop-frame">${this._drops.offered ? html`<span>${this._drops.offered}</span>` : ''}</div>` : ''}
         <app-toolbar ?inert=${this._readOnly || this._switching || this._replacing}></app-toolbar>
         <div class="canvas-area">
-          ${this._notice || this._showUpdateNotice || this._saveError ? html`
+          ${this._notice || this._showUpdateNotice || this._saveError || this._tellsOfRecording ? html`
             <div class="notices" style=${this._edgeTaken ? `${this._isMobile ? 'top' : 'bottom'}: ${this._edgeTaken + 8}px` : ''}>
               ${this._renderSaveBanner()}
               ${this._showUpdateNotice ? html`
@@ -6324,6 +6548,15 @@ export class DrawingApp extends LitElement {
                   <span>A new version of Ketchup is ready.</span>
                   <button class="notice-action" @click=${() => { void this._reloadForUpdate(); }}>Reload</button>
                   <button aria-label="Dismiss" @click=${() => { this._updateNoticeDismissed = true; }}>×</button>
+                </div>
+              ` : ''}
+              ${this._tellsOfRecording ? html`
+                <div class="notice telling" role="status">
+                  <span>Ketchup records how you draw, so that you can watch it again or share it as a video. The recording stays on this device.</span>
+                  <div class="save-actions">
+                    <button class="notice-action" @click=${() => this._answerRecording(true)}>OK</button>
+                    <button class="notice-action" @click=${() => this._answerRecording(false)}>Don't record</button>
+                  </div>
                 </div>
               ` : ''}
               ${this._notice ? html`
@@ -6375,6 +6608,7 @@ export class DrawingApp extends LitElement {
       <export-dialog></export-dialog>
       <save-file-dialog></save-file-dialog>
       <open-file-dialog></open-file-dialog>
+      <time-lapse-dialog .settings=${this._timeLapseSettings} .recording=${this._timeLapse}></time-lapse-dialog>
       <input type="file" hidden tabindex="-1" aria-hidden="true" @change=${this._onFilePicked} />
     </div>`;
   }

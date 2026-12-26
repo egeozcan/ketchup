@@ -1,5 +1,5 @@
 import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
-import { applyPatch, encodePatch, newPicture, putBack, recordingSize, type Coding, type Encoded, type Patch, type Picture } from '../src/time-lapse/picture-codec.ts';
+import { applyPatch, encodePatch, isSmall, newPicture, putBack, recordingSize, type Coding, type Encoded, type Patch, type Picture } from '../src/time-lapse/picture-codec.ts';
 import { bytesOf, firstFrames, framesIn, packFrame, readFrame, sizeOf, type Frame } from '../src/time-lapse/frame.ts';
 import { StrokeTrace, type StrokePath } from '../src/time-lapse/stroke-path.ts';
 import { symmetryTransforms, normalizeSymmetry } from '../src/engine/symmetry.ts';
@@ -100,6 +100,8 @@ describe('the recorded picture', () => {
     const sizes = [[33, 33], [1080, 1920], [1920, 1080], [1081, 1081], [4096, 4096], [4096, 2048], [16384, 1], [3000, 4000]];
     expect(sizes.map(([w, h]) => Object.values(recordingSize(w, h)))).toEqual(
       [[33, 33], [1080, 1920], [1920, 1080], [1080, 1080], [1080, 1080], [1920, 960], [1920, 1], [1080, 1440]]);
+    // Those of half a video's sides are shown with their pixels as they are.
+    expect(([[540, 960], [960, 540], [541, 900], [500, 961], [1080, 1920]] as const).map(([width, height]) => isSmall({ width, height }))).toEqual([true, true, false, false, false]);
   });
 
   it('is worked on in pieces', () => {

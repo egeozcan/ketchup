@@ -12,8 +12,11 @@ import { finish } from './time-lapse-recording.ts';
 
 type Recorded = { app: any; canvas: any };
 
-/** What the settings would say of recording; nothing in the app says so yet. */
-export const switchRecording = (record: boolean) => localStorage.setItem('ketchup-time-lapse', JSON.stringify({ record }));
+/** Has another tab set whether new drawings are recorded, which the person knows of. */
+export function switchRecording(record: boolean) {
+  localStorage.setItem('ketchup-time-lapse', JSON.stringify({ record, told: true }));
+  window.dispatchEvent(new StorageEvent('storage', { key: 'ketchup-time-lapse' }));
+}
 
 /** The recorder of an editor that isn't on a page, where updates and openings see to it. */
 export function recorderOf({ app, canvas }: Recorded): any {
@@ -94,3 +97,26 @@ export const hasColour = ({ data }: { data: Uint8ClampedArray }, [r, g, b]: numb
   }
   return false;
 };
+
+/** Everything there is to record, recorded; the recorder. */
+export async function recorded(s: { app: any }) {
+  const recorder = s.app._recorder;
+  expect(recorder).toBeTruthy();
+  await recorder._opened;
+  for (let i = 0; i < 20 && recorder._waits; i++) {
+    recorder._isTouched ||= recorder._waits;
+    await recorder.settle();
+  }
+  expect(recorder._waits).toBe(false);
+  return recorder;
+}
+
+/** The pixels that `draw` of the whole app painted, by `n`, in each frame that is stored of a drawing: `[1, 2]` has those of the first two steps. */
+export async function film(backend: StorageBackend, id: string) {
+  const frames = await stored(backend, id);
+  return frames.map(({ data }) => {
+    const painted: number[] = [];
+    for (let n = 1; n < 100; n++) if (data[4 * n] !== 255 && data[4 * n + 3] > 0 && data[4 * n + 2] > 250) painted.push(n);
+    return painted;
+  });
+}

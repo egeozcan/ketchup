@@ -338,6 +338,11 @@ export abstract class EditorDialog extends LitElement {
   /** Does what the form says and closes it, or says why it can't. */
   protected abstract _apply(): void;
 
+  /** Whether it has a use of its own for a key, wherever in it that was pressed, which it does then. */
+  protected _takesKey(_e: KeyboardEvent): boolean {
+    return false;
+  }
+
   protected _show() {
     this._failure = null;
     this._open = true;
@@ -405,14 +410,15 @@ export abstract class EditorDialog extends LitElement {
   private _onKeydown = (e: KeyboardEvent) => {
     // Typed here, a key is no shortcut of the app's or its host's.
     e.stopPropagation();
+    if (this._takesKey(e)) e.preventDefault();
     if (e.key !== 'Enter') return;
     // A held key (from the menu that opened it, say) presses nothing, a focused button included.
     if (e.repeat) e.preventDefault();
     // Nor does one that ends an IME composition; Safari sends that one after the composition, as key 229.
     if (e.repeat || e.isComposing || e.keyCode === 229) return;
-    const target = e.composedPath()[0];
-    // A button does its own thing; a radio's is done by selecting it.
-    if (target instanceof HTMLButtonElement && target.getAttribute('role') !== 'radio') return;
+    const target = e.composedPath()[0] as HTMLElement;
+    // A button does its own thing, and so does what unfolds a part; a radio's is done by selecting it.
+    if (target.localName === 'summary' || (target instanceof HTMLButtonElement && target.getAttribute('role') !== 'radio')) return;
     e.preventDefault();
     this._apply();
   };

@@ -112,6 +112,16 @@ Photoshop files (`.psd` and `.psb`) open the same way, with their layers: names,
 
 If the browser's storage is full or a project can't be stored for another reason, the message that says so offers a copy in a file, with what is on screen in it.
 
+## Watching how a drawing was made
+
+Ketchup records how a drawing comes about: what each step changed in the picture, and for a brush stroke the way it took. **Time-lapse…** in the project menu (on a phone, in *More*) plays it from the first stroke, as long as you like or as it was drawn. Drag the slider to go back and forth. *Larger* fills the window.
+
+- What you undo isn't in it. Layers, selections and clock times aren't recorded as such, and nothing is while Child Mode is on.
+- The recording stays in this browser, and isn't in anything you export or save to a file.
+- Under *Recording* you can turn it off for this drawing or for new ones, see how much room it takes, and delete it. Deleting it leaves the drawing as it is.
+
+Embedded editors record nothing.
+
 ## Exporting
 
 The download button (on a phone, More, then "Export…"; Ctrl/Cmd+S or Ctrl/Cmd+Shift+E on a keyboard; the drawing itself is saved as you go) opens a dialog with a preview. Choose PNG, JPG or WebP (where the browser can write it), a size from 0.5x to 3x or a width or height of your own, and a transparent background, then download the image, copy it, or share it on touch devices that support that. The settings of the last export are remembered, so pressing Enter exports the same way again. A file name or size you typed is offered again for that project until you close the tab (the name also goes when you rename the project, the size when the drawing's proportions change). A drawing with see-through areas keeps them unless you untick "Transparent background"; otherwise, and in a JPG, they are filled with white. For one drawn on the white first layer, "Transparent background" makes the white see-through: laid on white the image looks the same, but white inside the drawing goes too, so another project starts without it. White paper on a layer of its own is left out instead. In Child Mode the button downloads a PNG straight away.

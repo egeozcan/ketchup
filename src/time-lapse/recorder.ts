@@ -15,7 +15,8 @@ import type { PixelRect } from '../utils/image-diff.js';
 import { Slices, inNextTask } from '../utils/slices.js';
 import { Blocks, markChanged, markTouched, type Size } from './blocks.js';
 import { Capture } from './capture.js';
-import { bytesOf, framesIn, packFrame, readFrame, sizeOf, type PackedFrame } from './frame.js';
+import type { FilmSource } from './film.js';
+import { bytesOf, firstFrames, framesIn, packFrame, readFrame, sizeOf, type PackedFrame } from './frame.js';
 import { NO_STEP, placeOf, stepName } from './history-place.js';
 import { applyPatch, encodePatch, newPicture, paste, putBack, recordingSize, type Coding, type Encoded, type Patch, type Picture } from './picture-codec.js';
 import { StrokeTrace, strokePaths, type StrokePath } from './stroke-path.js';
@@ -28,6 +29,8 @@ const QUIET_MS = 150;
 const RETRY_MS = 100, MOST_RETRY_MS = 1000;
 /** What leaves a project waits so long at the most for what is still to be recorded. */
 const SETTLE_MS = 500;
+/** How often it tries to have done what somebody said of the recording, where other tabs change it meanwhile. */
+const MOST_TRIES = 3;
 /** A record ends when its frames come to twice its first picture, but not before or after so many bytes, or to so many. */
 const FULL_SHARE = 2, LEAST_FULL = 256 * 1024, MOST_FULL = 2 * 1024 * 1024, MOST_FRAMES = 400;
 /** How many steps are marked: more than twice as many as history holds. */
@@ -59,6 +62,10 @@ export interface RecorderHost {
   makesParts(): boolean;
   /** Draws a part of the drawing as it is committed; false if that can't be had yet, which it always can be `now`. */
   draw(ctx: CanvasRenderingContext2D, rect: PixelRect, now: boolean): boolean;
+  /** Whether anything of a recording may be stored: not before the person was told that drawings are recorded. */
+  mayStore(): boolean;
+  /** It has read what there was of a recording. */
+  opened(): void;
   /** There may be something to store. */
   recorded(): void;
 }
@@ -110,8 +117,12 @@ export class TimeLapseRecorder {
   private _opened: Promise<void>;
   /** Whether it has, and history is followed. */
   private _isOpen = false;
-  /** The drawing's own switch, as stored. */
+  /** Whether this browser can write frames, for all that is known. */
+  private _canRecord = true;
+  /** The drawing's own switch. */
   private _own: boolean | undefined;
+  /** What the person has said that isn't stored yet: how that switch is to be, and that what was recorded is to go. */
+  private _orders = { on: false, deletes: false };
   /** The revision of the header that is stored; null without one. */
   private _revision: number | null = null;
   private _storedSteps = '[]';
@@ -167,8 +178,8 @@ export class TimeLapseRecorder {
   /** Until when something waits for all of it to be recorded. */
   private _settlesUntil: number | null = null;
   private _writing: Promise<void> = Promise.resolve();
-  /** The steps that the stored drawing has, or had. */
-  private _covered: ReadonlySet<string> = new Set();
+  /** The steps that the stored drawing has, or had; null as long as that isn't known. */
+  private _covered: ReadonlySet<string> | null = null;
 
   constructor(private _host: RecorderHost, private _options: RecorderOptions) {
     this._isPaused = _options.isPaused;
@@ -186,28 +197,79 @@ export class TimeLapseRecorder {
     return this._own;
   }
 
-  /** Whether the drawing's steps are recorded now. */
-  get isRecording(): boolean {
-    return !this._isEnded && !this._isPaused && (this._own ?? this._options.records);
+  /** Whether it has read what there was, and has the recording. */
+  get isOpen(): boolean {
+    return this._isOpen && !this._isEnded;
   }
 
-  /** Whether something isn't stored yet, or isn't recorded, of what was done to the drawing. */
+  /** Whether the drawing is to be recorded, by its own switch or else by the setting. */
+  get isOn(): boolean {
+    return !this._isEnded && this._canRecord && (this._own ?? this._options.records);
+  }
+
+  /** Whether the drawing's steps are recorded now. */
+  get isRecording(): boolean {
+    return this.isOn && !this._isPaused;
+  }
+
+  /** Whether there is anything to watch: more than the picture that it begins with. */
+  get hasSteps(): boolean {
+    return hasSteps(this._records);
+  }
+
+  /** Whether something isn't stored yet, or isn't recorded, of what was done to the drawing or said of its recording. */
   get hasWork(): boolean {
-    return !this._isEnded && this._isTouched && (this._waits || this._cuts.size > 0 || this._made.some(made => !this._isStored(made)));
+    return !this._isEnded && (this.hasOrders || this.hasUnstored || (this._isTouched && this._waits));
+  }
+
+  /** Whether something was recorded, or undone, that storage doesn't know of. */
+  get hasUnstored(): boolean {
+    return !this._isEnded && this._isTouched && (this._cuts.size > 0 || this._made.some(made => made.data && !this._isStored(made)));
+  }
+
+  /** Whether something that the person has said of the recording isn't stored. */
+  get hasOrders(): boolean {
+    return this._orders.on || this._orders.deletes;
   }
 
   /** Whether it only follows history for the time being, as in Child Mode. */
   set isPaused(isPaused: boolean) {
-    if (this._isPaused === isPaused) return;
-    this._isPaused = isPaused;
-    if (!this._isOpen) return;
-    if (this.isRecording) {
-      // (Without a recording there was nothing to follow history for.)
-      if (this._records.length === 0) this._start(true);
-      this._arm(QUIET_MS);
-    } else {
+    this._turn(() => { this._isPaused = isPaused; });
+  }
+
+  /** Whether drawings are recorded that haven't their own switch, as the setting has it now. */
+  set records(records: boolean) {
+    this._turn(() => { this._options.records = records; });
+  }
+
+  /** Gives the drawing a switch of its own. What there is of a recording stays; what is undone later still leaves it. */
+  async setOwnSwitch(on: boolean): Promise<void> {
+    await this._opened;
+    this._orders.on = true;
+    this._turn(() => { this._own = on; });
+  }
+
+  /** Lets go of all that was recorded. It goes on from the picture as it is, if it is on; storage has it until the next `store`. */
+  async deleteAll(): Promise<void> {
+    await this._opened;
+    if (!this._isOpen || this._isEnded) return;
+    this._orders.deletes = true;
+    this._empty();
+    this._start();
+  }
+
+  /** Does what makes it record or not, and all that follows from that. */
+  private _turn(change: () => void) {
+    const was = this.isRecording;
+    change();
+    if (!this._isOpen || this.isRecording === was) return;
+    if (was) {
       this._letGoOfPictures();
+      return;
     }
+    // (Without a recording there was nothing to follow history for.)
+    if (this._records.length === 0) this._start();
+    this._arm(QUIET_MS);
   }
 
   /** What follows a stroke that begins now; null if it isn't recorded. */
@@ -233,10 +295,10 @@ export class TimeLapseRecorder {
     if (this._waits) this._armUntilDue();
   }
 
-  /** Records what there is, or as much of it as can be now, for half a second at the most. (A drawing to which nothing was done is left as it is.) */
-  async settle(): Promise<void> {
+  /** Records what there is, or as much of it as can be now, for half a second at the most, or as long as is said. (A drawing to which nothing was done is left as it is.) */
+  async settle(most = SETTLE_MS): Promise<void> {
     if (this._isEnded || (this._isOpen && !(this._isTouched && this._waits))) return;
-    this._settlesUntil = performance.now() + SETTLE_MS;
+    this._settlesUntil = performance.now() + most;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const all = async () => {
       await this._opened;
@@ -246,7 +308,7 @@ export class TimeLapseRecorder {
       await this._work();
     };
     try {
-      await Promise.race([all(), new Promise(resolve => { timer = setTimeout(resolve, SETTLE_MS); })]);
+      await Promise.race([all(), new Promise(resolve => { timer = setTimeout(resolve, most); })]);
     } finally {
       clearTimeout(timer);
       this._settlesUntil = null;
@@ -259,16 +321,52 @@ export class TimeLapseRecorder {
   }
 
   /** Stores the recording as far as the drawing goes that has just been stored, with these steps. It doesn't throw: what fails waits for the next time. */
-  store(covered: ReadonlySet<string> = this._covered): Promise<void> {
-    this._covered = covered;
+  store(covered?: ReadonlySet<string>): Promise<void> {
+    if (covered) this._covered = covered;
     return this._writing = this._writing.then(async () => {
       try {
-        await this._opened;
-        await this._write(covered);
+        // Where another tab has changed what is stored, that is read again
+        // first, and what was said here is done to what it left.
+        for (let i = 0; i < MOST_TRIES; i++) {
+          await this._opened;
+          if (await this._write(covered ?? this._covered ?? new Set()) || !this.hasOrders) break;
+        }
       } catch (error) {
         console.warn('A time-lapse couldn\'t be stored:', error);
       }
     });
+  }
+
+  /**
+   * What there is of the recording now, for a film, stored or not. That stays
+   * as it is, whatever is stored, cut off or added from then on.
+   */
+  source(): FilmSource {
+    const { projectId, store } = this._host, written = this._writing, stored = new Map(this._stored), all = new Map(stored), own = new Map<number, Map<number, ArrayBuffer>>();
+    for (const { n, frame, data } of this._made) {
+      if (data) own.set(n, (own.get(n) ?? new Map<number, ArrayBuffer>()).set(frame, data));
+      else if (frame >= (stored.get(n) ?? 0)) break;
+      all.set(n, Math.max(all.get(n) ?? 0, frame + 1));
+    }
+    const records = this._headsWith(all);
+    return {
+      records,
+      record: async n => {
+        const head = records.find(record => record.n === n)!, most = Math.min(stored.get(n) ?? 0, head.frames);
+        // What is just being stored is there once that is done.
+        if (most > 0) await written;
+        const found = most > 0 ? await store.record(projectId, n) : null, rows: TimeLapseRow[] = [];
+        let count = 0;
+        for (const row of found?.rows ?? []) {
+          if (count === most) break;
+          rows.push(await firstFrames(row, most - count) ?? row);
+          count += framesIn(await bytesOf(rows[rows.length - 1])).frames.length;
+        }
+        // (Someone else can have made it smaller, but never one that is still added to.)
+        for (let row; (row = own.get(n)?.get(count)) && (!found || found.head.w === head.w); count++) rows.push(row);
+        return count > 0 ? { head: found?.head ?? head, rows } : null;
+      },
+    };
   }
 
   /** Ends it. What isn't stored is dropped. */
@@ -286,9 +384,13 @@ export class TimeLapseRecorder {
     try {
       const header = await this._host.store.header(this._host.projectId);
       // (Nothing can be stored without that: `packFrame`.)
-      if ((header?.on ?? this._options.records) && !await canCompress()) this._isEnded = true;
+      this._canRecord = await canCompress();
       if (this._isEnded) return;
-      this._start(false, header);
+      this._take(header);
+      this._start();
+      // The stored drawing has all of these as long as nothing is done to it.
+      if (!this._isTouched) this._covered ??= this.standing();
+      this._host.opened();
     } catch (error) {
       // As good as a drawing that isn't recorded: what is there stays as it is.
       this._isEnded = true;
@@ -296,17 +398,33 @@ export class TimeLapseRecorder {
     }
   }
 
+  /** Has the recording be what is stored, but for what was said of it since. */
+  private _take(header: TimeLapseHeader | null) {
+    if (!this._orders.on) this._own = header?.on;
+    this._revision = header?.revision ?? null;
+    this._records = (header?.records ?? []).map(record => ({ ...record }));
+    this._marks = header?.steps ?? [];
+    this._storedSteps = JSON.stringify(this._marks);
+    this._stored = new Map(this._records.map(({ n, frames }) => [n, frames]));
+    this._isOpen = true;
+    if (this._orders.deletes) this._empty();
+  }
+
+  /** Lets go of the recording, of which what is stored is to be cut off. */
+  private _empty() {
+    this._takeBack();
+    this._last = null;
+    if (this._records.length > 0) this._cut({ n: this._records[0].n, frame: 0 });
+    this._made = [];
+    this._marks = [];
+    this._waiting = [];
+    this._comparesWhole = false;
+    // The picture that it goes on from is stored with the next step.
+    this._isTouched = false;
+  }
+
   /** Begins to follow history, from what there is of a recording. */
-  private _start(isLate: boolean, header: TimeLapseHeader | null = null) {
-    if (!isLate) {
-      this._own = header?.on;
-      this._revision = header?.revision ?? null;
-      this._records = (header?.records ?? []).map(record => ({ ...record }));
-      this._marks = header?.steps ?? [];
-      this._storedSteps = JSON.stringify(this._marks);
-      this._stored = new Map(this._records.map(({ n, frames }) => [n, frames]));
-      this._isOpen = true;
-    }
+  private _start() {
     this._isStarting = true;
     const { blank } = this._options, { applied, redo, trimmed } = this._history();
     this._options.blank = undefined;
@@ -319,8 +437,6 @@ export class TimeLapseRecorder {
       // History began with this page: nothing of it can be lost, and any step came since.
       this._isStarting = false;
       this._isTouched = applied.length + redo.length > 0;
-    } else if (!this._isTouched) {
-      this._covered = new Set(applied);
     }
     this._place(0);
     if (this.isRecording) this._arm(QUIET_MS);
@@ -786,54 +902,66 @@ export class TimeLapseRecorder {
     if (version === this._version) this._last = picture;
   }
 
-  /** Writes what the steps in `covered` have made, as far as it is finished, and cuts off what was undone. */
-  private async _write(covered: ReadonlySet<string>) {
+  /** The records as far as their first frames go of which `counts` says how many. */
+  private _headsWith(counts: ReadonlyMap<number, number>): RecordHead[] {
+    return this._records.filter(({ n }) => counts.get(n)).map((record): RecordHead => {
+      const frames = counts.get(record.n)!;
+      return frames === record.frames ? { ...record } : { ...record, frames, ...sumOf(this._sizes.get(record.n)!.slice(0, frames)) };
+    });
+  }
+
+  /** Writes what the steps in `covered` have made, as far as it is finished, and cuts off what was undone. False if someone else had changed what is stored: then nothing is written, and that is read. */
+  private async _write(covered: ReadonlySet<string>): Promise<boolean> {
+    const isTouched = this._isTouched && this._host.mayStore();
     // (What was cut has to be measured before its header can say how much is left.)
-    while (this._newest && !this._isEnded && !this._sizes.has(this._newest.n) && this._isTouched) await this._readNewest();
-    if (this._isEnded || !this._isTouched) return;
+    while (this._newest && !this._isEnded && !this._sizes.has(this._newest.n) && isTouched) await this._readNewest();
+    if (this._isEnded || !(isTouched || this.hasOrders)) return true;
     const add: { n: number; frame: number; data: TimeLapseRow }[] = [], stored = new Map(this._stored), cuts = this._cuts;
-    for (const made of this._made) {
+    for (const made of isTouched ? this._made : []) {
       if (this._isStored(made)) continue;
       if (!made.data || !made.steps.every(step => covered.has(step))) break;
       add.push({ n: made.n, frame: made.frame, data: made.data });
       stored.set(made.n, made.frame + 1);
     }
-    const records = this._records.filter(({ n }) => stored.get(n)).map((record): RecordHead => {
-      const frames = stored.get(record.n)!;
-      return frames === record.frames ? { ...record } : { ...record, frames, ...sumOf(this._sizes.get(record.n)!.slice(0, frames)) };
-    });
+    const records = this._headsWith(stored);
     // The marks up to the last frame that is stored then.
     const end = this._marks.findIndex(({ step, n, first, last }) => (last ?? first) >= (stored.get(n) ?? 0) || (step !== NO_STEP && !covered.has(step)));
     const steps = this._marks.slice(0, end < 0 ? undefined : end), said = JSON.stringify(steps);
-    if (add.length === 0 && cuts.size === 0 && said === this._storedSteps) return;
+    if (add.length === 0 && cuts.size === 0 && said === this._storedSteps && !this.hasOrders) return true;
     const { projectId, store } = this._host, from = this._revision, on = this._own ?? (this.isRecording ? true : undefined);
     const header: TimeLapseHeader = {
       projectId, version: 1, revision: (from ?? 0) + 1, bytes: records.reduce((sum, { bytes }) => sum + bytes, 0), ...(on === undefined ? {} : { on }), records, steps,
     };
     // Whatever is undone meanwhile is cut off what will be there then.
-    const before = this._stored;
+    const before = this._stored, orders = this._orders;
     this._stored = stored;
     this._cuts = new Map();
+    this._orders = { on: false, deletes: false };
+    /** What was to be done still is, with what was said since. */
+    const comeBack = () => { this._orders = { on: orders.on || this._orders.on, deletes: orders.deletes || this._orders.deletes }; };
     let isWritten: boolean;
     try {
       isWritten = await store.write({ header, from, cut: [...cuts].map(([n, frame]) => ({ n, frame })), add });
     } catch (error) {
       for (const [n, frame] of cuts) this._cuts.set(n, Math.min(this._cuts.get(n) ?? Infinity, frame));
       this._stored = new Map([...before].map(([n, frames]) => [n, Math.min(frames, this._stored.get(n) ?? 0)]));
+      comeBack();
       throw error;
     }
-    if (this._isEnded) return;
+    if (this._isEnded) return true;
     if (!isWritten) {
+      comeBack();
       this._startAgain();
-      return;
+      return false;
     }
     this._revision = header.revision;
-    this._own = on;
+    if (!this._orders.on) this._own = on;
     this._storedSteps = said;
     const written = new Set(add.map(({ data }) => data));
     for (const made of this._made) if (made.data && written.has(made.data)) made.data = null;
     // What can neither be put back nor has to be stored is of no more use.
     while (this._made.length > 0 && !this._made[0].undo && !this._made[0].content && !this._made[0].data) this._made.shift();
+    return true;
   }
 
   /** Someone else has changed what is stored: it is read again, and history placed in it as when a project opens. */
@@ -849,6 +977,9 @@ export class TimeLapseRecorder {
     this._opened = this._open();
   }
 }
+
+/** Whether there is more in a recording than the picture that it begins with. */
+export const hasSteps = (records: readonly Pick<RecordHead, 'frames'>[]): boolean => records.length > 1 || (records[0]?.frames ?? 0) > 1;
 
 const isSame = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((step, i) => step === b[i]);
 

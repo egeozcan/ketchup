@@ -1,0 +1,439 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MockBackend } from '../src/storage/testing/mock-backend.ts';
+import type { FilmSource } from '../src/time-lapse/film.ts';
+import { FakeChannel, fakeLocks } from './tabs.ts';
+import { film, recorded, switchRecording } from './time-lapse-editor.ts';
+import { backendOf, installWholeApp, settle, start } from './whole-app.ts';
+
+// What the person is told of recordings, has of them and decides about them, in the whole app.
+
+installWholeApp();
+beforeEach(() => { vi.stubGlobal('BroadcastChannel', FakeChannel); });
+afterEach(() => { FakeChannel.open.clear(); });
+
+type App = Awaited<ReturnType<typeof start>>;
+const settings = () => JSON.parse(localStorage.getItem('ketchup-time-lapse') ?? '{}');
+const headers = async (backend: MockBackend) => (await backend.timeLapses!.headers()).map(({ on, records }) => ({ on, frames: records.map(({ frames }) => frames) }));
+/** The picture that a recording begins with is there, before the first step. */
+const firstPicture = (s: App) => vi.waitFor(() => expect(s.app._recorder._waits).toBe(false));
+const later = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+describe('the first notice', () => {
+  beforeEach(() => { localStorage.clear(); });
+  const told = (s: App) => s.app.shadowRoot.querySelector('.telling') as HTMLElement | null;
+  const press = (s: App, label: string) => [...told(s)!.querySelectorAll('button')].find(b => b.textContent === label)!.click();
+  /** Draws a step that is recorded, and has the notice come of it. */
+  async function drawnAndTold(s: App, n = 1) {
+    s.draw(n);
+    await recorded(s);
+    await vi.waitFor(() => expect(told(s)).not.toBeNull());
+  }
+
+  it('comes with the first step, not under a hand that draws, and nothing is stored until it is on screen', async () => {
+    const backend = await backendOf(), write = vi.spyOn(backend.timeLapses!, 'write'), s = await start(backend);
+    await firstPicture(s);
+    await s.save();
+    await later(30);
+    expect([told(s), write.mock.calls.length]).toEqual([null, 0]);
+    // (Pressed just as that was recorded.)
+    vi.spyOn(s.app.canvas, 'isSettled', 'get').mockReturnValue(true);
+    const held = vi.spyOn(s.app.canvas, 'isHeld', 'get').mockReturnValue(true);
+    s.draw(1);
+    await recorded(s);
+    await s.save();
+    await s.app._storeTimeLapse();
+    await later(250);
+    expect([told(s), write.mock.calls.length]).toEqual([null, 0]);
+    held.mockReturnValue(false);
+    await vi.waitFor(() => expect(told(s)).not.toBeNull());
+    expect(told(s)!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Ketchup records how you draw, so that you can watch it again or share it as a video. The recording stays on this device. OK Don\'t record');
+    await vi.waitFor(async () => expect(await headers(backend)).toEqual([{ on: true, frames: [2] }]));
+    // It stays until it is answered, and the drawing goes on.
+    s.draw(2);
+    await recorded(s);
+    await s.save();
+    expect(told(s)).not.toBeNull();
+    press(s, 'OK');
+    await s.app.updateComplete;
+    expect([told(s), settings()]).toEqual([null, { record: true, told: true, seconds: 30, background: 'white' }]);
+    expect(await headers(backend)).toEqual([{ on: true, frames: [3] }]);
+    // Told once is told.
+    const again = await start(backend);
+    again.draw(3);
+    await recorded(again);
+    await later(30);
+    expect(told(again)).toBeNull();
+  });
+
+  it('has nothing recorded where it is refused: what there is goes, of drawings left before it was answered too, and what is said of it stays for six seconds', async () => {
+    const backend = await backendOf(), s = await start(backend);
+    switchRecording(false);
+    await s.create('Older');
+    const older = s.app._currentProject;
+    s.draw(9);
+    await s.save();
+    localStorage.clear();
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    await s.create('Left');
+    await drawnAndTold(s);
+    await vi.waitFor(async () => expect(await headers(backend)).toHaveLength(1));
+    await s.create('Dragon');
+    await drawnAndTold(s, 2);
+    await s.save();
+    expect(await headers(backend)).toEqual([{ on: true, frames: [2] }, { on: true, frames: [2] }]);
+    const say = vi.spyOn(s.app, '_say');
+    press(s, 'Don\'t record');
+    await vi.waitFor(async () => expect(await headers(backend)).toEqual([{ on: false, frames: [] }]));
+    await s.app.updateComplete;
+    expect([told(s), settings().record, settings().told]).toEqual([null, false, true]);
+    expect(say.mock.calls).toEqual([['Not recording. You can turn it on under Time-lapse in the project menu.']]);
+    expect(s.notice()!.textContent).toContain('Not recording.');
+    // From then on nothing is, in this drawing, in one that was there before, or in a new one.
+    for (const where of ['Dragon', 'Older', 'New']) {
+      if (where === 'Older') await s.open(older);
+      if (where === 'New') await s.create(where);
+      s.draw(3);
+      await s.app._recorder?.settle();
+      await s.save();
+      expect(await headers(backend), where).toEqual([{ on: false, frames: [] }]);
+    }
+  });
+
+  it('waits for Child Mode to end, in which nothing is recorded', async () => {
+    const backend = await backendOf(), s = await start(backend);
+    s.context().setChildMode(true);
+    await s.app.updateComplete;
+    s.draw(1);
+    await s.app._recorder.settle();
+    await s.save();
+    await later(30);
+    expect([told(s), await headers(backend)]).toEqual([null, []]);
+    s.context().setChildMode(false);
+    await s.app.updateComplete;
+    await vi.waitFor(() => expect(told(s)).not.toBeNull(), { timeout: 3000 });
+    // One that is there goes for as long, too.
+    s.context().setChildMode(true);
+    await s.app.updateComplete;
+    expect(told(s)).toBeNull();
+    s.context().setChildMode(false);
+    await s.app.updateComplete;
+    expect(told(s)).not.toBeNull();
+  });
+
+  it('is never an embedded editor’s', async () => {
+    const s = await start();
+    s.draw(1);
+    await later(250);
+    expect([told(s), s.app._recorder, s.context().timeLapse]).toEqual([null, null, null]);
+    s.app._projectCommand('time-lapse');
+    expect(s.app._timeLapseDialog.open).toBe(false);
+  });
+
+  it('doesn’t come back once it was in view for ten seconds, but stays until then and after', async () => {
+    const backend = await backendOf(), s = await start(backend);
+    await drawnAndTold(s);
+    await vi.waitFor(() => expect(s.app._toldFor).toBe(1), { timeout: 3000 });
+    expect(settings().told).toBeUndefined();
+    // Behind a dialog nobody reads it.
+    s.app._newProjectDialog.show([], null);
+    await later(1100);
+    expect(s.app._toldFor).toBeLessThanOrEqual(2);
+    s.app._newProjectDialog.dismiss();
+    s.app._toldFor = 9;
+    await vi.waitFor(() => expect(settings().told).toBe(true), { timeout: 3000 });
+    expect(told(s)).not.toBeNull();
+    // Its answer counts all the same.
+    press(s, 'Don\'t record');
+    await vi.waitFor(async () => expect(await headers(backend)).toEqual([{ on: false, frames: [] }]));
+    expect(settings().record).toBe(false);
+  });
+
+  it('is answered by what is set about recordings, and in every tab', async () => {
+    const backend = await backendOf(), s = await start(backend);
+    await drawnAndTold(s);
+    switchRecording(true);
+    await s.app.updateComplete;
+    expect(told(s)).toBeNull();
+    localStorage.clear();
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    s.draw(2);
+    await recorded(s);
+    await vi.waitFor(() => expect(told(s)).not.toBeNull());
+    await s.app._recordThis(true);
+    await s.app.updateComplete;
+    expect([told(s), settings().told]).toEqual([null, true]);
+  });
+});
+
+/** Opens the viewer as the menu does; what it plays. */
+async function watch(s: App, view = 'film') {
+  s.app._projectCommand('time-lapse');
+  const dialog = s.app._timeLapseDialog;
+  await vi.waitFor(() => expect(dialog._view).toBe(view), { timeout: 3000 });
+  await dialog.updateComplete;
+  const root = dialog.shadowRoot as ShadowRoot;
+  return {
+    dialog, root,
+    frames: () => dialog._parts.source.records.map(({ frames }: { frames: number }) => frames),
+    /** The pixels that `draw` painted, by `n`, in the last picture of the film. */
+    async ends() {
+      await dialog._film.seek(dialog._film.length);
+      const { data } = dialog._film.picture;
+      return Array.from({ length: 99 }, (_, i) => i + 1).filter(n => data[4 * n] !== 255);
+    },
+    turn: (label: string) => [...root.querySelectorAll('label.switch')].find(l => l.textContent!.includes(label))!.querySelector('input')!.click(),
+  };
+}
+
+describe('the viewer', () => {
+  it('has the newest stroke before that is saved, and ends with the drawing as it is on screen', async () => {
+    const backend = await backendOf(), s = await start(backend);
+    s.draw(1);
+    s.draw(2);
+    const { frames, ends, dialog } = await watch(s);
+    // (One after the other without a pause is one frame.)
+    expect([frames(), await ends(), await headers(backend)]).toEqual([[2], [1, 2], []]);
+    dialog.dismiss();
+    s.draw(3);
+    // A step that isn't recorded yet, because the machine is slow, is in its last picture all the same.
+    vi.spyOn(s.app._recorder, 'settle').mockResolvedValue(undefined);
+    const again = await watch(s);
+    expect([again.frames(), await again.ends()]).toEqual([[2], [1, 2, 3]]);
+  });
+
+  it('goes on playing what it opened with, whatever is stored, undone or deleted meanwhile', async () => {
+    const backend = await backendOf(), s = await start(backend);
+    s.draw(1);
+    await recorded(s);
+    await s.save();
+    s.draw(2);
+    await recorded(s);
+    const source: FilmSource = s.app._recorder.source(), rowsOf = async () => (await source.record(source.records[0].n))!.rows.length;
+    const before = await rowsOf();
+    expect([source.records.map(({ frames }) => frames), before]).toEqual([[3], 3]);
+    await s.save();
+    expect(await rowsOf()).toBe(3);
+    s.context().undo();
+    s.draw(3);
+    await recorded(s);
+    // What wasn't stored as it opened is there still.
+    expect([source.records[0].frames, await rowsOf()]).toEqual([3, 3]);
+    await s.save();
+    await s.app._recorder.deleteAll();
+    await s.app._storeTimeLapse();
+    expect(source.records[0].frames).toBe(3);
+  });
+
+  it('plays what is stored in a tab that only shows the drawing, whatever that has of it, and ends with the last picture recorded', async () => {
+    fakeLocks();
+    const backend = await backendOf(), one = await start(backend);
+    one.draw(1);
+    await recorded(one);
+    await one.save();
+    const two = await start(backend);
+    await vi.waitFor(() => expect(two.app._readOnly).toBe(true));
+    // It doesn't know of this one.
+    one.draw(2);
+    await recorded(one);
+    await one.save();
+    const { dialog, frames, ends, root } = await watch(two);
+    expect([dialog._parts.last, frames(), await ends()]).toEqual([null, [3], [1, 2]]);
+    expect(root.querySelectorAll('[role=switch]')).toHaveLength(1);
+    expect(root.textContent).toContain('Another tab has this drawing open.');
+    dialog.dismiss();
+    // Nor has one without a canvas anything but that.
+    two.app._noCanvas = true;
+    const other = await watch(two);
+    expect([other.dialog._parts.last, await other.ends()]).toEqual([null, [1, 2]]);
+    // The switch that is left there is all tabs'.
+    other.turn('Record new drawings');
+    await vi.waitFor(() => expect(settings().record).toBe(false));
+  });
+
+  it('finishes a stroke under way and typed text, and goes as the project does', async () => {
+    const backend = await backendOf(), s = await start(backend), project = s.app._currentProject;
+    s.draw(1);
+    await recorded(s);
+    const finished = ['finishStroke', 'commitPendingText', 'finishPendingFill'].map(name => vi.spyOn(s.app.canvas, name));
+    const { dialog } = await watch(s);
+    for (const f of finished) expect(f).toHaveBeenCalled();
+    s.app._readOnly = true;
+    await s.app.updateComplete;
+    expect(dialog.open).toBe(false);
+    s.app._readOnly = false;
+    await watch(s);
+    await s.create('Other');
+    expect(dialog.open).toBe(false);
+    await watch(s, 'empty');
+    await s.open(project);
+    expect([dialog.open, dialog._film]).toEqual([false, null]);
+    // Nothing is shown of a project that is on its way out.
+    s.app._handingOver = true;
+    s.app._projectCommand('time-lapse');
+    expect(dialog.open).toBe(false);
+    s.app._handingOver = false;
+  });
+
+  it('says first to keep the changes of a drawing that was taken', async () => {
+    const s = await start(await backendOf()), say = vi.spyOn(s.app, '_say');
+    s.app._stranded = true;
+    s.app._projectCommand('time-lapse');
+    expect([say.mock.calls, s.app._timeLapseDialog.open]).toEqual([[['First keep or discard the changes on screen']], false]);
+  });
+});
+
+describe('the switches', () => {
+  it('are each for what they say: the drawing’s own leaves the others, and that for new ones the open one', async () => {
+    const backend = await backendOf(), s = await start(backend), on = () => s.context().timeLapse.on;
+    switchRecording(false);
+    await s.create('Older');
+    const older = s.app._currentProject;
+    s.draw(1);
+    await s.save();
+    await s.create('Dragon');
+    const dragon = s.app._currentProject;
+    switchRecording(true);
+    await firstPicture(s);
+    s.draw(1);
+    await recorded(s);
+    await s.save();
+    let viewer = await watch(s);
+    viewer.turn('Record new drawings');
+    await vi.waitFor(async () => expect(settings().record).toBe(false));
+    await s.app.updateComplete;
+    expect([on(), viewer.dialog.open]).toEqual([true, true]);
+    viewer.dialog.dismiss();
+    s.draw(2);
+    await recorded(s);
+    await s.save();
+    expect(await film(backend, dragon.id)).toEqual([[], [1], [1, 2]]);
+    // One that has nothing yet goes by the general one, then as now.
+    await s.open(older);
+    expect([on(), s.context().timeLapse.hasSteps]).toEqual([false, false]);
+    s.draw(3);
+    await s.save();
+    expect(await backend.timeLapses!.header(older.id)).toBeNull();
+    viewer = await watch(s, 'empty');
+    viewer.turn('Record this drawing');
+    await vi.waitFor(() => expect(on()).toBe(true));
+    expect(settings().record).toBe(false);
+    viewer.dialog.dismiss();
+    await firstPicture(s);
+    s.draw(4);
+    await recorded(s);
+    await s.save();
+    expect(await film(backend, older.id)).toEqual([[1, 3], [1, 3, 4]]);
+    // Off again, what there is stays, and is what the film ends with, but for the drawing.
+    viewer = await watch(s);
+    viewer.turn('Record this drawing');
+    await vi.waitFor(async () => expect((await backend.timeLapses!.header(older.id))!.on).toBe(false));
+    viewer.dialog.dismiss();
+    s.draw(5);
+    await s.app._recorder.settle();
+    await s.save();
+    expect(await film(backend, older.id)).toEqual([[1, 3], [1, 3, 4]]);
+    // It is the drawing's: after a reload too, whatever new ones do.
+    switchRecording(true);
+    const again = await start(backend);
+    await vi.waitFor(() => expect(again.name()).toBe('Older'));
+    await vi.waitFor(() => expect(again.context().timeLapse).toEqual({ on: false, hasSteps: true }));
+  });
+
+  it('and deleting leaves the drawing, and what is drawn from then on', async () => {
+    const backend = await backendOf(), s = await start(backend), { id } = s.app._currentProject;
+    s.draw(1);
+    await recorded(s);
+    await s.save();
+    const looks = s.looks(), { dialog, root } = await watch(s);
+    const answer = async (label: string) => {
+      ([...root.querySelectorAll('button')].find(b => b.textContent!.trim() === 'Delete time-lapse…') as HTMLButtonElement).click();
+      const confirm = s.app.shadowRoot.querySelector('confirm-dialog');
+      await vi.waitFor(() => expect(confirm.open).toBe(true));
+      expect(confirm.shadowRoot.textContent).toContain('Delete how “Untitled” was drawn? The drawing itself stays. This cannot be undone.');
+      [...confirm.shadowRoot.querySelectorAll('button')].find((b: Element) => b.textContent!.trim() === label).click();
+      await settle();
+    };
+    await answer('Cancel');
+    expect([dialog._view, await film(backend, id)]).toEqual(['film', [[], [1]]]);
+    await answer('Delete');
+    await vi.waitFor(() => expect(dialog._view).toBe('empty'));
+    await s.app.updateComplete;
+    expect([await headers(backend), s.context().timeLapse, s.looks() === looks]).toEqual([[{ on: true, frames: [] }], { on: true, hasSteps: false }, true]);
+    dialog.dismiss();
+    await firstPicture(s);
+    s.draw(2);
+    await recorded(s);
+    await s.save();
+    expect(await film(backend, id)).toEqual([[1], [1, 2]]);
+    // Undone beyond what the recording begins with, it is one with the drawing still.
+    s.context().undo();
+    s.context().undo();
+    await recorded(s);
+    await s.save();
+    expect((await film(backend, id)).pop()).toEqual([]);
+  });
+
+  it('do as they are told where another tab has changed the recording, and say so where they can’t', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const backend = await backendOf(), s = await start(backend), { id } = s.app._currentProject, store = backend.timeLapses!;
+    s.draw(1);
+    await recorded(s);
+    await s.save();
+    const { revision, ...was } = (await store.header(id))!;
+    await store.write({ header: { ...was, revision: revision + 1 }, from: revision, cut: [], add: [] });
+    vi.spyOn(s.app, '_confirm').mockResolvedValue(true);
+    expect(await s.app._deleteTimeLapse('Untitled')).toBe('deleted');
+    expect(await headers(backend)).toEqual([{ on: true, frames: [] }]);
+    const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('no room'));
+    s.draw(2);
+    await recorded(s);
+    expect(await s.app._deleteTimeLapse('Untitled')).toBe('failed');
+    await s.app._recordThis(false);
+    write.mockRestore();
+    // It is done with the next save.
+    await s.save();
+    expect(await headers(backend)).toEqual([{ on: false, frames: [] }]);
+  });
+});
+
+describe('what the menus know', () => {
+  it('is whether the drawing is recorded, and is the same object until that is another', async () => {
+    const backend = await backendOf(), s = await start(backend), known = () => s.app._provider.value.timeLapse;
+    await recorded(s);
+    await s.app.updateComplete;
+    const first = known();
+    expect(first).toEqual({ on: true, hasSteps: false });
+    s.draw(1);
+    await recorded(s);
+    await s.save();
+    await s.app.updateComplete;
+    const second = known();
+    expect(second).toEqual({ on: true, hasSteps: true });
+    const update = vi.spyOn(s.app, 'requestUpdate');
+    s.draw(2);
+    update.mockClear();
+    await recorded(s);
+    await s.app._storeTimeLapse();
+    // Being recorded has nobody render.
+    expect(update).not.toHaveBeenCalled();
+    await s.app.updateComplete;
+    expect(known()).toBe(second);
+    await s.app._recordThis(false);
+    await s.app.updateComplete;
+    expect(known()).toEqual({ on: false, hasSteps: true });
+  });
+
+  it('is nothing of a recording that this tab doesn’t follow, or can’t make', async () => {
+    fakeLocks();
+    const backend = await backendOf();
+    await start(backend);
+    const two = await start(backend);
+    await vi.waitFor(() => expect(two.app._readOnly).toBe(true));
+    await two.app.updateComplete;
+    expect(two.app._provider.value.timeLapse).toEqual({ on: null, hasSteps: false });
+    const without = await backendOf();
+    Object.defineProperty(without, 'timeLapses', { value: undefined });
+    const three = await start(without);
+    expect(three.app._provider.value.timeLapse).toBeNull();
+  });
+});
