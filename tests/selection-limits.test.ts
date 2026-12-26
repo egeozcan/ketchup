@@ -1,3 +1,4 @@
+import { render } from 'lit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Mask } from '../src/engine/mask.ts';
 import { MaskLimit } from '../src/engine/mask-limit.ts';
@@ -240,6 +241,19 @@ describe('a stroke in a selection', () => {
 });
 
 describe('a shape in a selection', () => {
+  it('says why there is none only where it was dragged, not after a mere click', async () => {
+    for (const tool of ['rectangle', 'line'] as const) {
+      const s = await setup({ tool, live: true });
+      s.select(20, 20, 40, 40);
+      for (const at of [30, 80]) {
+        s.click(at, 30);
+        expect([tool, at, s.message(), s.steps()]).toEqual([tool, at, null, 1]);
+      }
+      s.drag(80, 30, 20, 20);
+      expect([tool, s.message(), s.steps()]).toEqual([tool, ONLY, 1]);
+    }
+  });
+
   it('is cut off by it, and shows the rest at a quarter while it is drawn', async () => {
     const s = await setup({ tool: 'rectangle', live: true });
     s.app._state = { ...s.app._state, useFill: true, fillColor: '#ff0000' };
@@ -568,5 +582,69 @@ describe('a stamp in a selection', () => {
     expect(s.c._floatLimit).toBeNull();
     s.key('Enter');
     expect(s.at(62, 42)).toEqual(RED);
+  });
+});
+
+describe('the stamp at the pointer', () => {
+  const stamp = (s: Editor) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 20;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#ff0000';
+    ctx.fillRect(0, 0, 20, 20);
+    s.app._state = { ...s.app._state, stampImage: Object.assign(canvas, { naturalWidth: 20, naturalHeight: 20 }), stampSize: 20 };
+    s.c._onPointerEnter({ clientX: 40, clientY: 40 });
+    return (x: number, y: number) => data(s.c.previewCanvas)[(y * W + x) * 4 + 3] / 255;
+  };
+
+  it('shows what the selection will cut off at a quarter, and lets go of what that takes as the pointer goes', async () => {
+    const s = await setup({ tool: 'stamp', live: true });
+    s.select(0, 0, 40, H);
+    const alpha = stamp(s);
+    expect(alpha(35, 40)).toBeCloseTo(0.55, 1);
+    expect(alpha(45, 40)).toBeCloseTo(0.55 / 4, 1);
+    expect(alpha(55, 40)).toBe(0);
+    const { _limitedViewCanvas: scratch } = s.c;
+    s.c._renderPreview();
+    // (A hover makes no new one.)
+    expect(s.c._limitedViewCanvas).toBe(scratch);
+    s.c._onPointerLeave({ pointerId: 9 });
+    expect([s.c._limitedViewCanvas, alpha(35, 40)]).toEqual([null, 0]);
+  });
+
+  it('is drawn as ever without one', async () => {
+    const s = await setup({ tool: 'stamp', live: true }), alpha = stamp(s);
+    expect([35, 45].map(x => +alpha(x, 40).toFixed(1))).toEqual([0.5, 0.5]);
+    expect(s.c._limitedViewCanvas).toBeNull();
+  });
+});
+
+describe('what is said', () => {
+  it('goes as Undo or Redo makes it untrue', async () => {
+    const s = await setup({ tool: 'pencil' });
+    s.app._buildContextValue().setLayerVisibility('l1', false);
+    for (const step of ['undo', 'redo'] as const) {
+      s.canvas.say(HIDDEN);
+      expect(s.message()).toBe(HIDDEN);
+      s.canvas[step]();
+      expect([step, s.message(), s.status()]).toEqual([step, null, '']);
+    }
+  });
+
+  it('is nothing of the selection in Child Mode', async () => {
+    const s = await setup();
+    const told = () => {
+      const div = document.createElement('div');
+      render(s.c.render(), div, { host: s.canvas });
+      return [...div.querySelectorAll('.visually-hidden[role=status]')].at(-1)!.textContent;
+    };
+    s.select(20, 20, 40, 40);
+    expect(told()).toBe('Selected 40 by 40 pixels');
+    s.app._state = { ...s.app._state, childMode: true };
+    expect(told()).toBe('');
+    s.canvas.undo();
+    expect(told()).toBe('');
+    s.canvas.say('There isn\u2019t enough memory for this');
+    expect(told()).toBe('There isn\u2019t enough memory for this');
   });
 });

@@ -141,6 +141,22 @@ describe('changing the edge', () => {
   });
 });
 
+it('Soften is told though its box stays the same, and so is another one like it', async () => {
+  const s = await setup();
+  s.run('all');
+  s.ctx().setSelectOptions({ atPageEdge: true });
+  const told: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    s.run('soften');
+    await s.settled();
+    told.push(s.status());
+  }
+  expect(s.bounds()).toEqual([0, 0, W, H]);
+  expect(told.map(text => text.trim())).toEqual(Array(3).fill('Edge softened. Selected 120 by 90 pixels'));
+  // A screen reader says nothing of the same text twice.
+  expect(told.every((text, i) => text !== told[i - 1])).toBe(true);
+});
+
 describe('while the edge is being worked out', () => {
   it('Undo, Escape and Cancel call it off, and touch no older step', async () => {
     const s = await setup({ slow: true });
@@ -164,7 +180,7 @@ describe('while the edge is being worked out', () => {
     await s.settled();
     await s.settled();
     expect([s.ctx().selectionBusy, s.chip().says, s.steps()]).toEqual([false, 'Selection', 3]);
-    expect(s.status()).toMatch(/^Selected 5\d by 4\d pixels$/);
+    expect(s.status()).toMatch(/^Edge softened\. Selected 5\d by 4\d pixels$/);
     s.run('grow');
     s.key('Delete');
     s.key('Escape');

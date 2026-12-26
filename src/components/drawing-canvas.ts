@@ -193,6 +193,8 @@ const NO_PIXELS_TO_PAINT = 'Choose a layer to paint on';
 /** The name of a layer that something pasted comes on. */
 const PASTED = 'Pasted Image';
 const EMPTY_AREA = 'The selected area of this layer is empty';
+/** How much of a stamp shows at the pointer. */
+const STAMP_CURSOR_ALPHA = 0.55;
 const ONLY_SELECTED = 'Only the selected area can be painted';
 const HIDDEN_ALREADY = 'The mask hides all of this already';
 const NOTHING_ON_MASK = 'There is nothing on this mask to move';
@@ -578,6 +580,8 @@ export class DrawingCanvas extends LitElement {
 
   /** How far the editor of an adjustment reaches over the view from its right edge, in CSS pixels. What the canvas shows besides the drawing keeps clear of it. */
   @property({ attribute: false }) covered = 0;
+  /** How far down that reaches, just now. */
+  @property({ attribute: false }) coveredTo: () => number = () => 0;
 
   private get ctx(): DrawingContextValue {
     return this._ctx.value!;
@@ -896,7 +900,10 @@ export class DrawingCanvas extends LitElement {
   }
 
   private set _cropRect(rect: CropRect | null) {
+    const was = this._cropRectValue;
     this._cropRectValue = rect;
+    // Heard by drawing-app: what lies over the canvas would cover its handles.
+    if (!was !== !rect) this.dispatchEvent(new CustomEvent('crop-set', { detail: rect !== null }));
     this._updateCropActions();
   }
 
@@ -2925,7 +2932,14 @@ export class DrawingCanvas extends LitElement {
     const chip = this.shadowRoot?.querySelector<HTMLElement>('.selection-chip'), down = this.ctx.isMobile;
     // (The buttons of a crop are there with it only as a colour is picked.)
     const room = () => this._grips().concat(this._actionsBox ?? []);
-    const at = chip ? this._placeAlong(chip, down ? (this._vw - this.covered - chip.offsetWidth) / 2 : CHIP_MARGIN, down, room()) : null;
+    const place = (x: number, maxWidth = '') => {
+      if (chip!.style.maxWidth !== maxWidth) chip!.style.maxWidth = maxWidth;
+      return this._placeAlong(chip!, x, down, room());
+    };
+    let at = !chip ? null : down ? place((this._vw - this.covered - chip.offsetWidth) / 2)
+      // Below the box with the settings of an adjustment the whole side is its.
+      : place(CHIP_MARGIN, this.covered ? 'calc(100% - 24px)' : '');
+    if (at && !down && this.covered && at.x + at.w > this._vw - this.covered && at.y < this.coveredTo()) at = place(CHIP_MARGIN);
     // One that had to go most of the way up leaves room below it.
     let taken = !at ? 0 : down ? at.y + at.h : at.y > this._vh / 2 ? this._vh - at.y : 0;
     // On a phone these are at the other side.
@@ -3360,7 +3374,8 @@ export class DrawingCanvas extends LitElement {
     if (this._maskSurface && (!edited?.mask || edited.layer.id !== this._surfaceOf)) this._freeSurface();
     if (editing === before) return;
     this._toldOf = editing;
-    if (edited?.mask) this._selectionTool.status = `Editing the mask of ${edited.layer.name}`;
+    // (Paint goes to a group's mask all the same, but what moves is all of it.)
+    if (edited?.mask) this._selectionTool.status = editedMask(this.ctx.state)!.taken ? `Editing the mask of ${edited.layer.name}` : `Editing ${edited.layer.name} with its mask`;
     // (Of another layer the list says that it is the active one.)
     else if (edited && before.startsWith(`mask ${edited.layer.id} `)) this._selectionTool.status = `Editing ${edited.layer.name}`;
     // It is drawn in another way, or something else is.
@@ -4270,7 +4285,6 @@ export class DrawingCanvas extends LitElement {
     }
     const step = this._nextStep(false), made = this._prepareStep(step, 'before');
     if (!made) return;
-    this._selectionTool.dropOffer();
     this._historyIndex -= step.length;
     this._replay(step, 'before', made);
   }
@@ -4339,6 +4353,8 @@ export class DrawingCanvas extends LitElement {
   /** Takes the document to one side of each of `entries` in turn, with what `_prepareStep` made for them. */
   private _replay(entries: HistoryEntry[], side: 'before' | 'after', { layers: made, spare }: PreparedStep) {
     if (!entries.length) return;
+    // It was about how things were: a layer that was hidden, say.
+    this._selectionTool.hush();
     for (const entry of entries) {
       this._applyEntry(entry, side, made.get(entry) ?? [], spare);
       this._restoreSelection(entry, side);
@@ -5359,6 +5375,8 @@ export class DrawingCanvas extends LitElement {
     const h = Math.max(1, img.naturalHeight * scale) * this._zoom;
     let x = this._lastPointerScreenX - w / 2;
     let y = this._lastPointerScreenY - h / 2;
+    const limit = this._limit;
+    if (limit) this._drawCutStamp(previewCtx, img, scale, limit);
 
     previewCtx.save();
     if (!isUpright(this._view)) {
@@ -5368,14 +5386,32 @@ export class DrawingCanvas extends LitElement {
       x = -w / 2;
       y = -h / 2;
     }
-    previewCtx.globalAlpha = 0.55;
-    previewCtx.drawImage(img, x, y, w, h);
-    previewCtx.globalAlpha = 1;
+    if (!limit) {
+      previewCtx.globalAlpha = STAMP_CURSOR_ALPHA;
+      previewCtx.drawImage(img, x, y, w, h);
+      previewCtx.globalAlpha = 1;
+    }
     previewCtx.strokeStyle = 'rgba(255,255,255,0.9)';
     previewCtx.lineWidth = 1;
     previewCtx.setLineDash([4, 3]);
     previewCtx.strokeRect(x - 0.5, y - 0.5, w + 1, h + 1);
     previewCtx.restore();
+  }
+
+  /** The stamp at the pointer, with what the selection will cut off shown as of any stamp. */
+  private _drawCutStamp(ctx: CanvasRenderingContext2D, img: HTMLImageElement, scale: number, limit: MaskLimit) {
+    const at = toDocument(this._view, { x: this._lastPointerScreenX, y: this._lastPointerScreenY });
+    const w = Math.max(1, img.naturalWidth * scale), h = Math.max(1, img.naturalHeight * scale), x = at.x - w / 2, y = at.y - h / 2;
+    // What limits it would take what lies under it off too.
+    ctx.clearRect(0, 0, this._vw, this._vh);
+    ctx.save();
+    applyView(ctx, this._view);
+    this._drawLimitedInView(ctx, { x, y, w, h }, limit, view => {
+      view.globalAlpha = STAMP_CURSOR_ALPHA;
+      view.drawImage(img, x, y, w, h);
+    }, 'all');
+    ctx.restore();
+    this._drawOverlays(ctx);
   }
 
   private _renderPreview() {
@@ -5537,6 +5573,8 @@ export class DrawingCanvas extends LitElement {
   /** Lets go of the scratch canvases for what is limited or live once that has ended. */
   private _freeLimitedView() {
     if (this._drawing || this._textEditing || this._transformManager) return;
+    // The cursor of a stamp is drawn anew with each move.
+    if (this._pointerOnCanvas && this.ctx.state.activeTool === 'stamp' && this._limit) return;
     for (const canvas of [this._limitedViewCanvas, this._livePainted?.canvas]) if (canvas) canvas.width = canvas.height = 0;
     this._limitedViewCanvas = null;
     this._livePainted = null;
@@ -6593,7 +6631,7 @@ export class DrawingCanvas extends LitElement {
 
   /** Draws the shape under way, let go of with the pointer at `to`, on its layer. */
   private _commitShape(tool: ShapeType, to: Point) {
-    const shape = this._shapeWith(tool, to), target = this._target(), { key } = this._liveShape(shape);
+    const shape = this._shapeWith(tool, to), target = this._target(), { key } = this._liveShape(shape), start = this._startPoint!;
     if (target) {
       const region = this._shapeRegion(shape), limit = this._strokeLimit, box = around(region);
       const draw = (ctx: Ctx2D) => this._drawShape(ctx, shape);
@@ -6607,7 +6645,8 @@ export class DrawingCanvas extends LitElement {
         this._settle(target, { key, rough: true });
         const { stroke, fill } = this._paint;
         this._hasPainted(target, stroke, ...(this.ctx.state.useFill && tool !== 'line' ? [fill] : []));
-      } else if (recorded === false && limit && !lands(box, limit, draw)) {
+      // (A mere click draws nothing anywhere.)
+      } else if (recorded === false && limit && (to.x !== start.x || to.y !== start.y) && !lands(box, limit, draw)) {
         this._selectionTool.say(ONLY_SELECTED);
       }
     }
@@ -8100,6 +8139,8 @@ export class DrawingCanvas extends LitElement {
     if (this._transformManager) {
       this._endFloat();
     }
+    // (It may leave under a pointer that doesn't.)
+    this._pointerOnCanvas = false;
     this._freeLimitedView();
     this._freeSurface();
     this._freeSquare();
@@ -8637,7 +8678,7 @@ export class DrawingCanvas extends LitElement {
       ${this._pick.on ? html`<canvas id="loupe" hidden></canvas>` : nothing}
       ${this._chipShown ? this._renderChip() : nothing}
       <view-badge class=${this._ctx.value?.isMobile ? 'bottom' : ''} @upright=${this._onBadge}></view-badge>
-      <span class="visually-hidden" role="status">${this._selectionTool.status}</span>
+      <span class="visually-hidden" role="status">${this._ctx.value?.state.childMode && this._selectionTool.tellsOfSelection ? '' : this._selectionTool.status}</span>
       <resize-dialog></resize-dialog>
     `;
   }

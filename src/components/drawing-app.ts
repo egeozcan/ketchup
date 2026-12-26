@@ -4401,10 +4401,24 @@ export class DrawingApp extends LitElement {
 
   // --- Adjustments ---
 
+  /** Where the box with its settings ends on the canvas. */
+  private _coveredTo = () => {
+    const box = this._adjustmentEditor;
+    return box ? box.offsetTop + box.offsetHeight : 0;
+  };
+
+  /** A crop is being set up on the canvas. */
+  @state() private _cropping = false;
+
+  /** The box would cover a handle of that. (The phone's sheet closes as the crop's buttons come.) */
+  private get _cropHidesBox(): boolean {
+    return this._cropping && !(this._isMobile && !this._isLow);
+  }
+
   /** The adjustment whose editor is shown. One of a kind not known here has none. */
   private get _adjusted(): string | null {
     const { layers, activeLayerId, childMode } = this._state;
-    if (!this._adjusting || childMode || this._readOnly || this._switching) return null;
+    if (!this._adjusting || childMode || this._readOnly || this._switching || this._cropHidesBox) return null;
     const layer = layers.find(l => l.id === activeLayerId);
     return layer?.kind === 'adjustment' && ADJUSTMENTS.has(layer.adjustment.type) ? layer.id : null;
   }
@@ -4469,6 +4483,7 @@ export class DrawingApp extends LitElement {
     if (id !== this._state.activeLayerId) this._editMask(id, false);
     this._adjusting = true;
     this._adjustingByKey = byKey;
+    if (this._cropHidesBox) this._say('The settings show again once the crop is applied or cancelled.');
     // The phone's sheet with the list would cover it.
     if (this._isMobile && this._state.layersPanelOpen) this._state = { ...this._state, layersPanelOpen: false };
     if (byKey) void this.updateComplete.then(() => this._adjustmentEditor?.focusFirst());
@@ -7426,6 +7441,7 @@ export class DrawingApp extends LitElement {
           ` : ''}
           <drawing-canvas
             .covered=${adjusted && !isSheet ? AdjustmentEditor.COVERS : 0}
+            .coveredTo=${this._coveredTo}
             .newTrace=${this._newTrace}
             .longWork=${this._longWork}
             ?inert=${this._readOnly || this._switching || this._replacing}
@@ -7434,6 +7450,7 @@ export class DrawingApp extends LitElement {
             @history-change=${this._onHistoryChange}
             @picture-whole=${() => this._recorder?.pictureIsWhole()}
             @selection-change=${this._onSelectionChange}
+            @crop-set=${(e: CustomEvent<boolean>) => { this._cropping = e.detail; }}
             @edge-taken=${(e: CustomEvent<{ taken: number }>) => { this._edgeTaken = e.detail.taken; }}
             @layer-undo=${this._onLayerUndo}
             @painted=${this._onPainted}

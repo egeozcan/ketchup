@@ -219,9 +219,19 @@ export class SelectionController {
   /** Something else is selected now. */
   selectionChanged(mask: Mask | null) {
     this._forgetMessage();
-    this.status = mask?.bounds ? `Selected ${mask.bounds.w} by ${mask.bounds.h} pixels` : 'Nothing selected';
+    const text = mask?.bounds ? `${this._softens ? 'Edge softened. ' : ''}Selected ${mask.bounds.w} by ${mask.bounds.h} pixels` : 'Nothing selected';
+    // Another one of the same size is news too, but to a screen reader the same words aren't.
+    this._ofSelection = this.status = text === this.status ? `${text}\u00a0` : text;
     this._host.changed();
   }
+
+  /** What was told last of what is selected. */
+  private _ofSelection = '';
+  /** It is changing by its edge being blurred, which often leaves its box as it was. */
+  private _softens = false;
+
+  /** Whether what is told is that, which Child Mode has nothing of. */
+  get tellsOfSelection(): boolean { return this.status !== '' && this.status === this._ofSelection; }
 
   /** Forgets everything, for another document. */
   reset() {
@@ -673,7 +683,11 @@ export class SelectionController {
     const outside = atPageEdge || mask.everything ? 'empty' : 'edge';
     this.jobs.start({
       begin: () => ({ steps: this._withOutline(how === 'grow' ? grow(mask, amount) : (how === 'shrink' ? shrink : soften)(mask, amount, outside)) }),
-      done: changed => this._replace(changed),
+      done: changed => {
+        this._softens = how === 'soften';
+        this._replace(changed);
+        this._softens = false;
+      },
     });
   }
 

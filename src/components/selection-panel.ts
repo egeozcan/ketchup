@@ -86,7 +86,7 @@ export function renderSelectionHint(ctx: DrawingContextValue): TemplateResult | 
   if (ctx.selection && !ctx.isMobile) return nothing;
   // Only a new selection leaves a drag inside for moving.
   const drag = selectMode === 'new' ? 'Drag to select, then drag inside to move' : 'Drag to select';
-  return html`<div class="select-hint ${shape === 'wand' ? 'wide' : ''}">${hints[shape] ?? drag}</div>`;
+  return html`<div class="select-hint"><span>${hints[shape] ?? drag}</span></div>`;
 }
 
 /** The select tool's shapes, modes and options, for the desktop bar and the phone's tool sheet. */
@@ -107,7 +107,7 @@ export function renderSelectionControls(ctx: DrawingContextValue): TemplateResul
         return html`
           <button class="select-btn ${s === shape ? 'active' : ''}" data-shape=${s} title=${withKeys(label, selectionShapeShortcuts[s])}
             aria-label=${label} aria-pressed=${s === shape ? 'true' : 'false'} @click=${() => ctx.setSelectOptions({ shape: s })}
-          >${selectionShapeIcons[s]}<span>${label}</span></button>
+          >${selectionShapeIcons[s]}<span>${label.replace('Rect', 'Rect\u00ad')}</span></button>
         `;
       })}
     </div>
@@ -270,8 +270,29 @@ export const selectionStyles = css`
   }
 
   .select-hint {
-    color: #888;
+    color: #a0a0a0;
     font-size: 0.75rem;
+  }
+
+  /* On the bar it has what room is left, and shows if that is enough. So it never takes a row, however wide the editor is, and nothing moves as it comes and goes. */
+  :host(:not([mobile])) .select-hint {
+    flex: 1 1 0;
+    min-width: 0;
+    /* It takes the gap before it back, which would be a row's end too. */
+    margin-left: -1rem;
+    container-type: inline-size;
+  }
+
+  :host(:not([mobile])) .select-hint span {
+    display: none;
+    margin-left: 1rem;
+    white-space: nowrap;
+  }
+
+  @container (min-width: 16.5rem) {
+    :host(:not([mobile])) .select-hint span {
+      display: block;
+    }
   }
 
   :host(:not([mobile])) .select-tolerance > input[type="range"] {
@@ -361,19 +382,8 @@ export const selectionStyles = css`
     cursor: default;
   }
 
-  /* The wand has the most options, and leaves room for its hint only here. */
-  @media (max-width: 1699px) {
-    :host(:not([mobile])) .select-hint.wide {
-      display: none;
-    }
-  }
-
   /* No room for words: each option is a button that stays down. */
   @media (max-width: 1260px) {
-    :host(:not([mobile])) .select-hint {
-      display: none;
-    }
-
     :host(:not([mobile])) .select-checks {
       gap: 0.125rem;
     }
