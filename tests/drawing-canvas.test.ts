@@ -75,7 +75,7 @@ describe('DrawingCanvas', () => {
     press('_onPointerDown', 10, 10);
     press('_onPointerMove', 50, 30);
     canvas.finishStroke();
-    expect(shape.mock.calls.at(-1)).toEqual([expect.anything(), 'rectangle', expect.objectContaining({ x: 50, y: 30 })]);
+    expect(shape.mock.calls.at(-1)).toEqual([expect.anything(), { tool: 'rectangle', end: expect.objectContaining({ x: 50, y: 30 }), quad: null }]);
     expect(c._pushDrawHistory).toHaveBeenCalledTimes(2);
 
     const float = c._transformManager = makeTransformManagerStub();
