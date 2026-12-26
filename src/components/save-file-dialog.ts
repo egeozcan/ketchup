@@ -42,6 +42,8 @@ export interface BackupRequest extends Source {
   /** What it is called unless another name is typed. */
   fileName: string;
   backup: (timeLapses: boolean, options: SliceOptions) => Promise<OfferedBackup>;
+  /** The file has left the browser, downloaded or shared. */
+  isOut: () => void;
 }
 
 interface Copy extends CopyContents {
@@ -323,7 +325,11 @@ export class SaveFileDialog extends EditorDialog {
   }
 
   private _remember(source: CopySource | BackupRequest) {
-    if ('backup' in source) return; // the next one has another date
+    if ('backup' in source) {
+      // (Its name isn't kept: the next one has another date.)
+      source.isOut();
+      return;
+    }
     const { project } = source;
     saveExportChoices(project, { ...loadExportChoices(project), copyName: withoutExtension(this._name).trim() });
   }

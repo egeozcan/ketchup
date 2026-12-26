@@ -230,6 +230,13 @@ export const backupIcon = svg`
     <path d="M2 4h20v5H2zM4 9v11h16V9M10 13h4"/>
   </svg>`;
 
+/** A stack of discs: what the browser stores. */
+export const storageIcon = svg`
+  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <ellipse cx="12" cy="5" rx="8" ry="3"/>
+    <path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>
+  </svg>`;
+
 /** A painter's palette. */
 export const paletteIcon = svg`
   <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

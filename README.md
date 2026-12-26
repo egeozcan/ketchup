@@ -161,6 +161,8 @@ Photoshop files (`.psd` and `.psb`) open the same way, with their layers: names,
 
 **Back up all projects…** in the same menu makes one file of every project, as last saved, and all your brushes and palettes, for a new device or for safe keeping: browsers can lose what they store. Opening that file shows what is in it. Tick the projects you want back and press **Restore**; those that aren't in your list are ticked already, and so are your brushes and palettes if some are missing. Nothing you have is replaced: a project that is still here comes back beside it as a copy, and one whose name another project has gets a number after it. Time-lapses are in a backup unless you untick them. Where there isn't room for both, a drawing comes back without its own, which is said beside its name. A project that can't be read, when backing up or restoring, is named and doesn't keep the others from it.
 
+**Storage…**, also there, says whether the browser keeps your drawings or may delete them when space runs low, what they take, and when you last made a backup. Chrome and other browsers built like it are asked to keep them without a word, once you have drawn something; others may put a question to you, so there Ketchup asks you first, once, on another day than your first. Safari deletes what a site stores after seven days without a visit, unless Ketchup is on your Home Screen or in your Dock. There it starts empty: back up in Safari first and open the backup in the installed app.
+
 If the browser's storage is full or a project can't be stored for another reason, the message that says so offers a copy in a file, with what is on screen in it.
 
 ## Watching how a drawing was made

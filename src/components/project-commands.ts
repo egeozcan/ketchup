@@ -1,10 +1,10 @@
 import { svg, type SVGTemplateResult } from 'lit';
 import type { DrawingContextValue } from '../contexts/drawing-context.js';
 import { MOD_KEY } from '../utils/platform.js';
-import { backupIcon, copyIcon, folderIcon, timeLapseIcon } from './tool-icons.js';
+import { backupIcon, copyIcon, folderIcon, storageIcon, timeLapseIcon } from './tool-icons.js';
 
 /** What the menus offer for projects, below the list of them. */
-export type ProjectCommand = 'new' | 'open' | 'save-copy' | 'time-lapse' | 'back-up';
+export type ProjectCommand = 'new' | 'open' | 'save-copy' | 'time-lapse' | 'back-up' | 'storage';
 
 export interface ProjectCommandInfo {
   id: ProjectCommand;
@@ -23,6 +23,7 @@ export const PROJECT_COMMANDS: readonly ProjectCommandInfo[] = [
   { id: 'save-copy', label: 'Save a copy to a file\u2026', short: 'Save a copy\u2026', key: 'Shift+S', icon: copyIcon(18) },
   { id: 'time-lapse', label: 'Time-lapse\u2026', short: 'Time-lapse\u2026', icon: timeLapseIcon },
   { id: 'back-up', label: 'Back up all projects\u2026', short: 'Back up all\u2026', icon: backupIcon },
+  { id: 'storage', label: 'Storage\u2026', short: 'Storage\u2026', icon: storageIcon },
 ];
 
 /** Those there are: no time-lapse where nothing keeps one. */

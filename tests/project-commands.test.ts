@@ -18,7 +18,7 @@ installWholeApp();
 beforeEach(() => { installPictures(); });
 
 const app = async () => start(await backendOf());
-const openDialogs = (s: App) => (['new-project-dialog', 'save-file-dialog', 'open-file-dialog'] as const).filter(name => dialogOf(s, name).dialog.open);
+const openDialogs = (s: App) => (['new-project-dialog', 'save-file-dialog', 'open-file-dialog', 'storage-dialog'] as const).filter(name => dialogOf(s, name).dialog.open);
 const labels = (buttons: Iterable<Element>) => [...buttons].map(b => b.textContent!.replace(/\s+/g, ' ').trim());
 const onPhone = async (s: App) => {
   s.app._updateMobileLayout(390);
@@ -37,7 +37,7 @@ describe('the desktop\u2019s project menu', () => {
   it('has the commands below the list, which scrolls without them, with their keys', async () => {
     const s = await app();
     const { root, commands, settings } = await menu(s);
-    await vi.waitFor(() => expect(labels(commands())).toEqual(['New project', 'Open a file\u2026Ctrl+O', 'Save a copy to a file\u2026Ctrl+Shift+S', 'Time-lapse\u2026On', 'Back up all projects\u2026']));
+    await vi.waitFor(() => expect(labels(commands())).toEqual(['New project', 'Open a file\u2026Ctrl+O', 'Save a copy to a file\u2026Ctrl+Shift+S', 'Time-lapse\u2026On', 'Back up all projects\u2026', 'Storage\u2026']));
     expect(root.querySelector('.project-items')!.contains(commands()[0])).toBe(false);
     const click = mocked(s);
     commands()[1].click();
@@ -90,7 +90,7 @@ describe('the desktop\u2019s project menu', () => {
     root.querySelector<HTMLElement>('.project-item-name')!.focus();
     const tool = s.app._state.activeTool;
     expect(['ArrowDown', 'ArrowDown', 'ArrowDown', 'End', 'ArrowDown', 'ArrowUp', 'd', 'b', 'e'].map(go)).toEqual([
-      'Untitled', 'New project', 'Open a file\u2026Ctrl+O', 'Back up all projects\u2026', 'Dragon', 'Back up all projects\u2026', 'Dragon', 'Back up all projects\u2026', 'Back up all projects\u2026']);
+      'Untitled', 'New project', 'Open a file\u2026Ctrl+O', 'Storage\u2026', 'Dragon', 'Storage\u2026', 'Dragon', 'Back up all projects\u2026', 'Back up all projects\u2026']);
     // From a button of a row on to the next name.
     root.querySelector<HTMLElement>('[aria-label="Rename Dragon"]')!.focus();
     expect(go('ArrowDown')).toBe('Untitled');
@@ -111,7 +111,7 @@ describe('the desktop\u2019s project menu', () => {
       await settings.updateComplete;
       return [root.activeElement!.textContent!.replace(/\s+/g, ' ').trim(), !!root.querySelector('.project-dropdown')];
     };
-    const own = button.textContent!.replace(/\s+/g, ' ').trim(), last = 'Back up all projects\u2026';
+    const own = button.textContent!.replace(/\s+/g, ' ').trim(), last = 'Storage\u2026';
     button.focus();
     // Shut, it has only those that open it.
     expect(await go('End')).toEqual([own, false]);
@@ -138,7 +138,7 @@ describe('the desktop\u2019s project menu', () => {
     await s.app.updateComplete;
     await settings.updateComplete;
     const all = [...commands(), root.querySelector('[aria-label^="Save a copy of"]') as HTMLButtonElement];
-    expect(all.map(b => b.getAttribute('aria-disabled'))).toEqual(['true', 'true', 'true', 'true', 'true', 'true']);
+    expect(all.map(b => b.getAttribute('aria-disabled'))).toEqual(['true', 'true', 'true', 'true', 'true', 'true', 'true']);
     const click = mocked(s);
     for (const button of all) button.click();
     expect(click).not.toHaveBeenCalled();
@@ -198,7 +198,7 @@ describe('the phone\u2019s More menu', () => {
     const s = await app();
     const { root } = await menu(s);
     await vi.waitFor(() => expect(labels(root.querySelectorAll('.project-commands button')))
-      .toEqual(['New project', 'Open a file\u2026', 'Save a copy\u2026', 'Time-lapse\u2026On', 'Back up all\u2026']));
+      .toEqual(['New project', 'Open a file\u2026', 'Save a copy\u2026', 'Time-lapse\u2026On', 'Back up all\u2026', 'Storage\u2026']));
     (root.querySelectorAll('.project-commands button')[2] as HTMLButtonElement).click();
     await settle();
     expect(openDialogs(s)).toEqual(['save-file-dialog']);
@@ -241,7 +241,7 @@ describe('the keys', () => {
     expect(of({ key: 'o', altKey: true })).toBeUndefined();
     expect(of({ key: 'o', ctrlKey: false })).toBeUndefined();
     expect(of({ key: 'o', ctrlKey: false, metaKey: true })).toBe('open');
-    expect(PROJECT_COMMANDS.map(shortcutOf)).toEqual([undefined, 'Ctrl+O', 'Ctrl+Shift+S', undefined, undefined]);
+    expect(PROJECT_COMMANDS.map(shortcutOf)).toEqual([undefined, 'Ctrl+O', 'Ctrl+Shift+S', undefined, undefined, undefined]);
   });
 
   it('let what is typed in a field apply first', async () => {
@@ -504,7 +504,7 @@ describe('while another tab\u2019s save of the project is waited for', () => {
 });
 
 describe('a phone\u2019s screen over a drawing that can\u2019t be edited', () => {
-  const others = ['New project', 'Open a file\u2026', 'Save a copy\u2026', 'Time-lapse\u2026', 'Back up all\u2026'];
+  const others = ['New project', 'Open a file\u2026', 'Save a copy\u2026', 'Time-lapse\u2026', 'Back up all\u2026', 'Storage\u2026'];
   const click = (s: App, label: string) => s.buttons().find(b => b.textContent!.trim() === label)!.click();
 
   it('has them all for one there isn\u2019t memory for, the only one there is', async () => {

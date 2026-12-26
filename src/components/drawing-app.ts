@@ -46,7 +46,7 @@ import {
 } from '../utils/layer-ops.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
 import { freshTools, toolSettingsRecord, toolsFromRecord } from '../utils/tool-settings-record.js';
-import { sortableDay } from '../utils/dates.js';
+import { ago, sortableDay } from '../utils/dates.js';
 import { downloadFile } from '../utils/download.js';
 import { EXPORT_FORMATS, exportFileBaseName, formatFileSize } from '../utils/export-image.js';
 import { Slices, type SliceOptions } from '../utils/slices.js';
@@ -123,6 +123,8 @@ import './open-file-dialog.js';
 import type { OpenFileDialog } from './open-file-dialog.js';
 import type { EditorDialog } from './editor-dialog.js';
 import { FileDrops } from './file-drops.js';
+import './storage-dialog.js';
+import type { StorageDialog } from './storage-dialog.js';
 import './time-lapse-dialog.js';
 import './busy-sign.js';
 import type { FilmParts, TimeLapseDialog } from './time-lapse-dialog.js';
@@ -136,6 +138,7 @@ import { onBackground, type FilmSource } from '../time-lapse/film.js';
 import { newPicture, paste, recordingSize, type Picture } from '../time-lapse/picture-codec.js';
 import { Blocks } from '../time-lapse/blocks.js';
 import { Capture } from '../time-lapse/capture.js';
+import { ASKS_PERSON, KEEPING_KEY, askBrowser, browserFacts, describeKeeping, isKept, loadKeeping, noteKeeping, tellsPerson, whatToDo, type KeepingFacts } from '../utils/storage-keeping.js';
 import { letterOf, projectCommandForKey, projectCommands, type ProjectCommand } from './project-commands.js';
 
 /** A document state as the undo stack describes it; see `DrawingApp._savedDocument`. */
@@ -440,13 +443,13 @@ export class DrawingApp extends LitElement {
       white-space: nowrap;
     }
 
-    /* That drawings are recorded: wide rather than high, since it stands over the drawing until it is answered; on a phone like the save banner. */
-    .telling {
+    /* One that wants an answer: wide rather than high, since it stands over the drawing until it has one; on a phone like the save banner. */
+    .asking {
       box-sizing: border-box;
       max-width: 42rem;
     }
 
-    .telling .notice-action {
+    .asking .notice-action {
       min-height: 32px;
       transition: opacity 0.15s;
     }
@@ -461,7 +464,7 @@ export class DrawingApp extends LitElement {
     }
 
     @media (pointer: coarse) {
-      .telling .notice-action {
+      .asking .notice-action {
         min-height: 44px;
         padding: 0 16px;
       }
@@ -548,14 +551,14 @@ export class DrawingApp extends LitElement {
       bottom: auto;
     }
 
-    :host([mobile]) :is(.save-banner, .telling) {
+    :host([mobile]) :is(.save-banner, .asking) {
       max-width: none;
       /* Its buttons below the text, where that would be squeezed beside them. */
       flex-wrap: wrap;
       justify-content: flex-end;
     }
 
-    :host([mobile]) :is(.save-banner, .telling) span {
+    :host([mobile]) :is(.save-banner, .asking) span {
       flex: 1 1 11rem;
     }
 
@@ -804,6 +807,7 @@ export class DrawingApp extends LitElement {
   @query('save-file-dialog') private _saveFileDialog!: SaveFileDialog | null;
   @query('open-file-dialog') private _openFileDialog!: OpenFileDialog | null;
   @query('time-lapse-dialog') private _timeLapseDialog!: TimeLapseDialog | null;
+  @query('storage-dialog') private _storageDialog!: StorageDialog | null;
   @query('input[type=file]') private _filePicker!: HTMLInputElement | null;
 
   /** Asks the user in the editor's own dialog; false if it can't be shown (storage not ready). */
@@ -822,7 +826,7 @@ export class DrawingApp extends LitElement {
   }
 
   private get _forms(): (EditorDialog | null)[] {
-    return [this._newProjectDialog, this._resizeImageDialog, this._resizeCanvasDialog, this._saveFileDialog, this._openFileDialog, this._timeLapseDialog];
+    return [this._newProjectDialog, this._resizeImageDialog, this._resizeCanvasDialog, this._saveFileDialog, this._openFileDialog, this._timeLapseDialog, this._storageDialog];
   }
 
   /**
@@ -3046,6 +3050,7 @@ export class DrawingApp extends LitElement {
           // mustn't read as a failed save.
           await this._backend!.projects.list().then(list => { this._projectList = list; }).catch(() => undefined);
           this._announceSavedThrottled();
+          if (!this._flushingSave) void this._keepStored('save');
 
           // Keep saves at least this far apart (and the indicator, when shown,
           // up long enough not to flash), but skip the delay when flushing
@@ -5554,8 +5559,9 @@ export class DrawingApp extends LitElement {
   private _projectCommand(command: ProjectCommand, projectId?: string) {
     if (this.embedded || this._betweenProjects || (this._updateRequired && !this._storageClosed)) return;
     if (command === 'save-copy') this._saveCopy(projectId);
-    // The rest leaves the open project, which this tab may only show, or stores and reads all of them.
     else if (this._storageClosed) return;
+    else if (command === 'storage') this._showStorage();
+    // The rest leaves the open project, which this tab may only show, or stores and reads all of them.
     else if (this._stranded) this._say(KEEP_FIRST);
     else if (command === 'time-lapse') this._showTimeLapse();
     else if (command === 'back-up') this._backUpAll();
@@ -5656,7 +5662,124 @@ export class DrawingApp extends LitElement {
         return { ...backup, lacksStamps };
       },
       downloaded: name => this._sayDownloaded('Saved', name),
+      isOut: () => noteKeeping({ lastBackup: Date.now() }),
     });
+  }
+
+  // ── Whether the browser keeps it ──────────────────────────
+
+  /** What the person is being asked, or told, by a notice (`whatToDo`), until they answer. */
+  @state() private _keepingAsked: 'ask-person' | 'tell-person' | null = null;
+  private _keepingTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Whether drawings are stored in this browser, and not in a backend of a host's or for a host's page, who know what becomes of them. */
+  private get _storesHere(): boolean {
+    return this._ownsBackend && !this.embedded;
+  }
+
+  /** What there is to say of where drawings are stored. */
+  private _showStorage() {
+    const dialog = this._storageDialog;
+    if (!dialog || dialog.open) return;
+    this._noteWait(dialog);
+    const browser = browserFacts();
+    let isTriedAgain = false;
+    void dialog.show({
+      report: async () => {
+        const [keeps, estimate, timeLapses] = await Promise.all([isKept(), Promise.resolve(navigator.storage?.estimate?.()).catch(() => undefined), this._keeper.total().catch(() => 0)]);
+        const { lastBackup, tried } = loadKeeping();
+        return {
+          keeping: this._storesHere ? describeKeeping(keeps, isTriedAgain ? 'again' : tried !== undefined, browser) : null,
+          used: this._storesHere ? estimate?.usage ?? null : null, room: estimate?.quota ?? null, timeLapses,
+          lastBackup: lastBackup === undefined ? 'never' : ago(lastBackup),
+        };
+      },
+      ask: () => {
+        isTriedAgain = loadKeeping().tried !== undefined;
+        return askBrowser();
+      },
+      backUp: () => this._projectCommand('back-up'),
+    });
+  }
+
+  /** When the oldest project was made that somebody has drawn in; null without one. (One that came from a file and has no steps yet is still in that file.) */
+  private async _drawnSince(): Promise<number | null> {
+    const { projects, state } = this._backend!;
+    for (const { id, createdAt } of (await projects.list()).sort((a, b) => a.createdAt - b.createdAt)) {
+      const record = await state.get(id);
+      if (record && (record.historyIndex >= 0 || record.layers.length > 1)) return createdAt;
+    }
+    return null;
+  }
+
+  /** Has the browser asked to keep what is stored, or the person, where that is due (`whatToDo`). */
+  private async _keepStored(at: KeepingFacts['at']) {
+    try {
+      const facts = { ...browserFacts(), at, now: Date.now(), notes: loadKeeping(), isHosts: !this._storesHere, isChildMode: this._state.childMode };
+      // Whether anything can come of it is known before storage is asked, which is after each save.
+      if (!whatToDo({ ...facts, keeps: false, drawnSince: 0 })) return;
+      const step = whatToDo({ ...facts, keeps: await isKept(), drawnSince: await this._drawnSince() });
+      if (step === 'ask-browser') await askBrowser();
+      else if (step) this._askOfKeeping(step);
+    } catch (err) {
+      console.warn('Could not find out whether the browser keeps what is stored:', err);
+    }
+  }
+
+  /** Not if somebody has begun with something by now, or there is something else to read: then at another start. */
+  private _askOfKeeping(step: 'ask-person' | 'tell-person') {
+    if (this._notice || this._readOnly || this._switching || this._isAsking || this._openFileDialog?.busy || this.canvas.quietFor !== Infinity) return;
+    this._keepingAsked = step;
+    noteKeeping({ asked: Date.now() });
+    // Whoever had the time to read it isn't asked again.
+    const read = () => {
+      if (document.hidden) this._keepingTimer = setTimeout(read, 1000);
+      else noteKeeping({ answered: true });
+    };
+    this._keepingTimer = setTimeout(read, DrawingApp.READ_AFTER * 1000);
+  }
+
+  private _answerKeeping() {
+    clearTimeout(this._keepingTimer);
+    this._keepingAsked = null;
+    noteKeeping({ answered: true });
+  }
+
+  /** Within the press, as the browser may put a question of its own then. */
+  private async _haveItKept() {
+    this._answerKeeping();
+    this._say(await askBrowser() ? 'The browser keeps your drawings now, until you delete them.'
+      : `The browser didn\u2019t agree. You can ask again under Storage in the ${this._menuOfProjects} menu.`);
+  }
+
+  /** Another tab has the answer. */
+  private _onKeepingNoted = (e: StorageEvent) => {
+    if (e.key !== KEEPING_KEY || !this._keepingAsked || !loadKeeping().answered) return;
+    clearTimeout(this._keepingTimer);
+    this._keepingAsked = null;
+  };
+
+  private get _asksOfKeeping(): boolean {
+    return !!this._keepingAsked && !this._tellsOfRecording && !this._state.childMode && !this._readOnly && !this._switching && !this._replacing;
+  }
+
+  private _renderKeeping() {
+    if (!this._asksOfKeeping) return '';
+    const asks = this._keepingAsked === 'ask-person';
+    return html`
+      <div class="notice asking keeping" role="status">
+        <span>${asks ? ASKS_PERSON : tellsPerson()}</span>
+        <div class="save-actions">
+          ${asks ? html`
+            <button class="notice-action" @click=${() => { void this._haveItKept(); }}>Ask it to keep them</button>
+            <button class="notice-action" @click=${() => this._answerKeeping()}>Not now</button>
+          ` : html`
+            <button class="notice-action" @click=${() => { this._answerKeeping(); this._projectCommand('back-up'); }}>Back up\u2026</button>
+            <button class="notice-action" @click=${() => this._answerKeeping()}>OK</button>
+          `}
+        </div>
+      </div>
+    `;
   }
 
   private _pickFile() {
@@ -6767,6 +6890,7 @@ export class DrawingApp extends LitElement {
     window.addEventListener('storage', this._onGestureSettings);
     window.addEventListener('storage', this._onColourSettings);
     window.addEventListener('storage', this._onPalettesStored);
+    window.addEventListener('storage', this._onKeepingNoted);
     void this._palettes.reread();
     // (Where nothing can be stored they are what they were as it was moved in the page.)
     const colours = this.embedded ? NO_COLOUR_SETTINGS : loadColourSettings();
@@ -6910,6 +7034,7 @@ export class DrawingApp extends LitElement {
       this._noticeButton = { of: notice, label: 'Try again', press: () => this._switchTo(closed.id) };
       this._notice = notice;
     }
+    void this._keepStored('start');
   }
 
   override disconnectedCallback() {
@@ -6937,6 +7062,8 @@ export class DrawingApp extends LitElement {
     window.removeEventListener('storage', this._onGestureSettings);
     window.removeEventListener('storage', this._onColourSettings);
     window.removeEventListener('storage', this._onPalettesStored);
+    window.removeEventListener('storage', this._onKeepingNoted);
+    clearTimeout(this._keepingTimer);
     for (const type of ['pointerdown', 'click']) this.removeEventListener(type, this._onPressWhilePicking, true);
     this._focusOrigin.unlisten();
     this._stopTellingTimer();
@@ -7266,7 +7393,7 @@ export class DrawingApp extends LitElement {
         ${this._drops.offered !== null ? html`<div class="drop-frame">${this._drops.offered ? html`<span>${this._drops.offered}</span>` : ''}</div>` : ''}
         <app-toolbar ?inert=${this._readOnly || this._switching || this._replacing}></app-toolbar>
         <div class="canvas-area">
-          ${this._notice || this._showUpdateNotice || this._saveError || this._tellsOfRecording ? html`
+          ${this._notice || this._showUpdateNotice || this._saveError || this._tellsOfRecording || this._asksOfKeeping ? html`
             <div class="notices" style=${this._edgeTaken ? `${this._isMobile ? 'top' : 'bottom'}: ${this._edgeTaken + 8}px` : ''} @click=${this._onNoticePressed}>
               ${this._renderSaveBanner()}
               ${this._showUpdateNotice ? html`
@@ -7277,7 +7404,7 @@ export class DrawingApp extends LitElement {
                 </div>
               ` : ''}
               ${this._tellsOfRecording ? html`
-                <div class="notice telling" role="status">
+                <div class="notice asking telling" role="status">
                   <span>Ketchup records how you draw, to watch again or share as a video: under Time-lapse in the ${this._menuOfProjects} menu. It stays on this device. \u201cDon't record\u201d also deletes what was recorded so far${this._asksOfOthers() ? ', in other drawings too' : ''}.</span>
                   <div class="save-actions">
                     <button class="notice-action" @click=${() => this._answerRecording(true)}>OK</button>
@@ -7285,6 +7412,7 @@ export class DrawingApp extends LitElement {
                   </div>
                 </div>
               ` : ''}
+              ${this._renderKeeping()}
               ${this._notice ? html`
                 <div class="notice" role="status">
                   <span>${this._notice}</span>
@@ -7339,6 +7467,7 @@ export class DrawingApp extends LitElement {
       <export-dialog .hasTimeLapse=${this._timeLapse?.hasSteps ?? false}></export-dialog>
       <save-file-dialog></save-file-dialog>
       <open-file-dialog></open-file-dialog>
+      <storage-dialog></storage-dialog>
       <time-lapse-dialog .settings=${this._timeLapseSettings} .recording=${this._timeLapse}></time-lapse-dialog>
       <input type="file" hidden tabindex="-1" aria-hidden="true" @change=${this._onFilePicked} />
     </div>`;
