@@ -1424,7 +1424,8 @@ export class DrawingCanvas extends LitElement {
       this._beforeDrawCanvas = null;
       this._endFloat();
       if (entry) this._pushHistoryEntry(entry);
-      if (live && entry && entry.type !== 'selection') this._stackView.settleAll(live, true);
+      // (What was stored before is on its layer as it was drawn there, not as the picture has it.)
+      if (live && entry && entry.type !== 'selection' && !done.cached) this._stackView.settleAll(live, true);
       this._clearPreview();
       this.composite();
       this._dispatchTransformChange();
@@ -1491,14 +1492,19 @@ export class DrawingCanvas extends LitElement {
       this._maskSurface!.sync(cached.mask.mask);
       layer.mask = cached.mask;
       entry = cached.entry;
+    } else if (cached) {
+      // Those very pixels too: another canvas needn't have smoothed them as
+      // this one would, and Redo or a reload would bring others back.
+      if (this._transformContentMode === 'lifted') this._restoreBeforeDraw(ctx);
+      ({ entry } = cached);
+      if (entry?.type === 'patch') ctx.putImageData(entry.after, entry.x, entry.y);
     } else {
-      const region = cached ? null : this._floatRegion();
+      const region = this._floatRegion();
       const before = region && this._readUnderFloat(ctx, region);
       try {
         this._layFloat(ctx.canvas);
         if (region) this._takeDrawn(target, [region]);
-        entry = cached ? cached.entry : this._floatCommitEntry(
-          target, region, before, region && ctx.getImageData(region.x, region.y, region.w, region.h));
+        entry = this._floatCommitEntry(target, region, before, region && ctx.getImageData(region.x, region.y, region.w, region.h));
       } catch (err) {
         this._takeFloatOff(target, region, before);
         throw err;
