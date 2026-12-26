@@ -30,6 +30,16 @@ describe('Slices', () => {
     expect(changes).toEqual([false, false, true, false, false, true, false, false, true]);
   });
 
+  it('says when a slice is over, which can be a shorter one', async () => {
+    const slices = new Slices({ ms: 4 });
+    clock += 3;
+    expect(slices.isOver).toBe(false);
+    clock += 1;
+    expect(slices.isOver).toBe(true);
+    await slices.pause();
+    expect(slices.isOver).toBe(false);
+  });
+
   it('ends by the signal, before the next slice or in the middle of a pause', async () => {
     const stop = new AbortController(), slices = new Slices({ signal: stop.signal });
     await slices.pause();

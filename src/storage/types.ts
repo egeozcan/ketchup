@@ -418,6 +418,90 @@ export interface BrushLibraryStore {
 }
 
 // ---------------------------------------------------------------------------
+// Time-lapse: how a drawing came about (`docs/plans/2026-12-25-time-lapse-plan.md`)
+// ---------------------------------------------------------------------------
+
+/**
+ * One frame, or several end to end, as `packFrame` (`time-lapse/frame.ts`)
+ * writes them. The app writes a buffer for each; what comes from a file is a
+ * blob with all of a record's but the first.
+ */
+export type TimeLapseRow = ArrayBuffer | Blob;
+
+/** A stretch of a recording that can be played by itself: a whole picture (frame 0) and what changed after it, frame by frame. */
+export interface RecordHead {
+  n: number;
+  /** The size of its pictures: the page's, or what that is reduced to. */
+  w: number;
+  h: number;
+  /**
+   * 'start': its first picture is the page captured whole, into which what was
+   * before, if anything, dissolves; 'on': it is the last of the record before,
+   * to the bit; 'page': it is a page of another size, which cuts in.
+   */
+  begins: 'start' | 'on' | 'page';
+  /** With the first picture. */
+  frames: number;
+  bytes: number;
+  /** What the frames after the first picture take, as drawn. */
+  ms: number;
+  /** 'half': pictures of half the size it was recorded in; 'picture': only its first is left. */
+  detail: 'full' | 'half' | 'picture';
+}
+
+/** Where in a recording a step of the drawing's history stands. */
+export interface StepMark {
+  /** Its name (`stepName` in `time-lapse/history-place.ts`). */
+  step: string;
+  /** The record. */
+  n: number;
+  /** The first frame that has anything of it; one past the last if none has, as nothing of it shows. */
+  first: number;
+  /** The picture after this frame is the drawing with this step on top; absent if that is in the middle of a frame. */
+  last?: number;
+}
+
+export interface TimeLapseHeader {
+  projectId: string;
+  version: 1;
+  /** Another one after each write. */
+  revision: number;
+  /** What all rows take. */
+  bytes: number;
+  /** The drawing's own switch; without one the setting for new drawings holds. */
+  on?: boolean;
+  records: RecordHead[];
+  /** An unbroken run of history, oldest first. */
+  steps: StepMark[];
+}
+
+/** The frames of record `n` from `frame` on; from 0 all of the record. */
+export interface FramePlace {
+  n: number;
+  frame: number;
+}
+
+/**
+ * Recordings, by project. **A record holds what its rows hold**, which can be
+ * less than its head says: whoever reads one counts the frames it finds.
+ */
+export interface TimeLapseStore {
+  header(projectId: string): Promise<TimeLapseHeader | null>;
+  headers(): Promise<TimeLapseHeader[]>;
+  /** A record as it is now, its head and its rows in order, read in one step. */
+  record(projectId: string, n: number): Promise<{ head: RecordHead; rows: TimeLapseRow[] } | null>;
+  /**
+   * Takes what `cut` names away, puts the rows of `add`, each beginning with
+   * `frame` of its record, and the header: all of it in one step, or, where
+   * storage is too full for that, what makes room first and then all of it.
+   * False, and nothing is written, if the stored header hasn't the revision
+   * `from` (null: there is none); `header` has to have another.
+   */
+  write(change: { header: TimeLapseHeader; from: number | null; cut: FramePlace[]; add: { n: number; frame: number; data: TimeLapseRow }[] }): Promise<boolean>;
+  delete(projectId: string): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
 // Root interface
 // ---------------------------------------------------------------------------
 
@@ -429,6 +513,8 @@ export interface StorageBackend {
   readonly blobs: BlobStore;
   /** The user's custom brushes (sampled tips and presets); absent on a backend that keeps none. */
   readonly brushes?: BrushLibraryStore;
+  /** How drawings came about; absent on a backend that keeps no recordings: then none are made. */
+  readonly timeLapses?: TimeLapseStore;
   init(): Promise<void>;
   dispose(): Promise<void>;
   /**

@@ -32,6 +32,8 @@ export interface SliceOptions {
   onProgress?: (done: number, total: number) => void;
   /** Never lets the page have its turn, for what mustn't change meanwhile. */
   inOneGo?: boolean;
+  /** How long a slice is, for work that nobody waits for beside something that moves. */
+  ms?: number;
 }
 
 /** What long work asks between its steps whether it is time to let the page have its turn. */
@@ -43,14 +45,19 @@ export class Slices {
   }
 
   private _end(): number {
-    return this._options.inOneGo ? Infinity : performance.now() + SLICE_MS;
+    return this._options.inOneGo ? Infinity : performance.now() + (this._options.ms ?? SLICE_MS);
+  }
+
+  /** Whether the next pause will be one. */
+  get isOver(): boolean {
+    return performance.now() >= this._until;
   }
 
   /** Nothing until the slice is used up; then it goes on once the page has done what waits for it. Throws the signal's reason once that is aborted. */
   async pause(): Promise<void> {
     const { signal } = this._options;
     signal?.throwIfAborted();
-    if (performance.now() < this._until) return;
+    if (!this.isOver) return;
     await new Promise<void>(goOn => { inNextTask(goOn); });
     signal?.throwIfAborted();
     this._until = this._end();
