@@ -3,7 +3,7 @@ import { MASK_TILE, type Mask } from '../engine/mask.js';
 import { loopWork, renderStack, stackCost, type StackCost, type StackSource } from '../engine/stack-renderer.js';
 import { goesWhole, liveSource, pixelLayersOf, readsLayers, ReducedCopies, type LiveContent, type LivePart } from '../engine/stack-source.js';
 import { isPixelLayer, type Layer } from '../types.js';
-import { intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
+import { intersectRect, joined, unionRect, type PixelRect } from '../utils/image-diff.js';
 
 export interface StackViewHost {
   layers(): readonly Layer[];
@@ -139,32 +139,22 @@ class KeptPicture {
       this._atLeast(STALE, region);
       return false;
     });
-    const due: PixelRect[] = [], stale = new Set([...this._blocksIn(here)].filter(i => this._blocks[i] === STALE)), joined = new Set<number>();
+    const due: PixelRect[] = [], stale = new Set([...this._blocksIn(here)].filter(i => this._blocks[i] === STALE)), inTiles = new Set<number>();
     for (const i of stale) {
-      if (joined.has(i)) continue;
+      if (inTiles.has(i)) continue;
       const row = Math.floor(i / this._cols), col = i % this._cols;
       const tile = [i, i + 1, i + this._cols, i + this._cols + 1];
       if (row % 2 === 0 && col % 2 === 0 && col + 1 < this._cols && tile.every(j => stale.has(j))) {
-        for (const j of tile) joined.add(j);
+        for (const j of tile) inTiles.add(j);
         due.push(unionRect(this._block(i), this._block(tile[3])));
       } else {
         due.push(this._block(i));
       }
     }
-    // Regions that touch, as the copies of a stroke or the two boxes of a shape do, are made as one where that is no more.
-    const regions: PixelRect[] = [];
-    for (let region of this._regions) {
-      // One in blocks that have to be made as a whole, since something larger changed after it, is made with those.
-      if ([...this._blocksIn(region)].every(i => this._blocks[i] === STALE)) continue;
-      for (let i = regions.length - 1; i >= 0; i--) {
-        const both = unionRect(regions[i], region);
-        if (both.w * both.h > regions[i].w * regions[i].h + region.w * region.h) continue;
-        region = both;
-        regions.splice(i, 1);
-      }
-      regions.push(region);
-    }
-    return [...due, ...regions];
+    // One in blocks that have to be made as a whole, since something larger changed after it, is made with those.
+    const regions = this._regions.filter(region => ![...this._blocksIn(region)].every(i => this._blocks[i] === STALE));
+    // Those that touch, as the copies of a stroke or the two boxes of a shape do, are made as one where that is no more.
+    return [...due, ...joined(regions)];
   }
 
   /** Remembers what `due` gave by block, to be made later. */
@@ -354,6 +344,9 @@ export class StackView {
   private _pace = MIN_LOOP_PACE;
   /** What the view showed last: device pixels to a document pixel, and which part. */
   private _view = { scale: 1, visible: NOWHERE };
+  /** The picture shown last, and where that has changed since, in document pixels; null for anywhere. */
+  private _shown: KeptPicture | null = null;
+  private _changed: PixelRect[] | null = null;
   private _frame = 0;
   private _timer: ReturnType<typeof setTimeout> | null = null;
   private _slice = FIRST_SLICE;
@@ -379,6 +372,17 @@ export class StackView {
    * of its bitmap's to one, and shows `visible` of them.
    */
   draw(ctx: CanvasRenderingContext2D, scale: number, visible: PixelRect) {
+    this.update(scale, visible);
+    if (this._showsFull) ctx.drawImage(this._full!.canvas, 0, 0);
+    else this._drawScaled(ctx, this._reduced!.picture);
+  }
+
+  /**
+   * Brings up to date what `draw` will show, and says where that is another
+   * than when this was last done, in document pixels; null: anywhere, as when
+   * it is a finer picture, or a coarser one.
+   */
+  update(scale: number, visible: PixelRect): PixelRect[] | null {
     this._lookOver();
     this._view = { scale, visible };
     const held = this._host.held();
@@ -397,11 +401,20 @@ export class StackView {
       else this._showsReduced = true;
     }
     this._showsFull = full !== null && !this._showsReduced;
-    if (this._showsFull) ctx.drawImage(full!.canvas, 0, 0);
-    else this._drawReduced(ctx, visible, held);
+    const shown = this._showsFull ? full! : this._reducedPicture(visible, held);
     this._letReducedExpire();
     if (!held) this._lowest = null;
     this._scheduleSlice();
+    const changed = this._shown === shown ? this._changed : null, reach = shown.scale < 1 ? 2 / shown.scale : 0;
+    this._shown = shown;
+    this._changed = [];
+    return changed && changed.map(({ x, y, w, h }) => ({ x: x - reach, y: y - reach, w: w + 2 * reach, h: h + 2 * reach }));
+  }
+
+  /** Notes where what the pictures keep has changed, for the next `update` to say. */
+  private _note(rects: readonly PixelRect[] | null) {
+    if (!rects || !this._changed || this._changed.length + rects.length > MAX_REGIONS) this._changed = null;
+    else this._changed.push(...rects);
   }
 
   private _fullPicture(): KeptPicture | null {
@@ -412,7 +425,8 @@ export class StackView {
     return this._full;
   }
 
-  private _drawReduced(ctx: CanvasRenderingContext2D, visible: PixelRect, held: boolean) {
+  /** The reduced picture to show, brought up to date. */
+  private _reducedPicture(visible: PixelRect, held: boolean): KeptPicture {
     const coarsest = this._view.scale / 2;
     if (!this._reduced || (this._reduced.scale < coarsest && this._reduced.scale < 0.5)) {
       this._reduced?.dispose();
@@ -426,7 +440,7 @@ export class StackView {
       }
     }
     this._makeReduced(this._reduced, visible, held ? this._lowest : null);
-    this._drawScaled(ctx, this._reduced.picture);
+    return this._reduced.picture;
   }
 
   /** Lays a picture of any scale on the whole document. */
@@ -535,6 +549,7 @@ export class StackView {
     const markFrom = (at: number, rects: readonly PixelRect[] | null) => {
       if (rects?.length === 0) return;
       this._lowest = Math.min(this._lowest ?? Infinity, at);
+      this._note(rects);
       for (const rect of rects ?? [null]) {
         this._full?.mark(rect);
         for (const picture of this._pictures()) picture.mark(at, rect);
@@ -635,14 +650,17 @@ export class StackView {
       if (isPixelLayer(layer)) seen.canvas = layer.canvas;
     }
     const layers = this._host.layers(), committed = key === undefined ? redo : was.region;
-    const reach = (rects: readonly PixelRect[] | null) => rects?.map(rect => grown(layers, layer.id, rect)) ?? [null];
+    const reach = (rects: readonly PixelRect[] | null) => rects && rects.map(rect => grown(layers, layer.id, rect));
     if (seen.shown) {
-      for (const rect of reach(redo)) this._full?.mark(rect);
-      if (rough) for (const rect of reach(was.region)) this._full?.markRough(rect);
+      this._note(reach(redo));
+      for (const rect of reach(redo)!) this._full?.mark(rect);
+      if (rough) for (const rect of reach(was.region) ?? [null]) this._full?.markRough(rect);
     }
     for (const picture of this._pictures()) {
       if (which === 'pixels') picture.copies.mark(layer.id, committed);
-      if (seen.shown && ((committed && !whole) || this._noRoom)) for (const rect of reach(committed)) picture.mark(0, rect);
+      if (!seen.shown || !((committed && !whole) || this._noRoom)) continue;
+      if (picture.picture === this._shown) this._note(reach(committed));
+      for (const rect of reach(committed) ?? [null]) picture.mark(0, rect);
     }
   }
 
@@ -709,6 +727,7 @@ export class StackView {
       this._showsReduced = false;
       this._host.changed();
     } else if (wasRough && !full.isRough(visible)) {
+      this._note(null);
       this._host.changed();
     }
     this._scheduleSlice();
@@ -869,6 +888,7 @@ export class StackView {
     this._noRoom = this._showsReduced = this._showsFull = this._wasHeld = false;
     this._size = { width: 0, height: 0 };
     this._order = '';
+    this._shown = this._changed = null;
     this._whole = null;
     this._seen.clear();
     this._live.clear();

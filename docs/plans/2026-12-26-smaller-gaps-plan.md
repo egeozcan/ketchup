@@ -139,11 +139,11 @@ Found by going through every use of zoom, pan and the view's size (96 lines in `
 | Place | What happens to it |
 |---|---|
 | `_composite` | upright as now; a square view paints as upright on a canvas of its own; else `applyView` in place of translate and scale. What it calls takes the view and size being painted from `_painted`, not from the display. Page border and mask tint are drawn in document space as now |
-| `_compositeFlat` | nothing for the view: it draws in document space. Its changed regions come from `_stamped` (§2.7) |
+| `_compositeFlat` | nothing for the view: it draws in document space. What of a stroke it redoes comes from `_takeStamped` (§2.7) |
 | `_drawCachedBase` | as upright; else any matrix: box of the four corners, whole device pixels apart, phase kept |
 | `_drawCheckerboard` | in document space, so it turns with the page |
 | `_compositeStack` | as upright; else visible part = `visibleRect`, and the scale given to `StackView.draw` = zoom × device scale, not `getTransform().a`. `_drawWithout` likewise |
-| `StackView` | takes a box and a scale. The tiles of a turned view's box are at most twice as many. `draw` gets to say where it changed the picture (§2.7) |
+| `StackView` | takes a box and a scale. The tiles of a turned view's box are at most twice as many. `update`, the first half of `draw`, says where the picture has changed (§2.7) |
 | `_drawFloatInView`, `_drawLayerWithTransformInView` | as upright; else the latter has an affine box already, and the former gets it |
 | `_drawLimitedInView` | `inView` uses all four corners |
 | Stroke preview, dirty regions, symmetry's copies | document space; §2.7 says what is redrawn |
@@ -193,20 +193,20 @@ Found by going through every use of zoom, pan and the view's size (96 lines in `
 
 **Square views** (a quarter turn, mirrored, or both). Drawing the layers themselves at 90° takes the CPU 39 ms a frame in place of 1.6, and 147 in place of 35, since each row of the screen runs across the rows of the layer. So the frame is painted upright, by the code of today, as the view of a canvas of the turned size (`_squareCanvas`; for 90° its pan is `panY, width − panX`), and laid on the display by one draw that moves whole pixels, without smoothing. That is up to 2.5 ms on top of an upright frame, and up to 9 at 2 device pixels, for strokes, floats, moved layers and sliders alike; nothing about them has to be known. And what shows is, to the byte, what an upright view shows: none of its pixels differed, at 1, 1.25, 1.5 and 2 per CSS pixel. The canvas takes as much as the display's bitmap (3 MB; 12 at 2 per CSS pixel) and is freed in any other view. Overlays (`#preview`) are drawn through the matrix.
 
-**Other angles** redraw only what changed, clipped to whole device pixels and 2 more around it. `_changedRegions()` says what that is, in document pixels, or null for the whole view:
+**Other angles** redraw only what changed, clipped to whole device pixels, for a pixel of the page (which smoothing mixes with its neighbours) and 2 of the device more around it. `_paintTurned` and `turned-frames.ts` find out what that is, or that it is the whole view:
 
-- Null unless the last frame was of the same view, sizes, order, look of the layers and active layer (`_drawnKey`).
+- Null unless the last frame was of the same view, sizes, order, look of the layers and active layer, and where parts would take more than 0.6 of the view.
 - *Strokes*: what the dabs since the last frame touched.
-- *What floats or is moved* (`_float`, `_together`, a layer or group moved): its box in the last frame, its box now, and for a lifted part the box it came from. For a moved layer that is its `contentBox`, asked at the first move (42 ms at 4096² the first time, then kept).
-- *A shape, text or stamp in the stack's picture*: `LivePart.region` in the last frame and now. (Over flat layers they are on `#preview`, and nothing is composited.)
-- *A change of pixels* (a release, Undo, Redo, a fill): `getEditsSince` the last frame's revision, by which the stack's picture finds it already.
-- With a picture of the stack, the frame is drawn anew, whole, if `StackView.draw` says that it shows another of its pictures than last time (a reduced one, or the full one again); in a reduced one regions grow by two of its pixels.
+- *What floats or is moved* over flat layers (`_float`, a layer moved): its box in the last frame, its box now, and for a lifted part the box it came from. For a moved layer that is its `contentBox`, asked at the first move (42 ms at 4096² the first time, then kept).
+- *A change of pixels* (a release, Undo, Redo, a fill): `getEditsSince` the last frame's revision.
+- With a picture of the stack, `StackView.update` brings that up to date before anything is drawn and says where it has changed, as it finds out anyway (strokes, floats, shapes, text, stamps, changes of pixels). That is anywhere if it shows another of its pictures than last time (a reduced one, or the full one again), and for a layer, a group or a mask that is moved or transformed as a whole, for which the whole picture is made anew; in a reduced one regions grow by two of its pixels. Beside that only the part of a float beyond the page is added.
+- A change that is reported without anything of this being another: whole.
 - *Pans*: the origin moves by whole device pixels, the canvas is drawn onto itself shifted, and the uncovered strips are drawn. The carry of the rounding goes into the next move.
 - Once nothing has been pressed for 0.3 s, one whole frame evens out what the parts have rounded otherwise.
 
 Whole frames at 17° remain: while turning and pinching, for a slider of opacity or of an adjustment and a float or moved layer that fills the view (as in the table: up to 22 ms, and 1.5 to 2 times upright at 2 device pixels), and when the stack's picture changes for a finer one. All that is on the CPU; a GPU has no trouble with any of it.
 
-The regions of a stroke have three readers: the clip, the copy that a stroke is merged on (`_tintPreviewCanvas`) and the stack's picture, whose `fresh` is also called by whoever draws a part of it between frames. The engine empties `takePreviewRegions` and `takePreviewDelta` as they are read. So only `_stamped` asks it: it puts what it gets on a list for each reader, and each empties its own. A frame that doesn't bring the merged copy up to date leaves its list as it is. A figure laid anew puts its tiles on the first two (§3.4).
+The regions of a stroke have three readers: the clip, the copy that a stroke is merged on (`_tintPreviewCanvas`) and the stack's picture, whose `fresh` is also called by whoever draws a part of it between frames. The engine empties `takePreviewRegions` and `takePreviewDelta` as they are read. So only `_takeStamped(reader)` asks it: it puts what it gets on a list for each reader, and each empties its own. A frame that doesn't bring the merged copy up to date leaves its list as it is. A figure laid anew puts its tiles on the first two (§3.4).
 
 Redrawing in parts gave the same pixels as whole, for floats too; at some angles 1 or 2 levels of difference, and in zoomed-out views at 213° up to 44 in nine of ten thousand values, until the whole frame. It has no seams, as the clips are on whole device pixels.
 

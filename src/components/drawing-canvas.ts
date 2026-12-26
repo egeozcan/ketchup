@@ -68,6 +68,7 @@ import {
   viewLinear, visibleRect, zoomAbout, type View, type WholeView,
 } from '../utils/view.js';
 import { MAX_ZOOM, fitZoom, minZoom } from '../utils/zoom.js';
+import { beginParts, TurnedFrames, type Frame, type UnderWay } from './turned-frames.js';
 import './resize-dialog.js';
 import type { ResizeDialog } from './resize-dialog.js';
 
@@ -187,6 +188,14 @@ const HISTOGRAM_SIDE = 256;
 
 /** How much shows of the part of a shape, text or stamp that the selection will cut off. */
 const CUT_OFF_ALPHA = 0.25;
+
+/** Where the dabs of a stroke have been laid, for each of those who redo only that. */
+type Stamps = Record<'display' | 'merged' | 'picture', PixelRect[]>;
+const noStamps = (): Stamps => ({ display: [], merged: [], picture: [] });
+/** So many boxes are kept for one who doesn't ask; more become one. */
+const MAX_STAMPED = 64;
+
+const NOWHERE: PixelRect = { x: 0, y: 0, w: 0, h: 0 };
 
 /** The part of the document round a pixel that the loupe shows. */
 const LOUPE_PIXELS = 11;
@@ -1666,11 +1675,12 @@ export class DrawingCanvas extends LitElement {
       this._transformViewCanvas.width = this._transformViewCanvas.height = 0;
       this._transformViewCanvas = null;
     }
-    if (isSquare(this._view) && !isUpright(this._view)) this._paintSquare(displayCtx, contentChanged);
-    else {
-      this._freeSquare();
-      this._paintView(displayCtx, { view: this._view, width: this._vw, height: this._vh }, contentChanged);
-    }
+    const isTurned = !isSquare(this._view);
+    if (!isTurned) this._turnedFrames.forget();
+    if (isTurned || isUpright(this._view)) this._freeSquare();
+    if (isTurned) this._paintTurned(displayCtx, contentChanged);
+    else if (isUpright(this._view)) this._paintView(displayCtx, { view: this._view, width: this._vw, height: this._vh }, contentChanged);
+    else this._paintSquare(displayCtx, contentChanged);
 
     this._syncOverlays();
     this.dispatchEvent(new CustomEvent('composited', {
@@ -1708,8 +1718,8 @@ export class DrawingCanvas extends LitElement {
     this._squareCanvas = null;
   }
 
-  /** What is being painted: the display's view, or the upright one that is laid on it turned. */
-  private _painted = { view: this._view, width: 0, height: 0 };
+  /** What is being painted: the display's view, or the upright one that is laid on it turned; of a view at an angle maybe only what is within `clip`, in the bitmap's pixels. */
+  private _painted: { view: View; width: number; height: number; clip?: PixelRect } = { view: this._view, width: 0, height: 0 };
 
   /** Paints a view of the drawing on a canvas of that size, in CSS pixels. */
   private _paintView(displayCtx: CanvasRenderingContext2D, painted: DrawingCanvas['_painted'], contentChanged: boolean) {
@@ -1744,6 +1754,84 @@ export class DrawingCanvas extends LitElement {
   /** Whether what is under way may have other colours than the grey a mask is painted with. */
   private get _paintsInColour(): boolean {
     return this._transformManager !== null ? this._transformContentMode === 'inserted' : this._drawing && this._engine.getStrokePreview()?.color === null;
+  }
+
+  // --- At an angle: only what has changed ---
+
+  private _turnedFrames = new TurnedFrames(() => this.scheduleComposite(false), () => this.isHeld);
+
+  /** Paints a view at an angle, by what has changed in it if the display shows it already. */
+  private _paintTurned(displayCtx: CanvasRenderingContext2D, contentChanged: boolean) {
+    const frame = this._frameNow(), { size } = frame;
+    const parts = this._turnedFrames.next(frame, (view, before) => {
+      const changed = this._changedSince(before, frame, { view, ...size }, scaleOf(displayCtx) * view.zoom);
+      // Whatever it is that somebody says has changed, it shows.
+      return contentChanged && !changed?.length && !before.underWay && !frame.underWay ? null : changed;
+    });
+    if (!parts) {
+      this._paintView(displayCtx, { view: this._view, ...size }, contentChanged);
+      return;
+    }
+    beginParts(displayCtx, parts);
+    this._paintView(displayCtx, { view: parts.view, ...size, clip: parts.clip.length ? parts.clip.reduce(unionRect) : NOWHERE }, contentChanged);
+    displayCtx.restore();
+  }
+
+  private _frameNow(): Frame {
+    const { layers, activeLayerId } = this.ctx.state, { width, height } = this.mainCanvas, alone = this._alone(), flat = alone ?? this._flat();
+    // The picture of a stack finds out for itself what of the layers is another.
+    const looks = flat ? [activeLayerId, alone && numberOf(this._edited(true)!.mask!.mask), alone && this._paintsInColour, ...layers.map(lookOf)] : ['stack'];
+    return {
+      view: this._view, size: { width: this._vw, height: this._vh }, bitmap: { width, height },
+      key: [this._docWidth, this._docHeight, ...looks].join('|'),
+      revisions: flat && layers.map(({ id }) => this.getLayerRevision(id)),
+      underWay: this._underWay(flat !== null),
+    };
+  }
+
+  /** What isn't on its layer yet, as far as `_changedSince` doesn't know of it. */
+  private _underWay(isFlat: boolean): UnderWay | null {
+    const float = this._float, move = this._move;
+    // (In the picture of a stack a float is, too, but for what is beyond the page.)
+    if (float) return { what: float, at: [float.getBounds()], from: [float.getSourceRect()] };
+    if (!isFlat) return null;
+    if (move?.from) {
+      const { x, y } = move.by, box = this._boxOfMoved(move.from);
+      return { what: move, at: box ? [{ ...box, x: box.x + x, y: box.y + y }] : [], from: box ? [box] : [] };
+    }
+    const bounds = this._drawing ? this._engine.getStrokePreview()?.bounds : null;
+    return bounds ? { what: this._stamped, at: [bounds], fresh: this._takeStamped('display') } : null;
+  }
+
+  /** Where a layer that is moved had anything as that began; the whole page where there is no memory to find out. */
+  private _boxOfMoved(from: HTMLCanvasElement): PixelRect | null {
+    const layer = this._activeLayer(), page = { x: 0, y: 0, w: this._docWidth, h: this._docHeight };
+    if (!layer || this._edited()?.mask) return page;
+    try {
+      return contentBox(from, this._holds(layer));
+    } catch {
+      return page;
+    }
+  }
+
+  /** Where the pixels of the drawing are others than in the frame before, as far as they are on their layers or in the picture of the stack; null: anywhere. */
+  private _changedSince(before: Frame, now: Frame, painted: DrawingCanvas['_painted'], scale: number): PixelRect[] | null {
+    if (this._without !== null) return null;
+    if (!now.revisions || !before.revisions) return this._stackView.update(scale, this._pageShown(painted));
+    const changed: PixelRect[] = [];
+    for (const [i, { id }] of this.ctx.state.layers.entries()) {
+      const was = before.revisions[i];
+      if (was === now.revisions[i]) continue;
+      const edits = this.getEditsSince(id, was);
+      if (!edits) return null;
+      changed.push(...edits);
+    }
+    return changed;
+  }
+
+  /** What `painted` shows of the page, rounded out to its pixels. */
+  private _pageShown({ view, width, height }: DrawingCanvas['_painted']): PixelRect {
+    return intersectRect(roundOut(visibleRect(view, width, height)), { x: 0, y: 0, w: this._docWidth, h: this._docHeight }) ?? NOWHERE;
   }
 
   /** Draws layers that only lie one on the other, all of them in Normal. */
@@ -1789,7 +1877,7 @@ export class DrawingCanvas extends LitElement {
       // as it was tinted or merged then). So is a limited stroke's, where every
       // pixel redone costs a pass more.
       const limit = preview?.limit ?? null;
-      const regions = b && (this._engine.takePreviewRegions() ?? (limit && [this._engine.takePreviewDelta()].filter(r => r !== null)));
+      const regions = b && (limit || this._strokeSymmetry.length > 1) ? this._takeStamped('merged') : null;
 
       if (mergeTransform) {
         this._drawLayerWithTransformInView(displayCtx, layer, transform);
@@ -1832,8 +1920,7 @@ export class DrawingCanvas extends LitElement {
           // A stroke blended in memory costs per pixel, so there only what the
           // latest dabs touched is redone: the buffer is as the last frame saw
           // it everywhere else, and the copy already holds that frame's result.
-          const delta = this._engine.takePreviewDelta();
-          let stale = regions ?? (blendsInMemory(preview) ? delta && [delta] : [b]) ?? [];
+          let stale: readonly PixelRect[] = regions ?? (blendsInMemory(preview) ? this._takeStamped('merged') : [b]);
           const fresh = this._tintPreviewNeedsCopy;
           if (fresh) {
             tintCtx.clearRect(0, 0, this._docWidth, this._docHeight);
@@ -1885,9 +1972,7 @@ export class DrawingCanvas extends LitElement {
   private _compositeStack(displayCtx: CanvasRenderingContext2D) {
     this._freeFlat();
     this._drawCheckerboard(displayCtx);
-    const { layers, activeLayerId } = this.ctx.state, tm = this._float, { view, width, height } = this._painted;
-    const shown = roundOut(visibleRect(view, width, height));
-    const visible = intersectRect(shown, { x: 0, y: 0, w: this._docWidth, h: this._docHeight }) ?? { x: 0, y: 0, w: 0, h: 0 };
+    const { layers, activeLayerId } = this.ctx.state, tm = this._float, visible = this._pageShown(this._painted);
     if (layers.some(layer => layer.id === this._without)) this._drawWithout(displayCtx, visible);
     else this._stackView.draw(displayCtx, scaleOf(displayCtx), visible);
     this._liveShown = this._livePart()?.key ?? '';
@@ -2054,7 +2139,7 @@ export class DrawingCanvas extends LitElement {
     if (!preview || !bounds) return null;
     const { eraser, limit } = preview, stroke = preview.canvas as HTMLCanvasElement;
     return {
-      key: 'stroke', region: [bounds], fresh: () => this._takeStamped(), reads: blendsInMemory(preview),
+      key: 'stroke', region: [bounds], fresh: () => this._takeStamped('picture'), reads: blendsInMemory(preview),
       draw: (ctx, rect) => {
         const r = intersectRect(rect, bounds);
         if (!r) return;
@@ -2064,9 +2149,25 @@ export class DrawingCanvas extends LitElement {
     };
   }
 
-  /** Where the stroke's dabs have been laid since this was last asked, but for copies that may overlap in one box. */
-  private _takeStamped(): PixelRect[] {
-    return this._engine.takePreviewRegions() ?? [this._engine.takePreviewDelta()].filter(r => r !== null);
+  /** Where the stroke's dabs have been laid that each of those who redo no more than that hasn't been told of yet; another for each stroke. */
+  private _stamped = noStamps();
+
+  /**
+   * Where the stroke's dabs have been laid since `reader` last asked, but for
+   * copies that may overlap in one box: the display, the layer's copy that it
+   * is merged on, or the picture of the stack. The engine forgets what it has
+   * told, so nothing else may ask it.
+   */
+  private _takeStamped(reader: keyof Stamps): PixelRect[] {
+    const laid = this._engine.takePreviewRegions() ?? [this._engine.takePreviewDelta()].filter(r => r !== null), stamped = this._stamped;
+    for (const key of ['display', 'merged', 'picture'] as const) {
+      const all = [...stamped[key], ...laid];
+      // One that nobody asks for mustn't grow with the stroke.
+      stamped[key] = key !== reader && all.length > MAX_STAMPED ? [all.reduce(unionRect)] : all;
+    }
+    const mine = stamped[reader];
+    stamped[reader] = [];
+    return mine;
   }
 
   /** The layer moved by whole pixels. It is only read elsewhere, unless its canvas already shows it on the way. */
@@ -2355,6 +2456,8 @@ export class DrawingCanvas extends LitElement {
     if (page.w + page.x - left + phaseX > w || page.h + page.y - top + phaseY > h) return false;
     const key = [count, w, h, m.a, m.b, m.c, m.d, phaseX, phaseY].join(',');
     if (key !== this._baseCacheKey) {
+      // For a part of the view all of it would take longer than drawing that.
+      if (this._painted.clip) return false;
       const canvas = this._baseCache ??= document.createElement('canvas');
       if (canvas.width !== w) canvas.width = w;
       if (canvas.height !== h) canvas.height = h;
@@ -2596,6 +2699,7 @@ export class DrawingCanvas extends LitElement {
   /** Sizes the display and preview canvases to the view, at device resolution. */
   private _sizeViewCanvases(width: number, height: number, scale: number) {
     sizeViewCanvas(this.mainCanvas, width, height, scale, true);
+    this._turnedFrames.forget();
     sizeViewCanvas(this.previewCanvas, width, height, scale);
     this._guidesKey = '';
   }
@@ -3193,7 +3297,7 @@ export class DrawingCanvas extends LitElement {
     const recorded = this._pushDrawHistory(force && !limit, region);
     this._strokePath = null;
     // The picture has all of it but the last dabs.
-    if (recorded && target) this._settle(target, { redo: this._takeStamped() });
+    if (recorded && target) this._settle(target, { redo: this._takeStamped('picture') });
     if (recorded && region && target) this._sayIfUnseen(target);
     if (limit && region && !recorded && !this._engine.landed()) this._selectionTool.say(ONLY_SELECTED);
     return wasStroke;
@@ -3857,7 +3961,7 @@ export class DrawingCanvas extends LitElement {
     // cleared and copied.
     const m = ctx.getTransform();
     const lw = layer.canvas.width, lh = layer.canvas.height;
-    const shown = intersectRect(roundOut(boxUnder(m, { x: 0, y: 0, w: lw, h: lh })), { x: 0, y: 0, w: width, h: height });
+    const shown = intersectRect(roundOut(boxUnder(m, { x: 0, y: 0, w: lw, h: lh })), this._painted.clip ?? { x: 0, y: 0, w: width, h: height });
     if (!shown) return;
     const { x: rx, y: ry, w: rw, h: rh } = shown;
     const sctx = scratch.getContext('2d')!;
@@ -5074,6 +5178,7 @@ export class DrawingCanvas extends LitElement {
       // so wipe it once per stroke before reusing it.
       this._strokeTintNeedsClear = true;
       this._tintPreviewNeedsCopy = true;
+      this._stamped = noStamps();
       const layerCtx = desc.ink.wetness > 0 ? target.ctx : undefined;
       this._engine.stroke(p.x, p.y, normalizePointerPressure(e), layerCtx, e.timeStamp, penOnPage(e, this._view));
       this._startAirbrush();
@@ -7116,6 +7221,8 @@ export class DrawingCanvas extends LitElement {
     }
     this._freeLimitedView();
     this._freeSurface();
+    this._freeSquare();
+    this._turnedFrames.forget();
     this._stackView.free();
     this._freeViewWithout();
     this._maskLimit?.release();
