@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FileProblem } from '../src/files/file-problem.ts';
 import { openKetchupFile, writeBackup, type KetchupBackup } from '../src/files/ketchup-file.ts';
 import { StorageQuotaError } from '../src/storage/errors.ts';
-import type { ProjectMeta } from '../src/storage/types.ts';
+import type { Palette, ProjectMeta } from '../src/storage/types.ts';
 import { dayAndMonth, sortableDay } from '../src/utils/dates.ts';
+import { NO_ROOM_FOR_PALETTES } from '../src/utils/palettes.ts';
 import { libraryContents, noBrushes, storedContents, type LibraryContents, type ProjectContents } from '../src/utils/project-contents.ts';
 import { deserializeLayers } from '../src/utils/storage-serialization.ts';
 import type { PixelLayer } from '../src/types.ts';
@@ -278,6 +279,53 @@ describe('the list of a backup', () => {
     expect(list.text()).toMatch(/These need \d+ (B|KB); about 5 bytes are free\./);
     await list.tick('A');
     expect(list.text()).not.toContain('These need');
+  });
+});
+
+describe('the palettes', () => {
+  const SEA: Palette = { id: 'sea', name: 'Sea', colours: [{ hex: '#0000ff' }], changed: 1 };
+
+  it('are in a backup, a line of its list ticked where one is missing, and come back with a button of their own', async () => {
+    const s = await app(), list = listOf(s);
+    await s.context().putPalettes([SEA, { ...SEA, id: 'empty', name: 'Empty', colours: [] }]);
+    const made = await backUp(s), { file: blob, backup } = await made.download(), file = new File([blob], 'mine.ketchup');
+    expect(backup.palettes.map(({ name }) => name)).toEqual(['Sea', 'Empty']);
+    await list.shows(file);
+    expect(list.rows()[0]).toEqual(['Your palettes (2)', 'All of them are here', false]);
+    list.button('Cancel').click();
+    await s.context().deletePalette('sea');
+    await list.shows(file);
+    expect([list.rows()[0], list.primary().textContent!.trim()]).toEqual([['Your palettes (2)', 'Adds those that aren\u2019t here', true], 'Restore your palettes']);
+    list.primary().click();
+    await list.done();
+    expect([list.title(), s.context().palettes.map(({ name }: Palette) => name)]).toEqual(['1 palette added to yours', ['Empty', 'Sea']]);
+  });
+
+  it('are told of beside the projects, also why they couldn\u2019t be restored', async () => {
+    const s = await app(), list = listOf(s), file = new File([(await writeBackup([await project('Cat')], { ...NO_LIBRARY, palettes: [SEA] })).file], 'b.ketchup');
+    await list.shows(file);
+    expect(list.primary().textContent!.trim()).toBe('Restore 1 project');
+    list.primary().click();
+    await list.done();
+    expect([list.title(), list.text()]).toEqual(['1 project restored', expect.stringContaining('1 palette added to yours.')]);
+    list.button('Close').click();
+    await s.context().deletePalette('sea');
+    vi.spyOn(s.app._backend.palettes, 'put').mockRejectedValue(new StorageQuotaError('full'));
+    await list.shows(file);
+    await list.tick('Cat');
+    list.primary().click();
+    await list.done();
+    expect(list.text()).toContain(`Your palettes were not restored. ${NO_ROOM_FOR_PALETTES}`);
+  });
+
+  it('say so in the dialog for a backup, and where they can\u2019t be read', async () => {
+    const s = await app();
+    await s.context().putPalettes([SEA]);
+    const first = await backUp(s);
+    expect(first.text()).toContain('1 project, 1 palette');
+    first.button('Cancel').click();
+    vi.spyOn(s.app._backend.palettes, 'list').mockRejectedValue(new Error('no'));
+    expect((await backUp(s)).alert()).toBe("Your palettes can't be read now, so they aren't in the file.");
   });
 });
 

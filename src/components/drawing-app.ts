@@ -84,7 +84,7 @@ import { generateUUID } from '../utils/uuid.js';
 import { containsAcrossShadows, deepActiveElement, focusEditor } from '../utils/focus-editor.js';
 import { FocusOrigin, isForFocused } from '../utils/focus-origin.js';
 import { COLOUR_SETTINGS_KEY, loadColourSettings, NO_COLOUR_SETTINGS, storeColourSettings, withPainted, type ColourSettings } from '../utils/colour-settings.js';
-import { PaletteShelf, countColours, newPalette } from '../utils/palettes.js';
+import { PaletteShelf, countColours, missingPalettes, newPalette } from '../utils/palettes.js';
 import { GESTURES_KEY, loadGestures, storeGestures, type GestureSettings } from '../utils/gesture-settings.js';
 import './drawing-canvas.js';
 import './layers-panel.js';
@@ -5553,7 +5553,7 @@ export class DrawingApp extends LitElement {
         let lacksStamps: boolean | undefined;
         const choice = { timeLapse, keepsSwitch: true };
         const backup = await makeBackup({
-          projects: await backend.projects.list(), library,
+          projects: await backend.projects.list(), library, palettes: this._palettes,
           read: async ({ id }) => {
             if (!isLive || id !== open?.id || id !== this._currentProject?.id || !this._hasUnsavedWork()) {
               return this._holdingSaveLock(id, () => storedContents(backend, id, null, choice));
@@ -5782,12 +5782,13 @@ export class DrawingApp extends LitElement {
   /** Restores what the person chooses of a backup, beside what is here, and says what came of it. */
   private async _restoreFrom(backup: KetchupBackup, signal: AbortSignal) {
     const dialog = this._openFileDialog!, { _backend: backend, _library: library } = this;
-    const [projects, free] = await Promise.all([backend!.projects.list(), roomInStorage()]);
+    const [projects, free] = await Promise.all([backend!.projects.list(), roomInStorage(), this._palettes.load()]);
     const choice = await dialog.choose({
       backup, free, here: new Map(projects.map(({ id, updatedAt }) => [id, updatedAt])), lacksBrushes: library?.lacksAnyOf(backup.brushes) ?? false,
+      lacksPalettes: missingPalettes(backup.palettes, this._palettes.list!).length > 0,
     });
     if (!choice) return;
-    const result = await this._trackBrushOp(restoreBackup(backup, choice, { backend: backend!, library }, {
+    const result = await this._trackBrushOp(restoreBackup(backup, choice, { backend: backend!, library, palettes: this._palettes }, {
       signal, onStep: (step, share) => dialog.progress(step, share), makeRoom: this._askForRoom(dialog),
     }));
     if (result.projects.length) {
@@ -5796,7 +5797,7 @@ export class DrawingApp extends LitElement {
       // With what they brought all recordings may take too much.
       this._keeper.lookAnew();
     }
-    const isNothing = result.isCancelled && !result.projects.length && !result.brushes;
+    const isNothing = result.isCancelled && !result.projects.length && !result.brushes && !result.palettes;
     if (isNothing) dialog.dismiss();
     // Closed in the middle (storage is, for one), it can't say what there is now.
     else if (!dialog.restored(result, id => this._buildContextValue().switchProject(id))) this._notice = `${summaryOf(result)}.`;

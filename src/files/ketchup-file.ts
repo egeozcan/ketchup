@@ -14,7 +14,8 @@ import {
   type BlobPlace, type LibraryContents, type ProjectContents, type ProjectParts, type StoredBrushes,
 } from '../utils/project-contents.js';
 import { Slices, type SliceOptions } from '../utils/slices.js';
-import type { BlobRef } from '../storage/types.js';
+import type { BlobRef, Palette } from '../storage/types.js';
+import { MAX_PALETTES, normalizePalette } from '../utils/palettes.js';
 import {
   DAMAGED, FileProblem, IS_A_BACKUP, NEWER_VERSION, NOT_WRITTEN, TOO_LARGE_FOR_A_FILE, UNKNOWN_KIND, asFileProblem, incomplete, tooLarge,
 } from './file-problem.js';
@@ -52,10 +53,12 @@ const RECT_TILES = 9;
  * wrongly without a word (the note at `DEFAULT_VERSION` in
  * `indexeddb-backend.ts` says who adds one); a file that has none of them is as the first build wrote it.
  */
-const KNOWN_FEATURES: ReadonlySet<string> = new Set(['time-lapse', 'guides']);
+const KNOWN_FEATURES: ReadonlySet<string> = new Set(['time-lapse', 'guides', 'palettes']);
 interface Need { feature: string; says: string; essential: boolean }
 /** Without it a drawing is the same. */
 const TIME_LAPSE: Need = { feature: 'time-lapse', says: 'the time-lapse', essential: false };
+/** Of a backup, whose projects don't need them. */
+const PALETTES: Need = { feature: 'palettes', says: 'your palettes', essential: false };
 /** Only of those that are on: a drawing without them would look and draw the same. */
 const GUIDES: Need = { feature: 'guides', says: 'the perspective guides or grid', essential: false };
 
@@ -152,11 +155,17 @@ class Packing {
     return json;
   }
 
-  /** The file, with these JSONs for its projects and its brushes. */
-  async file(kind: 'project' | 'backup', projects: readonly string[], brushes: string): Promise<Blob> {
+  /** The palettes, of which there have to be some. */
+  addPalettes(palettes: readonly Palette[]): Promise<string | null> {
+    this._needs.add(PALETTES);
+    return this.add(new Map(), () => palettes);
+  }
+
+  /** The file, with these JSONs for its projects, its brushes and its palettes, if there are any. */
+  async file(kind: 'project' | 'backup', projects: readonly string[], brushes: string, palettes: string | null = null): Promise<Blob> {
     const about = JSON.stringify({ app: 'Ketchup', saved: new Date(this._saved).toISOString(), kind, needs: [...this._needs] });
     const manifest = new TextEncoder().encode(
-      `${about.slice(0, -1)},"blobs":[${this._sizes.join()}],"projects":[${projects.join()}],"brushes":${brushes}}`);
+      `${about.slice(0, -1)},"blobs":[${this._sizes.join()}],"projects":[${projects.join()}],"brushes":${brushes}${palettes ? `,"palettes":${palettes}` : ''}}`);
     const { crc } = await scan(manifest, this._slices), head = new DataView(new ArrayBuffer(HEAD_BYTES));
     MAGIC.forEach((byte, i) => head.setUint8(i, byte));
     [VERSION, manifest.length, crc].forEach((n, i) => head.setUint32(MAGIC.length + i * 4, n));
@@ -229,6 +238,7 @@ export interface WrittenBackup {
   /** How many projects and brushes it has. */
   projects: number;
   brushes: number;
+  palettes: number;
   /** The names of projects in it that lack a part which storage has lost. */
   incomplete: string[];
   /** The names of what isn't in it: projects that nobody could restore, those there was no room for, and brushes. */
@@ -237,12 +247,17 @@ export interface WrittenBackup {
   brushesLeftOut: string[];
 }
 
+/** What is the person's own beside the projects. */
+export interface OwnThings extends LibraryContents {
+  palettes?: readonly Palette[];
+}
+
 /**
- * Projects, those that matter most first, and the brush library as one file.
+ * Projects, those that matter most first, the brush library and the palettes as one file.
  * It has been read again like that of a single project, and one that it
  * couldn't give back isn't in it.
  */
-export async function writeBackup(projects: readonly ProjectContents[], library: LibraryContents, options: SliceOptions = {}): Promise<WrittenBackup> {
+export async function writeBackup(projects: readonly ProjectContents[], library: OwnThings, options: SliceOptions = {}): Promise<WrittenBackup> {
   const slices = new Slices(options), unread = new Set<ProjectContents>();
   /** Whatever is wrong with a project keeps only that one out. */
   const attempt = async <T>(contents: ProjectContents, run: () => Promise<T>): Promise<T | null> => {
@@ -259,12 +274,13 @@ export async function writeBackup(projects: readonly ProjectContents[], library:
   const refs = [...library.blobs.keys()], numbers = new Map(refs.map((ref, i) => [ref, i])), now = Date.now();
   const { brushes, leftOut } = normalizeBrushes(
     brushesInFile(library.brushes, ref => numbers.get(ref)!), 'backup', { blobs: refs.length, saved: now, now });
-  const own = brushesWith(brushes, n => refs[n]) as StoredBrushes;
+  const own = brushesWith(brushes, n => refs[n]) as StoredBrushes, palettes = normalizePalettes(library.palettes);
   for (;;) {
     const packing = new Packing(slices), packed = new Map<ProjectContents, string>(), noRoomFor: ProjectContents[] = [];
     // First, as there is a limit to brushes that leaves most of the file to projects.
     const inFile = await packing.add(library.blobs, numberOf => brushesInFile(own, numberOf));
-    if (!inFile) throw new FileProblem(TOO_LARGE_FOR_A_FILE);
+    const palettesInFile = palettes.length ? await packing.addPalettes(palettes) : null;
+    if (!inFile || (palettes.length && !palettesInFile)) throw new FileProblem(TOO_LARGE_FOR_A_FILE);
     for (const contents of projects.filter(contents => !unread.has(contents))) {
       const isSmall = packed.size < MAX_PROJECTS && contents.state.layers.length <= MAX_LAYERS;
       const json = isSmall ? await attempt(contents, () => {
@@ -274,14 +290,14 @@ export async function writeBackup(projects: readonly ProjectContents[], library:
       if (json) packed.set(contents, json);
       else if (!unread.has(contents)) noRoomFor.push(contents);
     }
-    const file = await packing.file('backup', [...packed.values()], inFile);
+    const file = await packing.file('backup', [...packed.values()], inFile, palettesInFile);
     const { projects: found } = await openKetchupFile(file, options) as KetchupBackup, before = unread.size;
     for (const [i, contents] of [...packed.keys()].entries()) await attempt(contents, () => found[i].read(options));
     if (unread.size > before) continue;
     const namesOf = (some: Iterable<ProjectContents>) => [...some].map(({ meta: { name } }) => name);
     return {
       file, projects: packed.size, incomplete: namesOf([...packed.keys()].filter(lostParts)), unread: namesOf(unread), noRoomFor: namesOf(noRoomFor),
-      brushes: own.presets.length, brushesLeftOut: [...new Set([...library.unread, ...leftOut])],
+      brushes: own.presets.length, palettes: palettes.length, brushesLeftOut: [...new Set([...library.unread, ...leftOut])],
     };
   }
 }
@@ -320,6 +336,7 @@ export interface KetchupBackup {
   /** The library. Whether its masks can be read shows as they are decoded. */
   brushes: StoredBrushes;
   blobs: Map<BlobRef, Blob>;
+  palettes: Palette[];
   /** As for `KetchupProject`. */
   unknown: string[];
   leftOut: string[];
@@ -460,7 +477,13 @@ async function readBackup(manifest: Given, blobAt: BlobAt, facts: FileFacts, sli
     blobs.set(ref, blobAt(n));
     return ref;
   }) as StoredBrushes;
-  return { saved: facts.saved, projects, brushes: own, blobs, leftOut };
+  return { saved: facts.saved, projects, brushes: own, blobs, palettes: normalizePalettes(manifest.palettes), leftOut };
+}
+
+/** Those of a list that are any, each id once. */
+function normalizePalettes(given: unknown): Palette[] {
+  const palettes = new Map((Array.isArray(given) ? given : []).map(normalizePalette).filter(palette => palette !== null).map(palette => [palette.id, palette]));
+  return [...palettes.values()].slice(0, MAX_PALETTES);
 }
 
 async function projectOfBackup(value: unknown, ids: Set<string>, blobAt: BlobAt, facts: FileFacts, slices: Slices): Promise<BackupProject> {

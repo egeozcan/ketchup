@@ -3,7 +3,7 @@ import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import type { Backup } from '../files/backup.js';
 import { checkContents, describeParts, withoutParts } from '../files/check-contents.js';
-import { BRUSHES_UNREAD, DAMAGED, FileProblem, incompleteInFile, noRoomInFile, notInFile, quoted, whyNotSaved } from '../files/file-problem.js';
+import { BRUSHES_UNREAD, DAMAGED, PALETTES_UNREAD, FileProblem, incompleteInFile, noRoomInFile, notInFile, quoted, whyNotSaved } from '../files/file-problem.js';
 import { KETCHUP_TYPE, writeKetchupFile } from '../files/ketchup-file.js';
 import { canShareFile, downloadFile, shareFile } from '../utils/download.js';
 import { exportFileBaseName, formatFileSize, loadExportChoices, saveExportChoices, type ExportProject } from '../utils/export-image.js';
@@ -68,14 +68,16 @@ export function describeContents({ state: { layers }, stamps, brushes }: Project
   ].join(', ');
 }
 
-const describeBackup = ({ projects, brushes }: Backup) => (
-  [...(projects ? [count(projects, 'project')] : []), ...(brushes ? [count(brushes, 'brush', 'brushes')] : [])].join(', '));
+const describeBackup = ({ projects, brushes, palettes }: Backup) => [
+  ...(projects ? [count(projects, 'project')] : []), ...(brushes ? [count(brushes, 'brush', 'brushes')] : []), ...(palettes ? [count(palettes, 'palette')] : []),
+].join(', ');
 
 /** What people would look for in a backup and not find, in sentences. */
-const missingFrom = ({ incomplete, unread, noRoomFor, brushesLeftOut, lacksBrushes }: Backup) => [
+const missingFrom = ({ incomplete, unread, noRoomFor, brushesLeftOut, lacksBrushes, lacksPalettes }: Backup) => [
   ...(incomplete.length ? [incompleteInFile(incomplete)] : []),
   ...(unread.length ? [notInFile('project', unread)] : []), ...(noRoomFor.length ? [noRoomInFile(noRoomFor)] : []),
   ...(lacksBrushes ? [BRUSHES_UNREAD] : brushesLeftOut.length ? [notInFile('brush', brushesLeftOut)] : []),
+  ...(lacksPalettes ? [PALETTES_UNREAD] : []),
 ];
 
 /** Makes a file of a project, or of all of them, and says what is in it before it is downloaded or shared. */
