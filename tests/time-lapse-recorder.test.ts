@@ -233,8 +233,6 @@ describe('a recording', () => {
     expect(offBy(s)).toBeLessThanOrEqual(4);
   });
 
-  it('is pixel for pixel of a page that is smaller than a block', async () => {
-    switchRecording(true);
   it('has frames that can be read where steps change all of a grainy page faster than it is looked at, and holds on to no more than that', async () => {
     const side = 1080, rng = new Rng(3), grain = Uint8ClampedArray.from({ length: 2 * side * 4 * 200 }, (_, i) => (i % 4 === 3 ? 255 : rng.next() * 255));
     const entries: HistoryEntry[] = [], keys = new Map<HistoryEntry, string>(), { timeLapses } = new MockBackend();
@@ -273,6 +271,8 @@ describe('a recording', () => {
     recorder.end();
   }, 60_000);
 
+  it('is pixel for pixel of a page that is smaller than a block', async () => {
+    switchRecording(true);
     const editor = await storedEditor(() => [makeLayer(33, 33, { id: 'l1' })]), s = editor as unknown as RecordedEditor;
     editor.canvas.composite();
     recorderOf(s);
@@ -660,6 +660,30 @@ describe('what is stored', () => {
     expect(offBy(s)).toBeLessThanOrEqual(4);
   }, 20_000);
 
+  it('keeps nobody waiting for a store that doesn’t answer: the drawing is saved again and again, and the recording once it does', async () => {
+    const s = await begun(), store = s.backend.timeLapses!, write = store.write.bind(store), real = setTimeout, waits: number[] = [];
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // Five seconds are a moment here.
+    vi.stubGlobal('setTimeout', (run: () => void, ms = 0) => { if (ms === 5000) waits.push(ms); return real(run, ms === 5000 ? 20 : ms); });
+    let answer!: () => void;
+    const asked = vi.spyOn(store, 'write').mockImplementationOnce(change => new Promise(resolve => { answer = () => resolve(write(change)); }));
+    for (const colour of [ONE, OTHER, THIRD]) {
+      paint(s, colour);
+      await settled(s);
+      await s.save();
+      expect((await s.backend.state.get(s.project.id))!.historyKeys).toHaveLength(s.canvas.getHistory().length);
+    }
+    // Only the first of them has waited.
+    expect([asked.mock.calls.length, waits.length, s.app._saveError]).toEqual([1, 1, false]);
+    answer();
+    await recorderOf(s)._writing;
+    expect([frames(s), (await film(s)).length]).toEqual([4, 4]);
+    paint(s, '#00ffff');
+    await settled(s);
+    await s.save();
+    expect([waits.length, (await film(s)).length]).toEqual([2, 5]);
+  });
+
   it('is begun again where someone else has changed it', async () => {
     const s = await begun();
     paint(s, ONE);
@@ -739,6 +763,19 @@ describe('what the person says of a recording', () => {
     await recorder.store();
     expect(recorder.hasOrders).toBe(false);
     expect(await header(s)).toMatchObject({ on: true, bytes: 0, records: [], steps: [] });
+  });
+
+  it('isn’t done as long as the store hasn’t said so', async () => {
+    const s = await begun(), recorder = recorderOf(s), store = s.backend.timeLapses!, write = store.write.bind(store);
+    let answer!: () => void;
+    vi.spyOn(store, 'write').mockImplementationOnce(change => new Promise(resolve => { answer = () => resolve(write(change)); }));
+    await recorder.deleteAll();
+    void recorder.store();
+    await vi.waitFor(() => expect(answer).toBeTruthy());
+    expect(recorder.hasOrders).toBe(true);
+    answer();
+    await recorder._writing;
+    expect([recorder.hasOrders, (await header(s))!.records]).toEqual([false, []]);
   });
 
   it('is told of nobody who isn’t to be told of it yet: nothing is stored but what was said', async () => {
@@ -879,6 +916,60 @@ describe('a recording of which not all is there', () => {
     await settled(s);
     expect(recorderOf(s)._records).toHaveLength(2);
     expect(offBy(s)).toBeLessThanOrEqual(4);
+  });
+
+  it('begins anew where the browser can’t read a blob of it any more, as it is read first or later', async () => {
+    for (const from of [1, 2]) {
+      let s = await begun();
+      paint(s, ONE);
+      await settled(s);
+      await s.save();
+      s = await reloaded(s);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {}), store = s.backend.timeLapses as any, get = store.record.bind(store);
+      const gone = Object.assign(new Blob(['x']), { arrayBuffer: () => Promise.reject(new DOMException('It is gone', 'NotFoundError')) });
+      let read = 0;
+      vi.spyOn(store, 'record').mockImplementation(async (project: unknown, n: unknown) => {
+        const found = await get(project, n);
+        return n === 1 && ++read >= from ? { ...found, rows: [found.rows[0], gone] } : found;
+      });
+      // What it has read is of no use where nobody has recorded for a while.
+      if (from === 2) {
+        await recorderOf(s)._readNewest();
+        recorderOf(s)._tape = null;
+      }
+      paint(s, THIRD, [50, 50], [60, 80]);
+      await settled(s);
+      expect(offBy(s)).toBeLessThanOrEqual(4);
+      expect(recorderOf(s)._records.map(({ begins, frames }: any) => [begins, frames])).toEqual([['start', 2], ['start', 1]]);
+      paint(s, OTHER, [10, 10], [40, 30]);
+      await settled(s);
+      await s.save();
+      expect((await header(s))!.records.map(({ frames }) => frames)).toEqual([2, 2]);
+      expect(warn.mock.calls.every(([said]) => String(said).includes('can\'t be read'))).toBe(true);
+      warn.mockRestore();
+    }
+  });
+
+  it('costs the drawing nothing where its header is damaged: it is saved, and recorded again if only the marks are', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const damage of [{ steps: [null] }, { steps: { length: 1 } }, { steps: [{ step: 7, n: 1 }] }, { records: [null] }, { records: 5 }]) {
+      let s = await begun();
+      paint(s, ONE);
+      await settled(s);
+      await s.save();
+      const { revision, ...now } = (await header(s))!;
+      await s.backend.timeLapses!.write({ header: { ...now, ...damage, revision: revision + 1 } as never, from: revision, cut: [], add: [] });
+      s = await reloaded(s);
+      paint(s, THIRD, [50, 50], [60, 80]);
+      const steps = s.canvas.getHistory().length;
+      if ('steps' in damage) {
+        await settled(s);
+        expect(offBy(s)).toBeLessThanOrEqual(4);
+      }
+      await s.app._save(true);
+      expect([s.app._saveError, (await s.backend.state.get(s.project.id))!.historyKeys!.length], JSON.stringify(damage)).toEqual([false, steps]);
+      if ('steps' in damage) expect(has((await film(s)).at(-1)!, THIRD)).toBe(true);
+    }
   });
 
   it('is left as it is where it can’t be read at all', async () => {

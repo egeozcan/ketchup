@@ -14,6 +14,7 @@ import type { HistoryEntry, Layer } from '../types.js';
 import { canCompress } from '../utils/canvas-helpers.js';
 import type { PixelRect } from '../utils/image-diff.js';
 import { Slices, inNextTask } from '../utils/slices.js';
+import { isCorruptRecord } from '../utils/storage-serialization.js';
 import { Blocks, markChanged, markTouched, type Size } from './blocks.js';
 import { Capture } from './capture.js';
 import type { FilmSource } from './film.js';
@@ -31,6 +32,8 @@ const QUIET_MS = 150;
 const RETRY_MS = 100, MOST_RETRY_MS = 1000;
 /** What leaves a project waits so long at the most for what is still to be recorded. */
 const SETTLE_MS = 500;
+/** Whatever stores the recording waits so long at the most: a save, that is. */
+const STORE_MS = 5000;
 /** How often it tries to have done what somebody said of the recording, where other tabs change it meanwhile. */
 const MOST_TRIES = 3;
 /** A record ends when its frames come to twice its first picture, but not before or after so many bytes, or to so many. */
@@ -41,11 +44,11 @@ const MOST_MARKS = 120;
 const UNDO_BYTES = 8 * 1024 * 1024;
 /** What frames may take that nobody has stored. */
 const UNSTORED_BYTES = 32 * 1024 * 1024;
+/** What the frame that is being made may have when more comes on top: with all of the largest picture once more it still is one that can be read. */
+const MOST_BEFORE_MORE = 4 * 1024 * 1024;
 /** What a step takes in the film that isn't a stroke, and what was missed. */
 const STEP_MS = 300, MISSED_MS = 600;
 /** The side of what is taken at a time where all of it has to be made for that. */
-/** What the frame that is being made may have when more comes on top: with all of the largest picture once more it still is one that can be read. */
-const MOST_BEFORE_MORE = 4 * 1024 * 1024;
 const SMALL_PART = 64;
 
 const NOTHING: Uint8Array = new Uint8Array(0);
@@ -190,6 +193,10 @@ export class TimeLapseRecorder {
   /** Until when something waits for all of it to be recorded. */
   private _settlesUntil: number | null = null;
   private _writing: Promise<void> = Promise.resolve();
+  /** The store has kept somebody waiting for longer than that, and still does. */
+  private _isLate = false;
+  /** What the person has said is just being stored. */
+  private _isOrdering = false;
   /** The last time there was no room to store it. */
   private _lackedRoom = false;
   /** The steps that the stored drawing has, or had; null as long as that isn't known. */
@@ -248,7 +255,7 @@ export class TimeLapseRecorder {
 
   /** Whether something that the person has said of the recording isn't stored. */
   get hasOrders(): boolean {
-    return this._orders.on || this._orders.from !== null;
+    return this._isOrdering || this._orders.on || this._orders.from !== null;
   }
 
   /** Whether what was recorded waits in memory, as storage is full. */
@@ -356,10 +363,15 @@ export class TimeLapseRecorder {
     return new Set([...this._applied, ...this._marks.map(({ step }) => step), ...this._waiting.map(({ step }) => step), ...this._made.flatMap(({ steps }) => steps)]);
   }
 
-  /** Stores the recording as far as the drawing goes that has just been stored, with these steps. It doesn't throw: what fails waits for the next time. */
+  /**
+   * Stores the recording as far as the drawing goes that has just been stored,
+   * with these steps. It doesn't throw: what fails waits for the next time. Nor
+   * does it keep anybody waiting for a store that doesn't answer: a save is in
+   * the way of all that come after it, so they go on without.
+   */
   store(covered?: ReadonlySet<string>): Promise<void> {
     if (covered) this._covered = covered;
-    return this._writing = this._writing.then(async () => {
+    const written = this._writing = this._writing.then(async () => {
       try {
         // Where another tab has changed what is stored, that is read again
         // first, and what was said here is done to what it left.
@@ -373,6 +385,19 @@ export class TimeLapseRecorder {
         this._lackedRoom = error instanceof StorageQuotaError;
       }
       if (!this._isEnded) this._host.stored();
+    });
+    void written.then(() => { if (written === this._writing) this._isLate = false; });
+    if (this._isLate) return Promise.resolve();
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        console.warn('A time-lapse takes long to be stored');
+        this._isLate = true;
+        resolve();
+      }, STORE_MS);
+      void written.then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
     });
   }
 
@@ -436,6 +461,7 @@ export class TimeLapseRecorder {
     this._disarm();
     this._letGoOfPictures();
     this._made = [];
+    this._marks = [];
     this._waiting = [];
   }
 
@@ -454,7 +480,7 @@ export class TimeLapseRecorder {
       this._host.opened();
     } catch (error) {
       // As good as a drawing that isn't recorded: what is there stays as it is.
-      this._isEnded = true;
+      this.end();
       console.warn('A time-lapse can\'t be read:', error);
     }
   }
@@ -464,7 +490,8 @@ export class TimeLapseRecorder {
     if (!this._orders.on) this._own = header?.on;
     this._revision = header?.revision ?? null;
     this._records = (header?.records ?? []).map(record => ({ ...record }));
-    this._marks = header?.steps ?? [];
+    // (Marks that make no sense are none: the page is compared once, then, and they are stored anew.)
+    this._marks = Array.isArray(header?.steps) && header.steps.every(mark => typeof mark?.step === 'string' && mark.n > 0) ? header.steps : [];
     this._storedSteps = JSON.stringify(this._marks);
     this._stored = new Map(this._records.map(({ n, frames }) => [n, frames]));
     this._isOpen = true;
@@ -767,6 +794,10 @@ export class TimeLapseRecorder {
   /** Puts the blocks that waiting steps can have changed among those to be looked at. False if something else came meanwhile. */
   private async _findBlocks(slices: Slices): Promise<boolean> {
     const blocks = this._blocks!;
+    // Steps can come faster than the page is looked at, as a held key has them
+    // do, and each would add all of it to the frame once more. (Nothing of that
+    // can be left out: each patch foretells from those before.)
+    if (this._waiting.some(({ isIn }) => !isIn) && this._making.reduce((sum, { patch: { runs, values } }) => sum + runs.length + values.length, 0) > MOST_BEFORE_MORE) this._takeBack();
     for (const waiting of [...this._waiting]) {
       if (waiting.isIn) continue;
       if (!waiting.blocks) {
@@ -794,10 +825,6 @@ export class TimeLapseRecorder {
     const rect = this._blocks!.rect(block), isNow = this._settlesUntil !== null;
     const parts = this._host.makesParts() ? tilesOf(rect, SMALL_PART, SMALL_PART) : [rect];
     for (const part of parts) {
-    // Steps can come faster than the page is looked at, as a held key has them
-    // do, and each would add all of it to the frame once more. (Nothing of that
-    // can be left out: each patch foretells from those before.)
-    if (this._waiting.some(({ isIn }) => !isIn) && this._making.reduce((sum, { patch: { runs, values } }) => sum + runs.length + values.length, 0) > MOST_BEFORE_MORE) this._takeBack();
       const pixels = this._capture!.take(part, (ctx, rect) => this._host.draw(ctx, rect, isNow));
       if (!pixels) return false;
       if (this._picture) {
@@ -915,10 +942,17 @@ export class TimeLapseRecorder {
    * would have an undone step cut off where there is nothing.
    */
   private async _readNewest() {
-    const { n } = this._newest!, version = this._version, found = await this._host.store.record(this._host.projectId, n), rows: PackedFrame[][] = [];
-    for (const row of found?.rows ?? []) rows.push(framesIn(await bytesOf(row)).frames);
+    const { n } = this._newest!, version = this._version, found = await this._host.store.record(this._host.projectId, n), rows = await framesOf(found?.rows ?? []);
     if (this._isEnded || version !== this._version || this._newest?.n !== n || this._sizes.has(n)) return;
-    const newest = this._newest, frames = rows.flat().slice(0, newest.frames);
+    const newest = this._newest;
+    if (!rows) {
+      // It stays as it is, and the next begins with the page as it is.
+      this._closed.add(n);
+      this._lost.add(n);
+      this._sizes.set(n, [{ bytes: newest.bytes, ms: 0 }]);
+      return;
+    }
+    const frames = rows.flat().slice(0, newest.frames);
     if (frames.length < newest.frames) {
       const stood = this._marks.length;
       if (frames.length === 0) {
@@ -952,9 +986,7 @@ export class TimeLapseRecorder {
     this._tape = null;
     if (!tape) {
       await this._writing;
-      const rows = (await this._host.store.record(this._host.projectId, n))?.rows ?? [];
-      tape = [];
-      for (const row of rows) tape.push(...framesIn(await bytesOf(row)).frames);
+      tape = (await framesOf((await this._host.store.record(this._host.projectId, n))?.rows ?? []))?.flat() ?? [];
     }
     const picture = newPicture(w, h);
     for (let i = 0; i < count; i++) {
@@ -1006,6 +1038,7 @@ export class TimeLapseRecorder {
     this._stored = stored;
     this._cuts = new Map();
     this._orders = NO_ORDERS;
+    this._isOrdering = orders.on || orders.from !== null;
     /** What was to be done still is, with what was said since. */
     const comeBack = () => {
       const { on, from } = this._orders;
@@ -1019,6 +1052,8 @@ export class TimeLapseRecorder {
       this._stored = new Map([...before].map(([n, frames]) => [n, Math.min(frames, this._stored.get(n) ?? 0)]));
       comeBack();
       throw error;
+    } finally {
+      this._isOrdering = false;
     }
     if (this._isEnded) return true;
     if (!isWritten) {
@@ -1083,6 +1118,17 @@ export class TimeLapseRecorder {
 
 /** Whether there is more in a recording than the picture that it begins with. */
 export const hasSteps = (records: readonly Pick<RecordHead, 'frames'>[]): boolean => records.length > 1 || (records[0]?.frames ?? 0) > 1;
+
+/** The frames in each of these rows; null where the browser can't read them any more, as it can lose a blob. */
+async function framesOf(rows: readonly TimeLapseRow[]): Promise<PackedFrame[][] | null> {
+  try {
+    return (await Promise.all(rows.map(bytesOf))).map(row => framesIn(row).frames);
+  } catch (error) {
+    if (!isCorruptRecord(error)) throw error;
+    console.warn('A record of a time-lapse can\'t be read:', error);
+    return null;
+  }
+}
 
 const isSame = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((step, i) => step === b[i]);
 
