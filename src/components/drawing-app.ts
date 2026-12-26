@@ -4975,9 +4975,9 @@ export class DrawingApp extends LitElement {
   /** What there is to play of the open drawing, once what is still to be recorded is, or so many milliseconds have gone by. */
   private async _filmOf(id: string, recorder: TimeLapseRecorder | null, patience: number): Promise<FilmParts> {
     await recorder?.settle(patience);
-    if (!recorder?.isOpen) return { source: await this._storedTimeLapse(id), last: null };
+    if (!recorder?.isOpen) return { source: await this._storedTimeLapse(id), isStored: () => true, last: null };
     const source = recorder.source();
-    return { source, last: hasSteps(source.records) ? this._finishedPicture() : null };
+    return { source, isStored: () => recorder.isStored, last: hasSteps(source.records) ? this._finishedPicture() : null };
   }
 
   /** The recording as far as the drawing goes that is stored beside it. */

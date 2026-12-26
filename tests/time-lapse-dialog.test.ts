@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clockTime, spokenTime, TimeLapseDialog, type TimeLapseViewing } from '../src/components/time-lapse-dialog.ts';
-import type { FilmSource } from '../src/time-lapse/film.ts';
+import { Film, type FilmSource } from '../src/time-lapse/film.ts';
 import type { Picture } from '../src/time-lapse/picture-codec.ts';
 import type { TimeLapseSettings } from '../src/time-lapse/settings.ts';
 import type { MadeVideo } from '../src/time-lapse/video/make-video.ts';
@@ -45,9 +45,9 @@ async function drawn(seconds: number, page: Colour = WHITE) {
   return recording;
 }
 
-async function opened(source: FilmSource | Promise<FilmSource>, { settings = {} as Partial<TimeLapseSettings>, on = true as boolean | null, last = null as Picture | null, view = 'film',
+async function opened(source: FilmSource | Promise<FilmSource>, { settings = {} as Partial<TimeLapseSettings>, on = true as boolean | null, last = null as Picture | null, isStored = () => true, view = 'film',
   others = vi.fn(async () => ({ bytes: 0, drawings: 0 })), ...viewing }: Partial<TimeLapseViewing> & {
-  settings?: Partial<TimeLapseSettings>; on?: boolean | null; last?: Picture | null; view?: string; others?: () => Promise<{ bytes: number; drawings: number }>;
+  settings?: Partial<TimeLapseSettings>; on?: boolean | null; last?: Picture | null; isStored?: () => boolean; view?: string; others?: () => Promise<{ bytes: number; drawings: number }>;
 } = {}) {
   const dialog = new TimeLapseDialog() as any;
   dialogs.push(dialog);
@@ -59,7 +59,7 @@ async function opened(source: FilmSource | Promise<FilmSource>, { settings = {} 
   const remember = vi.fn(look => { dialog.settings = { ...dialog.settings, ...look }; });
   const deleteAll = vi.fn(async (): Promise<'deleted' | 'kept' | 'failed'> => 'deleted');
   const reload = vi.fn(), videos = vi.fn(async (): Promise<any> => ({ makeVideo: vi.fn() }));
-  dialog.show({ name: 'Dragon', page: { width: 20, height: 16 }, open: async () => ({ source: await source, last }), changes, ours: { record, recordNew, others, deleteAll }, remember, videos, reload, ...viewing });
+  dialog.show({ name: 'Dragon', page: { width: 20, height: 16 }, open: async () => ({ source: await source, isStored, last }), changes, ours: { record, recordNew, others, deleteAll }, remember, videos, reload, ...viewing });
   const root: ShadowRoot = dialog.shadowRoot, $ = <E extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<E>(selector)!;
   if (view) await vi.waitFor(() => expect(dialog._view).toBe(view));
   const settle = async () => {
@@ -388,6 +388,19 @@ describe('without a film', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const failed = await opened(Promise.reject(new Error('storage')), { view: 'failed' });
     expect(failed.$('.nothing').textContent).toBe('The recording couldn\'t be read.');
+    // The film can't be made, or can't begin: there isn't the memory for its pictures, say.
+    const noMemory = () => { throw new RangeError('Array buffer allocation failed'); };
+    const last = await opened(await drawn(10), { last: Object.defineProperty({ height: 16 } as Picture, 'width', { get: noMemory }), view: 'failed' });
+    expect([last.text().startsWith('The recording couldn\'t be read.'), last.root.activeElement]).toEqual([true, last.button('Close')]);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const show = vi.spyOn(Film.prototype as any, '_goTowards').mockImplementation(noMemory);
+    await opened(await drawn(10), { view: 'failed' });
+    show.mockRestore();
+    // The same on another background, as it was there before.
+    const other = await opened(await drawn(10, NOTHING));
+    vi.spyOn(Film.prototype as any, '_goTowards').mockImplementationOnce(noMemory);
+    other.chip('Black').click();
+    await vi.waitFor(() => expect(other.dialog._view).toBe('failed'));
     vi.spyOn(helpers, 'canCompress').mockResolvedValue(false);
     const s = await opened(nothing, { view: 'unable' });
     expect(s.text()).toBe('This browser can\'t record drawings.');
@@ -469,6 +482,25 @@ describe('Recording', () => {
     s.dialog.recording = { on: false, hasSteps: true, lacksRoom: true };
     await s.settle();
     expect([stored().includes('Paused'), s.$('summary').textContent!.includes('Off')]).toEqual([false, true]);
+  });
+
+  it('says that nothing is stored where only a first picture waits for that, and what waits for room', async () => {
+    const page = new Recording();
+    await page.begin('start', 20, 16, () => WHITE);
+    const stored = (s: Awaited<ReturnType<typeof opened>>) => [s.$('summary').textContent!.replace(/\s+/g, ' ').trim(), s.$('.stored').textContent!.replace(/\s+/g, ' ').trim()];
+    // As after all was deleted, or in an older drawing that was never recorded.
+    expect(stored(await opened(page, { isStored: () => false, view: 'empty' }))).toEqual(['RecordingOn', 'Nothing is stored']);
+    // It is all that is left of one of which every step was undone.
+    expect(stored(await opened(page, { view: 'empty' }))).toEqual([expect.stringMatching(/^RecordingOn · \d+ bytes$/), expect.stringMatching(/^\d+ bytes, on this device Delete time-lapse…$/)]);
+    let isStored = false;
+    const s = await opened(await drawn(10), { isStored: () => isStored });
+    s.dialog.recording = { on: true, hasSteps: true, lacksRoom: true };
+    await s.settle();
+    expect(stored(s)[1]).toMatch(/^\d+ bytes, not stored yet Paused: storage is full\. Delete/);
+    isStored = true;
+    s.dialog.recording = { on: true, hasSteps: true };
+    await s.settle();
+    expect(stored(s)[1]).toMatch(/^\d+ bytes, on this device Delete/);
   });
 
   it('is another tab’s where that edits the drawing', async () => {

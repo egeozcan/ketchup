@@ -18,6 +18,8 @@ import { EditorDialog } from './editor-dialog.js';
 /** What a film is made of. */
 export interface FilmParts {
   source: FilmSource;
+  /** Whether storage has any of it by now, or it only waits in memory for that. */
+  isStored: () => boolean;
   /** The drawing as it is on screen, see-through where it is that: the film ends with it. Null where this tab hasn't got it. */
   last: Picture | null;
 }
@@ -590,8 +592,9 @@ export class TimeLapseDialog extends EditorDialog {
       if (turn !== this._turn) return;
       this._parts = parts;
       if (!parts) return this._showNothing('unable');
-      const { records } = parts.source;
-      this._bytes = records.reduce((sum, { bytes }) => sum + bytes, 0);
+      const { source: { records }, isStored } = parts;
+      // (A first picture alone, which is taken anew after all was deleted, is nothing to anybody before it is stored.)
+      this._bytes = isStored() || hasSteps(records) ? records.reduce((sum, { bytes }) => sum + bytes, 0) : 0;
       this._isReduced = records.some(({ detail }) => detail !== 'full');
       if (!hasSteps(records)) return this._showNothing('empty');
       this._asDrawn = timeline(records, null).length;
@@ -603,10 +606,21 @@ export class TimeLapseDialog extends EditorDialog {
     }
   }
 
-  /** Makes the film on a background, which shows once it is at the place that `at` gives. */
+  /** Makes the film on a background, which shows once it is at the place that `at` gives. If that fails the viewer says so. */
   private async _begin(background: 'white' | 'black', at: (film: Film) => number): Promise<void> {
     this._closeFilm();
-    const turn = this._turn, { source, last } = this._parts!, level = background === 'white' ? 255 : 0;
+    const turn = this._turn;
+    try {
+      await this._makeFilm(turn, background, at);
+    } catch (error) {
+      if (turn !== this._turn) return;
+      console.error('A time-lapse can\'t be shown:', error);
+      void this._showNothing('failed');
+    }
+  }
+
+  private async _makeFilm(turn: number, background: 'white' | 'black', at: (film: Film) => number): Promise<void> {
+    const { source, last } = this._parts!, level = background === 'white' ? 255 : 0;
     await this.updateComplete;
     const end = last && onBackground(last, level), shown = this._shown = { background: level, last: end && end.picture };
     if (turn !== this._turn) return;
@@ -614,6 +628,7 @@ export class TimeLapseDialog extends EditorDialog {
     const film = this._film = new Film(source, { ...shown, seconds: this._seconds, show: rect => paint?.(rect) });
     await film.seek(0);
     if (turn !== this._turn) return;
+    if (film.failure) throw film.failure;
     this._isSeeThrough = film.isSeeThrough || end?.isSeeThrough === true;
     // Only what is see-through can be on black. (Pages of other sizes would lie on it as well.)
     if (!this._isSeeThrough && background === 'black') return this._begin('white', at);
@@ -781,10 +796,6 @@ export class TimeLapseDialog extends EditorDialog {
     this._endVideo();
     const { time } = this._film!;
     this._begun = this._begin(background, () => time);
-    this._begun.catch(error => {
-      console.error('A time-lapse can\'t be shown:', error);
-      void this._showNothing('failed');
-    });
   }
 
   private _setLarger(larger: boolean) {
@@ -986,7 +997,7 @@ export class TimeLapseDialog extends EditorDialog {
           ${changes || size ? html`
             <div class="stored">
               <span>
-                ${size ? `${size}${ours ? ', on this device' : ''}${this._isReduced ? '. The oldest part is kept in less detail.' : ''}` : 'Nothing is stored'}
+                ${size ? `${size}${!ours ? '' : this._parts?.isStored() ? ', on this device' : ', not stored yet'}${this._isReduced ? '. The oldest part is kept in less detail.' : ''}` : 'Nothing is stored'}
                 ${isPaused ? html`<span class="paused">Paused: storage is full.</span>` : ''}
               </span>
               ${changes && size ? html`<button type="button" class="chip delete" @click=${() => this._delete(false)}>Delete time-lapse…</button>` : ''}
