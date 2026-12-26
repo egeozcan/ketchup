@@ -20,20 +20,20 @@ import type { Warp } from './warp.js';
 /** A layer's mask that goes along. */
 export class MaskCompanion {
   /** Where there is anything on it. */
-  private _box: PixelRect | null;
+  readonly box: PixelRect | null;
   private _page: PixelRect;
   /** In perspective, so much of it as goes along. */
   private _warp: { of: PixelRect; warp: Warp } | null = null;
   private _made: { key: string; mask: LayerMask } | null = null;
 
   constructor(readonly before: LayerMask, private _float: TransformManager) {
-    this._box = maskBox(before);
+    this.box = maskBox(before);
     this._page = { x: 0, y: 0, w: before.mask.width, h: before.mask.height };
   }
 
   /** The mask as it goes along, for the picture; null while it is where it was, or where that doesn't show. */
   live(exact: boolean): LivePart | null {
-    const { _float: float, _box: box } = this;
+    const { _float: float, box } = this;
     if (!box || !this.before.enabled || !float.hasChanged()) return null;
     const key = float.getStateKey(), offset = float.wholePixelMove();
     if (offset) return { key, region: [box, { ...box, x: box.x + offset.x, y: box.y + offset.y }], offset };
@@ -65,7 +65,7 @@ export class MaskCompanion {
 
   private _make(): LayerMask {
     const { before, _float: float } = this;
-    if (!this._box || !float.hasChanged()) return before;
+    if (!this.box || !float.hasChanged()) return before;
     const move = float.wholePixelMove();
     const after = move ? translateMask(before, move.x, move.y) : float.inPerspective ? this._warped() : transformedMask(before, float.documentMatrix());
     return sameMask(before, after) ? before : after;
@@ -79,7 +79,7 @@ export class MaskCompanion {
   }
 
   private _inPerspective() {
-    const beyond = this._float.beyond(this._box!);
+    const beyond = this._float.beyond(this.box!);
     if (!beyond) return null;
     const { rect, corners } = beyond, of = this._warp?.of;
     if (of?.x !== rect.x || of.y !== rect.y || of.w !== rect.w || of.h !== rect.h) {
@@ -155,6 +155,19 @@ export class Together {
         for (const { layer, after } of masks) layer.mask = after;
       },
     };
+  }
+
+  /** How many pixels of a page this large committing it goes through, by `LongWork`'s measure. */
+  pixels(page: PixelRect): number {
+    const { _box: float } = this;
+    if (!float.hasChanged()) return 0;
+    // By whole pixels each layer is only drawn once.
+    if (float.wholePixelMove()) return this._boxes.size * page.w * page.h / 10;
+    const matrix = float.documentMatrix(), masks = [...this._masks.values()].map(({ box }) => box).filter(box => box !== null);
+    return [...this._boxes.values(), ...masks].reduce((n, box) => {
+      const lands = intersectRect(boundsUnder(matrix, box), page), { w, h } = lands ? unionRect(box, lands) : box;
+      return n + w * h;
+    }, 0);
   }
 
   /** The masks that go along as committing it leaves them, by their layers. */

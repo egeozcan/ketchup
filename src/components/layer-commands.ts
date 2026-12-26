@@ -1,6 +1,7 @@
-import { baseOf } from '../engine/layer-tree.js';
+import { baseOf, isShown } from '../engine/layer-tree.js';
 import { isPixelLayer, type Layer } from '../types.js';
-import { canDelete, canGroup, cantMergeVisible, canUngroup, clippingOf, mergeOf, type Merge } from '../utils/layer-ops.js';
+import { canDelete, canGroup, cantMergeVisible, canUngroup, clippingOf, goneWith, mergedBy, mergeOf, type Merge } from '../utils/layer-ops.js';
+import { copied } from '../utils/before-long-work.js';
 import { MOD_KEY } from '../utils/platform.js';
 
 /** What can be done to the layers list, or with the layers that are marked in it (`ctx.layerCommand`). */
@@ -26,6 +27,9 @@ const ONE_LAYER = 'Choose a single layer for this';
 const needsMask = (...on: For) => (on[1].length > 1 ? ONE_LAYER : theOne(...on)?.mask ? null : 'This layer has no mask');
 const needsNone = (...on: For) => (on[1].length > 1 ? ONE_LAYER : theOne(...on)?.mask ? 'This layer has a mask already' : null);
 
+const MERGING = 'Merging\u2026';
+const countPixels = (layers: Iterable<Layer>) => [...layers].filter(isPixelLayer).length;
+
 /**
  * How the commands are shown, in the layers list's menus and wherever else one
  * has a button, and when they can be used.
@@ -36,13 +40,19 @@ export const LAYER_COMMANDS: Record<LayerCommand, {
   keys?: string;
   /** Why it can't be used on these layers, as people are told; null if it can. */
   refusal: (...on: For) => string | null;
+  /** For one that can take long: what the sign of that says, and how many layers' pixels it goes through (`LongWork`). */
+  long?: { says: string; layers: (...on: For) => number };
 }> = {
   'add': { label: 'Add layer', refusal: () => null },
-  'duplicate': { label: 'Duplicate', keys: `${MOD_KEY}J`, refusal: () => null },
+  'duplicate': {
+    label: 'Duplicate', keys: `${MOD_KEY}J`, refusal: () => null,
+    long: { says: 'Duplicating\u2026', layers: (...on) => copied(countPixels(goneWith(...on))) },
+  },
   'delete': {
     label: (layers, ids) => (
       ids.length > 1 ? `Delete ${ids.length} layers` : layers.some(({ id, kind }) => id === ids[0] && kind === 'group') ? 'Delete group' : 'Delete layer'),
     refusal: (layers, ids) => (canDelete(layers, ids) ? null : 'One layer to paint on has to stay'),
+    long: { says: 'Deleting\u2026', layers: (...on) => copied(countPixels(goneWith(...on))) },
   },
   'group': {
     label: 'Group', keys: `${MOD_KEY}G`,
@@ -61,9 +71,16 @@ export const LAYER_COMMANDS: Record<LayerCommand, {
     label: (layers, ids) => MERGE_LABELS[mergeOf(layers, ids)?.kind ?? 'down'],
     keys: `${MOD_KEY}E`,
     refusal: (layers, ids) => mergeOf(layers, ids)?.refusal ?? null,
+    long: { says: MERGING, layers: (...on) => countPixels(mergedBy(...on)) },
   },
-  'merge-visible': { label: 'Merge visible', refusal: layers => cantMergeVisible(layers) },
-  'flatten': { label: 'Flatten image', refusal: layers => (layers.length > 1 ? null : 'There is only one layer') },
+  'merge-visible': {
+    label: 'Merge visible', refusal: layers => cantMergeVisible(layers),
+    long: { says: MERGING, layers: layers => countPixels(layers.filter(({ id }) => isShown(layers, id))) },
+  },
+  'flatten': {
+    label: 'Flatten image', refusal: layers => (layers.length > 1 ? null : 'There is only one layer'),
+    long: { says: MERGING, layers: countPixels },
+  },
   'select-pixels': {
     label: 'Select pixels',
     refusal: (layers, ids) => (
@@ -89,6 +106,7 @@ export const LAYER_COMMANDS: Record<LayerCommand, {
       const layer = theOne(...on);
       return needsMask(...on) ?? (layer?.kind ? 'Only a layer with pixels can take its mask in' : layer?.mask?.enabled ? null : 'Turn the mask on first');
     },
+    long: { says: 'Applying the mask\u2026', layers: () => 1 },
   },
   'delete-mask': { label: 'Delete mask', refusal: needsMask },
 };

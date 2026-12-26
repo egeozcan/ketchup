@@ -28,6 +28,7 @@ import { HoldToSnap, Regularity } from './hold-to-snap.js';
 import type { BrushDescriptor, GroupBlendMode } from '../engine/types.js';
 import { tintAlphaMask, type AnyCanvas, type Ctx2D } from '../engine/canvas-pool.js';
 import { createThrottledScheduler } from '../utils/raf-throttle.js';
+import { copied, type LongWork } from '../utils/before-long-work.js';
 import { normalizePointerPressure, penOnPage } from '../utils/pointer-pressure.js';
 import { getDefaultDescriptor } from '../engine/brush-presets.js';
 import { Mask } from '../engine/mask.js';
@@ -37,7 +38,7 @@ import { editedMask, maskBox, maskContent, patchMask, sameMask, transformLayerMa
 import { MaskSurface, takeMask } from '../engine/mask-surface.js';
 import { histogramOf, type Histogram } from '../engine/histogram.js';
 import { flatLayers, insideOf, isShown, itemOf, layersBelow, lookOf, numberOf, paintPlace } from '../engine/layer-tree.js';
-import { remakeLayers, restoreStack, withProps } from '../utils/layer-ops.js';
+import { pixelsBroughtBack, remakeLayers, restoreStack, withProps } from '../utils/layer-ops.js';
 import { goingWith, movedLive, prepareMove, shiftLayers } from '../utils/move-layers.js';
 import { contentBox } from '../utils/content-box.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
@@ -659,6 +660,8 @@ export class DrawingCanvas extends LitElement {
   private _strokeSymmetry: SymmetryTransform[] = [];
   /** Gives what follows a stroke's way for the drawing's recording, or null; none without a recorder. */
   newTrace: (() => StrokeTrace | null) | null = null;
+  /** Has a sign painted before what takes long; without it that is done at once. */
+  longWork: LongWork | null = null;
   /** That of the stroke under way, and the way it took, until its step is recorded. */
   private _trace: StrokeTrace | null = null;
   private _strokePath: StrokePath | null = null;
@@ -1373,6 +1376,7 @@ export class DrawingCanvas extends LitElement {
    * it, nothing is done but to say so, and it goes on.
    */
   commitTransform({ deselect = false } = {}): void {
+    this.longWork?.runWaiting();
     const tm = this._transformManager;
     if (!tm) return;
     let live: LiveContent | null, done: { entry: HistoryEntry | null; cached?: boolean; missed?: boolean } | null;
@@ -1411,6 +1415,24 @@ export class DrawingCanvas extends LitElement {
     } finally {
       this._committingAsPreviewed = false;
     }
+  }
+
+  /** Commits it because somebody said so, by ✓, Enter or a press beside it, rather than on the way to something else. */
+  public acceptTransform(options?: { deselect: boolean }) {
+    this._soon('Transforming\u2026', () => this.commitTransform(options), this.unfinishedPixels);
+  }
+
+  /** How many pixels are gone through as what is being transformed is put down, as `finishWork` does. */
+  public get unfinishedPixels(): number {
+    if (this._together) return this._together.pixels({ x: 0, y: 0, w: this._docWidth, h: this._docHeight });
+    const region = this._float && !this._isFloatUnmoved() ? this._floatRegion() : null;
+    return region ? region.w * region.h : 0;
+  }
+
+  /** `LongWork.soon`, where there is one. */
+  private _soon(label: string, work: () => void, size: number) {
+    if (this.longWork) void this.longWork.soon(label, work, size);
+    else work();
   }
 
   /** Commits the transform, or calls it off if there is no memory for that: what is done next wants it ended. */
@@ -3405,6 +3427,7 @@ export class DrawingCanvas extends LitElement {
 
   /** Selects what `mask`, of the document's size, covers, as an undo step of its own; null or an empty mask selects nothing. */
   public setSelection(mask: Mask | null) {
+    this.longWork?.runWaiting();
     const after = mask?.bounds ? mask : null;
     this.finishPendingFill();
     if (after === this._selection) return;
@@ -3796,6 +3819,7 @@ export class DrawingCanvas extends LitElement {
     this.finishWork();
     if (this._history[this._historyIndex] !== step) return;
     this.undo();
+    this.longWork?.runWaiting();
     // It may have been called off for want of memory.
     if (this._history[this._historyIndex] === step) return;
     this._drawing = true;
@@ -4189,6 +4213,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   public undo() {
+    this.longWork?.runWaiting();
     this.finishPendingFill();
     this.recordOpenStep();
     // What is under way is what it takes back.
@@ -4216,7 +4241,11 @@ export class DrawingCanvas extends LitElement {
       } else this._endMove();
       if (moves && this._history === before) return;
     }
-    if (this._move) this._endMove();
+    const size = this.unfinishedPixels + this._stepPixels(this._nextStep(false), 'before');
+    this._soon('Undoing\u2026', () => this._takeStepBack(), size);
+  }
+
+  private _takeStepBack() {
     // A live float is committed and that step undone, so nothing is lost for
     // good: Redo puts it back. (A float that changed nothing just ends, and so
     // does a transform there is no memory for.)
@@ -4232,7 +4261,13 @@ export class DrawingCanvas extends LitElement {
     this._replay(step, 'before', made);
   }
 
+  /** How many pixels a step takes, by `LongWork`'s measure. */
+  private _stepPixels(step: readonly HistoryEntry[], side: 'before' | 'after'): number {
+    return copied(step.reduce((n, entry) => n + pixelsBroughtBack(entry, side, this._docWidth * this._docHeight), 0));
+  }
+
   public redo() {
+    this.longWork?.runWaiting();
     this.finishPendingFill();
     this.recordOpenStep();
     // Committing typed text would be a new step, which ends the redo stack:
@@ -4251,15 +4286,17 @@ export class DrawingCanvas extends LitElement {
       if (!wasStroke) return;
     }
     if (this._move) this._endMove();
-    const step = this._nextStep(true);
-    if (!step.length) return;
+    const next = this._nextStep(true);
+    if (!next.length) return;
     if (this._transformManager) {
       this.cancelTransform();
     }
-    const made = this._prepareStep(step, 'after');
-    if (!made) return;
-    this._historyIndex += step.length;
-    this._replay(step, 'after', made);
+    this._soon('Redoing\u2026', () => {
+      const step = this._nextStep(true), made = this._prepareStep(step, 'after');
+      if (!made) return;
+      this._historyIndex += step.length;
+      this._replay(step, 'after', made);
+    }, this._stepPixels(next, 'after'));
   }
 
   /**
@@ -5518,6 +5555,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _onPointerDown(e: PointerEvent) {
+    this.longWork?.runWaiting();
     this.finishPendingFill();
     this.shadeSelection(false);
     this._selectionTool.dropOffer();
@@ -6368,7 +6406,7 @@ export class DrawingCanvas extends LitElement {
       const p = this._getDocPoint(e);
       const result = this._transformManager.onPointerUp(p);
       if (result === 'commit' || result === 'commit-button') {
-        this.commitTransform({ deselect: result === 'commit' });
+        this.acceptTransform({ deselect: result === 'commit' });
       } else if (result === 'cancel-button') {
         this.cancelTransform();
       }
@@ -6922,7 +6960,8 @@ export class DrawingCanvas extends LitElement {
 
   /** Commit the active crop, with what is selected, once that is worked out. */
   public commitCrop() {
-    this.whenSettled(() => this._applyCrop());
+    this.whenSettled(() => this._soon('Cropping\u2026', () => this._applyCrop(),
+      this.unfinishedPixels + this.ctx.state.layers.filter(isPixelLayer).length * this._docWidth * this._docHeight));
   }
 
   /**
@@ -7029,6 +7068,7 @@ export class DrawingCanvas extends LitElement {
    * float stays, and so does a drag of one.
    */
   public finishStroke() {
+    this.longWork?.runWaiting();
     // A press that has only closed a popover so far doesn't start one either.
     this._undecidedPress = null;
     if (!this._drawing && !this._move) return;
@@ -7112,7 +7152,7 @@ export class DrawingCanvas extends LitElement {
    * a dropped image, or a group that has been transformed.
    */
   public hasInteractionInProgress(): boolean {
-    return this._cropRect !== null || this._guidePoints.editing || this._selectionTool.pressed || this._selectionTool.unfinished
+    return !!this.longWork?.waiting || this._cropRect !== null || this._guidePoints.editing || this._selectionTool.pressed || this._selectionTool.unfinished
       || this.hasUnplacedText() || this.isAsking
       // (What was done to a float is stored with it.)
       || (this._together !== null && this._floatHoldsWork());
@@ -7141,6 +7181,7 @@ export class DrawingCanvas extends LitElement {
    * Creates a new layer, optionally shows resize dialog, places a TransformManager.
    */
   private async _handleExternalImage(img: HTMLImageElement, name: string) {
+    this.longWork?.runWaiting();
     // It ends the selection, so not one that comes only after it.
     const pending = this.selectionSettled(), came = this._documentGeneration;
     if (pending) {
@@ -7513,9 +7554,15 @@ export class DrawingCanvas extends LitElement {
    * or the layer is gone, `dropped` is called.
    */
   public whenSettled(run: () => void, { onLayer = false, dropped }: { onLayer?: boolean; dropped?: () => void } = {}) {
+    this.longWork?.runWaiting();
     const { jobs } = this._selectionTool, asked = this._ctx.value;
-    if (onLayer && jobs.running && asked) jobs.whenSettled(() => { if (!this._asAsked(asked, run)) dropped?.(); }, dropped);
-    else jobs.whenSettled(run, dropped);
+    // (What waited in line before it may have begun something long.)
+    const inTurn = (run: () => void) => jobs.whenSettled(() => {
+      this.longWork?.runWaiting();
+      run();
+    }, dropped);
+    if (onLayer && jobs.running && asked) inTurn(() => { if (!this._asAsked(asked, run)) dropped?.(); });
+    else inTurn(run);
   }
 
   /** Drops what waits for that. */
@@ -7778,6 +7825,7 @@ export class DrawingCanvas extends LitElement {
    * going away from here.
    */
   public finishWork({ keepCrop = false, final = false } = {}) {
+    this.longWork?.runWaiting();
     this.finishPendingFill();
     this.recordOpenStep();
     this._symmetryOverlay.cancel(true);
@@ -7959,6 +8007,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   override disconnectedCallback() {
+    this.longWork?.runWaiting();
     this.finishPendingFill();
     super.disconnectedCallback();
     this._isAway = true;

@@ -37,6 +37,7 @@ export function openEditor(backend: StorageBackend, layers: Layer[], view?: { wi
   } });
   Object.defineProperties(canvas, { _vw: { value: view?.width ?? width }, _vh: { value: view?.height ?? height } });
   attachCanvasElements(canvas, view?.width ?? width, view?.height ?? height);
+  canvas.longWork = app._longWork;
   (canvas as any).requestUpdate = vi.fn();
   canvas.addEventListener('history-change', e => app._onHistoryChange(e));
   canvas.addEventListener('selection-change', () => app._onSelectionChange());

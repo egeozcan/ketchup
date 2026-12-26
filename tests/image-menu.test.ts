@@ -4,6 +4,7 @@ import '../src/components/image-menu.ts';
 import { ToolSettings } from '../src/components/tool-settings.ts';
 import { AppToolbar } from '../src/components/app-toolbar.ts';
 import type { ImageMenu } from '../src/components/image-menu.ts';
+import type { Refusal } from '../src/components/editor-dialog.ts';
 import type { ResizeImageDialog } from '../src/components/resize-image-dialog.ts';
 import { describeSides, type ResizeCanvasDialog } from '../src/components/resize-canvas-dialog.ts';
 import type { NewProjectDialog } from '../src/components/new-project-dialog.ts';
@@ -187,7 +188,7 @@ async function dialogOf<T extends HTMLElement & { updateComplete: Promise<boolea
 }
 
 describe('Resize image dialog', () => {
-  const open = (apply = vi.fn(() => null as string | null), layers = 1) => dialogOf<ResizeImageDialog>('resize-image-dialog',
+  const open = (apply = vi.fn((): Refusal => null), layers = 1) => dialogOf<ResizeImageDialog>('resize-image-dialog',
     d => d.show({ width: 800, height: 600, layers }, apply));
 
   it('keeps proportions unless told not to, and says what will come of it', async () => {
@@ -270,6 +271,50 @@ describe('Resize image dialog', () => {
     await d.press('.primary');
     expect(d.shown()).toBe(true);
     expect(d.root.textContent).toContain('No room.');
+  });
+
+  it('is the sign of what takes long: it stands still until that is done, or says why it could not be', async () => {
+    let answer!: { resolve: (problem: string | null) => void; reject: (err: unknown) => void };
+    const apply = vi.fn(() => new Promise<string | null>((resolve, reject) => { answer = { resolve, reject }; }));
+    const d = await open(apply), says = () => d.text('.primary'), settle = async () => { await new Promise(resolve => setTimeout(resolve)); await d.el.updateComplete; };
+    const off = () => ['.body', '.cancel', '.primary'].map(part => d.$(part).getAttribute('aria-disabled'));
+    await d.type('#width', '900');
+    await d.press('.primary');
+    expect([says(), d.text('footer [role=status]'), d.shown()]).toEqual(['Resizing\u2026', 'Resizing\u2026', true]);
+    expect(d.$('.primary .ring')).toBeTruthy();
+    expect(off()).toEqual(['true', 'true', 'true']);
+    // Neither the button nor Enter asks for it once more.
+    await d.press('.primary');
+    await d.enter('#width');
+    expect(apply).toHaveBeenCalledTimes(1);
+    answer.resolve('No room.');
+    await settle();
+    expect([says(), d.text('footer [role=status]'), d.shown()]).toEqual(['Resize', '', true]);
+    expect(d.text('.error[role=alert]:not([hidden])')).toBe('No room.');
+    expect(off()).toEqual([null, null, null]);
+    // As the page goes it is as if nobody had pressed it.
+    await d.press('.primary');
+    answer.reject(new DOMException('', 'AbortError'));
+    await settle();
+    expect([says(), d.shown(), d.$<HTMLInputElement>('#width').value]).toEqual(['Resize', true, '900']);
+    await d.enter('#width');
+    answer.resolve(null);
+    await settle();
+    expect(d.shown()).toBe(false);
+    expect(apply).toHaveBeenCalledTimes(3);
+    // Escape closes it at once, and what comes of it later opens nothing.
+    d.el.show({ width: 800, height: 600, layers: 1 }, apply);
+    await d.el.updateComplete;
+    await d.type('#width', '900');
+    await d.press('.primary');
+    d.$('dialog').dispatchEvent(new Event('cancel', { cancelable: true }));
+    expect(d.shown()).toBe(false);
+    answer.resolve('No room.');
+    await settle();
+    expect(d.shown()).toBe(false);
+    d.el.show({ width: 800, height: 600, layers: 1 }, apply);
+    await d.el.updateComplete;
+    expect([says(), d.root.textContent!.includes('No room.')]).toEqual(['Resize', false]);
   });
 
   it('keeps its keys from the app, ignores a held Enter, and closes on Escape, Cancel or dismissal', async () => {

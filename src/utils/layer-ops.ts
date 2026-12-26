@@ -163,7 +163,7 @@ export function canDelete(layers: readonly Layer[], ids: readonly string[]): boo
 }
 
 /** Layers with all that is in them. */
-const goneWith = (layers: readonly Layer[], ids: readonly string[]): Set<Layer> => new Set(
+export const goneWith = (layers: readonly Layer[], ids: readonly string[]): Set<Layer> => new Set(
   ids.flatMap(id => [...descendants(layers, id), ...layers.filter(layer => layer.id === id)]));
 
 /** Deletes layers with all that is in them. Active is then the one above it, else the one below, in the same group, else that. */
@@ -441,6 +441,10 @@ interface MergeDraft extends Merge {
 
 export const mergeOf = (layers: readonly Layer[], ids: readonly string[]): Merge | null => findMerge(layers, ids);
 
+/** The layers that go into that, with all that is in them. */
+export const mergedBy = (layers: readonly Layer[], ids: readonly string[]): Layer[] => (
+  [...goneWith(layers, findMerge(layers, ids)?.parts.map(({ layer }) => layer.id) ?? [])]);
+
 function findMerge(layers: readonly Layer[], ids: readonly string[]): MergeDraft | null {
   const draft = new StackDraft(layers), marked = draft.topmost(ids);
   if (!marked.length) return null;
@@ -594,6 +598,19 @@ export function remakeLayers(entries: readonly HistoryEntry[], side: 'before' | 
     throw err;
   }
   return made;
+}
+
+/** How many pixels are drawn anew on the layers, or on new ones, as the document, of `page` pixels, is taken to one side of an entry. */
+export function pixelsBroughtBack(entry: HistoryEntry, side: 'before' | 'after', page: number): number {
+  const area = ({ width, height }: ImageData) => width * height;
+  switch (entry.type) {
+    case 'patch': return [entry, ...entry.parts ?? []].reduce((n, patch) => n + area(patch[side]), 0);
+    case 'draw':
+    case 'transform': return area(entry[side]);
+    case 'move': return entry.layers.length * page;
+    case 'several': return entry.steps.reduce((n, step) => n + pixelsBroughtBack(step, side, page), 0);
+    default: return returning(entry, side).reduce((n, layer) => n + (isCopy(layer) ? page : 'imageData' in layer ? area(layer.imageData) : 0), 0);
+  }
 }
 
 /** The stack on one side of a `stack` entry, with the layers made for it. One the entry names but nobody has is left out, one it doesn't know is kept. */

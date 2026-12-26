@@ -1,7 +1,7 @@
 import { html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
-import { EditorDialog } from './editor-dialog.js';
+import { EditorDialog, type Refusal } from './editor-dialog.js';
 import {
   LARGE_DOCUMENT_NOTE, MAX_DOCUMENT_SIDE, documentSizeError, isLargeDocument, parseSide, sideError,
 } from '../utils/document-transform.js';
@@ -54,10 +54,10 @@ export class ResizeImageDialog extends EditorDialog {
   @state() private _height = '';
   @state() private _locked = true;
   @state() private _smooth = true;
-  private _onApply: (scale: ImageScale) => string | null = () => null;
+  private _onApply: (scale: ImageScale) => Refusal = () => null;
 
-  /** Asks; `apply` does it, or returns why it can't, which keeps the dialog open. */
-  show(info: DocumentInfo, apply: (scale: ImageScale) => string | null) {
+  /** Asks; `apply` does it, or says why it can't, which keeps the dialog open. */
+  show(info: DocumentInfo, apply: (scale: ImageScale) => Refusal) {
     this._info = info;
     this._onApply = apply;
     this._width = String(info.width);
@@ -109,8 +109,7 @@ export class ResizeImageDialog extends EditorDialog {
     }
     const width = Number(this._width), height = Number(this._height);
     const same = width === this._info.width && height === this._info.height;
-    this._failure = same ? null : this._onApply({ width, height, smooth: this._smooth });
-    if (!this._failure) this._close();
+    void this._conclude(same ? null : this._onApply({ width, height, smooth: this._smooth }));
   }
 
   override render() {
@@ -176,7 +175,7 @@ export class ResizeImageDialog extends EditorDialog {
         ${!error && (w > width || h > height) ? html`<br />Enlarging gives more pixels, but doesn't add detail.` : ''}
         ${!error && isLargeDocument(w, h) ? html`<br />${LARGE_DOCUMENT_NOTE}` : ''}
       </p>
-    `, 'Resize');
+    `, 'Resize', 'Resizing\u2026');
   }
 }
 

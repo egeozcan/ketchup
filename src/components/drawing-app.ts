@@ -69,7 +69,7 @@ import { normalizeStampSize } from '../tools/stamp-size.js';
 import { MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
 import { normalizeStabilizer } from '../engine/stabilizer.js';
 import { normalizeFillTolerance } from '../tools/fill.js';
-import { normalizeSelectOptions, type SelectMode, type SelectOptions } from '../tools/selection-options.js';
+import { normalizeSelectOptions, type SelectMode, type SelectOptions, type SelectionShape } from '../tools/selection-options.js';
 import { normalizeGuides, type GuideSettings } from '../engine/guides.js';
 import { NO_SYMMETRY, normalizeSymmetry, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
 import { guideChange, restoreGuides, transformGuides } from '../utils/document-guides.js';
@@ -103,7 +103,7 @@ import { screenSize } from './document-presets.js';
 import type { ResizeImageDialog } from './resize-image-dialog.js';
 import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
 import { IMMEDIATE_TRANSFORMS, imageCommandForKey, type ImageCommand } from './image-commands.js';
-import { layerCommandDone, layerCommandForKey, layerCommandRefusal, type LayerCommand, type MaskCommand } from './layer-commands.js';
+import { LAYER_COMMANDS, layerCommandDone, layerCommandForKey, layerCommandRefusal, type LayerCommand, type MaskCommand } from './layer-commands.js';
 import { editedMask, transformLayerMask } from '../engine/layer-mask.js';
 import { SELECTION_COMMANDS, nudgeForKey, selectionCommandForKey, type SelectionCommand } from './selection-commands.js';
 import { viewCommandForKey, type ViewCommand } from './view-commands.js';
@@ -112,6 +112,7 @@ import {
   MAX_DOCUMENT_SIDE, canAllocateCanvas, documentSizeError, transformLayers, transformedSize,
   type DocumentTransform,
 } from '../utils/document-transform.js';
+import { LongWork, copied, unlessDropped } from '../utils/before-long-work.js';
 import type { ColourUse } from './colour-pick.js';
 import type { ConfirmDialog, ConfirmOptions } from './confirm-dialog.js';
 import './export-dialog.js';
@@ -123,6 +124,7 @@ import type { OpenFileDialog } from './open-file-dialog.js';
 import type { EditorDialog } from './editor-dialog.js';
 import { FileDrops } from './file-drops.js';
 import './time-lapse-dialog.js';
+import './busy-sign.js';
 import type { FilmParts, TimeLapseDialog } from './time-lapse-dialog.js';
 import { TimeLapseRecorder, hasSteps } from '../time-lapse/recorder.js';
 import { heldSource } from '../time-lapse/record-blobs.js';
@@ -191,6 +193,13 @@ const MOBILE_ENTER_WIDTH = 768;
 const MOBILE_EXIT_WIDTH = 800;
 
 const MAX_DOCUMENT_DIMENSION = MAX_DOCUMENT_SIDE;
+
+/** What only looks at the drawing, or has nothing to do with it, and needn't wait for something long that is yet to be done to it. */
+const LOOKS: ReadonlySet<keyof DrawingContextValue> = new Set([
+  'drawSmall', 'getTransformValues', 'histogramBelow', 'showWithout', 'loadPalettes', 'loadUserTips', 'endShading', 'viewCommand', 'turnView',
+] as const);
+
+const TRANSFORMING = 'Transforming\u2026';
 
 function checkDocumentSize(width: number, height: number) {
   if (!(width > 0 && height > 0 && width <= MAX_DOCUMENT_DIMENSION && height <= MAX_DOCUMENT_DIMENSION)) {
@@ -824,6 +833,7 @@ export class DrawingApp extends LitElement {
    * goes as storage closes.
    */
   private _dismissForms(isIn = false) {
+    this._longWork.runWaiting();
     const fileDialog = this._openFileDialog, isApart = this._openingFile !== null || (fileDialog?.hasBackup && !this._updateRequired);
     for (const form of this._forms) {
       if (!form || (isApart && form === fileDialog) || (isIn && this._waitedDuring.get(form) === this._enterGeneration)) continue;
@@ -839,6 +849,31 @@ export class DrawingApp extends LitElement {
     if (this._opening) this._waitedDuring.set(form, this._enterGeneration);
     else this._waitedDuring.delete(form);
   }
+
+  /** What is being done that takes long, as the sign over the canvas says. */
+  @state() private _doing: string | null = null;
+  /** Has that sign painted before it is done. */
+  private _longWork = new LongWork(label => { this._doing = label; });
+
+  /** `LongWork.soon` with what the app does itself: `label` null where a dialog is the sign. */
+  private _soon<T>(label: string | null, work: () => T, size: number): T | Promise<T> {
+    let isLate = false;
+    const answer = this._longWork.soon(label, () => {
+      const done = work();
+      // Whatever has it done ahead of its time goes on at once.
+      if (isLate) this._provider.setValue(this._buildContextValue());
+      return done;
+    }, size);
+    isLate = true;
+    return answer;
+  }
+
+  /** Does what finishes the work in progress on its way to something else, which of a group being turned takes long. */
+  private _soonDone(label: string, work: () => void, size = 0) {
+    void this._soon(label, work, size + (this.canvas?.unfinishedPixels ?? 0));
+  }
+
+  private get _pagePixels(): number { return this._state.documentWidth * this._state.documentHeight; }
 
   private _provider!: ContextProvider<typeof drawingContext>;
 
@@ -910,6 +945,8 @@ export class DrawingApp extends LitElement {
 
   /** Page going away (also fires where beforeunload doesn't, e.g. mobile): write at once. */
   private _onPageHide = () => {
+    // It takes seconds, which there may not be.
+    this._longWork.drop();
     if (!this._ownsProject(this._currentProject?.id ?? '')) return;
     this.canvas?.finishWork({ keepCrop: true });
     this.canvas?.flushViewportChange?.();
@@ -1019,7 +1056,8 @@ export class DrawingApp extends LitElement {
     if (this._saveTimer) clearTimeout(this._saveTimer);
     this._saveTimer = setTimeout(() => {
       this._saveTimer = null;
-      if (deferrals < DrawingApp.MAX_SAVE_DEFERRALS && this._pixelEditInProgress()) {
+      // (Nor does it do without its sign what is just about to be done.)
+      if (deferrals < DrawingApp.MAX_SAVE_DEFERRALS && (this._pixelEditInProgress() || this._longWork.waiting)) {
         this._scheduleSave(deferrals + 1);
         return;
       }
@@ -1286,6 +1324,7 @@ export class DrawingApp extends LitElement {
     meta: StorageProjectMeta, load: (signal: AbortSignal) => Promise<void>, stored = false,
     { signal, hasWayBack = false, retry }: { signal?: AbortSignal; hasWayBack?: boolean; retry?: () => void } = {},
   ) {
+    this._longWork.runWaiting();
     const generation = ++this._enterGeneration;
     // Before anything is let go of: a history that is emptied undoes nothing.
     this._endRecorder();
@@ -1601,6 +1640,7 @@ export class DrawingApp extends LitElement {
   private async _beginSwitch(request: number, dropText = false): Promise<boolean> {
     // A file being read or opened was for another moment, unless this is for it.
     if (request !== this._openingFile && !this._openFileDialog?.hasBackup) this._openFileDialog?.dismiss();
+    this._longWork.runWaiting();
     this._switching = true;
     // What happened to the last project isn't news about the next.
     this._notice = '';
@@ -1942,6 +1982,7 @@ export class DrawingApp extends LitElement {
    */
   private async _handOver(id: string, ask?: string) {
     this._tabs?.postMessage({ type: 'releasing', id, ask });
+    this._longWork.runWaiting();
     if (!this._handingOver) this._handOverAsks = [];
     if (typeof ask === 'string') this._handOverAsks.push(ask);
     if (this._handingOver) return;
@@ -2495,6 +2536,7 @@ export class DrawingApp extends LitElement {
   }
 
   private async _save(flushing = false) {
+    this._longWork.runWaiting();
     if (flushing) this.canvas?.finishPendingFill?.();
     if (this._savePromise) {
       if (flushing) {
@@ -3295,8 +3337,12 @@ export class DrawingApp extends LitElement {
   private _runImageCommand(command: ImageCommand) {
     const transform = IMMEDIATE_TRANSFORMS[command];
     if (transform) {
-      const problem = this._transformDocument(transform);
-      if (problem) this._notice = problem;
+      const say = (problem: string | null) => {
+        if (problem) this._notice = problem;
+      };
+      const answer = this._transformDocument(transform, transform.type === 'flip' ? 'Flipping the image\u2026' : 'Turning the image\u2026');
+      if (answer instanceof Promise) void answer.then(say, unlessDropped);
+      else say(answer);
       return;
     }
     // What waits behind this would be done to the drawing under the dialog.
@@ -3333,17 +3379,26 @@ export class DrawingApp extends LitElement {
    * Turns, flips or resizes the whole document, hidden and locked layers
    * included, as one undo step (a 'crop' entry, which holds every layer
    * before and after with both sizes). Work in progress is committed first.
-   * Returns why it couldn't be done, with the document as it was, or null.
+   * Gives why it couldn't be done, with the document as it was, or null: at
+   * once where that is known, or it doesn't take long, else once it is done,
+   * after a sign with `label`, or with none if who asks is that.
    */
-  private _transformDocument(t: DocumentTransform): string | null {
+  private _transformDocument(t: DocumentTransform, label: string | null = null): string | null | Promise<string | null> {
     if (!this._imageEditable || !this.canvas) return 'This image can\u2019t be changed here right now.';
     const { documentWidth: beforeWidth, documentHeight: beforeHeight } = this._state;
-    const { width, height } = transformedSize(beforeWidth, beforeHeight, t);
-    const problem = documentSizeError(width, height, this._state.layers.filter(isPixelLayer).length, { width: beforeWidth, height: beforeHeight });
+    const { width, height } = transformedSize(beforeWidth, beforeHeight, t), count = this._state.layers.filter(isPixelLayer).length;
+    const problem = documentSizeError(width, height, count, { width: beforeWidth, height: beforeHeight });
     if (problem) return problem;
     const tooLarge = `This browser can\u2019t make an image of ${width} \u00d7 ${height} pixels with these layers. Nothing was changed.`;
     // Asked before anything is committed; what fits one layer may still fail for all, below.
     if (!canAllocateCanvas(width, height)) return tooLarge;
+    return this._soon(
+      label, () => this._carryOutTransform(t, width, height) ? null : tooLarge, count * Math.max(this._pagePixels, width * height) + (this.canvas.unfinishedPixels ?? 0));
+  }
+
+  /** Does what `_transformDocument` found nothing against, to a document of this size; false if there isn't the memory for it. */
+  private _carryOutTransform(t: DocumentTransform, width: number, height: number): boolean {
+    const { documentWidth: beforeWidth, documentHeight: beforeHeight } = this._state;
     this.canvas.finishWork();
     const layers = this._state.layers.filter(isPixelLayer);
     const selected = this.canvas.selection;
@@ -3355,7 +3410,7 @@ export class DrawingApp extends LitElement {
       stillSelected = transformSelection(selected, t);
     } catch (err) {
       console.error('Could not change the image:', err);
-      return tooLarge;
+      return false;
     }
     const { symmetry, guides } = this._state;
     this._applyDocumentDimensions(width, height, this._linesAfter(t, beforeWidth, beforeHeight));
@@ -3385,7 +3440,7 @@ export class DrawingApp extends LitElement {
     });
     this._markDirty();
     if (width !== beforeWidth || height !== beforeHeight) void this._frameDocument();
-    return null;
+    return true;
   }
 
   /** Brings the whole document into view once the layout has followed a change of mode. */
@@ -3429,6 +3484,7 @@ export class DrawingApp extends LitElement {
   }
 
   private _onKeyDown = (e: KeyboardEvent) => {
+    this._longWork.runWaiting();
     // Ctrl/Cmd+S saves (standalone, it exports: the drawing saves itself)
     // from anywhere, text fields included, rather than falling through to the
     // browser's "Save page as" (which it never does, even while the key is
@@ -3504,7 +3560,7 @@ export class DrawingApp extends LitElement {
     }
     if (e.key === 'Enter' && this.canvas?.isTransformActive()) {
       e.preventDefault();
-      this.canvas.commitTransform();
+      this.canvas.acceptTransform();
       return;
     }
     const ctrl = e.ctrlKey || e.metaKey;
@@ -3631,12 +3687,21 @@ export class DrawingApp extends LitElement {
       // Child Mode has no select tool: with nothing selected, or shown to be, there is nothing it could do.
       if (!tool || (tool === 'select' && this._state.childMode)) return;
       if (shape || tool !== this._state.activeTool) e.preventDefault();
-      if (tool !== this._state.activeTool) this._setTool(tool);
-      if (shape) this._setSelectOptions({ shape });
+      if (tool !== this._state.activeTool) this._setTool(tool, shape);
+      else if (shape) this._setSelectOptions({ shape });
     }
   };
 
-  private _setTool(tool: ToolType) {
+  private _setTool(tool: ToolType, shape?: SelectionShape) {
+    const use = () => {
+      this._useTool(tool);
+      if (shape) this._setSelectOptions({ shape });
+    };
+    if (tool === this._state.activeTool || keepsFloat(tool)) use();
+    else this._soonDone(TRANSFORMING, use);
+  }
+
+  private _useTool(tool: ToolType) {
     if (this._state.activeTool !== tool) {
       this.canvas?.cancelCrop();
       this.canvas?.shadeSelection?.(false);
@@ -4415,6 +4480,11 @@ export class DrawingApp extends LitElement {
       this.canvas?.say?.(refusal);
       return;
     }
+    const { says, layers } = LAYER_COMMANDS[command].long ?? { says: TRANSFORMING, layers: () => 0 };
+    this._soonDone(says, () => this._runLayerCommand(command, ids), layers(this._state.layers, ids) * this._pagePixels);
+  }
+
+  private _runLayerCommand(command: LayerCommand, ids: readonly string[]) {
     switch (command) {
       case 'add':
         this._addLayer();
@@ -4484,6 +4554,10 @@ export class DrawingApp extends LitElement {
   }
 
   private _buildContextValue(): DrawingContextValue {
+    return this._longWork.comesFirst(this._contextValue(), LOOKS);
+  }
+
+  private _contextValue(): DrawingContextValue {
     const lastSelection = this.canvas?.lastSelection;
     return {
       state: this._state,
@@ -4536,8 +4610,11 @@ export class DrawingApp extends LitElement {
         // Also reached from a confirm answered late: nothing changes in a
         // read-only, switching or replaced document.
         if (!this._imageEditable) return;
-        if (allLayers) this._whenSettled(() => this._clearAllLayers());
-        else this._whenSettled(() => this.canvas?.clearCanvas(), { onLayer: true });
+        const clear = () => {
+          if (allLayers) this._whenSettled(() => this._clearAllLayers());
+          else this._whenSettled(() => this.canvas?.clearCanvas(), { onLayer: true });
+        };
+        this._soonDone('Clearing\u2026', clear, allLayers ? copied(this._state.layers.filter(isPixelLayer).length * this._pagePixels) : this._pagePixels);
       },
       imageCommand: (command: ImageCommand) => this._imageCommand(command),
       viewCommand: (command: ViewCommand) => { if (this._viewTurns) this.canvas.viewCommand(command); },
@@ -4576,9 +4653,9 @@ export class DrawingApp extends LitElement {
       },
       setActiveLayer: (id: string) => {
         if (!this._state.layers.some(l => l.id === id)) return;
-        if (id !== this._state.activeLayerId) this._editMask(id, false);
+        if (id !== this._state.activeLayerId) this._soonDone(TRANSFORMING, () => this._editMask(id, false));
       },
-      editMask: (id: string, onMask: boolean) => this._editMask(id, onMask),
+      editMask: (id: string, onMask: boolean) => this._soonDone(TRANSFORMING, () => this._editMask(id, onMask)),
       addAdjustment: (type: string, byKey?: boolean) => this._addAdjustment(type, byKey),
       setAdjustment: (id: string, settings: Adjustment['settings'], done: boolean) => this._setAdjustment(id, settings, done),
       adjusting: this._adjusted,
@@ -6101,6 +6178,11 @@ export class DrawingApp extends LitElement {
 
   /** True when the document differs from the one opened or last saved (see `markSaved`). */
   get modified(): boolean {
+    this._longWork.runWaiting();
+    return this._isModified;
+  }
+
+  private get _isModified(): boolean {
     if (!this.canvas) return false;
     // What is on the canvas isn't the document meanwhile.
     if (this._kept) return this._kept.modified;
@@ -6121,6 +6203,7 @@ export class DrawingApp extends LitElement {
    * nothing about the one open now.
    */
   markSaved(exported?: Blob): void {
+    this._longWork.runWaiting();
     const fromExport = exported ? this._exportMarks.get(exported) : undefined;
     if (fromExport && fromExport.generation !== this._documentGeneration) return;
     this._savedDocument = fromExport ?? this._exportedDocument ?? this._markDocument();
@@ -6186,7 +6269,7 @@ export class DrawingApp extends LitElement {
 
   /** Fires `modified-change` when `modified` flips. */
   private _reportModified() {
-    const modified = this.modified;
+    const modified = this._isModified;
     if (modified === this._lastReportedModified) return;
     this._lastReportedModified = modified;
     this.dispatchEvent(new CustomEvent('modified-change', {
@@ -7216,6 +7299,7 @@ export class DrawingApp extends LitElement {
           <drawing-canvas
             .covered=${adjusted && !isSheet ? AdjustmentEditor.COVERS : 0}
             .newTrace=${this._newTrace}
+            .longWork=${this._longWork}
             ?inert=${this._readOnly || this._switching || this._replacing}
             @pointerdown=${this._onCanvasPress}
             @pointerup=${this._onCanvasPress}
@@ -7234,6 +7318,7 @@ export class DrawingApp extends LitElement {
           ></drawing-canvas>
           ${adjusted ? html`
             <adjustment-editor .layerId=${adjusted} ?sheet=${isSheet} ?inert=${this._replacing}></adjustment-editor>` : ''}
+          <busy-sign .says=${this._doing}></busy-sign>
         </div>
         ${!this._isMobile ? html`
           <div class="right-sidebar ${this._structured ? 'structured' : ''} ${this._state.layersPanelOpen ? '' : 'collapsed'}" ?inert=${this._readOnly || this._switching}>

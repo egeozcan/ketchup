@@ -98,6 +98,9 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
   const rng = new Rng(seed), int = (n: number) => Math.floor(rng.next() * n), pick = <T,>(from: readonly T[]) => from[int(from.length)];
   /** Two times of three, whatever `int` gives: now and then several steps, or a step and undoing it, are recorded together. */
   const its = new Rng(seed + 100), isTime = () => its.next() < 2 / 3;
+  /** Every other step is one that takes long: it waits for a sign, which here is never painted, and is done as the next thing comes. */
+  const longs = new Rng(seed + 200), problems: unknown[] = [];
+  let waited = 0;
   const layers = () => s.app._state.layers as Layer[], any = () => pick(layers()).id, size = () => [s.app._state.documentWidth, s.app._state.documentHeight];
   const some = () => [...new Set(Array.from({ length: 1 + int(3) }, any))];
   const place = (): [number, number] => [int(size()[0]), int(size()[1])];
@@ -171,7 +174,7 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
     image: () => s.ctx().imageCommand(pick(['rotate-left', 'rotate-right', 'flip-horizontal', 'flip-vertical'])),
     size: () => {
       const [w, h] = size(), change = 10 - int(20);
-      expect(s.app._transformDocument({ type: 'canvas', width: w + change, height: h - change, x: int(9), y: -int(9), fill: pick(['white', 'transparent']) })).toBeNull();
+      problems.push(s.app._transformDocument({ type: 'canvas', width: w + change, height: h - change, x: int(9), y: -int(9), fill: pick(['white', 'transparent']) }));
     },
     crop: () => {
       const [w, h] = size();
@@ -195,8 +198,12 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
     try {
       // (A change of size brings the document into view, later than here.)
       Object.assign(s.c, { _zoom: 1, _panX: 0, _panY: 0 });
+      s.app._longWork.from = longs.next() < 0.5 ? 0 : Infinity;
       does[what]();
+      if (s.app._longWork.waiting) waited++;
       s.canvas.finishWork();
+      s.app._longWork.from = Infinity;
+      for (const problem of problems.splice(0)) expect(await problem).toBeNull();
       s.c._syncMask();
       s.c._composite(false);
       for (const { id } of layers()) expect(itemOf(layers(), id), id).not.toBeNull();
@@ -254,5 +261,6 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
   expect(s.canvas.getHistory().length).toBeGreaterThan(20);
   expect(new Set(unseen).size).toBeGreaterThan(2);
   expect(sameAgain).toBeGreaterThan(20);
+  expect(waited).toBeGreaterThanOrEqual(5);
   s.canvas.disconnectedCallback();
 }, 60_000);

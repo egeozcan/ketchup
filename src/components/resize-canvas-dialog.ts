@@ -1,7 +1,7 @@
 import { html, css, svg, type PropertyValues } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
-import { EditorDialog } from './editor-dialog.js';
+import { EditorDialog, type Refusal } from './editor-dialog.js';
 import type { DocumentInfo } from './resize-image-dialog.js';
 import type { DocumentSize } from './document-presets.js';
 import {
@@ -177,11 +177,11 @@ export class ResizeCanvasDialog extends EditorDialog {
   @state() private _fill: 'white' | 'transparent' = 'white';
   /** The last size typed that could be had, which the preview goes on showing. */
   private _shownSize = { width: 1, height: 1 };
-  private _onApply: (change: CanvasChange) => string | null = () => null;
+  private _onApply: (change: CanvasChange) => Refusal = () => null;
   private _previewSize: ResizeObserver | null = null;
 
-  /** Asks; `apply` does it, or returns why it can't, which keeps the dialog open. */
-  show(info: CanvasDocumentInfo, apply: (change: CanvasChange) => string | null) {
+  /** Asks; `apply` does it, or says why it can't, which keeps the dialog open. */
+  show(info: CanvasDocumentInfo, apply: (change: CanvasChange) => Refusal) {
     this._info = info;
     this._onApply = apply;
     this._width = String(info.width);
@@ -209,11 +209,10 @@ export class ResizeCanvasDialog extends EditorDialog {
     }
     const width = Number(this._width), height = Number(this._height);
     const same = width === info.width && height === info.height;
-    this._failure = same ? null : this._onApply({
+    void this._conclude(same ? null : this._onApply({
       type: 'canvas', width, height, fill: this._fill,
       ...anchorOffset(this._anchor, info.width, info.height, width, height),
-    });
-    if (!this._failure) this._close();
+    }));
   }
 
   protected override _close() {
@@ -430,7 +429,7 @@ export class ResizeCanvasDialog extends EditorDialog {
           <span>Part of the drawing will be cut off: ${cut}.</span>
         </p>` : ''}
       </div>
-    `, 'Resize');
+    `, 'Resize', 'Resizing\u2026');
   }
 }
 
