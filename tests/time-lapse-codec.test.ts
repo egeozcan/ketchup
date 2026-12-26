@@ -159,6 +159,32 @@ describe('a frame', () => {
     expect(read).toEqual({ strokes: [], patches: some });
   }, 20_000);
 
+  it('is deflated and inflated a few milliseconds at a time, which makes no difference to its bytes', async () => {
+    const side = 512, rng = new Rng(5), pixels = Uint8ClampedArray.from({ length: 4 * side * side }, (_, i) => (i % 4 === 3 ? 255 : rng.next() * 256));
+    const { patch } = encode(newPicture(side, side), { x: 0, y: 0, w: side, h: side }, pixels, 'whole')!;
+    const pieces: Record<string, number[]> = { CompressionStream: [], DecompressionStream: [] };
+    for (const [name, sizes] of Object.entries(pieces)) {
+      const Native = (globalThis as any)[name];
+      vi.stubGlobal(name, class {
+        constructor(format: string) {
+          const native = new Native(format), counting = new TransformStream({ transform: (piece, controller) => { sizes.push(piece.byteLength); controller.enqueue(piece); } });
+          void counting.readable.pipeTo(native.writable).catch(() => undefined);
+          return { readable: native.readable, writable: counting.writable };
+        }
+      });
+    }
+    try {
+      const { frames: [frame] } = framesIn(new Uint8Array(await packFrame({ strokes: [], patches: [patch] }, 0)));
+      expect((await readFrame(frame, { width: side, height: side })).patches).toEqual([patch]);
+      const most = Object.values(pieces).map(sizes => Math.max(...sizes));
+      expect(most).toEqual([32 * 1024, 256 * 1024]);
+      const whole = new Uint8Array(await (await deflate([await inflate(frame.body, frame.size)])).arrayBuffer());
+      expect(whole.length === frame.body.length && whole.every((byte, i) => byte === frame.body[i])).toBe(true);
+    } finally {
+      installStreams();
+    }
+  });
+
   it('names its lengths and its time first, big endian, so that it can be passed over', async () => {
     const row = new DataView(await packFrame({ strokes: [], patches: [] }, 300));
     // Nothing but what a body begins with: 1, a length, {"strokes":[]} and no patches.

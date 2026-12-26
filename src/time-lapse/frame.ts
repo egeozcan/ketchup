@@ -43,6 +43,8 @@ const HEAD_BYTES = 12;
 const MAX_BODY = 16 * 1024 * 1024;
 /** What deflate makes a byte of at the most, about. */
 const MOST_INFLATED = 1100;
+/** How much is deflated at a time: a few milliseconds of grainy pixels, as nobody waits for a frame, and somebody may be drawing. */
+const PIECE_BYTES = 1 << 15;
 const HAS_ALPHA = 1, IS_EXACT = 2;
 const PATCH_HEAD_BYTES = 13;
 /** How far off a point is taken to be at the most, and how far it reaches, in half pixels: from further away nothing of it shows. */
@@ -63,7 +65,7 @@ export async function packFrame({ strokes, patches }: Frame, ms: number): Promis
   const pixels = patchParts(patches);
   let body = [...strokeParts(strokes), ...pixels];
   if (bodySize(body) > MAX_BODY) body = [...strokeParts([]), ...pixels];
-  const deflated = await (await deflate(body as BlobPart[])).arrayBuffer();
+  const deflated = await (await deflate(body as BlobPart[], undefined, PIECE_BYTES)).arrayBuffer();
   const frame = new Uint8Array(HEAD_BYTES + deflated.byteLength), head = new DataView(frame.buffer);
   [deflated.byteLength, bodySize(body), Math.round(ms)].forEach((n, i) => head.setUint32(4 * i, n));
   frame.set(new Uint8Array(deflated), HEAD_BYTES);
