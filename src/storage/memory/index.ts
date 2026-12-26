@@ -21,7 +21,11 @@ import type {
   BrushTipMeta,
   UserBrushPreset,
   StoredPattern,
+  TimeLapseHeader,
+  TimeLapseRow,
+  TimeLapseStore,
 } from '../types.js';
+import { firstFrames } from '../../time-lapse/frame.js';
 import type { TipMask } from '../../engine/tip-mask.js';
 import { recordsOf, type ProjectContents } from '../../utils/project-contents.js';
 import { createBlobRef } from '../types.js';
@@ -242,6 +246,47 @@ class MemoryBrushStore implements BrushLibraryStore {
   }
 }
 
+class MemoryTimeLapseStore implements TimeLapseStore {
+  /** Rows by record and the frame that they begin with. Copies go in and out, as with the brushes; bytes are written once and never changed. */
+  private _recordings = new Map<string, { header: TimeLapseHeader; rows: Map<number, Map<number, TimeLapseRow>> }>();
+
+  async header(projectId: string): Promise<TimeLapseHeader | null> {
+    const stored = this._recordings.get(projectId);
+    return stored ? structuredClone(stored.header) : null;
+  }
+
+  async headers(): Promise<TimeLapseHeader[]> {
+    return [...this._recordings.values()].map(({ header }) => structuredClone(header));
+  }
+
+  async record(projectId: string, n: number) {
+    const stored = this._recordings.get(projectId), head = stored?.header.records.find(record => record.n === n);
+    return head ? { head: { ...head }, rows: inOrder(stored!.rows.get(n)).map(([, row]) => row) } : null;
+  }
+
+  async write({ header, from, cut, add }: Parameters<TimeLapseStore['write']>[0]): Promise<boolean> {
+    const { projectId } = header, before = this._recordings.get(projectId)?.rows;
+    const rows = new Map([...before ?? []].map(([n, ofRecord]) => [n, new Map(ofRecord)]));
+    for (const { n, frame } of cut) {
+      const ofRecord = rows.get(n), parted = inOrder(ofRecord).filter(([first]) => first < frame).at(-1);
+      const part = parted && await firstFrames(parted[1], frame - parted[0]);
+      if (part) ofRecord!.set(parted[0], part);
+      for (const first of [...ofRecord?.keys() ?? []]) if (first >= frame) ofRecord!.delete(first);
+    }
+    for (const { n, frame, data } of add) rows.set(n, (rows.get(n) ?? new Map()).set(frame, data));
+    // Nothing is waited for from here on.
+    if ((this._recordings.get(projectId)?.header.revision ?? null) !== from) return false;
+    this._recordings.set(projectId, { header: structuredClone(header), rows });
+    return true;
+  }
+
+  async delete(projectId: string): Promise<void> {
+    this._recordings.delete(projectId);
+  }
+}
+
+const inOrder = (rows: Map<number, TimeLapseRow> | undefined): [number, TimeLapseRow][] => [...rows ?? []].sort(([a], [b]) => a - b);
+
 export class MemoryBackend implements StorageBackend {
   readonly blobs: BlobStore;
   readonly projects: ProjectStore;
@@ -249,6 +294,7 @@ export class MemoryBackend implements StorageBackend {
   readonly history: ProjectHistoryStore;
   readonly stamps: StampStore;
   readonly brushes: BrushLibraryStore = new MemoryBrushStore();
+  readonly timeLapses: TimeLapseStore = new MemoryTimeLapseStore();
   /** The same three, for what goes in with the names and dates it has. */
   private _stores: { blobs: MemoryBlobStore; projects: MemoryProjectStore; stamps: MemoryStampStore };
 

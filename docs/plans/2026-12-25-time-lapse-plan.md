@@ -172,14 +172,14 @@ The recording mirrors the history: what stands in it is what the steps that stan
 
 ```ts
 interface StepMark {
-  step: string;     // the first 8 characters of its key
+  step: string;     // the first 8 characters of its key (`stepName`), or '#' and its index where it has none
   n: number;        // the record
   first: number;    // the first frame that has anything of it; one past the last if none has, as nothing of it shows
   last?: number;    // the picture after this frame is the drawing with this step on top; absent if it is in the middle of a frame
 }
-interface Place { n: number; frame: number }   // the first frame that goes; frame 0: all of the record
+interface FramePlace { n: number; frame: number }   // the first frame that goes; frame 0: all of the record
 /** Which frames go and which marks stay, which steps are to be recorded then, and whether the page has to be compared whole for that. `starting`: asked as a recorder starts. */
-function placeOf(marks: StepMark[], now: { applied: string[]; redo: string[]; starting: boolean }): { cut: Place | null; marks: StepMark[]; add: string[]; whole: boolean };
+function placeOf(marks: StepMark[], now: { applied: string[]; redo: string[]; starting: boolean }): { cut: FramePlace | null; marks: StepMark[]; add: string[]; whole: boolean };
 ```
 
 - `applied` and `redo` are the keys of the entries on both sides of the history index, without those of type `selection`. Keys come from `entryKeys: WeakMap<HistoryEntry, string>`: made when first asked for, used by the save in place of the `generateUUID()` it calls now, and filled when history is loaded, with a record's `entryKey` or, where an older build stored none, `#` and its `index`, which is what `historyKeys` goes by there too. So a step has the same key after every reload.
@@ -197,7 +197,7 @@ If a cut leaves no record, one begins with the picture as it is.
 
 So a stroke is one step to add, also the first; Undo is a cut, back to the first picture if need be; undoing the very step that a recording began with has it begin anew without that; undoing a step that shows nothing cuts nothing; Redo records the step again, which costs what a stroke costs, so no frames are kept for it. Steps made with recording off, in Child Mode or missed in a crash are one frame. A cut into a frame that has several strokes takes it off, and those of its steps that stand are recorded again, with their paths. A drawing from a file has a recording without marks and no history, so rule 5 has its page compared once it is on screen and idle (about 0.5 s in slices): whatever the recording lacks is one frame, stored with the next save, and the file needn't say whether the two agree. The first stroke then is a step like any other.
 
-Tried with a model of a drawing, its history, saves and the recorder, 240,000 runs of 60 random steps, undos, redos, trims, pasted pictures put down or called off, reloads, crashes, losses of history, copies opened from files, records made smaller, and recording off, on and in Child Mode: the last picture was always the drawing's, no picture had undone work in it, no frame waited for a step that can't be covered (§3.5), no step after a marked one had the page compared whole, and wherever it wasn't, all that had changed was of the steps to be recorded. Undone work can stay only where the recording's own write failed though the drawing's didn't, the tab died before the next one, and what was undone had been replaced: that looks like steps that fell out of history.
+Tried with a model of a drawing, its history, saves and the recorder (`tests/time-lapse-place.test.ts`, which goes through 2,400 of them each time), 600,000 runs of 60 random steps, undos, redos, trims, pasted pictures put down or called off, reloads, crashes, losses of history, copies opened from files, records made smaller, and recording off, on and in Child Mode: the last picture was always the drawing's, no picture had undone work in it, no frame waited for a step that can't be covered (§3.5), no step after a marked one had the page compared whole, and wherever it wasn't, all that had changed was of the steps to be recorded. Undone work can stay only where the recording's own write failed though the drawing's didn't, the tab died before the next one, and what was undone had been replaced: that looks like steps that fell out of history.
 
 After a cut `last` has to be what it was. Each frame made in this session keeps the values it overwrote (3–4 bytes per changed pixel, the newest within 8 MB together), which puts `last` back in under a millisecond: trying a line ten times costs ten strokes. The frame being made counts as one: a step undone before that is finished takes back what was captured. Beyond those, `last` is decoded from its record, in slices, before the next block is compared. If the record hasn't that picture any more (§3.5, *Full storage*), the next begins with the page captured whole.
 
@@ -214,17 +214,17 @@ interface TimeLapseHeader {                       // 'time-lapses', by projectId
 }
 interface RecordHead { n: number; w: number; h: number; begins: 'start' | 'on' | 'page'; frames: number; bytes: number; ms: number; detail: 'full' | 'half' | 'picture' }
 // 'start': the page captured whole, which what was before, if anything, dissolves into; 'on': the last picture of the record before; 'page': of another size, a cut.
-// `ms` is of the frames after the first picture, which takes 600 ms itself, or none if it began 'on'
+// `ms` is of the frames after the first picture, which takes 600 ms itself, or none if it began 'on' or is the film's first
 // 'time-lapse-frames', by [projectId, n, frame]: { …key, data }, one frame or several end to end, beginning with `frame`
-type Row = ArrayBuffer | Blob;
+type TimeLapseRow = ArrayBuffer | Blob;
 
 interface TimeLapseStore {
   header(projectId: string): Promise<TimeLapseHeader | null>;
   headers(): Promise<TimeLapseHeader[]>;
   /** A record as it is now, head and rows read in one transaction. */
-  record(projectId: string, n: number): Promise<{ head: RecordHead; rows: Row[] } | null>;
+  record(projectId: string, n: number): Promise<{ head: RecordHead; rows: TimeLapseRow[] } | null>;
   /** All of it in one transaction, or in two where storage is full; false, and nothing written, if the stored header hasn't the revision `from`. */
-  write(change: { header: TimeLapseHeader; from: number | null; cut: Place[]; add: { n: number; frame: number; data: Row }[] }): Promise<boolean>;
+  write(change: { header: TimeLapseHeader; from: number | null; cut: FramePlace[]; add: { n: number; frame: number; data: TimeLapseRow }[] }): Promise<boolean>;
   delete(projectId: string): Promise<void>;
 }
 ```
@@ -295,7 +295,7 @@ The prototype made a film of 310 strokes, 30 s at 1080×1080, in 1.14 s with no 
 
 - In `.ketchup`, a project gets `timeLapse: { version: 1, records: [{ …as in the header, blob }] }`, each blob a record's frames end to end (§3.3). No `steps`, as no history goes along either. With it goes the line `{ feature: 'time-lapse', says: 'the time-lapse', essential: false }` in `needs`, which `KNOWN_FEATURES` gets: older builds ask "Without the update these are missing: the time-lapse" and open the rest. `Packing` collects such lines; a file without a recording is byte for byte what it is now. In a backup, a drawing whose own switch is off has `on: false`, also without records, and then needs no line.
 - `ProjectParts` gets `timeLapse: Renamed<StoredTimeLapse, Ref> | null` and `mapBlobRefs` its place (`kind: 'time-lapse'`), so that contents, files, backups and `addProject` have it from one place. `storedContents` and `_liveContents` take it only when asked (`{ timeLapse: true }`), making the blobs from the rows a record at a time.
-- **Only what stands goes along.** `_liveContents` waits for `recorder.settle()`, without a limit as its dialog has a bar, and takes `recorder.source()`, frames in memory included, in the very turn in which it takes the layers: just what the viewer shows, and never ahead of the drawing beside it. `storedContents` takes `standingPart(header, state)`: the rows up to where `placeOf` cuts, given the `historyKeys` and `historyIndex` of the stored state, since a failed write may have left frames there of steps undone since. What a recording lacks of the drawing beside it comes in when the file is opened (§3.4, rule 5), so such a file isn't refused or marked. *Open what can be read* (`_openWhatIsLeft`) takes the recording and its switch along, as a backup does, since nothing leaves the browser there.
+- **Only what stands goes along.** `_liveContents` waits for `recorder.settle()`, without a limit as its dialog has a bar, and takes `recorder.source()`, frames in memory included, in the very turn in which it takes the layers: just what the viewer shows, and never ahead of the drawing beside it. `storedContents` takes `await standingPart(store, header, state)`: the rows up to where `placeOf` cuts, given the `historyKeys` and `historyIndex` of the stored state, since a failed write may have left frames there of steps undone since. What a recording lacks of the drawing beside it comes in when the file is opened (§3.4, rule 5), so such a file isn't refused or marked. *Open what can be read* (`_openWhatIsLeft`) takes the recording and its switch along, as a backup does, since nothing leaves the browser there.
 - A recording from a file has no `on` but that one, so whether the drawing goes on being recorded is the setting's to say here, not the file's.
 - **Reading is untrusting**: `normalizeTimeLapse` takes at most 4096 records with sides of 1–1920, odd ones too; `readFrame` checks each length against what is left, a body of at most 16 MB, boxes within the picture, points up to 8192, `apart` a power of two and `solid` 0 to 100, `symmetry` at most 32 transforms of finite numbers, runs that add up. `checkContents` looks only at sizes and lengths, not at pixels, so opening isn't held up. A record that turns out damaged when it is played ends where the damage is, and the film goes on with the next one's first picture. The person is told in the viewer: "Part of the recording couldn't be read." A recording whose header makes no sense is left out by `withoutParts` ("The time-lapse can't be read.").
 - `tests/version-1.test.ts` and its files stay as they are. A fixture with a recording comes beside them, `version-1-time-lapse.ketchup`, and is as fixed from then on: frames of this version must play for ever, with the same pixels.
@@ -326,7 +326,7 @@ What scales with the document is only what changes all of it. Work after a strok
 **The bounds** (`shorten.ts`, pure on headers, then one `write` per record, in slices when idle and not while the viewer is open). There are two ways to make a record smaller, neither of which is ever done to a drawing's newest one. Records carry their own size, so `Film` needs nothing for this.
 
 - `half` decodes it, averages 2×2 (an odd last row or column with itself) and encodes it again, as two rows; its strokes' paths (x, y and reach) and the offsets of their symmetry's transforms are in pixels of the record too, so they are halved with it: 33% of the size, about a second for 425 strokes. Its frames stay the same in number and order, so marks in it hold, and Undo can cut into it as before.
-- `picture` deletes its frames but the first, which are always whole rows. If the record after it began `'on'`, it begins with `'start'` from then on: the picture it went on from is gone, so it dissolves in rather than have everything in between appear at once. Marks of frames that are gone become ones in the middle of one (`first: 1`, no `last`), so Undo to such a step goes back to that picture, and the page is captured anew.
+- `picture` deletes its frames but the first, which are always whole rows. If the record after it began `'on'`, it begins with `'start'` from then on: the picture it went on from is gone, so it dissolves in rather than have everything in between appear at once. Marks of frames that are gone become ones in the middle of one (`first: 1`, no `last`), so Undo to such a step goes back to that picture, and the page is captured anew. But a mark whose `last` was the record's last frame, where the next one began `'on'`, stands at that one's first picture now, which is the same: `n` of that, `last: 0`, and `first: 0`, or 1 if nothing of the step shows. Else that picture would seem to be from nowhere, and stay when its last step is undone (once in some 40,000 of the model's runs).
 
 What asks for it:
 
