@@ -40,6 +40,25 @@ describe('Slices', () => {
     expect(slices.isOver).toBe(false);
   });
 
+  it('gets as long as the page took for its own things, up to what it may, for work that shows at once', async () => {
+    const slices = new Slices({ most: 24 }), usual = new Slices(), pause = async (ms: number, which: Slices) => {
+      clock += 30;
+      const paused = which.pause();
+      clock += ms;
+      await paused;
+    };
+    for (const [took, until] of [[15, 15], [2, 8], [100, 24]]) {
+      await pause(took, slices);
+      clock += until - 1;
+      expect(slices.isOver).toBe(false);
+      clock += 1;
+      expect(slices.isOver).toBe(true);
+    }
+    await pause(100, usual);
+    clock += 8;
+    expect(usual.isOver).toBe(true);
+  });
+
   it('ends by the signal, before the next slice or in the middle of a pause', async () => {
     const stop = new AbortController(), slices = new Slices({ signal: stop.signal });
     await slices.pause();

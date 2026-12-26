@@ -177,7 +177,7 @@ Being built to `docs/plans/2026-12-25-time-lapse-plan.md`: how a drawing came ab
 - What it takes is `drawCommitted`, drawn as the display draws the drawing, from the same copies or the stack's picture, reduced in `Capture`, and compared with what whoever plays it has (`_last`).
 - `DrawingApp` owns the recorder: `_syncRecorder` alone says when there is one, `_enterProject` ends it before anything of the open drawing is let go of, and each entry's stored `entryKey` is `_entryKey(entry)`, by which the marks name it. It is stored after the drawing (`recorder.store`, at the end of `_save` or by `_storeTimeLapse`), never further than the history stored, and may never fail a save. What leaves a project in good order awaits `_storeBeforeLeaving`, not only the save.
 - A stroke's way is followed by `StrokeOptions.trace`, which draws no random numbers and which nothing may depend on: a stroke with it is byte-identical to one without (`tests/time-lapse-trace.test.ts`).
-- `Film` (`film.ts`) is what the viewer shows and a video is made of, so the two can't differ: the picture at a time is the same however one came there. A stroke grows along its `StrokePath` (`reveal.ts`), everything else dissolves in.
+- `Film` (`film.ts`) is what the viewer shows and a video is made of, so the two can't differ: the picture at a time is the same however one came there. A stroke grows along its `StrokePath` (`reveal.ts`), everything else dissolves in. Under a moving finger the picture may never stand still (0.1 s; 0.3 on a machine a quarter as fast): what opens a record or goes far has to show something on the way, and `pause` between slices.
 
 ### Export
 

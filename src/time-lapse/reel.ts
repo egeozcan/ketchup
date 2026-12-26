@@ -3,13 +3,15 @@
 
 import type { RecordHead, TimeLapseRow } from '../storage/types.js';
 import type { PixelRect } from '../utils/image-diff.js';
-import { Slices } from '../utils/slices.js';
+import type { Slices } from '../utils/slices.js';
 import { bytesOf, framesIn, readFrame, type Frame, type PackedFrame } from './frame.js';
 import { applyPatch, newPicture, type Picture } from './picture-codec.js';
 import { firstPictureMs } from './timeline.js';
 
 /** What all pictures of a film take that are only kept, in bytes: about seven of the largest. */
 const ROOM = 64 * 1024 * 1024;
+/** How many records before and after the one that is played have their first pictures there too. */
+export const REELS_ASIDE = 2;
 /** The fewest frames between two pictures that are kept. */
 const LEAST_BETWEEN = 50;
 /** Frames that are read before anyone asks, up to so many bytes. */
@@ -24,6 +26,8 @@ export interface Spot {
 }
 
 export class Reel {
+  /** Whether nothing that was played of it is see-through anywhere. */
+  isOpaque: boolean;
   /** Pictures as recorded, by the frame that they are after. */
   private _kept = new Map<number, Uint8ClampedArray>();
   private _between: number;
@@ -37,11 +41,10 @@ export class Reel {
 
   /** Null if there is nothing of it left that can be shown. `isWhole` is false if something in it can't be read. */
   static async open(
-    { frames: most }: RecordHead, found: { head: RecordHead; rows: TimeLapseRow[] } | null, isFirst: boolean,
+    { frames: most }: RecordHead, found: { head: RecordHead; rows: TimeLapseRow[] } | null, isFirst: boolean, slices: Slices,
   ): Promise<{ reel: Reel | null; isWhole: boolean }> {
     if (!found) return { reel: null, isWhole: true };
-    // It isn't waited for where another record is on screen.
-    const slices = new Slices({ ms: 4 }), rows: { frames: PackedFrame[]; isWhole: boolean }[] = [];
+    const rows: { frames: PackedFrame[]; isWhole: boolean }[] = [];
     for (const row of found.rows) {
       rows.push(framesIn(await bytesOf(row)));
       await slices.pause();
@@ -49,21 +52,26 @@ export class Reel {
     const packed = rows.flatMap(({ frames }) => frames).slice(0, most), isWhole = rows.every(row => row.isWhole);
     if (packed.length === 0) return { reel: null, isWhole };
     const { w: width, h: height } = found.head, first = newPicture(width, height);
+    let isOpaque = true;
     try {
-      for (const patch of (await readFrame(packed[0], first)).patches) await slices.run(applyPatch(first, patch));
+      for (const patch of (await readFrame(packed[0], first)).patches) {
+        // Alpha that is as foretold is 255 everywhere.
+        if (patch.hasAlpha) isOpaque = false;
+        await slices.run(applyPatch(first, patch));
+      }
     } catch {
       return { reel: null, isWhole: false };
     }
-    return { reel: new Reel(first, packed, found.head.begins === 'start', firstPictureMs(found.head, isFirst)), isWhole };
+    return { reel: new Reel(first, isOpaque, packed, found.head.begins === 'start', firstPictureMs(found.head, isFirst)), isWhole };
   }
 
-  private constructor(private _first: Picture, private _packed: PackedFrame[], private _comesIn: boolean, firstMs: number) {
+  private constructor(private _first: Picture, isOpaque: boolean, private _packed: PackedFrame[], private _comesIn: boolean, firstMs: number) {
+    this.isOpaque = isOpaque;
     this._last = _packed.length - 1;
     let end = 0;
     this._ends = _packed.map(({ ms }, i) => (end += i === 0 ? firstMs : ms));
     this._kept.set(0, _first.data);
-    // The first pictures of the records on both sides are there too.
-    const pictures = Math.max(1, Math.floor(ROOM / _first.data.length) - 3);
+    const pictures = Math.max(1, Math.floor(ROOM / _first.data.length) - (2 * REELS_ASIDE + 1));
     this._between = Math.max(LEAST_BETWEEN, Math.ceil(_packed.length / pictures));
   }
 
@@ -121,6 +129,7 @@ export class Reel {
 
   /** Notes what the frame changed, and keeps the picture after it if it is time for one. */
   played(n: number, { patches }: Frame, picture: Picture) {
+    if (patches.some(({ hasAlpha }) => hasAlpha)) this.isOpaque = false;
     if (!this._changes.has(n)) this._changes.set(n, patches.map(({ x, y, w, h }) => ({ x, y, w, h })));
     if (n % this._between === 0 && !this._kept.has(n)) this._kept.set(n, picture.data.slice());
   }

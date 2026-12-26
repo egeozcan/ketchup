@@ -34,6 +34,8 @@ export interface SliceOptions {
   inOneGo?: boolean;
   /** How long a slice is, for work that nobody waits for beside something that moves. */
   ms?: number;
+  /** How long one may get where the page takes longer than that for its own things in between: for work that shows at once, which has half of the time then. */
+  most?: number;
 }
 
 /** What long work asks between its steps whether it is time to let the page have its turn. */
@@ -44,8 +46,9 @@ export class Slices {
     this._until = this._end();
   }
 
-  private _end(): number {
-    return this._options.inOneGo ? Infinity : performance.now() + (this._options.ms ?? SLICE_MS);
+  private _end(paused = 0): number {
+    const { inOneGo, ms = SLICE_MS, most = 0 } = this._options;
+    return inOneGo ? Infinity : performance.now() + Math.max(ms, Math.min(paused, most));
   }
 
   /** Whether the next pause will be one. */
@@ -58,9 +61,10 @@ export class Slices {
     const { signal } = this._options;
     signal?.throwIfAborted();
     if (!this.isOver) return;
+    const from = performance.now();
     await new Promise<void>(goOn => { inNextTask(goOn); });
     signal?.throwIfAborted();
-    this._until = this._end();
+    this._until = this._end(performance.now() - from);
   }
 
   /** Runs a job that yields every few milliseconds to its end. */

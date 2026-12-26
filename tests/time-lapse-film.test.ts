@@ -184,6 +184,20 @@ describe('Film', () => {
     }
   });
 
+  it('has nothing of the background in a page until something is see-through, and all of it then', async () => {
+    const recording = new Recording(), all = { x: 0, y: 0, w: 70, h: 66 };
+    await recording.begin('start', 70, 66, () => WHITE);
+    await recording.frame(all, (x, y, was) => (x < y ? RED : was));
+    await recording.frame(all, (x, y, was) => (x > 60 && y > 40 ? [10, 20, 30, 100] : was));
+    await recording.frame(all, (x, y, was) => (y < 9 ? INK : was));
+    const { film } = filmOf(recording, { background: 0 }), { start, end } = timesOf(recording).get('record 0')!, then = (frame: number) => start + (end - start) * frame / 3 - 1e-6;
+    const isAsRecorded = (frame: number) => off(film.picture.data, onBackground(recording.pictures.get(`1/${frame}`)!, 0)) <= 1;
+    for (const [frame, isSeeThrough] of [[1, false], [2, true], [3, true], [1, true], [2, true]] as const) {
+      await film.seek(then(frame));
+      expect([isAsRecorded(frame), film.isSeeThrough], `frame ${frame}`).toEqual([true, isSeeThrough]);
+    }
+  });
+
   it('goes over into a record that goes on from the one before without a change', async () => {
     const recording = new Recording(), rng = new Rng(1), noise: Paint = () => [rng.next() * 256, rng.next() * 256, rng.next() * 256, rng.next() * 256];
     await recording.begin('start', 30, 30, noise);
@@ -403,6 +417,34 @@ describe('Film', () => {
       await film.seek(film.length);
       film.advance(1);
       expect(film.time).toBe(film.length);
+    });
+
+    it('goes on with what is on screen, in the direction it was asked for, while another record is opened', async () => {
+      const recording = await longOne(3), opens = new Map<number, () => void>(), { starts } = timeline(recording.records, null);
+      const source = { records: recording.records, record: async (n: number) => { await new Promise<void>(resolve => { opens.set(n, resolve); }); return recording.record(n); } };
+      const { film, shown } = filmOf(source), aWhile = () => new Promise(resolve => setTimeout(resolve, 40));
+      const is = (n: number, frame: number) => same(film.picture.data, recording.pictures.get(`${n}/${frame}`)!);
+      const first = film.seek(starts[0]);
+      await aWhile();
+      opens.get(1)!();
+      await first;
+      expect(is(1, 0)).toBe(true);
+      shown.length = 0;
+      const there = film.seek(starts[2] + 1);
+      await aWhile();
+      expect([is(1, 160), shown.length > 0]).toEqual([true, true]);
+      opens.get(3)!();
+      await there;
+      expect(is(1, 160)).toBe(false);
+      shown.length = 0;
+      const back = film.seek(starts[1] + 1);
+      await aWhile();
+      expect([is(3, 0), shown.length > 0]).toEqual([true, true]);
+      opens.get(2)!();
+      await back;
+      const { film: other } = filmOf(recording);
+      await other.seek(starts[1] + 1);
+      expect(same(film.picture.data, other.picture.data)).toBe(true);
     });
 
     it('stays where it is as it is made longer or shorter, and ends for good as it is closed', async () => {

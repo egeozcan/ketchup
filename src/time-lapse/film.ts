@@ -8,10 +8,10 @@
 
 import type { RecordHead, TimeLapseRow } from '../storage/types.js';
 import { unionRect, type PixelRect } from '../utils/image-diff.js';
-import { Slices } from '../utils/slices.js';
+import { Slices, type SliceOptions } from '../utils/slices.js';
 import { PageFit } from './page-fit.js';
 import { applyPatch, crop, newPicture, paste, type Picture } from './picture-codec.js';
-import { Reel, type Spot } from './reel.js';
+import { REELS_ASIDE, Reel, type Spot } from './reel.js';
 import { Reveal } from './reveal.js';
 import { timeline, type Timeline } from './timeline.js';
 
@@ -45,6 +45,17 @@ const TILE = 64;
 const PIXELS_AT_ONCE = 1 << 18;
 const FINISHED = -1;
 
+/** How long the page is kept from other things at a time for what is to be seen, and to open a record ahead of time, beside a film that plays. */
+const AT_ONCE: SliceOptions = { ms: 8, most: 24 }, AHEAD: SliceOptions = { ms: 4 };
+
+/** A record that is opened, or was. */
+interface Opening {
+  /** Null if nothing is left of it. */
+  reel: Promise<Reel | null>;
+  isDone: boolean;
+  pace: SliceOptions;
+}
+
 /** One whole picture that comes in the place of another. */
 interface Crossing {
   /** The record that it is the first picture of, or FINISHED. */
@@ -59,6 +70,8 @@ export class Film {
   readonly picture: Picture;
   /** Whether something of the recording can't be read. */
   isDamaged = false;
+  /** Whether the background showed through anything recorded that has been on screen. */
+  isSeeThrough = false;
   private _timeline: Timeline;
   /** The time that was asked for last, and the last that was reached. */
   private _wanted = 0;
@@ -66,9 +79,9 @@ export class Film {
   private _isWorking = false;
   private _isClosed = false;
   private _waiting: (() => void)[] = [];
-  private _slices = new Slices();
-  /** By their place in the source; null for one that nothing is left of. */
-  private _reels = new Map<number, Promise<Reel | null>>();
+  private _slices = new Slices(AT_ONCE);
+  /** By their place in the source. */
+  private _reels = new Map<number, Opening>();
   /** The record that is played, how many of its frames are in, and the last of them where it is only partly. */
   private _record = -1;
   private _reel: Reel | null = null;
@@ -143,7 +156,7 @@ export class Film {
 
   private async _work() {
     this._isWorking = true;
-    this._slices = new Slices();
+    this._slices = new Slices(AT_ONCE);
     try {
       while (!this._isClosed) {
         const time = this._wanted;
@@ -172,11 +185,22 @@ export class Film {
     const { starts, end } = this._timeline, isEnd = time >= end;
     let asked = isEnd ? starts.length - 1 : Math.min(0, starts.length - 1);
     if (!isEnd) while (asked + 1 < starts.length && starts[asked + 1] <= time) asked++;
+    if (this._reel && asked >= 0 && asked !== this._record) {
+      const opening = this._opening(asked), isAhead = asked > this._record;
+      Object.assign(opening.pace, AT_ONCE);
+      // The one that is on screen goes on that way until then.
+      if (!opening.isDone && !(this._crossing && isAhead)) {
+        await this._play(this._record, this._reel, isAhead ? this._reel.end : { frame: 0, share: 1 }, () => this._wanted !== time || opening.isDone);
+        await this._lay();
+        this._show();
+        if (this._wanted !== time) return false;
+      }
+    }
     const nearest = await this._upTo(asked) ?? await this._after(asked), { last } = this._options;
     if (nearest && !(isEnd && this._crossing?.into === FINISHED)) {
       const { n, reel } = nearest, span = (starts[n + 1] ?? end) - starts[n];
       const spot = n > asked ? { frame: 0, share: 1 } : isEnd || n < asked || span === 0 ? reel.end : reel.at(Math.max(0, time - starts[n]) / span, span);
-      if (!await this._goTo(n, reel, spot, time)) return false;
+      if (!await this._goTo(n, reel, spot, () => this._wanted !== time)) return false;
     }
     if (isEnd && last) {
       if (this._crossing?.into !== FINISHED) {
@@ -188,7 +212,7 @@ export class Film {
     return true;
   }
 
-  private async _goTo(n: number, reel: Reel, spot: Spot, time: number): Promise<boolean> {
+  private async _goTo(n: number, reel: Reel, spot: Spot, isOver: () => boolean): Promise<boolean> {
     if (spot.frame === 0 && spot.share < 1) {
       if (this._crossing?.into === n) {
         await this._cross(spot.share);
@@ -197,7 +221,7 @@ export class Film {
       const before = await this._upTo(n - 1);
       if (before) {
         // The way to a picture that comes in the place of another leads by that.
-        if (!await this._play(before.n, before.reel, before.reel.end, time)) return false;
+        if (!await this._play(before.n, before.reel, before.reel.end, isOver)) return false;
         await this._lay();
         const from = this.picture.data.slice();
         this._enter(n, reel);
@@ -206,13 +230,13 @@ export class Film {
         await this._cross(spot.share);
         return true;
       }
-      return this._play(n, reel, { frame: 0, share: 1 }, time);
+      return this._play(n, reel, { frame: 0, share: 1 }, isOver);
     }
-    return this._play(n, reel, spot, time);
+    return this._play(n, reel, spot, isOver);
   }
 
-  /** Goes through the frames of a record up to there, or until another time is asked for. */
-  private async _play(n: number, reel: Reel, { frame, share }: Spot, time: number): Promise<boolean> {
+  /** Goes through the frames of a record up to there, or as far as it comes until that `isOver`. */
+  private async _play(n: number, reel: Reel, { frame, share }: Spot, isOver: () => boolean): Promise<boolean> {
     if (this._crossing) this._endCrossing();
     if (this._reel !== reel) this._enter(n, reel);
     if (this._reveal && this._done === frame && share < 1) {
@@ -251,7 +275,7 @@ export class Film {
         this._showTime = this._shownAt - now;
       }
       await this._slices.pause();
-      if (this._wanted !== time || this._isClosed) return false;
+      if (isOver() || this._isClosed) return false;
     }
     return share === 1 || this._begin(reel, share);
   }
@@ -269,7 +293,7 @@ export class Film {
     for (const patch of next.patches) await this._slices.run(applyPatch(this._recorded, patch));
     reel.played(++this._done, next, this._recorded);
     if (!box || !from) return true;
-    layOn(this._recorded, this._page, box, this._options.background);
+    this._layOn(box);
     const to = crop(this._page, box);
     paste(this._page, box, from);
     const reveal = new Reveal(this._page, { box, from, to }, next.strokes, reel.ms(this._done));
@@ -288,8 +312,8 @@ export class Film {
     this._done = 0;
     this._reveal = null;
     this._isGoingBack = false;
-    // The others' first pictures take room. Whoever goes on this way finds the next there.
-    for (const other of this._reels.keys()) if (Math.abs(other - n) > 1) this._reels.delete(other);
+    // The others' first pictures take room. Whoever goes on this way finds the next there, and whoever turns round those that were passed.
+    for (const other of this._reels.keys()) if (Math.abs(other - n) > REELS_ASIDE) this._reels.delete(other);
     this._openAhead(next);
     if (this._recorded.width !== width || this._recorded.height !== height) this._recorded = newPicture(width, height);
     reel.copyFirst(this._recorded);
@@ -316,12 +340,20 @@ export class Film {
   private async _lay() {
     const { width, height } = this._page, across = Math.ceil(width / TILE);
     for (const square of this._stale) {
-      const x = square % across * TILE, y = Math.floor(square / across) * TILE, rect = { x, y, w: Math.min(TILE, width - x), h: Math.min(TILE, height - y) };
-      layOn(this._recorded, this._page, rect, this._options.background);
+      // With those to the right of it.
+      let squares = 1;
+      while ((square + squares) % across && this._stale.delete(square + squares)) squares++;
+      const x = square % across * TILE, y = Math.floor(square / across) * TILE, rect = { x, y, w: Math.min(squares * TILE, width - x), h: Math.min(TILE, height - y) };
+      this._layOn(rect);
       this._isOther(rect);
       if (this._slices.isOver) await this._slices.pause();
     }
     this._stale.clear();
+  }
+
+  private _layOn(rect: PixelRect) {
+    if (this._reel!.isOpaque) copy(this._recorded, this._page, rect);
+    else if (layOn(this._recorded, this._page, rect, this._options.background)) this.isSeeThrough = true;
   }
 
   /** Part of the page is another now: so is that of the picture where it is. */
@@ -382,13 +414,19 @@ export class Film {
   }
 
   private _open(n: number): Promise<Reel | null> {
+    return this._opening(n).reel;
+  }
+
+  private _opening(n: number): Opening {
     let opening = this._reels.get(n);
     if (!opening) {
-      const head = this._source.records[n];
-      opening = this._source.record(head.n).then(found => Reel.open(head, found, n === 0)).catch(() => ({ reel: null, isWhole: false })).then(({ reel, isWhole }) => {
+      const head = this._source.records[n], pace = { ...AHEAD };
+      const reel = this._source.record(head.n).then(found => Reel.open(head, found, n === 0, new Slices(pace))).catch(() => ({ reel: null, isWhole: false })).then(({ reel, isWhole }) => {
         if (!isWhole) this.isDamaged = true;
+        opening!.isDone = true;
         return reel;
       });
+      opening = { reel, isDone: false, pace };
       this._reels.set(n, opening);
     }
     return opening;
@@ -400,8 +438,20 @@ function fill({ data }: Picture, background: number) {
   for (let i = 3; i < data.length; i += 4) data[i] = 255;
 }
 
-function layOn(recorded: Picture, page: Picture, { x, y, w, h }: PixelRect, background: number) {
+/** A picture on a background, opaque, and whether that shows through it anywhere. */
+export function onBackground(picture: Picture, background: FilmOptions['background']): { picture: Picture; isSeeThrough: boolean } {
+  const page = newPicture(picture.width, picture.height);
+  return { picture: page, isSeeThrough: layOn(picture, page, { x: 0, y: 0, w: page.width, h: page.height }, background) };
+}
+
+function copy({ data, width }: Picture, to: Picture, { x, y, w, h }: PixelRect) {
+  for (let row = 0, at = (y * width + x) * 4; row < h; row++, at += 4 * width) to.data.set(data.subarray(at, at + 4 * w), at);
+}
+
+/** Lays a part of a picture on the background; whether that shows through. */
+function layOn(recorded: Picture, page: Picture, { x, y, w, h }: PixelRect, background: number): boolean {
   const { data, width } = recorded, to = page.data, whole = new Uint32Array(data.buffer), toWhole = new Uint32Array(to.buffer);
+  let isSeeThrough = false;
   for (let row = y; row < y + h; row++) {
     for (let n = row * width + x, end = n + w, i = 4 * n; n < end; n++, i += 4) {
       const alpha = data[i + 3], rest = background * (255 - alpha);
@@ -409,10 +459,12 @@ function layOn(recorded: Picture, page: Picture, { x, y, w, h }: PixelRect, back
         toWhole[n] = whole[n];
         continue;
       }
+      isSeeThrough = true;
       to[i] = (data[i] * alpha + rest) / 255;
       to[i + 1] = (data[i + 1] * alpha + rest) / 255;
       to[i + 2] = (data[i + 2] * alpha + rest) / 255;
       to[i + 3] = 255;
     }
   }
+  return isSeeThrough;
 }
