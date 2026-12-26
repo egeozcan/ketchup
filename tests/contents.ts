@@ -106,7 +106,7 @@ export async function everything(): Promise<ProjectContents> {
     state: {
       ...contents.state, toolSettings: toolSettingsRecord(tools), activeLayerId: 'small', activeBeforeChild: 'twin',
       selection: await storeMask(run(soften(oval(100), 6, 'empty')), blobs), layersPanelOpen: false,
-      zoom: 0.5, panX: -30.5, panY: 12, viewportWidth: 1280, viewportHeight: 800,
+      zoom: 0.5, panX: -30.5, panY: 12, viewTurn: { angle: -17.5, mirrored: true, panX: 610.25, panY: 41 }, viewportWidth: 1280, viewportHeight: 800,
     },
   });
 }

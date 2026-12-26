@@ -16,6 +16,7 @@ import { MAX_DOCUMENT_SIDE } from '../utils/document-transform.js';
 import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
 import { MAX_NAME_LENGTH, MAX_STAMPS, type ProjectContents, type ProjectParts } from '../utils/project-contents.js';
 import { maskBlocks } from '../utils/storage-serialization.js';
+import { MAX_PAN, viewTurnOf } from '../utils/stored-view.js';
 import { toolSettingsRecord, toolsFromRecord } from '../utils/tool-settings-record.js';
 import { generateUUID } from '../utils/uuid.js';
 import { DAMAGED, FileProblem } from './file-problem.js';
@@ -25,8 +26,6 @@ export const MAX_LAYERS = 1000;
 const MAX_ID_LENGTH = 64;
 /** What a layer or an adjustment may hold, as text, that this build knows nothing of. */
 const MAX_UNKNOWN_LENGTH = 1 << 20;
-/** Of a view that is so far off, nothing can be told but that it shows nothing. */
-const MAX_PAN = 1e7;
 
 type Given = Record<string, unknown>;
 /** Names of blobs are places in the file's list of them here. */
@@ -143,11 +142,13 @@ function layerOf(given: Given, i: number, id: string, parent: string | undefined
   };
 }
 
-/** The view, whole or not at all: with a part of it nothing could be shown. */
-function viewOf({ zoom, panX, panY, viewportWidth, viewportHeight }: Given): Pick<StateInFile, 'zoom' | 'panX' | 'panY' | 'viewportWidth' | 'viewportHeight'> {
+/** The view, whole or not at all: with a part of it nothing could be shown. (But for how the page lies in it: without that it is upright.) */
+function viewOf({ zoom, panX, panY, viewTurn, viewportWidth, viewportHeight }: Given): Pick<StateInFile, 'zoom' | 'panX' | 'panY' | 'viewTurn' | 'viewportWidth' | 'viewportHeight'> {
   if (!(isIn(zoom, 1e-6, 1e3) && isIn(panX, -MAX_PAN, MAX_PAN) && isIn(panY, -MAX_PAN, MAX_PAN))) return {};
+  const turn = viewTurnOf(viewTurn);
   return {
     zoom, panX, panY,
+    ...(turn ? { viewTurn: turn } : {}),
     ...(isIn(viewportWidth, 0, MAX_PAN) && isIn(viewportHeight, 0, MAX_PAN) ? { viewportWidth, viewportHeight } : {}),
   };
 }

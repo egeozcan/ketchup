@@ -67,6 +67,7 @@ import { normalizeSelectOptions, type SelectMode, type SelectOptions } from '../
 import { NO_SYMMETRY, normalizeSymmetry, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
 import { restoreSymmetry, symmetryChange, transformSymmetry, turnedMode } from '../utils/document-symmetry.js';
 import { DoublePresses } from '../utils/double-press.js';
+import { viewOfRecord, viewRecord } from '../utils/stored-view.js';
 import { sameView, uprightView, zoomAbout, type View } from '../utils/view.js';
 import { SYMMETRY_SHORTCUT, usesSymmetry } from './symmetry-overlay.js';
 import './app-toolbar.js';
@@ -2454,8 +2455,6 @@ export class DrawingApp extends LitElement {
   /** What is recorded of the project beside its layers, what is selected and history. */
   private _stateRecord(): Omit<StoredState, 'layers' | 'selection'> {
     const { documentWidth, documentHeight, activeLayerId, layersPanelOpen } = this._state;
-    const { zoom, panX, panY } = this.canvas?.getViewport() ?? { zoom: 1, panX: 0, panY: 0 };
-    const size = this.canvas?.getViewportSize() ?? null;
     return {
       toolSettings: toolSettingsRecord(this._state),
       canvasWidth: documentWidth,
@@ -2463,9 +2462,7 @@ export class DrawingApp extends LitElement {
       activeLayerId,
       ...(this._activeBeforeChild !== null ? { activeBeforeChild: this._activeBeforeChild } : {}),
       layersPanelOpen: this._desktopLayersPanelOpen ?? layersPanelOpen,
-      zoom, panX, panY,
-      viewportWidth: size?.width,
-      viewportHeight: size?.height,
+      ...viewRecord(this.canvas?.getViewport() ?? uprightView(1, 0, 0), this.canvas?.getViewportSize() ?? null),
     };
   }
 
@@ -3943,14 +3940,15 @@ export class DrawingApp extends LitElement {
     // Loaded after all: what is stored is in, and saves go on over it.
     if (this._unsavableProjectId === projectId) this._unsavableProjectId = null;
     // Restore saved viewport or fall back to centering for legacy records
+    const view = viewOfRecord(record);
     if (this._state.childMode) {
       // The whole of it always; the canvas also sees to that as its layout settles.
       this.canvas?.showWholeDocument();
-    } else if (record.zoom != null && record.panX != null && record.panY != null) {
+    } else if (view) {
       const savedSize = record.viewportWidth != null && record.viewportHeight != null
         ? { width: record.viewportWidth, height: record.viewportHeight }
         : undefined;
-      this.canvas?.restoreViewport(uprightView(record.zoom, record.panX, record.panY), savedSize);
+      this.canvas?.restoreViewport(view, savedSize);
     } else {
       this.canvas?.resetView();
     }
@@ -5723,7 +5721,7 @@ export class DrawingApp extends LitElement {
    * without recent stamps leaves the person those there are.
    */
   private async _forHost({ meta, state, ...contents }: ProjectContents, name = meta.name, previous: StorageProjectMeta | null): Promise<ProjectContents> {
-    const { zoom: _zoom, panX: _x, panY: _y, viewportWidth: _width, viewportHeight: _height, activeBeforeChild, ...rest } = state;
+    const { zoom: _zoom, panX: _x, panY: _y, viewTurn: _turn, viewportWidth: _width, viewportHeight: _height, activeBeforeChild, ...rest } = state;
     const held = new HeldBlobs(), carries = this.embedded && previous !== null && contents.stamps.length === 0;
     const stamps = carries ? (await this._stampsOf(previous.id, held)).stamps : contents.stamps;
     return {

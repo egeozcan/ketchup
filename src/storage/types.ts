@@ -275,9 +275,20 @@ export interface ProjectStateRecord {
   zoom?: number;
   panX?: number;
   panY?: number;
+  /** Only while the page is turned or mirrored; `zoom`, `panX` and `panY` are then an upright view, for builds without it. */
+  viewTurn?: StoredViewTurn;
   /** Display size the viewport was saved at, used to detect a different screen on load. */
   viewportWidth?: number;
   viewportHeight?: number;
+}
+
+/** How the page lies in the view, and where its origin is then. */
+export interface StoredViewTurn {
+  /** Degrees clockwise. */
+  angle: number;
+  mirrored: boolean;
+  panX: number;
+  panY: number;
 }
 
 export interface ProjectHistoryRecord {

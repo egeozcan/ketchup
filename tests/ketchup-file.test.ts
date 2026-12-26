@@ -107,7 +107,7 @@ describe('a project with everything there is', () => {
     type Known = Record<keyof Required<ProjectContents['state']>, true>;
     const known = {
       activeBeforeChild: true, activeLayerId: true, canvasHeight: true, canvasWidth: true, layers: true, layersPanelOpen: true,
-      panX: true, panY: true, selection: true, toolSettings: true, viewportHeight: true, viewportWidth: true, zoom: true,
+      panX: true, panY: true, selection: true, toolSettings: true, viewportHeight: true, viewportWidth: true, viewTurn: true, zoom: true,
     } satisfies Known; // one more doesn't compile
     expect(fields(state)).toBe(fields(known));
     expect([...new Set(state.layers.flatMap(layer => Object.keys(layer)))].sort()).toEqual([
@@ -292,6 +292,25 @@ describe('what stands in a manifest', () => {
     expect([state.selection, state.zoom, state.panX]).toEqual([undefined, undefined, undefined]);
     expect(state.toolSettings).toMatchObject({ strokeColor: '#000000', fillColor: '#ff0000', activeTool: 'pencil', fontFamily: 'sans-serif', stampSize: 1600 });
     expect(JSON.stringify(state)).not.toContain('example.com');
+  });
+
+  it('has a page whose angle can\u2019t be read lie upright, where it was', async () => {
+    const turned = async (viewTurn: unknown) => {
+      const { contents: { state } } = await open(await changed(p => Object.assign(p.state, { zoom: 2, panX: -5, panY: 7, viewportWidth: 300, viewportHeight: 200, viewTurn })));
+      expect(state).toMatchObject({ zoom: 2, panX: -5, panY: 7, viewportWidth: 300, viewportHeight: 200 });
+      return 'viewTurn' in state ? state.viewTurn : 'none';
+    };
+    const sound = { angle: 17.25, mirrored: false, panX: 40, panY: -3 };
+    expect(await turned(sound)).toEqual(sound);
+    expect(await turned({ ...sound, angle: 377.25, more: 1 })).toEqual(sound);
+    expect(await turned({ ...sound, angle: 0, mirrored: true })).toEqual({ ...sound, angle: 0, mirrored: true });
+    for (const odd of [
+      undefined, null, 17, [17], 'x', {}, { ...sound, angle: '17' }, { ...sound, angle: null }, { ...sound, mirrored: 1 }, { ...sound, panX: 1e9 },
+      { ...sound, panY: undefined }, { ...sound, angle: 360 }, // which is upright
+    ]) expect(await turned(odd), JSON.stringify(odd)).toBe('none');
+    // Without a view there is none to turn.
+    const { contents: { state } } = await open(await changed(p => Object.assign(p.state, { zoom: 'x', panX: 1, panY: 1, viewTurn: sound })));
+    expect('viewTurn' in state).toBe(false);
   });
 
   it('keeps what it doesn\u2019t know of a layer, a megabyte at most', async () => {
