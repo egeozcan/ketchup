@@ -1,3 +1,5 @@
+import { onPage, type View } from './view.js';
+
 export interface PointerPressureInput {
   pointerType: string;
   pressure: number;
@@ -56,4 +58,23 @@ export function pointerTilt(input: PointerTiltInput): { tiltX: number; tiltY: nu
 export function pointerTwist(input: { pointerType: string; twist?: number }): number {
   if (input.pointerType !== 'pen' || !Number.isFinite(input.twist)) return 0;
   return ((input.twist! % 360) + 360) % 360;
+}
+
+/** The most a tilt says, in degrees: at a right angle its tangent has no end. */
+const MAX_TILT = 89.9;
+
+/**
+ * How a pen leans over the page and is turned on it, whose tilt is the hand's
+ * on the screen. The two tilts are angles whose tangents make the vector it
+ * leans by, so that is what is turned back, not the degrees.
+ */
+export function penOnPage(
+  input: PointerTiltInput & { twist?: number }, view: Pick<View, 'angle' | 'mirrored'>,
+): { tiltX: number; tiltY: number; twist: number } {
+  const { tiltX, tiltY } = pointerTilt(input), twist = pointerTwist(input);
+  if (input.pointerType !== 'pen' || (view.angle === 0 && !view.mirrored)) return { tiltX, tiltY, twist };
+  const lean = (degrees: number) => Math.tan(Math.max(-MAX_TILT, Math.min(MAX_TILT, degrees)) * Math.PI / 180);
+  const degrees = (tangent: number) => Math.atan(tangent) * 180 / Math.PI;
+  const { x, y } = onPage(view, { x: lean(tiltX), y: lean(tiltY) }), turned = twist - view.angle;
+  return { tiltX: degrees(x), tiltY: degrees(y), twist: (((view.mirrored ? -turned : turned) % 360) + 360) % 360 };
 }

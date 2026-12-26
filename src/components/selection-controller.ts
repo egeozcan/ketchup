@@ -19,6 +19,7 @@ import {
 import { WORKING, type EdgeCommand } from './selection-commands.js';
 import { SelectionJobs } from './selection-jobs.js';
 import { SELECT_CURSORS } from './selection-cursors.js';
+import { applyView, toDocument, toView } from '../utils/view.js';
 
 /** How long a message stays on the chip. */
 const MESSAGE_MS = 5000;
@@ -244,8 +245,8 @@ export class SelectionController {
 
   /** The handles that show, for what must keep off them. */
   grips(): Grip[] {
-    const corners = this._corners(), { zoom, panX, panY } = this._host.view();
-    return corners ? gripsOf(corners, this._config(), zoom, { x: panX, y: panY }) : [];
+    const corners = this._corners();
+    return corners ? gripsOf(corners, this._config(), this._host.view()) : [];
   }
 
   /** What is drawn depends on this besides the drag under way, whose moves draw it anyway; '' when nothing is. */
@@ -253,7 +254,7 @@ export class SelectionController {
     const corners = this._corners(), shape = this._press?.dragging && this._press.meaning === 'draw';
     if (!corners && !shape && !this._polygon) return '';
     const v = this._host.view();
-    return [v.zoom, v.panX, v.panY, v.width, v.height, this.touchHandles, corners?.map(c => `${c.x} ${c.y}`)].join();
+    return [v.zoom, v.panX, v.panY, v.angle, v.mirrored, v.width, v.height, this.touchHandles, corners?.map(c => `${c.x} ${c.y}`)].join();
   }
 
   /** Draws the handles, or the shape under way, on `ctx`, which is in view pixels. */
@@ -261,8 +262,7 @@ export class SelectionController {
     const corners = this._corners(), v = this._host.view();
     if (corners) {
       ctx.save();
-      ctx.translate(v.panX, v.panY);
-      ctx.scale(v.zoom, v.zoom);
+      applyView(ctx, v);
       if (!this._host.selection()!.solid) {
         // The box the handles are on, where the outline doesn't run along it.
         ctx.strokeStyle = 'rgba(74, 144, 217, 0.7)';
@@ -280,9 +280,8 @@ export class SelectionController {
     if (p.shape !== 'rectangle' && p.shape !== 'ellipse') return;
     const box = this._box(p);
     if (!box) return;
-    const { x, y } = this._toView(box), shown = { x, y, w: box.w * v.zoom, h: box.h * v.zoom };
-    if (p.shape === 'ellipse') drawSelectionEllipse(ctx, shown);
-    else drawSelectionBox(ctx, shown);
+    if (p.shape === 'ellipse') drawSelectionEllipse(ctx, box, v);
+    else drawSelectionBox(ctx, box, v);
     drawPointerLabel(ctx, `${box.w} \u00d7 ${box.h}`, p.at, p.touch, v.width, v.height);
   }
 
@@ -309,22 +308,16 @@ export class SelectionController {
       case 'rotate': return p ? 'grabbing' : 'grab';
       default: {
         const corners = this._corners();
-        return corners ? getHandleCursor(meaning, corners) : drawing();
+        return corners ? getHandleCursor(meaning, corners, this._host.view()) : drawing();
       }
     }
   }
 
   // ── Presses ───────────────────────────────────────────────
 
-  private _toDocument(at: Point): Point {
-    const v = this._host.view();
-    return { x: (at.x - v.panX) / v.zoom, y: (at.y - v.panY) / v.zoom };
-  }
+  private _toDocument(at: Point): Point { return toDocument(this._host.view(), at); }
 
-  private _toView(at: Point): Point {
-    const v = this._host.view();
-    return { x: at.x * v.zoom + v.panX, y: at.y * v.zoom + v.panY };
-  }
+  private _toView(at: Point): Point { return toView(this._host.view(), at); }
 
   /** What a press here will do when dragged. */
   private _meaningOf(at: Point, modifiers: TransformModifiers): Meaning {
@@ -640,8 +633,8 @@ export class SelectionController {
 
   /** Has the outline of a mask ready with it: it is drawn as soon as that is selected. */
   private *_withOutline(making: Generator<void, Mask>): Generator<void, Mask> {
-    const { zoom } = this._host.view(), mask = yield* making;
-    yield* prepareOutline(mask, zoom);
+    const view = this._host.view(), mask = yield* making;
+    yield* prepareOutline(mask, view);
     return mask;
   }
 

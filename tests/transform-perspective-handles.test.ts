@@ -7,6 +7,7 @@ import {
 import { HANDLE_CONFIG_DESKTOP, HANDLE_CONFIG_TOUCH } from '../src/transform/transform-types.ts';
 import { attachCanvasElements, makeCanvas, makeLayer, makeState } from './helpers.ts';
 import type { Point } from '../src/types.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 const none = { shift: false, ctrl: false, alt: false };
 const ctrl = { shift: false, ctrl: true, alt: false };
@@ -15,7 +16,7 @@ function makeManager() {
   // A 100×80 float at the document's origin, at zoom 1, in from the screen's
   // edges so ✓/✗ sit at their usual place.
   return new TransformManager(
-    new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(400, 400), 1, { x: 100, y: 100 },
+    new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(400, 400), uprightView(1, 100, 100),
   );
 }
 
@@ -288,7 +289,7 @@ describe('perspective corners', () => {
 
   it('leaves a middle to move a float by when it is small on screen', () => {
     for (const touch of [false, true]) {
-      const tm = new TransformManager(new ImageData(12, 12), { x: 0, y: 0, w: 12, h: 12 }, makeCanvas(300, 300), 1, { x: 0, y: 0 });
+      const tm = new TransformManager(new ImageData(12, 12), { x: 0, y: 0, w: 12, h: 12 }, makeCanvas(300, 300), uprightView(1, 0, 0));
       tm.setTouchMode(touch);
       tm.onPointerDown({ x: 6, y: 6 }, none);
       expect((tm as any)._interaction.type, touch ? 'touch' : 'mouse').toBe('moving');
@@ -303,7 +304,7 @@ describe('perspective corners', () => {
   });
 
   it('outlines a quarter-turned float where its pixels land, so its bounds are its size', () => {
-    const tm = new TransformManager(new ImageData(111, 70), { x: 100, y: 100, w: 111, h: 70 }, makeCanvas(400, 400), 1, { x: 0, y: 0 });
+    const tm = new TransformManager(new ImageData(111, 70), { x: 100, y: 100, w: 111, h: 70 }, makeCanvas(400, 400), uprightView(1, 0, 0));
     for (const deg of [90, 270]) {
       tm.rotation = deg;
       expect(tm.getBounds(), `${deg}°`).toMatchObject({ w: 70, h: 111 });
@@ -318,7 +319,7 @@ describe('perspective corners', () => {
   });
 
   it('lands a float turned by quarter turns on whole pixels, whatever its sides\' parity', () => {
-    const tm = new TransformManager(new ImageData(111, 70), { x: 100, y: 100, w: 111, h: 70 }, makeCanvas(400, 400), 1, { x: 0, y: 0 });
+    const tm = new TransformManager(new ImageData(111, 70), { x: 100, y: 100, w: 111, h: 70 }, makeCanvas(400, 400), uprightView(1, 0, 0));
     for (const deg of [90, 180, 270]) {
       tm.rotation = deg;
       const m = (tm as any)._matrix() as DOMMatrix;
@@ -332,7 +333,7 @@ describe('perspective corners', () => {
 
   it('keeps ✓ and ✗ on screen, inside the float if need be', () => {
     // The float's top-right corner at the screen's top-right.
-    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(100, 300), 1, { x: 0, y: 0 });
+    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(100, 300), uprightView(1, 0, 0));
     const { commitCenter, cancelCenter, buttonRadius: r } = tm.getButtons();
     for (const c of [commitCenter, cancelCenter]) {
       expect(c.x - r).toBeGreaterThanOrEqual(0);
@@ -347,7 +348,7 @@ describe('perspective corners', () => {
   it('keeps ✓ and ✗ off what lies over the right part of the view, however far that reaches', () => {
     let covered = 0;
     // At 200%, right of the middle of the view.
-    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(600, 300), 2, { x: 250, y: 100 }, { covered: () => covered });
+    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(600, 300), uprightView(2, 250, 100), { covered: () => covered });
     const right = () => { const { commitCenter, cancelCenter, buttonRadius } = tm.getButtons(); return 250 + 2 * (Math.max(commitCenter.x, cancelCenter.x) + buttonRadius); };
     expect(right()).toBeGreaterThan(320);
     for (covered of [280, 360]) expect(right()).toBeLessThanOrEqual(600 - covered);
@@ -360,7 +361,7 @@ describe('perspective corners', () => {
       for (const size of [40, 60, 100, 160]) {
         for (const [fx, fy] of [[0, 0], [400 - size, 0], [0, 400 - size], [400 - size, 400 - size], [150, 0], [400 - size, 150], [150, 150]]) {
           for (const deg of [0, 30, 90, 180]) {
-            const tm = new TransformManager(new ImageData(size, size), { x: fx, y: fy, w: size, h: size }, makeCanvas(400, 400), 1, { x: 0, y: 0 });
+            const tm = new TransformManager(new ImageData(size, size), { x: fx, y: fy, w: size, h: size }, makeCanvas(400, 400), uprightView(1, 0, 0));
             tm.setTouchMode(config === HANDLE_CONFIG_TOUCH);
             tm.rotation = deg;
             const corners = (tm as any)._getCorners();
@@ -382,7 +383,7 @@ describe('perspective corners', () => {
   });
 
   it('grabs a thin float\'s end handles from inside along its length', () => {
-    const tm = new TransformManager(new ImageData(300, 10), { x: 0, y: 0, w: 300, h: 10 }, makeCanvas(600, 300), 1, { x: 100, y: 100 });
+    const tm = new TransformManager(new ImageData(300, 10), { x: 0, y: 0, w: 300, h: 10 }, makeCanvas(600, 300), uprightView(1, 100, 100));
     tm.onPointerDown({ x: 296.5, y: 5 }, none);
     expect((tm as any)._interaction).toMatchObject({ type: 'resizing', handle: 'e' });
   });
@@ -501,7 +502,7 @@ describe('✓/✗ order', () => {
     turned.rotation = 180;
     // Against the screen's right edge: they sit out from a left-hand corner.
     const edge = new TransformManager(
-      new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(400, 400), 1, { x: 290, y: 150 },
+      new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(400, 400), uprightView(1, 290, 150),
     );
     for (const tm of [turned, edge, makeManager()]) {
       const { commitCenter, cancelCenter } = tm.getButtons();
@@ -514,7 +515,7 @@ describe('✓/✗ with little room', () => {
   // A 60px float turned 45°, 6px in from the top-right corner of a phone screen.
   function wedged() {
     const tm = new TransformManager(
-      new ImageData(60, 60), { x: 0, y: 0, w: 60, h: 60 }, makeCanvas(390, 844), 1, { x: 311.6, y: 18.4 },
+      new ImageData(60, 60), { x: 0, y: 0, w: 60, h: 60 }, makeCanvas(390, 844), uprightView(1, 311.6, 18.4),
     );
     tm.rotation = 45;
     tm.setTouchMode(true);
@@ -534,7 +535,7 @@ describe('✓/✗ with little room', () => {
     // Where ✗ would usually go, its edge is 3px from the screen's.
     const pan = { x: 190, y: 400 };
     const tm = new TransformManager(
-      new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(390, 844), 1, pan,
+      new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(390, 844), uprightView(1, pan.x, pan.y),
     );
     tm.setTouchMode(true);
     const { commitCenter, cancelCenter, buttonRadius: r } = tm.getButtons();
@@ -559,12 +560,12 @@ describe('✓/✗ order and edge room', () => {
   it('on touch, sits beside a wide float near the screen edge rather than on it', () => {
     // 300×100 turned 15°, 6px in from a phone screen's top-left corner.
     const tm = new TransformManager(
-      new ImageData(300, 100), { x: 0, y: 0, w: 300, h: 100 }, makeCanvas(390, 844), 1, { x: 0, y: 0 },
+      new ImageData(300, 100), { x: 0, y: 0, w: 300, h: 100 }, makeCanvas(390, 844), uprightView(1, 0, 0),
     );
     tm.rotation = 15;
     tm.setTouchMode(true);
     const corners = (tm as any)._getCorners() as Point[];
-    tm.updateViewport(1, { x: 6 - Math.min(...corners.map(c => c.x)), y: 6 - Math.min(...corners.map(c => c.y)) });
+    tm.updateViewport(uprightView(1, 6 - Math.min(...corners.map(c => c.x)), 6 - Math.min(...corners.map(c => c.y))));
     const { commitCenter, cancelCenter } = tm.getButtons();
     for (const c of [commitCenter, cancelCenter]) expect(isInsideTransform(c, corners as any)).toBe(false);
   });

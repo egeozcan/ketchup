@@ -1,5 +1,6 @@
 import type { Point } from '../types.js';
 import type { HandleType, HandleConfig } from './transform-types.js';
+import { asSeen, onPage, toView, type View } from '../utils/view.js';
 
 /** The transform's corners as shown: top-left, top-right, bottom-right, bottom-left. */
 type Corners = [Point, Point, Point, Point];
@@ -19,9 +20,9 @@ export function getDocHandlePositions(corners: Corners): Record<HandleType, Poin
 export interface Grip extends Point { r: number }
 
 /** The handles of what has these corners, the rotation handle too. */
-export function gripsOf(corners: Corners, config: HandleConfig, zoom: number, pan: Point): Grip[] {
-  return [...Object.values(getDocHandlePositions(corners)), getRotationHandlePos(corners, config, zoom)]
-    .map(({ x, y }) => ({ x: x * zoom + pan.x, y: y * zoom + pan.y, r: config.hitRadius }));
+export function gripsOf(corners: Corners, config: HandleConfig, view: View): Grip[] {
+  return [...Object.values(getDocHandlePositions(corners)), getRotationHandlePos(corners, config, view.zoom)]
+    .map(p => ({ ...toView(view, p), r: config.hitRadius }));
 }
 
 /** The middle of the corners: the transform's centre, or a perspective warp's. */
@@ -254,14 +255,20 @@ export function getCommitCancelPositions(
 }
 
 /**
- * Draw commit (checkmark) and cancel (X) buttons.
+ * Draw commit (checkmark) and cancel (X) buttons, whose signs stand upright on
+ * the screen however the page lies.
  */
 export function drawCommitCancelButtons(
   ctx: CanvasRenderingContext2D,
   buttons: { commitCenter: Point; cancelCenter: Point; buttonRadius: number },
-  zoom: number,
+  view: View,
 ): void {
-  const { commitCenter, cancelCenter, buttonRadius } = buttons;
+  const { commitCenter, cancelCenter, buttonRadius } = buttons, { zoom } = view;
+  const line = (center: Point, ...points: [x: number, y: number][]) => points.forEach(([x, y], i) => {
+    const by = onPage(view, { x, y }), at = { x: center.x + by.x, y: center.y + by.y };
+    if (i) ctx.lineTo(at.x, at.y);
+    else ctx.moveTo(at.x, at.y);
+  });
 
   ctx.save();
   ctx.lineCap = 'round';
@@ -280,9 +287,7 @@ export function drawCommitCancelButtons(
   ctx.lineWidth = 1.5 / zoom;
   ctx.beginPath();
   const cs = buttonRadius * 0.4;
-  ctx.moveTo(commitCenter.x - cs, commitCenter.y + cs * 0.1);
-  ctx.lineTo(commitCenter.x - cs * 0.15, commitCenter.y + cs * 0.65);
-  ctx.lineTo(commitCenter.x + cs, commitCenter.y - cs * 0.55);
+  line(commitCenter, [-cs, cs * 0.1], [-cs * 0.15, cs * 0.65], [cs, -cs * 0.55]);
   ctx.stroke();
 
   // Cancel button — white fill with red border and X
@@ -298,25 +303,35 @@ export function drawCommitCancelButtons(
   ctx.lineWidth = 1.5 / zoom;
   ctx.beginPath();
   const xs = buttonRadius * 0.32;
-  ctx.moveTo(cancelCenter.x - xs, cancelCenter.y - xs);
-  ctx.lineTo(cancelCenter.x + xs, cancelCenter.y + xs);
-  ctx.moveTo(cancelCenter.x + xs, cancelCenter.y - xs);
-  ctx.lineTo(cancelCenter.x - xs, cancelCenter.y + xs);
+  line(cancelCenter, [-xs, -xs], [xs, xs]);
+  line(cancelCenter, [xs, -xs], [-xs, xs]);
   ctx.stroke();
 
   ctx.restore();
 }
 
-const RESIZE_CURSORS: Record<HandleType, string> = {
-  nw: 'nwse-resize', ne: 'nesw-resize', se: 'nwse-resize', sw: 'nesw-resize',
-  n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize',
+/** Which way each handle of an upright box lies from its middle. */
+export const HANDLE_SIDES: Record<HandleType, Point> = {
+  nw: { x: -1, y: -1 }, n: { x: 0, y: -1 }, ne: { x: 1, y: -1 }, e: { x: 1, y: 0 },
+  se: { x: 1, y: 1 }, s: { x: 0, y: 1 }, sw: { x: -1, y: 1 }, w: { x: -1, y: 0 },
 };
+
+/** The resize cursor that points nearest to a direction on the page, as the page lies in the view. */
+export function resizeCursor(view: View, direction: Point): string {
+  const { x, y } = asSeen(view, direction);
+  // 0° is right, 90° down; cursors repeat every 180°.
+  const deg = ((Math.atan2(y, x) * 180) / Math.PI + 360) % 180;
+  if (deg < 22.5 || deg >= 157.5) return 'ew-resize';
+  if (deg < 67.5) return 'nwse-resize';
+  if (deg < 112.5) return 'ns-resize';
+  return 'nesw-resize';
+}
 
 /**
  * The resize cursor for a handle, pointing the way it lies from the centre as
  * shown, so a rotated, flipped, skewed or warped float gets the right one.
  */
-export function getHandleCursor(handle: HandleType, corners: Corners): string {
+export function getHandleCursor(handle: HandleType, corners: Corners, view: View): string {
   const positions = getDocHandlePositions(corners);
   const c = cornersCenter(corners);
   const out = (h: HandleType) => {
@@ -325,14 +340,8 @@ export function getHandleCursor(handle: HandleType, corners: Corners): string {
   };
   // A corner points out between its two edges, whatever the float's proportions.
   const [a, b] = handle.length === 2 ? [out(handle[0] as HandleType), out(handle[1] as HandleType)] : [out(handle), { x: 0, y: 0 }];
-  const dx = a.x + b.x, dy = a.y + b.y;
-  if (Math.hypot(dx, dy) < 1e-9) return RESIZE_CURSORS[handle];
-  // 0° is right, 90° down; cursors repeat every 180°.
-  const deg = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 180;
-  if (deg < 22.5 || deg >= 157.5) return 'ew-resize';
-  if (deg < 67.5) return 'nwse-resize';
-  if (deg < 112.5) return 'ns-resize';
-  return 'nesw-resize';
+  const direction = { x: a.x + b.x, y: a.y + b.y };
+  return resizeCursor(view, Math.hypot(direction.x, direction.y) < 1e-9 ? HANDLE_SIDES[handle] : direction);
 }
 
 /**
@@ -342,14 +351,15 @@ export function getCursorForPoint(
   docPoint: Point,
   corners: Corners,
   config: HandleConfig,
-  zoom: number,
+  view: View,
 ): string {
+  const { zoom } = view;
   if (hitTestRotationHandle(docPoint, corners, config, zoom)) {
     return 'grab';
   }
 
   const handle = hitTestHandle(docPoint, corners, config, zoom);
-  if (handle) return getHandleCursor(handle, corners);
+  if (handle) return getHandleCursor(handle, corners, view);
 
   if (isInsideTransform(docPoint, corners)) {
     return 'move';

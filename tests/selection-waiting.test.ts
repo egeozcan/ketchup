@@ -3,6 +3,7 @@ import { installStreams, makeLayer } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { H, W, selectionEditor } from './selection-editor.ts';
 import { TimedMessageChannel } from './timed-message-channel.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 // What happens while a selection is still being worked out, in the real app
 // and canvas: what needs it waits and then happens in full, Undo and Escape
@@ -198,8 +199,7 @@ describe('a press while a selection is worked out', () => {
     s.c._zoom = 2;
     await s.finish();
     expect(s.box()).toEqual([50, 20, 30, 30, 0]);
-    const manager = s.c._transformManager;
-    expect([manager._zoom, manager._pan]).toEqual([2, { x: 140, y: 60 }]);
+    expect(s.c._transformManager._view).toEqual(uprightView(2, 140, 60));
   });
 
   it('with the hand, the eyedropper or a crop doesn\'t wait', async () => {

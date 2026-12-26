@@ -12,6 +12,7 @@ import { MemoryBackend } from '../src/storage/memory/index.ts';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import { hashImageData } from '../src/utils/image-diff.ts';
 import { attachCanvasElements, makeAppCanvasStub, makeBrush, makeCanvas, makeLayer, makeState } from './helpers.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 function setupCanvas(stateOverrides: Record<string, unknown> = {}) {
   const canvas = new DrawingCanvas();
@@ -343,7 +344,7 @@ describe('saves that reuse stored layers', () => {
   it('flushes a viewport change during a write without waiting for the autosave delay', async () => {
     let panX = 0;
     const { app, backend, project, save } = await setupSave({
-      getViewport: () => ({ panX, panY: 0, zoom: 1 }),
+      getViewport: () => uprightView(1, panX, 0),
     });
     const write = backend.state.save.bind(backend.state);
     vi.spyOn(backend.state, 'save').mockImplementationOnce(async record => {
@@ -538,13 +539,13 @@ describe('saves that reuse stored layers', () => {
   });
 
   it('keeps the thumbnail when only the view moved, since it shows the whole page', async () => {
-    let viewport = { zoom: 1, panX: 0, panY: 0 };
+    let viewport = uprightView(1, 0, 0);
     const drawSmall = vi.fn(), { backend, save } = await setupSave({ getViewport: () => viewport, drawSmall });
     const update = vi.spyOn(backend.projects, 'update');
     await save('work');
     expect(drawSmall).toHaveBeenCalledTimes(1);
     expect(drawSmall.mock.calls[0].slice(1)).toEqual([20, 20]);
-    viewport = { zoom: 4, panX: -300, panY: -200 };
+    viewport = uprightView(4, -300, -200);
     update.mockClear();
     await save('setting');
     expect(update.mock.calls.at(-1)![1]).toEqual({});

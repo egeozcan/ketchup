@@ -67,6 +67,7 @@ import { normalizeSelectOptions, type SelectMode, type SelectOptions } from '../
 import { NO_SYMMETRY, normalizeSymmetry, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
 import { restoreSymmetry, symmetryChange, transformSymmetry, turnedMode } from '../utils/document-symmetry.js';
 import { DoublePresses } from '../utils/double-press.js';
+import { sameView, uprightView, zoomAbout, type View } from '../utils/view.js';
 import { SYMMETRY_SHORTCUT, usesSymmetry } from './symmetry-overlay.js';
 import './app-toolbar.js';
 import './tool-settings.js';
@@ -164,7 +165,7 @@ interface KeptDocument {
   /** The layout and view it was shown in. */
   isMobile: boolean;
   desktopLayersPanelOpen: boolean | null;
-  viewport: { zoom: number; panX: number; panY: number };
+  viewport: View;
   viewportSize: { width: number; height: number } | null;
 }
 
@@ -570,7 +571,7 @@ export class DrawingApp extends LitElement {
   @state() private _edgeTaken = 0;
   @state() private _saving = false;
   /** The view as last reported by the canvas; provided on its own context, so pan and zoom don't re-render the app. */
-  private _viewport: ViewportValue = { zoom: 1, panX: 0, panY: 0, viewportWidth: 800, viewportHeight: 600 };
+  private _viewport: ViewportValue = { ...uprightView(1, 0, 0), viewportWidth: 800, viewportHeight: 600 };
   private _viewportProvider!: ContextProvider<typeof viewportContext>;
   @state() private _currentProject: StorageProjectMeta | null = null;
   @state() private _projectList: StorageProjectMeta[] = [];
@@ -3324,7 +3325,7 @@ export class DrawingApp extends LitElement {
       if (!(e.repeat && ['all', 'layer-pixels', 'deselect', 'reselect', 'invert', 'fill'].includes(command))) this._selectionCommand(command);
       return;
     }
-    const nudge = nudgeForKey(e);
+    const nudge = this.canvas ? nudgeForKey(e, this.canvas.getViewport()) : undefined;
     if (nudge && !usesKeys && !e.defaultPrevented && (activeTool === 'select' || activeTool === 'move') && this.canvas?.canNudge) {
       e.preventDefault();
       if (!this.canvas.isGestureActive()) this._whenSettled(() => this.canvas.nudgeSelection(nudge.x, nudge.y), { onLayer: true });
@@ -3911,7 +3912,7 @@ export class DrawingApp extends LitElement {
       const savedSize = record.viewportWidth != null && record.viewportHeight != null
         ? { width: record.viewportWidth, height: record.viewportHeight }
         : undefined;
-      this.canvas?.restoreViewport(record.zoom, record.panX, record.panY, savedSize);
+      this.canvas?.restoreViewport(uprightView(record.zoom, record.panX, record.panY), savedSize);
     } else {
       this.canvas?.resetView();
     }
@@ -6177,7 +6178,7 @@ export class DrawingApp extends LitElement {
     this.canvas?.setHistory(kept.history, kept.index, kept.selection);
     this._freeLayers(failed);
     this.canvas?.composite();
-    this.canvas?.restoreViewport(kept.viewport.zoom, kept.viewport.panX, kept.viewport.panY, kept.viewportSize ?? undefined);
+    this.canvas?.restoreViewport(kept.viewport, kept.viewportSize ?? undefined);
     this._dirty = false;
     this._trackLoadedProject(kept.project.id, [], []);
     if (this._unsavableProjectId === kept.project.id) this._unsavableProjectId = null;
@@ -6223,17 +6224,13 @@ export class DrawingApp extends LitElement {
 
   private _onViewportChange() {
     if (this.canvas) {
-      const vp = this.canvas.getViewport();
       const next: ViewportValue = {
-        zoom: vp.zoom,
-        panX: vp.panX,
-        panY: vp.panY,
+        ...this.canvas.getViewport(),
         viewportWidth: this.canvas.clientWidth,
         viewportHeight: this.canvas.clientHeight,
       };
       const prev = this._viewport;
-      if (next.zoom !== prev.zoom || next.panX !== prev.panX || next.panY !== prev.panY
-        || next.viewportWidth !== prev.viewportWidth || next.viewportHeight !== prev.viewportHeight) {
+      if (!sameView(next, prev) || next.viewportWidth !== prev.viewportWidth || next.viewportHeight !== prev.viewportHeight) {
         this._viewport = next;
         this._viewportProvider?.setValue(next);
       }
@@ -6246,25 +6243,15 @@ export class DrawingApp extends LitElement {
     this._reportModified();
   }
 
-  private _onNavigatorPan(e: CustomEvent<{ panX: number; panY: number }>) {
-    if (!this.canvas) return;
-    const { panX, panY } = e.detail;
-    const vp = this.canvas.getViewport();
-    this.canvas.setViewport(vp.zoom, panX, panY);
+  private _onNavigatorPan(e: CustomEvent<{ x: number; y: number }>) {
+    this.canvas?.centreOn(e.detail);
   }
 
   private _onNavigatorZoom(e: CustomEvent<{ zoom: number }>) {
     if (!this.canvas) return;
-    const newZoom = e.detail.zoom;
-    const vp = this.canvas.getViewport();
     // Center-anchored zoom: keep viewport center stable
-    const cx = this.canvas.clientWidth / 2;
-    const cy = this.canvas.clientHeight / 2;
-    const docX = (cx - vp.panX) / vp.zoom;
-    const docY = (cy - vp.panY) / vp.zoom;
-    const newPanX = cx - docX * newZoom;
-    const newPanY = cy - docY * newZoom;
-    this.canvas.setViewport(newZoom, newPanX, newPanY);
+    const middle = { x: this.canvas.clientWidth / 2, y: this.canvas.clientHeight / 2 };
+    this.canvas.setViewport(zoomAbout(this.canvas.getViewport(), middle, e.detail.zoom));
   }
 
   private _onLayerUndo(e: CustomEvent) {

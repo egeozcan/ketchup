@@ -3,8 +3,9 @@ import { SelectionAnts } from '../src/components/selection-ants.ts';
 import { Mask } from '../src/engine/mask.ts';
 import { rasterise } from '../src/engine/mask-ops.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
+import { uprightView } from '../src/utils/view.ts';
 
-const VIEW = { width: 60, height: 40, zoom: 1, panX: 0, panY: 0 };
+const VIEW = { width: 60, height: 40, ...uprightView(1, 0, 0) };
 let reduced: { matches: boolean; addEventListener: ReturnType<typeof vi.fn>; removeEventListener: ReturnType<typeof vi.fn> };
 let hidden = false;
 

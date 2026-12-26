@@ -6,6 +6,7 @@ import { NO_SYMMETRY } from '../src/engine/symmetry.ts';
 import type { BrushDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, InkDescriptor, TipDescriptor } from '../src/engine/types.ts';
 import { DEFAULT_SELECT_OPTIONS, type SelectOptions } from '../src/tools/selection-options.ts';
 import type { AdjustmentLayer, DrawingState, GroupLayer, PixelLayer } from '../src/types.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 type BrushOverrides = Omit<Partial<BrushDescriptor>, 'tip' | 'ink' | 'dynamics' | 'jitter' | 'scatter' | 'color' | 'fade' | 'texture'> & {
   tip?: Partial<TipDescriptor>;
@@ -220,7 +221,7 @@ export function makeAppCanvasStub(overrides: Record<string, unknown> = {}) {
     previewFloatCommit: vi.fn(() => null),
     previewFloatMask: vi.fn(() => null),
     getHistoryAsCommitted: vi.fn(() => ({ history: [], index: -1, selection: null })),
-    getViewport: vi.fn(() => ({ zoom: 1, panX: 0, panY: 0 })),
+    getViewport: vi.fn(() => uprightView(1, 0, 0)),
     getViewportSize: vi.fn(() => ({ width: 800, height: 600 })),
     getHistory: vi.fn(() => []),
     getHistoryIndex: vi.fn(() => -1),

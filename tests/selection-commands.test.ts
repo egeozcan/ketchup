@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SELECTION_COMMANDS, commandTitle, nudgeForKey, selectionCommandForKey, type SelectionCommand } from '../src/components/selection-commands.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 const key = (name: string, held: KeyboardEventInit = {}) => new KeyboardEvent('keydown', { key: name, ...held });
 
@@ -42,11 +43,12 @@ describe('the selection\'s keys', () => {
   });
 
   it('nudge by one pixel, with Shift by ten', () => {
-    expect(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].map(name => nudgeForKey(key(name))))
+    const upright = uprightView(1, 0, 0);
+    expect(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].map(name => nudgeForKey(key(name), upright)))
       .toEqual([{ x: -1, y: 0 }, { x: 1, y: 0 }, { x: 0, y: -1 }, { x: 0, y: 1 }]);
-    expect(nudgeForKey(key('ArrowUp', { shiftKey: true }))).toEqual({ x: 0, y: -10 });
-    expect(nudgeForKey(key('ArrowUp', { ctrlKey: true }))).toBeUndefined();
-    expect(nudgeForKey(key('ArrowUp', { altKey: true }))).toBeUndefined();
-    expect(nudgeForKey(key('Home'))).toBeUndefined();
+    expect(nudgeForKey(key('ArrowUp', { shiftKey: true }), upright)).toEqual({ x: 0, y: -10 });
+    expect(nudgeForKey(key('ArrowUp', { ctrlKey: true }), upright)).toBeUndefined();
+    expect(nudgeForKey(key('ArrowUp', { altKey: true }), upright)).toBeUndefined();
+    expect(nudgeForKey(key('Home'), upright)).toBeUndefined();
   });
 });

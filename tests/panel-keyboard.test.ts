@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { NavigatorPanel } from '../src/components/navigator-panel.ts';
 import { ToolSettings } from '../src/components/tool-settings.ts';
 import { focusEditor } from '../src/utils/focus-editor.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 describe('keyboard in panels', () => {
   it('hands focus to the editor from a control nested in another component (the phone toolbar\'s settings)', () => {
@@ -38,7 +39,7 @@ describe('keyboard in panels', () => {
     const panel = new NavigatorPanel() as any;
     let documentWidth = 12000, documentHeight = 9000;
     Object.defineProperty(panel, 'ctx', { get: () => ({ state: { documentWidth, documentHeight } }) });
-    Object.defineProperty(panel, '_viewport', { value: { zoom: 0.075, panX: 0, panY: 0, viewportWidth: 1000, viewportHeight: 750 } });
+    Object.defineProperty(panel, '_viewport', { value: { ...uprightView(0.075, 0, 0), viewportWidth: 1000, viewportHeight: 750 } });
     const zooms: number[] = [];
     panel.addEventListener('navigator-zoom', (e: CustomEvent) => zooms.push(e.detail.zoom));
     expect(panel._zoomToSlider(0.075)).toBe(0);

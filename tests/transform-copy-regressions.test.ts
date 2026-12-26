@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import { TransformManager } from '../src/transform/transform-manager.ts';
 import { attachCanvasElements, makeCanvas, makeLayer, makeState } from './helpers.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 function setupTransformedCanvas() {
   const canvas = new DrawingCanvas();
@@ -27,8 +28,7 @@ function setupTransformedCanvas() {
     new ImageData(10, 10),
     { x: 20, y: 30, w: 10, h: 10 },
     previewCanvas,
-    1,
-    { x: 0, y: 0 },
+    uprightView(1, 0, 0),
   );
   // A typed size resizes the box itself, so X and Y are then its top-left.
   transform.width = 16;
@@ -100,7 +100,7 @@ describe('DrawingCanvas transformed selection clipboard operations', () => {
 
     canvas.deleteSelection();
     (canvas as any)._transformManager = new TransformManager(
-      new ImageData(4, 4), { x: 0, y: 0, w: 4, h: 4 }, makeCanvas(100, 100), 1, { x: 0, y: 0 },
+      new ImageData(4, 4), { x: 0, y: 0, w: 4, h: 4 }, makeCanvas(100, 100), uprightView(1, 0, 0),
     );
 
     // Otherwise Escape would discard this float's pixels as if pasted.

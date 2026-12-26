@@ -8,6 +8,7 @@ import { TransformManager } from '../src/transform/transform-manager.ts';
 import * as serialization from '../src/utils/storage-serialization.ts';
 import { attachCanvasElements, makeLayer, makeState } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 // A save with a live float stores it as its commit would leave things: merged
 // into its layer, with the entry that commit pushes on top of history. These
@@ -201,7 +202,7 @@ describe('saving a live float', () => {
     (canvas as any)._floatIsExternalImage = true;
     (canvas as any)._transformContentMode = 'inserted';
     (canvas as any)._transformManager = new TransformManager(
-      rect([0, 255, 0], 6, 6), { x: 8, y: 8, w: 6, h: 6 }, (canvas as any).previewCanvas, 1, { x: 0, y: 0 },
+      rect([0, 255, 0], 6, 6), { x: 8, y: 8, w: 6, h: 6 }, (canvas as any).previewCanvas, uprightView(1, 0, 0),
     );
     (app as any)._markDirty();
     await save();

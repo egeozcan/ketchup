@@ -12,6 +12,7 @@ import type { Histogram } from '../engine/histogram.js';
 import type { Place } from '../engine/layer-tree.js';
 import type { SelectMode, SelectOptions } from '../tools/selection-options.js';
 import type { PixelRect } from '../utils/image-diff.js';
+import type { View } from '../utils/view.js';
 import type { BrushDescriptor, GroupBlendMode, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from '../engine/types.js';
 
 export interface AddLayerOptions {
@@ -205,14 +206,11 @@ export interface DrawingContextValue {
 export const drawingContext = createContext<DrawingContextValue>('drawing-context');
 
 /**
- * Where the document sits in the view. It changes on every frame of a pan or
- * zoom, so it has a context of its own: only what shows the viewport (the
+ * How the document lies in the view. It changes on every frame of a pan, zoom
+ * or turn, so it has a context of its own: only what shows the viewport (the
  * navigator) re-renders then, not every consumer of the drawing context.
  */
-export interface ViewportValue {
-  zoom: number;
-  panX: number;
-  panY: number;
+export interface ViewportValue extends View {
   viewportWidth: number;
   viewportHeight: number;
 }

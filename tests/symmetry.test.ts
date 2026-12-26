@@ -11,6 +11,7 @@ import { restoreSymmetry, symmetryChange, transformSymmetry } from '../src/utils
 import { transformPoint, transformedSize, type DocumentTransform } from '../src/utils/document-transform.ts';
 import { deserializeHistoryEntry, serializeHistoryEntry } from '../src/utils/storage-serialization.ts';
 import { makeBrush } from './helpers.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 const W = 200, H = 100;
 const sym = (mode: SymmetryMode, more: Partial<SymmetrySettings> = {}): SymmetrySettings => ({ ...NO_SYMMETRY, mode, ...more });
@@ -437,7 +438,7 @@ describe('the symmetry centre on the canvas', () => {
       s: settings,
       zoom: 2,
       settings() { return this.s; },
-      view() { return { zoom: this.zoom, panX: 100, panY: 100, width: 600, height: 400, docWidth: W, docHeight: H }; },
+      view() { return { ...uprightView(this.zoom, 100, 100), width: 600, height: 400, docWidth: W, docHeight: H }; },
       available: () => true,
       movable: () => true,
       setCentre: vi.fn(function (this: any, centre: any) { host.s = { ...host.s, centre }; }),
@@ -494,7 +495,7 @@ describe('the symmetry centre on the canvas', () => {
   it('keeps the centre under the pointer through a pan and zoom mid-drag', () => {
     const { o, host } = overlay(sym('four'));
     let pan = 100;
-    host.view = () => ({ zoom: host.zoom, panX: pan, panY: 100, width: 600, height: 400, docWidth: W, docHeight: H });
+    host.view = () => ({ ...uprightView(host.zoom, pan, 100), width: 600, height: 400, docWidth: W, docHeight: H });
     o.startPlacing();
     o.pointerDown({ x: 180, y: 160 }, false);
     pan = 60; host.zoom = 4;

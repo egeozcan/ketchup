@@ -1,4 +1,5 @@
 import type { Point } from '../types.js';
+import { asSeen, isSquare, isUpright, viewLinear, type View } from '../utils/view.js';
 
 export type CropHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'move';
 
@@ -17,15 +18,16 @@ const HANDLE_SIZE = 8;
 /**
  * Draw the crop overlay on the preview canvas: dim area outside crop rect,
  * solid border, 8 resize handles, and dimensions label.
- * All coordinates are in document space; caller must set up pan/zoom transform first.
+ * All coordinates are in document space; caller must set up the view's transform first.
  */
 export function drawCropOverlay(
   ctx: CanvasRenderingContext2D,
   rect: CropRect,
   docWidth: number,
   docHeight: number,
-  zoom: number,
+  view: View,
 ) {
+  const { zoom } = view;
   const hs = HANDLE_SIZE / zoom;
   const half = hs / 2;
 
@@ -72,11 +74,25 @@ export function drawCropOverlay(
   ctx.font = `${fontSize}px system-ui, sans-serif`;
   ctx.textAlign = 'right';
   ctx.textBaseline = 'top';
-  const labelX = rect.x + rect.w;
-  const labelY = rect.y + rect.h + 4 / zoom;
-  // Background
+  let labelX = rect.x + rect.w;
+  let labelY = rect.y + rect.h;
   const metrics = ctx.measureText(label);
   const pad = 3 / zoom;
+  if (!isUpright(view)) {
+    // Upright on the screen all the same, from the corner that is lowest
+    // there: beginning under the right one of two, or else in the middle.
+    const corners = [{ x: rect.x, y: rect.y }, { x: rect.x + rect.w, y: rect.y }, { x: rect.x, y: rect.y + rect.h }, { x: rect.x + rect.w, y: rect.y + rect.h }];
+    const lowest = corners.reduce((best, p) => {
+      const { x, y } = asSeen(view, { x: p.x - best.x, y: p.y - best.y });
+      return y > 1e-6 || (y > -1e-6 && x > 0) ? p : best;
+    });
+    const { a, b, c, d } = viewLinear(view);
+    ctx.transform(a, c, b, d, lowest.x, lowest.y);
+    labelX = isSquare(view) ? 0 : metrics.width / 2 + pad;
+    labelY = 0;
+  }
+  labelY += 4 / zoom;
+  // Background
   ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
   ctx.fillRect(
     labelX - metrics.width - pad * 2,

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import { attachCanvasElements, makeLayer, makeState, makeTransformManagerStub } from './helpers.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 describe('DrawingCanvas viewport updates with active transform', () => {
   function setupCanvas() {
@@ -27,9 +28,9 @@ describe('DrawingCanvas viewport updates with active transform', () => {
     (canvas as any).composite = vi.fn();
     (canvas as any)._dispatchViewportChange = vi.fn();
 
-    canvas.setViewport(2, 100, 50);
+    canvas.setViewport({ zoom: 2, panX: 100, panY: 50 });
 
-    expect(transform.updateViewport).toHaveBeenCalledWith(2, { x: 100, y: 50 });
+    expect(transform.updateViewport).toHaveBeenCalledWith(uprightView(2, 100, 50));
   });
 
   it('centerDocument also refreshes the active transform viewport', () => {

@@ -5,6 +5,7 @@ import { IndexedDBBackend } from '../src/storage/indexeddb/index.ts';
 import { Mask } from '../src/engine/mask.ts';
 import type { HistoryEntry } from '../src/types.ts';
 import { makeAppCanvasStub, makeCanvas } from './helpers.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 function patch(n: number): HistoryEntry {
   return { type: 'patch', layerId: 'l1', x: n, y: 0, before: new ImageData(1, 1), after: new ImageData(1, 1) };
@@ -426,7 +427,7 @@ describe('embedded host API', () => {
     app.embedded = true;
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     const stub = makeAppCanvasStub({
-      getViewport: vi.fn(() => ({ zoom: 2.5, panX: -40, panY: 12 })),
+      getViewport: vi.fn(() => uprightView(2.5, -40, 12)),
       getViewportSize: vi.fn(() => ({ width: 900, height: 700 })),
     });
     Object.defineProperty(app, 'canvas', { configurable: true, value: stub });
@@ -445,7 +446,7 @@ describe('embedded host API', () => {
     await expect((app as any)._replaceDocument(16, 8, null, 'Failing', () => { throw new Error('paint'); }))
       .rejects.toThrow('paint');
 
-    expect(stub.restoreViewport).toHaveBeenLastCalledWith(2.5, -40, 12, { width: 900, height: 700 });
+    expect(stub.restoreViewport).toHaveBeenLastCalledWith(uprightView(2.5, -40, 12), { width: 900, height: 700 });
     expect(stub.resetView).not.toHaveBeenCalled();
     expect((app as any)._state.childMode).toBe(true);
     expect((app as any)._isMobile).toBe(true);

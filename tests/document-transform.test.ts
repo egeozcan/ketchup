@@ -11,6 +11,7 @@ import { remakeLayers } from '../src/utils/layer-ops.ts';
 import { minZoom } from '../src/utils/zoom.ts';
 import { deserializeHistoryEntry, serializeHistoryEntry } from '../src/utils/storage-serialization.ts';
 import { attachCanvasElements, makeAppCanvasStub, makeLayer, makeState } from './helpers.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 /** An image whose every pixel is its own number (as a 32-bit value, alpha included). */
 function numbered(width: number, height: number, from = 1): ImageData {
@@ -314,7 +315,7 @@ describe('minZoom', () => {
     expect(canvas.getViewport().zoom).toBeGreaterThan(0.05);
     // A stored view lower than is allowed here keeps its middle.
     canvas._zoom = 1;
-    canvas.setViewport(0.05, 500 - 4096 * 0.05, 400 - 4096 * 0.05);
+    canvas.setViewport({ zoom: 0.05, panX: 500 - 4096 * 0.05, panY: 400 - 4096 * 0.05 });
     const { zoom, panX, panY } = canvas.getViewport();
     expect([(500 - panX) / zoom, (400 - panY) / zoom].map(Math.round)).toEqual([4096, 4096]);
   });
@@ -335,7 +336,7 @@ describe('DrawingCanvas.frameDocument', () => {
   }
 
   it('keeps the zoom where the document fits, and shows the whole of it otherwise', () => {
-    expect(framed(1, 600, 800)).toEqual({ zoom: 1, panX: 200, panY: 100 });
+    expect(framed(1, 600, 800)).toEqual(uprightView(1, 200, 100));
     // Grown past the view; shrunk from a size that had to be zoomed out for.
     expect(framed(1, 2000, 1000).zoom).toBeCloseTo(0.45);
     expect(framed(0.2, 500, 500).zoom).toBe(1);

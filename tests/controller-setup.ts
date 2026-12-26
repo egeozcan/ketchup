@@ -3,13 +3,14 @@ import { SelectionController, type SelectionPixels } from '../src/components/sel
 import { Mask } from '../src/engine/mask.ts';
 import { DEFAULT_SELECT_OPTIONS, type SelectMode, type SelectOptions } from '../src/tools/selection-options.ts';
 import type { Point, ToolType } from '../src/types.ts';
+import { toView, uprightView } from '../src/utils/view.ts';
 
 export type Pointer = 'mouse' | 'pen' | 'touch';
 export const NONE = { shift: false, ctrl: false, alt: false };
 
 /** A controller on a document of its own, in a view with that page's middle in its middle. */
 export function setup({ width = 400, height = 300, zoom = 1, view = { width: 800, height: 600 } } = {}) {
-  const at = { zoom, panX: Math.round((view.width - width * zoom) / 2), panY: Math.round((view.height - height * zoom) / 2) };
+  const at = uprightView(zoom, Math.round((view.width - width * zoom) / 2), Math.round((view.height - height * zoom) / 2));
   let selection: Mask | null = null, now = 0;
   const options: SelectOptions = { ...DEFAULT_SELECT_OPTIONS };
   /** What a layer's pixels are, by its id; `visible` for all that shows. */
@@ -35,7 +36,7 @@ export function setup({ width = 400, height = 300, zoom = 1, view = { width: 800
   const controller = new SelectionController(host);
   controller.touchHandles = false;
   /** Where a document point is in the view. */
-  const inView = (x: number, y: number): Point => ({ x: at.panX + x * at.zoom, y: at.panY + y * at.zoom });
+  const inView = (x: number, y: number): Point => toView(at, { x, y });
   return {
     controller, host, at, inView, options, pixels,
     bounds: () => selection?.bounds ?? null,

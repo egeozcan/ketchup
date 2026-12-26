@@ -19,7 +19,7 @@ import { SelectionAnts } from './selection-ants.js';
 import type { BrushDescriptor, GroupBlendMode } from '../engine/types.js';
 import { tintAlphaMask, type AnyCanvas, type Ctx2D } from '../engine/canvas-pool.js';
 import { createThrottledScheduler } from '../utils/raf-throttle.js';
-import { normalizePointerPressure, pointerTilt, pointerTwist } from '../utils/pointer-pressure.js';
+import { normalizePointerPressure, penOnPage } from '../utils/pointer-pressure.js';
 import { getDefaultDescriptor } from '../engine/brush-presets.js';
 import { Mask } from '../engine/mask.js';
 import { fromImageAt, greyCoverage, invert, transformSelection, translate, type PixelSource } from '../engine/mask-ops.js';
@@ -46,6 +46,7 @@ import { drawCropOverlay, hitTestCropHandle, parseAspectRatio, constrainCropToRa
 import { drawText, isBlankText, measureTextBlock, buildFontString, textBounds, textLineBoxes, LINE_HEIGHT } from '../tools/text.js';
 import { TransformManager } from '../transform/transform-manager.js';
 import { MaskCompanion, Together } from '../transform/companions.js';
+import { HANDLE_SIDES, resizeCursor } from '../transform/transform-handles.js';
 import { HANDLE_CONFIG_TOUCH, clickSlop, keepsFloat, type TransformModifiers, type TransformRect } from '../transform/transform-types.js';
 import { detectContentBounds } from '../transform/transform-math.js';
 import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
@@ -62,6 +63,10 @@ import { exportFileBaseName } from '../utils/export-image.js';
 import { UNREADABLE_PICTURE } from '../files/file-problem.js';
 import { nameOfFile } from '../files/open-file.js';
 import { OPAQUE_VIEW, sizeViewCanvas, viewBackingSize, viewCanvasSize } from '../utils/view-canvas.js';
+import {
+  applyView, asUpright, isSquare, isUpright, laidAt, middleShown, onPixels, pageBox, placed, sameView, shownShare, stepOf, toDocument, toView, uprightView,
+  viewLinear, visibleRect, zoomAbout, type View, type WholeView,
+} from '../utils/view.js';
 import { MAX_ZOOM, fitZoom, minZoom } from '../utils/zoom.js';
 import './resize-dialog.js';
 import type { ResizeDialog } from './resize-dialog.js';
@@ -185,6 +190,8 @@ const CUT_OFF_ALPHA = 0.25;
 
 /** The part of the document round a pixel that the loupe shows. */
 const LOUPE_PIXELS = 11;
+/** So many it takes to fill the loupe's square at any angle. */
+const LOUPE_PIXELS_TURNED = 17;
 
 /** One box round all of a region. */
 const around = (region: PixelRect | PixelRect[]): PixelRect => (Array.isArray(region) ? region.reduce(unionRect) : region);
@@ -193,6 +200,22 @@ const around = (region: PixelRect | PixelRect[]): PixelRect => (Array.isArray(re
 function roundOut({ x, y, w, h }: PixelRect): PixelRect {
   const left = Math.floor(x), top = Math.floor(y);
   return { x: left, y: top, w: Math.ceil(x + w) - left, h: Math.ceil(y + h) - top };
+}
+
+/** The box around `rect` as a transform has it lie. */
+function boxUnder({ a, b, c, d, e, f }: Pick<DOMMatrix, 'a' | 'b' | 'c' | 'd' | 'e' | 'f'>, { x, y, w, h }: PixelRect): PixelRect {
+  return {
+    x: x * a + y * c + e + Math.min(0, w * a) + Math.min(0, h * c),
+    y: x * b + y * d + f + Math.min(0, w * b) + Math.min(0, h * d),
+    w: w * Math.abs(a) + h * Math.abs(c),
+    h: w * Math.abs(b) + h * Math.abs(d),
+  };
+}
+
+/** How many of its bitmap's pixels a view canvas under the view's transform has to a document pixel. */
+function scaleOf(ctx: CanvasRenderingContext2D): number {
+  const { a, b } = ctx.getTransform();
+  return Math.hypot(a, b);
 }
 
 /** Runs `task` when the browser has nothing better to do. (Safari has no such call.) */
@@ -221,7 +244,7 @@ function coalescedSamples(e: PointerEvent): PointerEvent[] {
 /** A press that has to wait for a selection still being worked out, with all that came of it so far, to be played back then. */
 interface HeldPress {
   pointerId: number;
-  events: { type: 'down' | 'move' | 'up'; event: PointerEvent; zoom: number; panX: number; panY: number }[];
+  events: { type: 'down' | 'move' | 'up'; event: PointerEvent; view: View }[];
   /** The tool, colours and settings it was made with. */
   context: DrawingContextValue;
   /** The document as a whole hasn't been changed since as long as this is its epoch. */
@@ -457,23 +480,29 @@ export class DrawingCanvas extends LitElement {
   private _lastPoint: Point | null = null;
   private _startPoint: Point | null = null;
 
+  // --- The view ---
+  /** How the drawing is looked at. A value: another view is another object. */
+  private _view = uprightView(1, 0, 0);
+  private get _zoom() { return this._view.zoom; }
+  private set _zoom(zoom: number) { this._view = { ...this._view, zoom }; }
+  private get _panX() { return this._view.panX; }
+  private set _panX(panX: number) { this._view = { ...this._view, panX }; }
+  private get _panY() { return this._view.panY; }
+  private set _panY(panY: number) { this._view = { ...this._view, panY }; }
+  /** The view that was last put on whole pixels, and what that took off its pan. */
+  private _rest: WholeView = { view: this._view, dx: 0, dy: 0 };
+
   // --- Pan state ---
-  private _panX = 0;
-  private _panY = 0;
   private _panning = false;
   private _panStartX = 0;
   private _panStartY = 0;
   private _panStartOffsetX = 0;
   private _panStartOffsetY = 0;
   private _panPointerId = -1;
-  /** The pan `_resizeToFit` last set, and what rounding took off it. */
-  private _resizePan = { x: NaN, y: NaN, dx: 0, dy: 0 };
 
   // --- Move tool state ---
   private _move: Move | null = null;
 
-  // --- Zoom state ---
-  private _zoom = 1;
   private static readonly ZOOM_STEP = 1.1;
 
   // --- Multi-touch state ---
@@ -524,7 +553,7 @@ export class DrawingCanvas extends LitElement {
   private _symmetryOverlay = new SymmetryOverlay({
     settings: () => this._ctx.value?.state?.symmetry,
     view: () => ({
-      zoom: this._zoom, panX: this._panX, panY: this._panY, width: this._vw, height: this._vh,
+      ...this._view, width: this._vw, height: this._vh,
       docWidth: this._docWidth, docHeight: this._docHeight,
     }),
     available: () => {
@@ -543,7 +572,7 @@ export class DrawingCanvas extends LitElement {
     mode: () => this.ctx.state.selectMode,
     selection: () => this._shownSelection,
     view: () => ({
-      zoom: this._zoom, panX: this._panX, panY: this._panY, width: this._vw, height: this._vh,
+      ...this._view, width: this._vw, height: this._vh,
       docWidth: this._docWidth, docHeight: this._docHeight,
     }),
     layer: () => {
@@ -567,8 +596,8 @@ export class DrawingCanvas extends LitElement {
     canvas: () => this.renderRoot?.querySelector<HTMLCanvasElement>('#ants') ?? null,
     mask: () => !this.isConnected || this._floatHidesSelection ? null : this._selectionTool.outlined,
     view: () => {
-      const { x, y } = this._selectionTool.outlineOffset;
-      return { zoom: this._zoom, panX: this._panX + x * this._zoom, panY: this._panY + y * this._zoom, width: this._vw, height: this._vh };
+      const { x, y } = toView(this._view, this._selectionTool.outlineOffset);
+      return { ...this._view, panX: x, panY: y, width: this._vw, height: this._vh };
     },
     marching: () => !this._drawing && !this._move && this._ctx.value?.imageEditable !== false,
     shaded: () => this._shadesSelection,
@@ -1007,7 +1036,7 @@ export class DrawingCanvas extends LitElement {
     this._floatCommitCache = null;
     try {
       this._transformManager = new TransformManager(
-        image, rect, this.previewCanvas, this._zoom, { x: this._panX, y: this._panY },
+        image, rect, this.previewCanvas, this._view,
         { touch: this._selectionTool.touchHandles, handles: this._ctx.value?.state.activeTool !== 'move', underlay: this._drawFloatCutOff, covered: () => this.covered },
       );
       along?.(this._transformManager);
@@ -1564,7 +1593,7 @@ export class DrawingCanvas extends LitElement {
     const { layers } = this.ctx.state, { x, y, w, h } = visible;
     if (!w || !h) return;
     // Its own pixels, unless they are so many that it would take a while.
-    const scale = w * h <= FULL_LOOK_PIXELS ? 1 : Math.min(1, displayCtx.getTransform().a);
+    const scale = w * h <= FULL_LOOK_PIXELS ? 1 : Math.min(1, scaleOf(displayCtx));
     const key = [this._without, numberOf(layers), x, y, w, h, scale, ...layers.map(({ id }) => this.getLayerRevision(id))].join(' ');
     if (this._viewWithout?.key !== key) {
       this._freeViewWithout();
@@ -1632,22 +1661,66 @@ export class DrawingCanvas extends LitElement {
     this._compositeScheduler.cancel();
     this._compositeContentPending = false;
     const displayCtx = this.mainCanvas.getContext('2d', OPAQUE_VIEW)!;
-    const vw = this._vw;
     if (!this._transformManager && this._transformViewCanvas) {
       // Free the scratch canvas once the transform has ended.
       this._transformViewCanvas.width = this._transformViewCanvas.height = 0;
       this._transformViewCanvas = null;
     }
-    const vh = this._vh;
+    if (isSquare(this._view) && !isUpright(this._view)) this._paintSquare(displayCtx, contentChanged);
+    else {
+      this._freeSquare();
+      this._paintView(displayCtx, { view: this._view, width: this._vw, height: this._vh }, contentChanged);
+    }
 
+    this._syncOverlays();
+    this.dispatchEvent(new CustomEvent('composited', {
+      bubbles: true, composed: true,
+      detail: { contentChanged },
+    }));
+    if (contentChanged) this.invalidateSamplingBuffer();
+  }
+
+  /** On which a view at a quarter turn, or only mirrored, is painted upright; there only in such a view. */
+  private _squareCanvas: HTMLCanvasElement | null = null;
+
+  /**
+   * Paints a square view upright, by the very path of an upright one, and lays
+   * the picture on the display as the page lies, which only moves whole
+   * pixels. (Drawing layers at a quarter turn runs across the rows of each.)
+   */
+  private _paintSquare(displayCtx: CanvasRenderingContext2D, contentChanged: boolean) {
+    const { width, height } = displayCtx.canvas, { a, b, c, d } = viewLinear(this._view), across = a !== 0;
+    const canvas = this._squareCanvas ??= document.createElement('canvas'), w = across ? width : height, h = across ? height : width;
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    const painted = asUpright(this._view, this._vw, this._vh), ctx = canvas.getContext('2d', OPAQUE_VIEW)!;
+    ctx.setTransform(w / painted.width, 0, 0, h / painted.height, 0, 0);
+    this._paintView(ctx, painted, contentChanged);
+    displayCtx.save();
+    displayCtx.setTransform(a, b, c, d, laidAt(a, c, w, h), laidAt(b, d, w, h));
+    displayCtx.imageSmoothingEnabled = false;
+    displayCtx.drawImage(canvas, 0, 0);
+    displayCtx.restore();
+  }
+
+  private _freeSquare() {
+    if (this._squareCanvas) this._squareCanvas.width = this._squareCanvas.height = 0;
+    this._squareCanvas = null;
+  }
+
+  /** What is being painted: the display's view, or the upright one that is laid on it turned. */
+  private _painted = { view: this._view, width: 0, height: 0 };
+
+  /** Paints a view of the drawing on a canvas of that size, in CSS pixels. */
+  private _paintView(displayCtx: CanvasRenderingContext2D, painted: DrawingCanvas['_painted'], contentChanged: boolean) {
+    this._painted = painted;
     // Clear entire viewport with workspace background
     displayCtx.fillStyle = '#3a3a3a';
-    displayCtx.fillRect(0, 0, vw, vh);
+    displayCtx.fillRect(0, 0, painted.width, painted.height);
 
-    // Translate to document position
+    // To the document's pixels
     displayCtx.save();
-    displayCtx.translate(this._panX, this._panY);
-    displayCtx.scale(this._zoom, this._zoom);
+    applyView(displayCtx, painted.view);
 
     const alone = this._without === null ? this._alone() : null, flat = alone ?? this._flat();
     if (flat) this._compositeFlat(displayCtx, flat, contentChanged);
@@ -1666,13 +1739,6 @@ export class DrawingCanvas extends LitElement {
     displayCtx.strokeRect(-0.5, -0.5, this._docWidth + 1, this._docHeight + 1);
 
     displayCtx.restore();
-
-    this._syncOverlays();
-    this.dispatchEvent(new CustomEvent('composited', {
-      bubbles: true, composed: true,
-      detail: { contentChanged },
-    }));
-    if (contentChanged) this.invalidateSamplingBuffer();
   }
 
   /** Whether what is under way may have other colours than the grey a mask is painted with. */
@@ -1819,11 +1885,11 @@ export class DrawingCanvas extends LitElement {
   private _compositeStack(displayCtx: CanvasRenderingContext2D) {
     this._freeFlat();
     this._drawCheckerboard(displayCtx);
-    const { layers, activeLayerId } = this.ctx.state, tm = this._float, zoom = this._zoom;
-    const shown = roundOut({ x: -this._panX / zoom, y: -this._panY / zoom, w: this._vw / zoom, h: this._vh / zoom });
+    const { layers, activeLayerId } = this.ctx.state, tm = this._float, { view, width, height } = this._painted;
+    const shown = roundOut(visibleRect(view, width, height));
     const visible = intersectRect(shown, { x: 0, y: 0, w: this._docWidth, h: this._docHeight }) ?? { x: 0, y: 0, w: 0, h: 0 };
     if (layers.some(layer => layer.id === this._without)) this._drawWithout(displayCtx, visible);
-    else this._stackView.draw(displayCtx, displayCtx.getTransform().a, visible);
+    else this._stackView.draw(displayCtx, scaleOf(displayCtx), visible);
     this._liveShown = this._livePart()?.key ?? '';
     const edited = this._edited();
     if (tm && edited && !edited.mask && !this._floatLimit && !this._isFloatUnmoved() && isShown(layers, activeLayerId)) {
@@ -2244,10 +2310,10 @@ export class DrawingCanvas extends LitElement {
       if (!e.repeat) overlay.confirm();
       return true;
     }
-    const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    const step = this.stepOf(e.key);
     if (!step || from instanceof HTMLInputElement || from instanceof HTMLSelectElement) return false;
     const by = e.shiftKey ? 10 : 1;
-    overlay.nudge(step[0] * by, step[1] * by);
+    overlay.nudge(step.x * by, step.y * by);
     return true;
   }
 
@@ -2283,8 +2349,11 @@ export class DrawingCanvas extends LitElement {
     // integer part only when copying, including on a fresh content render.
     const dx = Math.floor(m.e), dy = Math.floor(m.f);
     const phaseX = m.e - dx, phaseY = m.f - dy;
-    if (this._docWidth * m.a + phaseX > w || this._docHeight * m.d + phaseY > h) return false;
-    const key = [count, w, h, m.a, m.d, phaseX, phaseY].join(',');
+    // The page's box as it lies in the view, from its origin: to the right of that and below, when upright.
+    const page = boxUnder({ a: m.a, b: m.b, c: m.c, d: m.d, e: 0, f: 0 }, { x: 0, y: 0, w: this._docWidth, h: this._docHeight });
+    const left = Math.floor(page.x), top = Math.floor(page.y);
+    if (page.w + page.x - left + phaseX > w || page.h + page.y - top + phaseY > h) return false;
+    const key = [count, w, h, m.a, m.b, m.c, m.d, phaseX, phaseY].join(',');
     if (key !== this._baseCacheKey) {
       const canvas = this._baseCache ??= document.createElement('canvas');
       if (canvas.width !== w) canvas.width = w;
@@ -2294,7 +2363,7 @@ export class DrawingCanvas extends LitElement {
       base.setTransform(1, 0, 0, 1, 0, 0);
       base.fillStyle = '#3a3a3a';
       base.fillRect(0, 0, w, h);
-      base.setTransform(m.a, 0, 0, m.d, phaseX, phaseY);
+      base.setTransform(m.a, m.b, m.c, m.d, phaseX - left, phaseY - top);
       this._drawCheckerboard(base);
       if (stacks?.below) base.drawImage(stacks.below, 0, 0);
       for (let i = stacks?.below ? activeIndex : 0; i < count; i++) {
@@ -2310,7 +2379,7 @@ export class DrawingCanvas extends LitElement {
     }
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(this._baseCache!, dx, dy);
+    ctx.drawImage(this._baseCache!, dx + left, dy + top);
     ctx.restore();
     return true;
   }
@@ -2441,9 +2510,7 @@ export class DrawingCanvas extends LitElement {
     this._sizeViewCanvases(vw, vh, view?.scale ?? DrawingCanvas._devicePixelRatio());
 
     // Center document in viewport, shrinking it to fit small screens
-    this._zoom = Math.max(this._minZoom, Math.min(this._zoom, this._fitZoom()));
-    this._panX = Math.round((vw - this._docWidth * this._zoom) / 2);
-    this._panY = Math.round((vh - this._docHeight * this._zoom) / 2);
+    this._view = this._centred({ ...this._view, zoom: Math.max(this._minZoom, Math.min(this._zoom, this._fitZoom())) });
 
     this._observeSize();
 
@@ -2533,16 +2600,27 @@ export class DrawingCanvas extends LitElement {
     this._guidesKey = '';
   }
 
+  /** `view` with the middle of the page, as it lies there, in the middle. */
+  private _centred(view: View): View {
+    const { x, y, w, h } = pageBox(view, this._docWidth, this._docHeight), { zoom } = view;
+    return onPixels({ ...view, panX: (this._vw - w * zoom) / 2 - x * zoom, panY: (this._vh - h * zoom) / 2 - y * zoom }).view;
+  }
+
   /** Center the document in the viewport */
   public centerDocument() {
     if (!this.mainCanvas) return;
-    this._panX = Math.round((this._vw - this._docWidth * this._zoom) / 2);
-    this._panY = Math.round((this._vh - this._docHeight * this._zoom) / 2);
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-    this.composite();
+    this._view = this._centred(this._view);
+    this._viewMoved(true);
+    this._dispatchViewportChange();
+  }
+
+  /** What shows the drawing, or things on it, goes by the view as it is now: in the next frame, or at once with `now`. */
+  private _viewMoved(now = false) {
+    this._transformManager?.updateViewport(this._view);
+    if (now) this.composite();
+    else this.scheduleComposite(false);
     if (this._textEditing) this._renderTextPreview();
     if (this._cropRect) this._drawCropPreview();
-    this._dispatchViewportChange();
   }
 
   private _resizeToFit() {
@@ -2581,8 +2659,9 @@ export class DrawingCanvas extends LitElement {
     // would blur the document at 100%). What rounding took off is carried to
     // the next resize, so resizing back returns to the same pan instead of
     // drifting a pixel each time; any other pan change drops it.
-    const exactX = this._panX + (this._panX === this._resizePan.x ? this._resizePan.dx : 0) + (newWidth - oldWidth) / 2;
-    const exactY = this._panY + (this._panY === this._resizePan.y ? this._resizePan.dy : 0) + (newHeight - oldHeight) / 2;
+    const { dx: restX, dy: restY } = this._restNow();
+    const exactX = this._panX + restX + (newWidth - oldWidth) / 2;
+    const exactY = this._panY + restY + (newHeight - oldHeight) / 2;
     if (this.isGestureActive()) {
       // Under a finger or a button held, the document stays where it is on the
       // screen, or a drag would carry things off by as much as the layout
@@ -2594,13 +2673,13 @@ export class DrawingCanvas extends LitElement {
       this._panY += dy;
       this._panStartOffsetX += dx;
       this._panStartOffsetY += dy;
+      this._rest = { view: this._view, dx: exactX - this._panX, dy: exactY - this._panY };
     } else {
-      this._panX = Math.round(exactX);
-      this._panY = Math.round(exactY);
+      this._rest = onPixels({ ...this._view, panX: exactX, panY: exactY });
+      this._view = this._rest.view;
     }
-    this._resizePan = { x: this._panX, y: this._panY, dx: exactX - this._panX, dy: exactY - this._panY };
     if (whole) {
-      this._wholeView = { zoom: this._zoom, x: this._panX, y: this._panY };
+      this._wholeView = this._view;
       this._refitOnRelease = true;
     }
 
@@ -2611,9 +2690,16 @@ export class DrawingCanvas extends LitElement {
     this._dispatchViewportChange();
   }
 
+  /** What rounding took off the pan, each way in which the view hasn't moved since. */
+  private _restNow(): { dx: number; dy: number } {
+    const { view, dx, dy } = this._rest, now = this._view;
+    const isTurned = view.angle !== now.angle || view.mirrored !== now.mirrored;
+    return { dx: isTurned || view.panX !== now.panX ? 0 : dx, dy: isTurned || view.panY !== now.panY ? 0 : dy };
+  }
+
   /** Repaints the display and preview canvases after a resize cleared them. */
   private _redrawView(contentChanged: boolean) {
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
+    this._transformManager?.updateViewport(this._view);
     if (contentChanged) this.composite();
     else this._composite(false);
     if (this._textEditing) this._renderTextPreview();
@@ -3771,12 +3857,9 @@ export class DrawingCanvas extends LitElement {
     // cleared and copied.
     const m = ctx.getTransform();
     const lw = layer.canvas.width, lh = layer.canvas.height;
-    const xs = [m.e, m.a * lw + m.e, m.c * lh + m.e, m.a * lw + m.c * lh + m.e];
-    const ys = [m.f, m.b * lw + m.f, m.d * lh + m.f, m.b * lw + m.d * lh + m.f];
-    const rx = Math.max(0, Math.floor(Math.min(...xs))), ry = Math.max(0, Math.floor(Math.min(...ys)));
-    const rw = Math.min(width, Math.ceil(Math.max(...xs))) - rx;
-    const rh = Math.min(height, Math.ceil(Math.max(...ys))) - ry;
-    if (rw <= 0 || rh <= 0) return;
+    const shown = intersectRect(roundOut(boxUnder(m, { x: 0, y: 0, w: lw, h: lh })), { x: 0, y: 0, w: width, h: height });
+    if (!shown) return;
+    const { x: rx, y: ry, w: rw, h: rh } = shown;
     const sctx = scratch.getContext('2d')!;
     sctx.setTransform(1, 0, 0, 1, 0, 0);
     sctx.clearRect(rx, ry, rw, rh);
@@ -3898,12 +3981,7 @@ export class DrawingCanvas extends LitElement {
 
   /** Convert viewport pointer position to document coordinates */
   private _getDocPoint(e: PointerEvent): Point {
-    const rect = this._getCanvasRect();
-    const k = this._clientScale(rect);
-    return {
-      x: ((e.clientX - rect.left) * k.x - this._panX) / this._zoom,
-      y: ((e.clientY - rect.top) * k.y - this._panY) / this._zoom,
-    };
+    return toDocument(this._view, this._clientToView(e.clientX, e.clientY));
   }
 
   /**
@@ -3926,15 +4004,6 @@ export class DrawingCanvas extends LitElement {
     return { x: (clientX - rect.left) * k.x, y: (clientY - rect.top) * k.y };
   }
 
-  private _clientToDoc(clientX: number, clientY: number): Point {
-    const rect = this._getCanvasRect();
-    const k = this._clientScale(rect);
-    return {
-      x: ((clientX - rect.left) * k.x - this._panX) / this._zoom,
-      y: ((clientY - rect.top) * k.y - this._panY) / this._zoom,
-    };
-  }
-
   // --- Panning ---
 
   private _startPan(e: PointerEvent) {
@@ -3953,10 +4022,7 @@ export class DrawingCanvas extends LitElement {
     const k = this._clientScale(this._getCanvasRect());
     this._panX = this._panStartOffsetX + (e.clientX - this._panStartX) * k.x;
     this._panY = this._panStartOffsetY + (e.clientY - this._panStartY) * k.y;
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-    this.scheduleComposite(false);
-    if (this._textEditing) this._renderTextPreview();
-    if (this._cropRect) this._drawCropPreview();
+    this._viewMoved();
   }
 
   private _endPan() {
@@ -3978,14 +4044,6 @@ export class DrawingCanvas extends LitElement {
       // Zoom anchored to cursor position
       e.preventDefault();
       if (e.deltaY === 0) return; // Pure horizontal scroll — don't zoom
-      const rect = this._getCanvasRect();
-      const k = this._clientScale(rect);
-      const viewportX = (e.clientX - rect.left) * k.x;
-      const viewportY = (e.clientY - rect.top) * k.y;
-
-      const docX = (viewportX - this._panX) / this._zoom;
-      const docY = (viewportY - this._panY) / this._zoom;
-
       // Scale zoom factor by delta magnitude for smooth pinch-to-zoom.
       // Clamp delta to avoid huge jumps from mouse wheel acceleration.
       const delta = Math.max(-5, Math.min(5, -e.deltaY * 0.01));
@@ -3998,14 +4056,8 @@ export class DrawingCanvas extends LitElement {
       );
       if (newZoom === this._zoom) return;
 
-      this._panX = viewportX - docX * newZoom;
-      this._panY = viewportY - docY * newZoom;
-      this._zoom = newZoom;
-
-      this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-      this.scheduleComposite(false);
-      if (this._textEditing) this._renderTextPreview();
-      if (this._cropRect) this._drawCropPreview();
+      this._view = zoomAbout(this._view, this._clientToView(e.clientX, e.clientY), newZoom);
+      this._viewMoved();
       this._dispatchZoomChange(true);
       return;
     }
@@ -4016,10 +4068,7 @@ export class DrawingCanvas extends LitElement {
     const k = this._clientScale(this._getCanvasRect());
     this._panX -= e.deltaX * k.x;
     this._panY -= e.deltaY * k.y;
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-    this.scheduleComposite(false);
-    if (this._textEditing) this._renderTextPreview();
-    if (this._cropRect) this._drawCropPreview();
+    this._viewMoved();
     this._scheduleViewportChange();
   };
 
@@ -4064,22 +4113,27 @@ export class DrawingCanvas extends LitElement {
     this._zoomToCenter(this._zoom / DrawingCanvas.ZOOM_STEP);
   }
 
-  /** Show the whole document: 100% when it fits, otherwise fit it to the viewport. */
+  /** Show the whole document upright: 100% when it fits, otherwise fit it to the viewport. */
   public resetView() {
+    this._view = { ...this._view, angle: 0, mirrored: false };
+    this.showWholePage();
+  }
+
+  /** The same with the page lying as it does. */
+  public showWholePage() {
     if (!this.mainCanvas) return;
     this._setCenteredZoom(Math.min(1, this._fitZoom()));
-    this._wholeView = { zoom: this._zoom, x: this._panX, y: this._panY };
+    this._wholeView = this._view;
     this._refitOnRelease = false;
   }
 
-  /** The view as `resetView` left it, and whether a resize during a gesture put off showing the whole again. */
-  private _wholeView: { zoom: number; x: number; y: number } | null = null;
+  /** The view as `showWholePage` left it, and whether a resize during a gesture put off showing the whole again. */
+  private _wholeView: View | null = null;
   private _refitOnRelease = false;
 
   /** Whether the view hasn't been moved since it showed the whole document. */
   private _showsWhole(): boolean {
-    const view = this._wholeView;
-    return !view || (view.zoom === this._zoom && view.x === this._panX && view.y === this._panY);
+    return !this._wholeView || sameView(this._wholeView, this._view);
   }
 
   /** Once the last finger's release has been dealt with, does what a resize left for then. */
@@ -4113,30 +4167,25 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _fitZoom(): number {
-    return fitZoom(this._vw, this._vh, this._docWidth, this._docHeight);
+    const { w, h } = pageBox(this._view, this._docWidth, this._docHeight);
+    return fitZoom(this._vw, this._vh, w, h);
   }
 
   /** The view may already be lower (the window grew, the document was cropped): zooming out then stops there, not further in. */
   private get _minZoom(): number {
-    return Math.min(this._zoom, minZoom(this._vw, this._vh, this._docWidth, this._docHeight));
+    const { w, h } = pageBox(this._view, this._docWidth, this._docHeight);
+    return Math.min(this._zoom, minZoom(this._vw, this._vh, w, h));
   }
 
   private _setCenteredZoom(zoom: number) {
-    this._zoom = Math.min(MAX_ZOOM, Math.max(this._minZoom, zoom));
-    this._panX = Math.round((this._vw - this._docWidth * this._zoom) / 2);
-    this._panY = Math.round((this._vh - this._docHeight * this._zoom) / 2);
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-    this.composite();
-    if (this._textEditing) this._renderTextPreview();
-    if (this._cropRect) this._drawCropPreview();
+    this._view = this._centred({ ...this._view, zoom: Math.min(MAX_ZOOM, Math.max(this._minZoom, zoom)) });
+    this._viewMoved(true);
     this._dispatchZoomChange();
   }
 
   public getZoom(): number { return this._zoom; }
 
-  public getViewport(): { zoom: number; panX: number; panY: number } {
-    return { zoom: this._zoom, panX: this._panX, panY: this._panY };
-  }
+  public getViewport(): View { return this._view; }
 
   /** Whether the display canvas has been sized from real layout, not the 800×600 fallback. */
   private _laidOut = false;
@@ -4149,37 +4198,34 @@ export class DrawingCanvas extends LitElement {
   /**
    * Restore a saved view. When it was saved on a noticeably different screen
    * size (a desktop project opened on a phone), or it would leave most of the
-   * document off-screen, show the whole document instead.
+   * document off-screen, show the whole document instead, at its angle.
    */
-  public restoreViewport(
-    zoom: number,
-    panX: number,
-    panY: number,
-    savedSize?: { width: number; height: number },
-  ) {
+  public restoreViewport(saved: View, savedSize?: { width: number; height: number }) {
     // Measured now, not when the size observer next reports: the layout may
     // have just changed (the phone layout chosen as the document loads).
     this._resizeToFit();
     if (savedSize && this._laidOut) {
       if (!DrawingCanvas._similarSize(savedSize, { width: this._vw, height: this._vh })) {
-        this.resetView();
+        this._view = { ...this._view, angle: saved.angle, mirrored: saved.mirrored };
+        this.showWholePage();
         return;
       }
       // Keep the same document point at the centre, as a window resize does,
-      // on whole pixels. A half pixel either way is dropped, not rounded up,
-      // or reloads at sizes an odd pixel apart would creep the view along.
+      // a square view on whole pixels. A half pixel either way is dropped, not
+      // rounded up, or reloads at sizes an odd pixel apart would creep the
+      // view along.
       const ox = (this._vw - savedSize.width) / 2, oy = (this._vh - savedSize.height) / 2;
-      const exactX = panX + ox, exactY = panY + oy;
-      panX = Math.round(panX + Math.trunc(ox));
-      panY = Math.round(panY + Math.trunc(oy));
-      this.setViewport(zoom, panX, panY);
+      const exact = { ...saved, panX: saved.panX + ox, panY: saved.panY + oy };
+      const view = isSquare(saved)
+        ? { ...saved, panX: Math.round(saved.panX + Math.trunc(ox)), panY: Math.round(saved.panY + Math.trunc(oy)) } : exact;
+      this.setViewport(view);
       // The canvas often resizes again (the tool bar settling to the saved
       // tool's height), which takes the view back to where it was saved.
-      this._resizePan = { x: panX, y: panY, dx: exactX - panX, dy: exactY - panY };
+      this._rest = { view, dx: exact.panX - view.panX, dy: exact.panY - view.panY };
     } else {
-      this.setViewport(zoom, panX, panY);
+      this.setViewport(saved);
     }
-    if (this._visibleDocumentFraction() < 0.5) this.resetView();
+    if (shownShare(this._view, this._docWidth, this._docHeight, this._vw, this._vh) < 0.5) this.showWholePage();
   }
 
   private static _similarSize(a: { width: number; height: number }, b: { width: number; height: number }): boolean {
@@ -4187,34 +4233,27 @@ export class DrawingCanvas extends LitElement {
     return close(a.width, b.width) && close(a.height, b.height);
   }
 
-  /**
-   * How much of the document is on screen, relative to the most that could
-   * be: the whole document when it is smaller than the viewport, otherwise a
-   * viewport's worth of it.
-   */
-  private _visibleDocumentFraction(): number {
-    const docW = this._docWidth * this._zoom;
-    const docH = this._docHeight * this._zoom;
-    const visW = Math.max(0, Math.min(this._vw, this._panX + docW) - Math.max(0, this._panX));
-    const visH = Math.max(0, Math.min(this._vh, this._panY + docH) - Math.max(0, this._panY));
-    const possible = Math.min(docW, this._vw) * Math.min(docH, this._vh);
-    return possible > 0 ? (visW * visH) / possible : 0;
+  /** Pans until a document point is in the middle. */
+  public centreOn(p: Point) {
+    this.setViewport(placed(this._view, p, { x: this._vw / 2, y: this._vh / 2 }));
   }
 
-  public setViewport(zoom: number, panX: number, panY: number) {
-    this._zoom = Math.min(MAX_ZOOM, Math.max(this._minZoom, zoom));
+  /** Where an arrow key goes on the page as it is seen (see `stepOf` in `view.ts`). */
+  public stepOf(key: string): Point | null { return stepOf(this._view, key); }
+
+  /** Without an angle, or whether it is mirrored, the page goes on lying as it does. */
+  public setViewport(view: Pick<View, 'zoom' | 'panX' | 'panY'> & Partial<View>) {
+    this._view = { ...this._view, angle: view.angle ?? this._view.angle, mirrored: view.mirrored ?? this._view.mirrored };
+    const zoom = Math.min(MAX_ZOOM, Math.max(this._minZoom, view.zoom));
+    let { panX, panY } = view;
     // A zoom not allowed here keeps what was in the middle there.
-    const scale = this._zoom / zoom;
+    const scale = zoom / view.zoom;
     if (scale !== 1 && Number.isFinite(scale)) {
       panX = this._vw / 2 - (this._vw / 2 - panX) * scale;
       panY = this._vh / 2 - (this._vh / 2 - panY) * scale;
     }
-    this._panX = panX;
-    this._panY = panY;
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-    this.scheduleComposite(false);
-    if (this._textEditing) this._renderTextPreview();
-    if (this._cropRect) this._drawCropPreview();
+    this._view = { ...this._view, zoom, panX, panY };
+    this._viewMoved();
     this._dispatchViewportChange();
   }
 
@@ -4222,19 +4261,8 @@ export class DrawingCanvas extends LitElement {
     const clamped = Math.min(MAX_ZOOM, Math.max(this._minZoom, newZoom));
     if (clamped === this._zoom) return;
 
-    const cx = this._vw / 2;
-    const cy = this._vh / 2;
-    const docX = (cx - this._panX) / this._zoom;
-    const docY = (cy - this._panY) / this._zoom;
-
-    this._panX = cx - docX * clamped;
-    this._panY = cy - docY * clamped;
-    this._zoom = clamped;
-
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-    this.composite();
-    if (this._textEditing) this._renderTextPreview();
-    if (this._cropRect) this._drawCropPreview();
+    this._view = zoomAbout(this._view, { x: this._vw / 2, y: this._vh / 2 }, clamped);
+    this._viewMoved(true);
     this._dispatchZoomChange();
   }
 
@@ -4257,8 +4285,9 @@ export class DrawingCanvas extends LitElement {
   /** An empty canvas for what the loupe shows round a document pixel: `rect` of the document, of which `page` is on it. */
   private _loupeAround(x: number, y: number): { ctx: CanvasRenderingContext2D; rect: PixelRect; page: PixelRect | null } {
     const ctx = (this._loupe ??= document.createElement('canvas')).getContext('2d', { willReadFrequently: true })!;
-    ctx.canvas.width = ctx.canvas.height = LOUPE_PIXELS;
-    const rect = { x: x - (LOUPE_PIXELS - 1) / 2, y: y - (LOUPE_PIXELS - 1) / 2, w: LOUPE_PIXELS, h: LOUPE_PIXELS };
+    const cells = isSquare(this._view) ? LOUPE_PIXELS : LOUPE_PIXELS_TURNED;
+    ctx.canvas.width = ctx.canvas.height = cells;
+    const rect = { x: x - (cells - 1) / 2, y: y - (cells - 1) / 2, w: cells, h: cells };
     return { ctx, rect, page: intersectRect(rect, { x: 0, y: 0, w: this._docWidth, h: this._docHeight }) };
   }
 
@@ -4304,8 +4333,9 @@ export class DrawingCanvas extends LitElement {
 
   /** The colour to paint with that a place in the drawing gives, on a mask a grey; null for none. */
   private _sampleColor(docX: number, docY: number): string | null {
-    const x = Math.round(docX);
-    const y = Math.round(docY);
+    // The document pixel under the pointer.
+    const x = Math.floor(docX);
+    const y = Math.floor(docY);
     if (x < 0 || y < 0 || x >= this._docWidth || y >= this._docHeight) return null;
 
     const mask = this._edited()?.mask;
@@ -4349,7 +4379,7 @@ export class DrawingCanvas extends LitElement {
     // The loupe's cells are document pixels, read from what is picked from:
     // the flattened document or the active layer (not the display canvas,
     // whose device pixels differ from them by zoom and devicePixelRatio).
-    const srcX = Math.round(docPoint.x), srcY = Math.round(docPoint.y);
+    const srcX = Math.floor(docPoint.x), srcY = Math.floor(docPoint.y);
     const { ctx: source, left, top } = this._sampledAround(srcX, srcY);
 
     const GRID_SIZE = 88;
@@ -4364,37 +4394,46 @@ export class DrawingCanvas extends LitElement {
     if (destX + GRID_SIZE > this._vw) destX = destX - GRID_SIZE - 2 * OFFSET;
     if (destY < 0) destY = destY + TOTAL_HEIGHT + 2 * OFFSET;
 
+    // They lie as they do in the view: the middle one in the middle, and at an
+    // angle more of them, for the corners.
+    const cellSize = GRID_SIZE / LOUPE_PIXELS, cells = isSquare(this._view) ? LOUPE_PIXELS : LOUPE_PIXELS_TURNED, half = (cells - 1) / 2;
+    const gridSize = cells * cellSize, gridX = destX + (GRID_SIZE - gridSize) / 2, gridY = destY + (GRID_SIZE - gridSize) / 2;
+    previewCtx.save();
+    if (!isUpright(this._view)) {
+      previewCtx.beginPath();
+      previewCtx.rect(destX, destY, GRID_SIZE, GRID_SIZE);
+      previewCtx.clip();
+      const { a, b, c, d } = viewLinear(this._view), middle = { x: destX + GRID_SIZE / 2, y: destY + GRID_SIZE / 2 };
+      previewCtx.transform(a, b, c, d, middle.x - a * middle.x - c * middle.y, middle.y - b * middle.x - d * middle.y);
+    }
     previewCtx.save();
     previewCtx.imageSmoothingEnabled = false;
-
-    const half = (LOUPE_PIXELS - 1) / 2;
-    previewCtx.drawImage(source.canvas, srcX + left - half, srcY + top - half, LOUPE_PIXELS, LOUPE_PIXELS, destX, destY, GRID_SIZE, GRID_SIZE);
-
+    previewCtx.drawImage(source.canvas, srcX + left - half, srcY + top - half, cells, cells, gridX, gridY, gridSize, gridSize);
     previewCtx.restore();
 
     // Grid lines
     previewCtx.strokeStyle = 'rgba(255,255,255,0.3)';
     previewCtx.lineWidth = 0.5;
-    const cellSize = GRID_SIZE / LOUPE_PIXELS;
-    for (let i = 0; i <= LOUPE_PIXELS; i++) {
-      const x = destX + i * cellSize;
-      const y = destY + i * cellSize;
+    for (let i = 0; i <= cells; i++) {
+      const x = gridX + i * cellSize;
+      const y = gridY + i * cellSize;
       previewCtx.beginPath();
-      previewCtx.moveTo(x, destY);
-      previewCtx.lineTo(x, destY + GRID_SIZE);
+      previewCtx.moveTo(x, gridY);
+      previewCtx.lineTo(x, gridY + gridSize);
       previewCtx.stroke();
       previewCtx.beginPath();
-      previewCtx.moveTo(destX, y);
-      previewCtx.lineTo(destX + GRID_SIZE, y);
+      previewCtx.moveTo(gridX, y);
+      previewCtx.lineTo(gridX + gridSize, y);
       previewCtx.stroke();
     }
 
     // Center crosshair
-    const cx = destX + 5 * cellSize;
-    const cy = destY + 5 * cellSize;
+    const cx = gridX + half * cellSize;
+    const cy = gridY + half * cellSize;
     previewCtx.strokeStyle = '#fff';
     previewCtx.lineWidth = 1.5;
     previewCtx.strokeRect(cx, cy, cellSize, cellSize);
+    previewCtx.restore();
 
     // Border
     previewCtx.strokeStyle = '#555';
@@ -4539,10 +4578,17 @@ export class DrawingCanvas extends LitElement {
     const scale = size / Math.max(img.naturalWidth, img.naturalHeight);
     const w = Math.max(1, img.naturalWidth * scale) * this._zoom;
     const h = Math.max(1, img.naturalHeight * scale) * this._zoom;
-    const x = this._lastPointerScreenX - w / 2;
-    const y = this._lastPointerScreenY - h / 2;
+    let x = this._lastPointerScreenX - w / 2;
+    let y = this._lastPointerScreenY - h / 2;
 
     previewCtx.save();
+    if (!isUpright(this._view)) {
+      // It will lie as the page does.
+      const { a, b, c, d } = viewLinear(this._view);
+      previewCtx.transform(a, b, c, d, this._lastPointerScreenX, this._lastPointerScreenY);
+      x = -w / 2;
+      y = -h / 2;
+    }
     previewCtx.globalAlpha = 0.55;
     previewCtx.drawImage(img, x, y, w, h);
     previewCtx.globalAlpha = 1;
@@ -4602,8 +4648,7 @@ export class DrawingCanvas extends LitElement {
     else this._clearPreview();
     // Preview on overlay with pan transform
     previewCtx.save();
-    previewCtx.translate(this._panX, this._panY);
-    previewCtx.scale(this._zoom, this._zoom);
+    applyView(previewCtx, this._view);
     const draw = (ctx: Ctx2D) => this._drawShape(ctx, tool, end), inPicture = this._showsPicture;
     if (limit) {
       // Beyond the page too, where the preview of a shape goes on as well.
@@ -4633,7 +4678,7 @@ export class DrawingCanvas extends LitElement {
   ) {
     const { width, height } = target.canvas, m = target.getTransform();
     // The bitmap's pixels it takes, with those its smoothed edge may reach. Only they are worked on.
-    const inView = roundOut({ x: region.x * m.a + m.e - 1, y: region.y * m.d + m.f - 1, w: region.w * m.a + 2, h: region.h * m.d + 2 });
+    const lies = boxUnder(m, region), inView = roundOut({ x: lies.x - 1, y: lies.y - 1, w: lies.w + 2, h: lies.h + 2 });
     const box = intersectRect(inView, { x: 0, y: 0, w: width, h: height });
     if (!box) return;
     const { x, y, w, h } = box;
@@ -5030,7 +5075,7 @@ export class DrawingCanvas extends LitElement {
       this._strokeTintNeedsClear = true;
       this._tintPreviewNeedsCopy = true;
       const layerCtx = desc.ink.wetness > 0 ? target.ctx : undefined;
-      this._engine.stroke(p.x, p.y, normalizePointerPressure(e), layerCtx, e.timeStamp, { ...pointerTilt(e), twist: pointerTwist(e) });
+      this._engine.stroke(p.x, p.y, normalizePointerPressure(e), layerCtx, e.timeStamp, penOnPage(e, this._view));
       this._startAirbrush();
       this.composite();
     }
@@ -5060,7 +5105,7 @@ export class DrawingCanvas extends LitElement {
 
   /** Adds an event to the press that waits, with the view it was made in. */
   private _recordHeld(type: 'down' | 'move' | 'up', event: PointerEvent) {
-    this._heldPress!.events.push({ type, event, zoom: this._zoom, panX: this._panX, panY: this._panY });
+    this._heldPress!.events.push({ type, event, view: this._view });
   }
 
   private _dropHeld(press: HeldPress | null) {
@@ -5080,7 +5125,7 @@ export class DrawingCanvas extends LitElement {
     // Another document, or one of another size, has other pixels under it.
     if (press.dropped || press.epoch !== this._revisionEpoch) return;
     this._asAsked(press.context, () => {
-      const { _zoom, _panX, _panY, _pointers, _panning, _pinching, _lastPointerScreenX, _lastPointerScreenY } = this;
+      const { _view, _pointers, _panning, _pinching, _lastPointerScreenX, _lastPointerScreenY } = this;
       this._playingBack = true;
       // Whatever pointers do at the moment (they may pan) is nothing to it.
       Object.assign(this, { _pointers: new Map(), _panning: false, _pinching: false });
@@ -5091,8 +5136,8 @@ export class DrawingCanvas extends LitElement {
         clock = until;
       };
       try {
-        for (const { type, event, zoom, panX, panY } of press.events) {
-          Object.assign(this, { _zoom: zoom, _panX: panX, _panY: panY });
+        for (const { type, event, view } of press.events) {
+          this._view = view;
           passTime(event.timeStamp);
           if (type === 'down') this._onPointerDown(event);
           else if (type === 'move') this._onPointerMove(event);
@@ -5101,9 +5146,9 @@ export class DrawingCanvas extends LitElement {
         if (!released) passTime(performance.now());
       } finally {
         this._playingBack = false;
-        Object.assign(this, { _zoom, _panX, _panY, _pointers, _panning, _pinching, _lastPointerScreenX, _lastPointerScreenY });
+        Object.assign(this, { _view, _pointers, _panning, _pinching, _lastPointerScreenX, _lastPointerScreenY });
         // A float it made is where the view was then.
-        this._transformManager?.updateViewport(_zoom, { x: _panX, y: _panY });
+        this._transformManager?.updateViewport(_view);
       }
     });
     this._renderPreview();
@@ -5343,7 +5388,7 @@ export class DrawingCanvas extends LitElement {
       // catch up, and their pressure may be a lift.
       for (const sample of coalescedSamples(e)) {
         const sp = sample === e ? p : this._getDocPoint(sample);
-        this._engine.stroke(sp.x, sp.y, normalizePointerPressure(sample), layerCtx, sample.timeStamp, { ...pointerTilt(sample), twist: pointerTwist(sample) });
+        this._engine.stroke(sp.x, sp.y, normalizePointerPressure(sample), layerCtx, sample.timeStamp, penOnPage(sample, this._view));
       }
       this._lastPoint = p;
       // A blur stopped the loop; a pen still moving brings it back.
@@ -5821,30 +5866,15 @@ export class DrawingCanvas extends LitElement {
     // Zoom: ratio of current distance to previous distance
     if (this._lastPinchDist > 0) {
       const scale = dist / this._lastPinchDist;
-      const { x: viewportX, y: viewportY } = this._clientToView(midX, midY);
-
       // Anchor zoom to the midpoint between the two fingers
-      const docX = (viewportX - this._panX) / this._zoom;
-      const docY = (viewportY - this._panY) / this._zoom;
-
-      const newZoom = Math.min(
-        MAX_ZOOM,
-        Math.max(this._minZoom, this._zoom * scale),
-      );
-
-      this._panX = viewportX - docX * newZoom;
-      this._panY = viewportY - docY * newZoom;
-      this._zoom = newZoom;
+      this._view = zoomAbout(this._view, this._clientToView(midX, midY), Math.min(MAX_ZOOM, Math.max(this._minZoom, this._zoom * scale)));
     }
 
     this._lastPinchDist = dist;
     this._lastPinchMidX = midX;
     this._lastPinchMidY = midY;
 
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-    this.scheduleComposite(false);
-    if (this._textEditing) this._renderTextPreview();
-    if (this._cropRect) this._drawCropPreview();
+    this._viewMoved();
     this._dispatchZoomChange(true);
   }
 
@@ -5922,21 +5952,13 @@ export class DrawingCanvas extends LitElement {
     if (this._cropRect) {
       const handle = hitTestCropHandle(this._cropRect, p, this._zoom);
       if (handle && handle !== 'move') {
-        this.mainCanvas.style.cursor = this._cropHandleCursor(handle);
+        this.mainCanvas.style.cursor = resizeCursor(this._view, HANDLE_SIDES[handle]);
       } else if (handle === 'move') {
         this.mainCanvas.style.cursor = 'move';
       } else {
         this.mainCanvas.style.cursor = 'crosshair';
       }
     }
-  }
-
-  private _cropHandleCursor(handle: CropHandle): string {
-    const cursors: Record<string, string> = {
-      nw: 'nwse-resize', n: 'ns-resize', ne: 'nesw-resize', e: 'ew-resize',
-      se: 'nwse-resize', s: 'ns-resize', sw: 'nesw-resize', w: 'ew-resize',
-    };
-    return cursors[handle] ?? 'crosshair';
   }
 
   private _resizeCropRect(orig: CropRect, handle: CropHandle, dx: number, dy: number): CropRect {
@@ -6034,9 +6056,8 @@ export class DrawingCanvas extends LitElement {
     const previewCtx = this.previewCanvas.getContext('2d')!;
     previewCtx.clearRect(0, 0, this._vw, this._vh);
     previewCtx.save();
-    previewCtx.translate(this._panX, this._panY);
-    previewCtx.scale(this._zoom, this._zoom);
-    drawCropOverlay(previewCtx, this._cropRect, this._docWidth, this._docHeight, this._zoom);
+    applyView(previewCtx, this._view);
+    drawCropOverlay(previewCtx, this._cropRect, this._docWidth, this._docHeight, this._view);
     previewCtx.restore();
   }
 
@@ -6319,10 +6340,7 @@ export class DrawingCanvas extends LitElement {
 
     // Centred on the part of the document in view (all of it, when all is),
     // so it lands on screen when zoomed in on a corner.
-    const vx0 = Math.max(0, -this._panX / this._zoom), vx1 = Math.min(this._docWidth, (this._vw - this._panX) / this._zoom);
-    const vy0 = Math.max(0, -this._panY / this._zoom), vy1 = Math.min(this._docHeight, (this._vh - this._panY) / this._zoom);
-    const cx = vx1 > vx0 ? (vx0 + vx1) / 2 : this._docWidth / 2;
-    const cy = vy1 > vy0 ? (vy0 + vy1) / 2 : this._docHeight / 2;
+    const { x: cx, y: cy } = middleShown(this._view, this._docWidth, this._docHeight, this._vw, this._vh);
     // Inside the document where it fits (a sliver of it in view would
     // hang it off the edge, where commit clips it).
     const within = (v: number, size: number, doc: number) => (size <= doc ? Math.min(Math.max(v, 0), doc - size) : v);
@@ -7137,6 +7155,17 @@ export class DrawingCanvas extends LitElement {
     return [...this._typedText(), this._selectionRevision].join('|');
   }
 
+  /**
+   * Puts the hidden text field below a point of the page, as an input method
+   * opens its window there. Not by touch, or the page would be scrolled for it
+   * as the keyboard comes up.
+   */
+  private _placeTextArea(p: Point) {
+    const isMoved = !this._selectionTool.touchHandles, at = isMoved ? toView(this._view, p) : { x: 0, y: 0 };
+    const within = (n: number, size: number) => `${Math.max(0, Math.min(size - 1, Math.round(n)))}px`;
+    Object.assign(this._textAreaEl!.style, { position: isMoved ? 'absolute' : 'fixed', left: within(at.x, this._vw), top: within(at.y, this._vh) });
+  }
+
   /** Re-render the text preview on the overlay canvas with cursor and bounding box. */
   private _renderTextPreview() {
     if (!this._textEditing || !this._textAreaEl || !this.previewCanvas) return;
@@ -7148,8 +7177,7 @@ export class DrawingCanvas extends LitElement {
     const { fontFamily, fontSize, fontBold, fontItalic } = state, { stroke } = this._paint;
 
     previewCtx.save();
-    previewCtx.translate(this._panX, this._panY);
-    previewCtx.scale(this._zoom, this._zoom);
+    applyView(previewCtx, this._view);
 
     // Draw text, first of all: what limits it would take the caret off too
     const limit = isBlankText(text) ? null : this._limit;
@@ -7235,6 +7263,8 @@ export class DrawingCanvas extends LitElement {
       previewCtx.fillStyle = stroke;
       previewCtx.fillRect(pos.x, pos.y, 2 / this._zoom, fontSize);
     }
+    const caret = offsetToPos(selEnd);
+    this._placeTextArea({ x: caret.x, y: caret.y + fontSize });
 
     // Draw bounding box (dashed border for drag affordance)
     const padding = 4 / this._zoom;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Mask, MASK_TILE, MASK_TILE_BYTES, type MaskTile } from '../src/engine/mask.ts';
 import { outline, prepareOutline, type OutlineView } from '../src/engine/mask-outline.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 /** A mask from a function of the pixel. */
 function maskOf(width: number, height: number, coverage: (x: number, y: number) => number): Mask {
@@ -62,7 +63,7 @@ function expected(mask: Mask, view: OutlineView): string[] {
 describe('outline', () => {
   it('runs one pixel wide along the inner side of a rectangle', () => {
     const mask = Mask.rect(12, 8, { x: 2, y: 1, w: 6, h: 4 });
-    expect(drawn(mask, { zoom: 1, panX: 0, panY: 0, width: 12, height: 8 })).toEqual([
+    expect(drawn(mask, { ...uprightView(1, 0, 0), width: 12, height: 8 })).toEqual([
       '............',
       '..######....',
       '..#....#....',
@@ -76,7 +77,7 @@ describe('outline', () => {
 
   it('follows the sides of the document\'s pixels when zoomed in', () => {
     const mask = maskOf(2, 2, (x, y) => x + y < 2 ? 255 : 0);
-    expect(drawn(mask, { zoom: 4, panX: 1, panY: 0, width: 10, height: 8 })).toEqual([
+    expect(drawn(mask, { ...uprightView(4, 1, 0), width: 10, height: 8 })).toEqual([
       '.########.',
       '.#......#.',
       '.#......#.',
@@ -90,7 +91,7 @@ describe('outline', () => {
 
   it('runs along the document\'s edge where that is what ends the selection', () => {
     const mask = Mask.rect(6, 5, { x: 0, y: 0, w: 6, h: 5 });
-    expect(drawn(mask, { zoom: 1, panX: 1, panY: 1, width: 8, height: 7 })).toEqual([
+    expect(drawn(mask, { ...uprightView(1, 1, 1), width: 8, height: 7 })).toEqual([
       '........',
       '.######.',
       '.#....#.',
@@ -103,11 +104,11 @@ describe('outline', () => {
 
   it('leaves off what is beyond the view, without closing the outline there', () => {
     const mask = Mask.rect(40, 40, { x: 0, y: 0, w: 40, h: 40 });
-    expect(drawn(mask, { zoom: 1, panX: -10, panY: 2, width: 6, height: 5 })).toEqual([
+    expect(drawn(mask, { ...uprightView(1, -10, 2), width: 6, height: 5 })).toEqual([
       '......', '......', '######', '......', '......',
     ]);
-    expect(outline(mask, { zoom: 1, panX: -10, panY: -10, width: 6, height: 5 })).toHaveLength(0);
-    expect(outline(mask, { zoom: 1, panX: 100, panY: 0, width: 6, height: 5 })).toHaveLength(0);
+    expect(outline(mask, { ...uprightView(1, -10, -10), width: 6, height: 5 })).toHaveLength(0);
+    expect(outline(mask, { ...uprightView(1, 100, 0), width: 6, height: 5 })).toHaveLength(0);
   });
 
   it('keeps a line one pixel thin unbroken however far it is zoomed out', () => {
@@ -115,7 +116,7 @@ describe('outline', () => {
     const mask = maskOf(600, 600, (x, y) => x === Math.floor(y / 2) ? 255 : 0);
     for (const zoom of [0.7, 0.4, 0.13, 0.031]) {
       const side = Math.ceil(600 * zoom);
-      const rows = drawn(mask, { zoom, panX: 0, panY: 0, width: side, height: side });
+      const rows = drawn(mask, { ...uprightView(zoom, 0, 0), width: side, height: side });
       expect(rows.filter(row => row.includes('#')), `at ${zoom}`).toHaveLength(side);
     }
   });
@@ -123,14 +124,14 @@ describe('outline', () => {
   it('shows a selection of a single pixel at any zoom', () => {
     const mask = Mask.rect(3000, 3000, { x: 1999, y: 1023, w: 1, h: 1 });
     for (const zoom of [8, 1, 0.9, 0.5, 0.1, 0.02]) {
-      const view = { zoom, panX: 5.25 - 1990 * zoom, panY: 3.5 - 1015 * zoom, width: 140, height: 90 };
+      const view = { ...uprightView(zoom, 5.25 - 1990 * zoom, 3.5 - 1015 * zoom), width: 140, height: 90 };
       expect(outline(mask, view).length, `at ${zoom}`).toBeGreaterThan(0);
     }
   });
 
   it('goes by the mask\'s own level, so one too soft to reach half still has an outline', () => {
     const soft = maskOf(8, 6, (x, y) => x > 1 && x < 6 && y > 0 && y < 5 ? (x === 2 ? 40 : 100) : 0);
-    expect(drawn(soft, { zoom: 1, panX: 0, panY: 0, width: 8, height: 6 })).toEqual([
+    expect(drawn(soft, { ...uprightView(1, 0, 0), width: 8, height: 6 })).toEqual([
       '........', '...###..', '...#.#..', '...#.#..', '...###..', '........',
     ]);
   });
@@ -142,7 +143,7 @@ describe('outline', () => {
     const mask = maskOf(560, 300, (x, y) => blobs.some(b => Math.hypot(x - b.x, y - b.y) < b.r) ? 255 : (x * 7 + y * 13) % 89 === 0 ? 200 : 0);
     for (const zoom of [3.3, 1, 0.77, 0.5, 0.31, 0.1]) {
       for (const [panX, panY] of [[0, 0], [-41.5, 13.25], [30.4, -60.75]]) {
-        const view = { zoom, panX, panY, width: 150, height: 110 };
+        const view = { ...uprightView(zoom, panX, panY), width: 150, height: 110 };
         expect(drawn(mask, view), `at ${zoom}, ${panX}, ${panY}`).toEqual(expected(mask, view));
       }
     }
@@ -152,7 +153,7 @@ describe('outline', () => {
     // The same array in two masks: 100 is out where something reaches 255, and in where nothing does.
     const tile = new Uint8Array(MASK_TILE_BYTES);
     for (let y = 100; y < 120; y++) tile.fill(100, y * MASK_TILE + 100, y * MASK_TILE + 120);
-    const view = { zoom: 0.25, panX: 0, panY: 0, width: 128, height: 64 };
+    const view = { ...uprightView(0.25, 0, 0), width: 128, height: 64 };
     const soft = Mask.tiles(512, 256, [tile, 0]), hard = Mask.tiles(512, 256, [tile, 255]);
     const inFirst = (mask: Mask) => [...outline(mask, view)].filter(at => at % 128 < 64).length;
     expect(inFirst(soft)).toBeGreaterThan(0);
@@ -162,13 +163,13 @@ describe('outline', () => {
 
   it('needs no look at the coverage any more once that has been gone over, a tile at a time', () => {
     const make = () => maskOf(600, 300, (x, y) => (Math.hypot(x - 250, y - 140) < 90 ? 255 : 0));
-    const view = { zoom: 0.2, panX: 0, panY: 0, width: 120, height: 60 };
+    const view = { ...uprightView(0.2, 0, 0), width: 120, height: 60 };
     const mask = make(), shown = drawn(make(), view), data = mask.tiles.filter(t => typeof t !== 'number') as Uint8Array[];
     expect(data.length).toBeGreaterThan(1);
-    expect([...prepareOutline(mask, view.zoom)]).toHaveLength(data.length);
+    expect([...prepareOutline(mask, view)]).toHaveLength(data.length);
     for (const tile of data) tile.fill(0);
     expect(drawn(mask, view)).toEqual(shown);
     // Zoomed in, only what shows is looked at anyway.
-    expect([...prepareOutline(make(), 1)]).toHaveLength(0);
+    expect([...prepareOutline(make(), uprightView(1, 0, 0))]).toHaveLength(0);
   });
 });
