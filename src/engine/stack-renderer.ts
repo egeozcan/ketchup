@@ -141,7 +141,7 @@ export function inLoops<T>(pixels: number, run: () => T): T {
  * the GPU, and to draw a part of it there the browser copies all of it, again
  * for each part once the layers are more than it holds on to (`readsLayers`).
  */
-function partOfLayer(canvas: HTMLCanvasElement, rect: PixelRect): Picture {
+export function partOfLayer(canvas: HTMLCanvasElement, rect: PixelRect): Picture {
   const { x, y, w, h } = rect, part = takeSurface(rect);
   part.ctx.putImageData(canvas.getContext('2d')!.getImageData(x, y, w, h), 0, 0);
   return { image: part.canvas, x, y, done: () => giveSurface(part) };

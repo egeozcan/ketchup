@@ -21,6 +21,8 @@ export interface StackViewHost {
   stroking(): boolean;
   /** The picture is better than the one shown last: draw it again. */
   changed(): void;
+  /** Nothing is left to make of the full picture, which was behind. */
+  onWhole(): void;
 }
 
 /** What a frame may take: millions of pixels drawn, or milliseconds in loops, or shares of both. */
@@ -702,6 +704,7 @@ export class StackView {
     this._lastSlice = now;
     const { visible } = this._view, wasRough = !this._showsReduced && full.isRough(visible);
     this._timed(() => this._runSlice(full));
+    if (full.isDone) this._host.onWhole();
     if (this._showsReduced && full.isFresh(visible)) {
       this._showsReduced = false;
       this._host.changed();
@@ -785,6 +788,15 @@ export class StackView {
   }
 
   // ── For others ────────────────────────────────────────────
+
+  /** Draws `rect` of the full picture with its corner at the origin of `ctx`; false, and nothing is drawn, if it isn't there as it should be. */
+  drawMade(ctx: CanvasRenderingContext2D, rect: PixelRect): boolean {
+    this._lookOver();
+    const { x, y, w, h } = rect, full = this._full;
+    if (!full?.isFresh(rect) || full.isRough(rect)) return false;
+    ctx.drawImage(full.canvas, x, y, w, h, 0, 0, w, h);
+    return true;
+  }
 
   /** Draws the whole picture, with what is live, at the document's own size on `ctx`, whose transform maps document pixels. */
   drawWhole(ctx: CanvasRenderingContext2D) {
