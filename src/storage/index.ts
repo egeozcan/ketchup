@@ -28,6 +28,9 @@ export type {
   RecordHead,
   StepMark,
   FramePlace,
+  Palette,
+  PaletteColour,
+  PaletteStore,
   StorageBackend,
   ProjectServiceOptions,
 } from './types.js';

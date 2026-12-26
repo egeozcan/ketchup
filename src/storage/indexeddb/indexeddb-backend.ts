@@ -1,7 +1,8 @@
 // src/storage/indexeddb/indexeddb-backend.ts
-import type { StorageBackend, BlobStore, ProjectMeta, ProjectStore, ProjectStateStore, ProjectHistoryStore, StampStore, BrushLibraryStore, TimeLapseStore } from '../types.js';
+import type { StorageBackend, BlobStore, ProjectMeta, ProjectStore, ProjectStateStore, ProjectHistoryStore, StampStore, BrushLibraryStore, PaletteStore, TimeLapseStore } from '../types.js';
 import type { ProjectContents } from '../../utils/project-contents.js';
 import { StorageError, StorageClosedError } from '../errors.js';
+import { LocalPaletteStore } from '../local-palettes.js';
 import { IndexedDBBlobStore } from './indexeddb-blobs.js';
 import { IndexedDBProjectStore } from './indexeddb-projects.js';
 import { IndexedDBStateStore } from './indexeddb-state.js';
@@ -98,6 +99,8 @@ export class IndexedDBBackend implements StorageBackend {
     if (!this._timeLapses) throw new StorageError('Backend not initialized — call init() first');
     return this._timeLapses;
   }
+  /** Not in the database: see there. */
+  readonly palettes: PaletteStore = new LocalPaletteStore();
   get blobs(): BlobStore {
     if (!this._blobs) throw new StorageError('Backend not initialized — call init() first');
     return this._blobs;

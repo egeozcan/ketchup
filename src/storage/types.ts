@@ -525,6 +525,35 @@ export interface TimeLapseStore {
 }
 
 // ---------------------------------------------------------------------------
+// Palettes
+// ---------------------------------------------------------------------------
+
+export interface PaletteColour {
+  /** # and six digits. */
+  hex: string;
+  /** What a file that it came in calls it. */
+  name?: string;
+}
+
+/** A named list of colours of the person's own, for all projects. */
+export interface Palette {
+  id: string;
+  name: string;
+  colours: readonly PaletteColour[];
+  /** When it was changed last. */
+  changed: number;
+}
+
+/** The person's palettes. What it gives is read through `normalizePalette`. */
+export interface PaletteStore {
+  list(): Promise<Palette[]>;
+  /** Adds palettes, in place of those with their ids if there are any: all of them or none. Rejects with a `StorageQuotaError` where there is no room. */
+  put(palettes: readonly Palette[]): Promise<void>;
+  /** Ids that aren't stored are ignored. */
+  delete(ids: readonly string[]): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
 // Root interface
 // ---------------------------------------------------------------------------
 
@@ -538,6 +567,8 @@ export interface StorageBackend {
   readonly brushes?: BrushLibraryStore;
   /** How drawings came about; absent on a backend that keeps no recordings: then none are made. */
   readonly timeLapses?: TimeLapseStore;
+  /** The person's palettes; on a backend without them they last for as long as the editor does. */
+  readonly palettes?: PaletteStore;
   init(): Promise<void>;
   dispose(): Promise<void>;
   /**
