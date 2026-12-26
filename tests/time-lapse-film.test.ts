@@ -96,6 +96,26 @@ describe('a page in a film of another size', () => {
     expect([0, 1, 2, 3].map(x => at(large, x, 2)[0])).toEqual([0, 25, 75, 100]);
   });
 
+  it('has something of the page in each of its pixels, whatever the two sizes are', () => {
+    const lost: string[] = [];
+    // One line of a page is enough of it: how high that gets doesn't matter here.
+    for (let w = 1; w <= 150; w++) {
+      const line = page(w, 1, () => 200);
+      for (let width = 1; width <= 150; width++) {
+        const film = newPicture(width, Math.max(1, Math.round(width / w))), shown = shownIn(line, film);
+        for (let x = 0; x < shown.w; x++) if (at(film, shown.x + x, shown.y)[0] < 199) lost.push(`${w} in ${width}: ${x}`);
+      }
+    }
+    expect(lost).toEqual([]);
+  });
+
+  // What a turn, a crop and a page made larger leave behind of the usual ones.
+  it.each([[800, 600, 600, 800], [1280, 720, 720, 1280], [1024, 768, 768, 1024], [810, 1440, 1440, 810], [600, 450, 800, 600], [640, 480, 1000, 750]])('shows an even page evenly (%i × %i in %i × %i)', (w, h, width, height) => {
+    const film = newPicture(width, height), shown = shownIn(page(w, h, () => 255), film), colours = new Set<number>();
+    for (let y = shown.y; y < shown.y + shown.h; y++) for (let x = shown.x; x < shown.x + shown.w; x++) colours.add(film.data[4 * (y * width + x)]);
+    expect([...colours]).toEqual([255]);
+  });
+
   it.each([[37, 23, 12, 30], [12, 30, 37, 23], [20, 20, 40, 40], [40, 40, 27, 27]])('is drawn in parts as in one go, and says where (%i × %i in %i × %i)', (w, h, width, height) => {
     const rng = new Rng(w), before = page(w, h, () => rng.next() * 255), film = newPicture(width, height), fit = new PageFit(before, film);
     fit.draw(before, film, whole(before));

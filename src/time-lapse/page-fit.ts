@@ -23,16 +23,22 @@ interface Side {
   weights: Float64Array;
 }
 
-/** What is made smaller is averaged, what is made larger is mixed from the two nearest. */
+/**
+ * What is made smaller is averaged, what is made larger is mixed from the two
+ * nearest. In whole numbers, or rounding would now and then begin with a pixel
+ * that has no share, and the page would have a line of nothing there: a pixel
+ * of the page is `length` long, one that is shown `page`, or twice that where
+ * their middles count.
+ */
 function side(page: number, length: number, whole: number): Side {
-  const scale = page / length, from = new Int32Array(length), at = new Int32Array(length + 1), weights: number[] = [];
-  const [first, share] = scale > 1
-    ? [(middle: number) => middle - scale / 2, (k: number, middle: number) => Math.min(k + 1, middle + scale / 2) - Math.max(k, middle - scale / 2)]
-    : [(middle: number) => middle - 0.5, (k: number, middle: number) => 1 - Math.abs(k + 0.5 - middle)];
+  const from = new Int32Array(length), at = new Int32Array(length + 1), weights: number[] = [];
+  const [first, share] = page > length
+    ? [(i: number) => i * page / length, (k: number, i: number) => Math.min((k + 1) * length, (i + 1) * page) - Math.max(k * length, i * page)]
+    : [(i: number) => ((2 * i + 1) * page - length) / (2 * length), (k: number, i: number) => 2 * length - Math.abs((2 * k + 1) * length - (2 * i + 1) * page)];
   for (let i = 0; i < length; i++) {
-    const middle = (i + 0.5) * scale, own: number[] = [];
-    from[i] = Math.max(0, Math.floor(first(middle)));
-    for (let k = from[i]; k < page && share(k, middle) > 1e-9; k++) own.push(share(k, middle));
+    const own: number[] = [];
+    from[i] = Math.max(0, Math.floor(first(i)));
+    for (let k = from[i]; k < page && share(k, i) > 0; k++) own.push(share(k, i));
     const sum = own.reduce((a, b) => a + b, 0);
     for (const w of own) weights.push(w / sum);
     at[i + 1] = weights.length;
