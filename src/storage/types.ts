@@ -270,6 +270,8 @@ export interface ProjectStateRecord {
   activeLayerId: string;
   /** In Child Mode, the layer to go back to on leaving it, where a child paints on another. */
   activeBeforeChild?: string;
+  /** In Child Mode, symmetry as it was set up before that (a SymmetrySettings, read through normalizeSymmetry): it comes back as Child Mode ends. */
+  symmetryBeforeChild?: unknown;
   /** What is selected; absent when nothing is, and in projects stored before selections existed. */
   selection?: SerializedMask;
   layersPanelOpen: boolean;

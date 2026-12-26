@@ -174,7 +174,9 @@ describe('a frame', () => {
     }
     try {
       const { frames: [frame] } = framesIn(new Uint8Array(await packFrame({ strokes: [], patches: [patch] }, 0)));
-      expect((await readFrame(frame, { width: side, height: side })).patches).toEqual([patch]);
+      const { patches: [read] } = await readFrame(frame, { width: side, height: side });
+      const isSame = (a: ArrayLike<number>, b: ArrayLike<number>) => a.length === b.length && Array.prototype.every.call(a, (value, i) => value === b[i]);
+      expect({ ...read, runs: isSame(read.runs, patch.runs), values: isSame(read.values, patch.values) }).toEqual({ ...patch, runs: true, values: true });
       const most = Object.values(pieces).map(sizes => Math.max(...sizes));
       expect(most).toEqual([32 * 1024, 256 * 1024]);
       const whole = new Uint8Array(await (await deflate([await inflate(frame.body, frame.size)])).arrayBuffer());

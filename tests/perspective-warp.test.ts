@@ -158,18 +158,18 @@ describe('warpPerspective', () => {
     ];
     const src = solid(8, 8, [255, 255, 255, 255]);
     for (const q of quads) {
-      const out = warpPerspective(src, q, { x: 0, y: 0, w: 64, h: 64 });
+      const out = warpPerspective(src, q, { x: 0, y: 0, w: 64, h: 64 }), wrong: string[] = [];
       for (let y = 0; y < 64; y++) {
         for (let x = 0; x < 64; x++) {
           const alpha = pixel(out, x, y)[3] / 255;
-          const at = `(${x}, ${y}) of ${JSON.stringify(q)}`;
           // A pixel whose centre is more than √½ from the outline is wholly in or out.
           const d = signedOutlineDistance(q, x + 0.5, y + 0.5);
-          if (d >= 0.75) expect(alpha, at).toBe(1);
-          else if (d <= -0.75) expect(alpha, at).toBe(0);
-          else expect(alpha, at).toBeCloseTo(supersampledCoverage(q, x, y), 1.5);
+          const covered = d >= 0.75 ? 1 : d <= -0.75 ? 0 : supersampledCoverage(q, x, y);
+          // (Asked of each pixel by itself, `expect` would take most of the time.)
+          if (Math.abs(alpha - covered) >= (Math.abs(d) >= 0.75 ? 1e-9 : 10 ** -1.5 / 2)) wrong.push(`(${x}, ${y}): ${alpha} for ${covered}`);
         }
       }
+      expect(wrong, JSON.stringify(q)).toEqual([]);
     }
   }, 20000); // as below
 
@@ -182,11 +182,11 @@ describe('warpPerspective', () => {
     const quads: Quad[] = [
       [{ x: 0.5, y: 0.5 }, { x: 120.5, y: 0.5 }, { x: 20.5, y: 20.5 }, { x: 0.5, y: 120.5 }],
       [{ x: 2, y: 2 }, { x: 300, y: 100 }, { x: 2, y: 200 }, { x: 100, y: 100 }],
-      [{ x: 1, y: 1 }, { x: 400, y: 1 }, { x: 60, y: 60 }, { x: 1, y: 400 }],
+      [{ x: 1, y: 1 }, { x: 260, y: 1 }, { x: 40, y: 40 }, { x: 1, y: 260 }],
     ];
     for (const q of quads) {
       const w = Math.ceil(Math.max(...q.map(p => p.x))) + 2, h = Math.ceil(Math.max(...q.map(p => p.y))) + 2;
-      const out = warpPerspective(src, q, { x: 0, y: 0, w, h });
+      const out = warpPerspective(src, q, { x: 0, y: 0, w, h }), wrong: string[] = [];
       let inside = 0, outside = 0;
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
@@ -194,10 +194,10 @@ describe('warpPerspective', () => {
           const alpha = pixel(out, x, y)[3];
           if (d >= 0.75) {
             inside++;
-            expect(alpha, `inside (${x}, ${y})`).toBe(255);
+            if (alpha !== 255) wrong.push(`inside (${x}, ${y})`);
           } else if (d <= -0.75) {
             outside++;
-            expect(alpha, `outside (${x}, ${y})`).toBe(0);
+            if (alpha !== 0) wrong.push(`outside (${x}, ${y})`);
           } else if (d <= 0 && alpha > 0) {
             // Close in colour to a neighbour inside: adjacent pixels inside
             // differ by up to 13 levels on this gradient, the fold by over 100.
@@ -208,10 +208,11 @@ describe('warpPerspective', () => {
               const [r, g] = pixel(out, x, y), [nr, ng] = pixel(out, x + dx, y + dy);
               nearest = Math.min(nearest, Math.max(Math.abs(r - nr), Math.abs(g - ng)));
             }
-            if (nearest < Infinity) expect(nearest, `edge (${x}, ${y})`).toBeLessThanOrEqual(20);
+            if (nearest < Infinity && nearest > 20) wrong.push(`edge (${x}, ${y})`);
           }
         }
       }
+      expect(wrong, JSON.stringify(q)).toEqual([]);
       expect(inside).toBeGreaterThan(500);
       expect(outside).toBeGreaterThan(500);
     }

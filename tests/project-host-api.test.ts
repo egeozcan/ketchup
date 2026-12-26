@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getDefaultDescriptor } from '../src/engine/brush-presets.ts';
 import { Mask } from '../src/engine/mask.ts';
+import { NO_SYMMETRY } from '../src/engine/symmetry.ts';
 import * as ketchupFile from '../src/files/ketchup-file.ts';
 import { StorageQuotaError } from '../src/storage/errors.ts';
 import type { ProjectMeta } from '../src/storage/types.ts';
@@ -107,13 +108,14 @@ describe('exportProject and openProject', () => {
     const [first, second] = a.layers().map(({ id }) => id);
     const file = await fileOf(a, contents => {
       contents.state.toolSettings.childMode = true;
-      Object.assign(contents.state, { activeLayerId: second, activeBeforeChild: first });
+      Object.assign(contents.state, { activeLayerId: second, activeBeforeChild: first, symmetryBeforeChild: { ...NO_SYMMETRY, mode: 'four', angle: 20 } });
     });
     await b.app.openProject(file, { name: 'Mine' });
     expect(b.name()).toBe('Mine');
     expect(b.app._state.childMode).toBe(false);
     expect(b.app._state.activeLayerId).toBe(first);
-    expect(b.app._activeBeforeChild).toBeNull();
+    expect(b.app._state.symmetry).toEqual({ ...NO_SYMMETRY, mode: 'four', angle: 20 });
+    expect([b.app._activeBeforeChild, b.app._symmetryBeforeChild]).toEqual([null, null]);
   });
 
   it('keeps the recent stamps there are where the file has none, and else has the file\u2019s', async () => {

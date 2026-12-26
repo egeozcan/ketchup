@@ -7,6 +7,7 @@ import { MAX_SPACING, MAX_TIP_ID_LENGTH, MIN_SPACING, normalizeBrushDescriptor }
 import { DEFAULT_TIP_SPACING } from '../engine/brush-library.js';
 import { MAX_PATTERN_SIDE, isCustomPatternId } from '../engine/brush-texture.js';
 import { MASK_TILE_BYTES, tilesAlong } from '../engine/mask.js';
+import { normalizeSymmetry } from '../engine/symmetry.js';
 import { MAX_TIP_SIZE } from '../engine/tip-mask.js';
 import { BLEND_MODE_LABELS, type BrushDescriptor } from '../engine/types.js';
 import type { RecordHead, UserBrushPreset } from '../storage/types.js';
@@ -174,6 +175,7 @@ export function normalizeState(value: unknown, facts: FileFacts): StateInFile {
     canvasWidth: width, canvasHeight: height, layers,
     activeLayerId: ids.get(given.activeLayerId) ?? first.id,
     ...(activeBeforeChild === undefined ? {} : { activeBeforeChild }),
+    ...(isObject(given.symmetryBeforeChild) ? { symmetryBeforeChild: normalizeSymmetry(given.symmetryBeforeChild, width, height) } : {}),
     // As a load has it, one that isn't of the page's size is none.
     ...(isObject(selection) && selection.width === width && selection.height === height ? { selection: maskOf(selection, width, height, facts) } : {}),
     layersPanelOpen: isOn(given.layersPanelOpen, true),

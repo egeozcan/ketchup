@@ -116,6 +116,7 @@ export async function everything(): Promise<ProjectContents> {
     ...contents, brushes, stamps, thumbnailRef: await blobs.put(png(256, 100)),
     state: {
       ...contents.state, toolSettings: toolSettingsRecord(tools), activeLayerId: 'small', activeBeforeChild: 'twin',
+      symmetryBeforeChild: { mode: 'four', slices: 5, mirrorSlices: false, centre: { x: 3, y: 4.5 }, angle: -12, guides: false },
       selection: await storeMask(run(soften(oval(100), 6, 'empty')), blobs), layersPanelOpen: false,
       zoom: 0.5, panX: -30.5, panY: 12, viewTurn: { angle: -17.5, mirrored: true, panX: 610.25, panY: 41 }, viewportWidth: 1280, viewportHeight: 800,
     },

@@ -436,6 +436,9 @@ describe('embedded host API', () => {
     // A child-mode document at desktop width: the compact layout, with the
     // desktop layers panel (open) set aside for when child mode ends.
     (app as any)._layoutWidth = 1400;
+    (app as any)._setSymmetry({ mode: 'four', angle: 20 });
+    (app as any)._symmetryForChildMode(true);
+    (app as any)._activeBeforeChild = 'before';
     (app as any)._state = { ...(app as any)._state, childMode: true, layersPanelOpen: true };
     (app as any)._updateMobileLayout(1400);
     expect((app as any)._isMobile).toBe(true);
@@ -451,8 +454,10 @@ describe('embedded host API', () => {
     expect((app as any)._state.childMode).toBe(true);
     expect((app as any)._isMobile).toBe(true);
     expect((app as any)._desktopLayersPanelOpen).toBe(true);
+    expect((app as any)._activeBeforeChild).toBe('before');
     (app as any)._buildContextValue().setChildMode(false);
     expect((app as any)._state.layersPanelOpen).toBe(true);
+    expect((app as any)._state.symmetry).toMatchObject({ mode: 'four', angle: 20 });
   });
 
   it('takes no input while the document is replaced, and ends a press begun before', async () => {

@@ -256,6 +256,34 @@ describe('where nothing can be stored', () => {
     s.app._clearSaveError();
   });
 
+  it('leaving the drawing asks about what is neither stored nor in a copy, and about nothing else', async () => {
+    const s = await app(), confirm = vi.spyOn(s.app, '_confirm').mockResolvedValue(false);
+    /** Whether it asked, and which drawing is open then. */
+    const leaves = async () => {
+      confirm.mockClear();
+      s.context().createProject('Other', 50, 50);
+      await s.opened();
+      return [confirm.mock.calls.length, s.name()];
+    };
+    const copy = async () => {
+      inBanner(s).at(-1)!.click();
+      await download(s);
+    };
+    await unsaved(s, new Error('busy'));
+    expect(await leaves()).toEqual([1, 'Untitled']);
+    // One that was only offered is none.
+    inBanner(s).at(-1)!.click();
+    await ready(s);
+    dialogOf(s, 'save-file-dialog').button('Cancel').click();
+    expect(await leaves()).toEqual([1, 'Untitled']);
+    await copy();
+    s.draw(8);
+    await s.save();
+    expect(await leaves()).toEqual([1, 'Untitled']);
+    await copy();
+    expect(await leaves()).toEqual([0, 'Other']);
+  });
+
   it('the banner has none in Child Mode or embedded', async () => {
     const s = await app();
     await unsaved(s, new Error('busy'));

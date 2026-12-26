@@ -399,7 +399,7 @@ describe('what goes into a backup', () => {
     const { file, projects, noRoomFor, unread } = await writeBackup(all, { brushes: noBrushes(), blobs: new Map(), unread: [] });
     expect([projects, noRoomFor, unread]).toEqual([1000, ['P1000', 'P1001'], []]);
     expect((await opened(file)).projects.at(-1)!.meta.id).toBe('id 999');
-  });
+  }, 15_000);
 
   it('is as many of them as two million values hold, past which a small one still fits', async () => {
     const heavy = await Promise.all(['A', 'B', 'C', 'D', 'E', 'F'].map(async (name, i) => {

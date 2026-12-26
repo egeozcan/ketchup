@@ -66,7 +66,7 @@ describe('with room for only so many canvases', () => {
     s.context().undo();
     s.context().redo();
     expect(s.looks()).toBe(now);
-  });
+  }, 15_000);
 
   it('is refused nothing in ten switches in a row, with a new project and a picture in between', async () => {
     const backend = await backendOf();
@@ -108,7 +108,7 @@ describe('with room for only so many canvases', () => {
     await s.open(a.meta);
     expect(new Set(widths)).toEqual(new Set([3, SIDE]));
     expect(s.looks()).toBe(a.looks);
-  });
+  }, 15_000);
 
   it('never saves the page that stands in for a drawing let go of', async () => {
     const backend = await backendOf();

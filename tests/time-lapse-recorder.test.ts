@@ -1329,15 +1329,47 @@ describe('a recording of which not all is there', () => {
     }
   });
 
-  it('is left as it is where it can’t be read at all', async () => {
+  it('is left as it is where it can’t be read, and goes on once a save finds that it can', async () => {
     let s = await begun();
-    const at = await header(s);
+    paint(s, ONE);
+    await settled(s);
+    await s.save();
+    const at = await header(s), before = (await film(s)).length;
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.spyOn(s.backend.timeLapses!, 'header').mockRejectedValueOnce(new Error('Busy'));
+    const asked = vi.spyOn(s.backend.timeLapses!, 'header').mockRejectedValue(new Error('Busy'));
     s = await reloaded(s);
     paint(s, THIRD, [50, 50], [60, 80]);
     await recorderOf(s).settle();
     await s.save();
+    expect(recorderOf(s).isOpen).toBe(false);
+    asked.mockRestore();
     expect(await header(s)).toEqual(at);
+    paint(s, OTHER, [70, 50], [80, 80]);
+    await s.save();
+    await settled(s);
+    expect([recorderOf(s).isOpen, offBy(s) <= 4]).toEqual([true, true]);
+    paint(s, ONE, [20, 60], [40, 80]);
+    await settled(s);
+    await s.save();
+    // What was drawn meanwhile is there, if in one frame.
+    const frames = await film(s);
+    expect(frames.length).toBe(before + 2);
+    expect([has(frames.at(-2)!, THIRD), has(frames.at(-1)!, THIRD)]).toEqual([true, true]);
+  });
+
+  it('begins with the page as it is where a new drawing’s store has answered late', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const s = await begun();
+    const recorder = new TimeLapseRecorder({ ...recorderOf(s)._host, store: { ...s.backend.timeLapses!, header: vi.fn().mockRejectedValueOnce(new Error('Busy')).mockResolvedValue(null) } } as never, {
+      records: true, isPaused: false, blank: { background: '#ffffff' },
+    });
+    await recorder.settle();
+    paint(s, ONE);
+    recorder.historyChanged();
+    expect([recorder.isOpen, recorder.heads.length]).toEqual([false, 0]);
+    await recorder.store();
+    await recorder.settle();
+    expect([recorder.isOpen, recorder.heads.map(({ frames }) => frames)]).toEqual([true, [1]]);
+    recorder.end();
   });
 });

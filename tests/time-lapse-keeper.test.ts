@@ -23,6 +23,19 @@ async function storage(recordings: Record<string, Pretended>, host: Partial<Keep
 const allows = (quota: number | undefined) => vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { storage: { estimate: async () => ({ quota }) } }));
 const of = (count: number, megabytes: number): Pretended => ({ records: Array(count).fill(megabytes * MB) });
 
+/** Storage that has more in it than the browser allows by now: it refuses all that would put something, but for deleting what that says first, as Chromium has it. Gives whose recordings that was tried with. */
+function overfull({ timeLapses }: LimitedBackend) {
+  const write = timeLapses.write.bind(timeLapses), tried: string[] = [];
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(timeLapses, 'write').mockImplementation(async change => {
+    tried.push(change.header.projectId);
+    const stored = (await timeLapses.header(change.header.projectId))!;
+    await write({ ...change, header: stored, add: [] });
+    throw new StorageQuotaError('full');
+  });
+  return tried;
+}
+
 describe('all recordings together', () => {
   it('are left alone up to what they may take, and brought a little below that where they take more', async () => {
     allows(2e9);
@@ -71,6 +84,16 @@ describe('all recordings together', () => {
     });
     await s.keep();
     expect(await s.left()).toEqual({ 'Another tab’s': 'ff' });
+  });
+
+  it('go whole from the first on that can’t be made smaller, where the browser gives less room than they have', async () => {
+    allows(0.4e9);
+    const s = await storage({ Old: of(3, 10), Mid: of(2, 10), Open: of(4, 20), New: of(2, 10) }, {}), tried = overfull(s.backend);
+    await s.keep();
+    // 150 MB, of which 95 may stay.
+    expect(await s.left()).toEqual({ New: 'ff' });
+    expect(new Set(tried)).toEqual(new Set([s.ids.Old, s.ids.Mid, s.ids.Open]));
+    expect(await s.total()).toBe(20 * MB);
   });
 
   it('leave one alone that another tab changes meanwhile', async () => {
@@ -205,6 +228,14 @@ describe('room that recordings give', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(timeLapses, 'write').mockRejectedValue(new StorageQuotaError('full'));
     expect(await give(s, 50)).toEqual([true, {}, 'Storage is full. To make room for your drawing, the time-lapses of 2 older drawings were deleted.']);
+  });
+
+  it('comes of whole recordings from the first on that can’t be made smaller for want of room, which is said', async () => {
+    const s = await storage({ Old: of(3, 20), Mid: of(3, 20), New: of(3, 20) }), tried = overfull(s.backend);
+    expect(await give(s, 16)).toEqual([true, { Mid: 'fff', New: 'fff' }, 'Storage is full. To make room for your drawing, the time-lapse of an older drawing was deleted.']);
+    // The others weren't even tried, or all would have lost their frames without a word.
+    expect(new Set(tried)).toEqual(new Set([s.ids.Old]));
+    expect(await give(s, 70)).toEqual([true, {}, 'Storage is full. To make room for your drawing, the time-lapses of 2 older drawings were deleted.']);
   });
 
   it('comes of the others where one can’t be read', async () => {

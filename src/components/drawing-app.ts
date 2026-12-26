@@ -185,6 +185,8 @@ interface KeptDocument {
   exported: DocumentMark | null;
   /** Typed text that isn't in the drawing yet. */
   text: ReturnType<DrawingCanvas['unplacedText']>;
+  /** In Child Mode, what comes back as that ends. */
+  beforeChild: { layer: string | null; symmetry: { settings: SymmetrySettings; last: SymmetryMode | null } | null };
   /** The layout and view it was shown in. */
   isMobile: boolean;
   desktopLayersPanelOpen: boolean | null;
@@ -664,8 +666,6 @@ export class DrawingApp extends LitElement {
   private _autosave = true;
   @state() private _projectService?: ProjectService;
 
-  private _storageProvider?: ContextProvider<typeof storageBackendContext>;
-  private _serviceProvider?: ContextProvider<typeof projectServiceContext>;
   private _initPromise?: Promise<void>;
   private _resolveReady!: () => void;
   private _rejectReady!: (err: unknown) => void;
@@ -719,7 +719,6 @@ export class DrawingApp extends LitElement {
   /** Ends the save loop's pause between saves early (set only while it sleeps). */
   private _wakeSaveSleep: (() => void) | null = null;
   private _saveTimer: ReturnType<typeof setTimeout> | null = null;
-  private _saveInProgress = false;
   private _savePromise: Promise<void> | null = null;
   private _saveRequested = false;
   // A caller awaiting a flush waits for the entire loop, including writes
@@ -1665,10 +1664,10 @@ export class DrawingApp extends LitElement {
       this._endSwitch(request);
       return false;
     }
-    const text = this.canvas?.hasUnplacedText?.() ?? false;
-    if ((this._hasUnsavedWork() || text) && request === this._switchRequest) {
+    const text = this.canvas?.hasUnplacedText?.() ?? false, isInCopy = this._copyHasAll;
+    if (((this._hasUnsavedWork() && !isInCopy) || text) && request === this._switchRequest) {
       const discard = await this._confirm({
-        message: text && !this._hasUnsavedEdits()
+        message: text && (isInCopy || !this._hasUnsavedEdits())
           ? "The text you typed isn't in the drawing yet. Discard it?"
           : "Changes couldn't be saved \u2014 discard them?",
         confirmLabel: 'Discard',
@@ -1727,6 +1726,13 @@ export class DrawingApp extends LitElement {
   /** Edits in the drawing that storage doesn't have yet. */
   private _hasUnsavedEdits() {
     return (this._dirty && this._contentVersion !== this._storedContentVersion) || !!this.canvas?.fillPending;
+  }
+
+  /** What a file has that was downloaded or shared of the open project: leaving that loses nothing then, though storage hasn't got it. */
+  private _copied: { project: string; version: number } | null = null;
+
+  private get _copyHasAll(): boolean {
+    return this._copied?.project === this._currentProject?.id && this._copied?.version === this._contentVersion && !this.canvas?.fillPending;
   }
 
   /** Those, or text being typed. (Not text put away, which would keep an editor out of the page from letting go of its project.) */
@@ -2405,7 +2411,7 @@ export class DrawingApp extends LitElement {
     const recording = recorder?.isOpen ? { source: timeLapse ? recorder.source() : null, isOff: !!keepsSwitch && recorder.ownSwitch === false } : null;
     const { id, name, createdAt } = this._currentProject!, { brush, activePreset } = this._state;
     const layers = this.canvas.committedLayers(), state = this._stateRecord();
-    const { selection } = this.canvas.getHistoryAsCommitted(), mark = this._markDocument();
+    const { selection } = this.canvas.getHistoryAsCommitted(), mark = this._markDocument(), version = this._contentVersion;
     const left = layers.flatMap(({ layer, pixels }) => (
       isPixelLayer(layer) && pixels && !images.get(layer.id)?.pixels.isCurrent() ? [{ layer, pixels, rev: this._pixelRevision(layer.id) }] : []));
     const read = inOneGo ? left.map(({ pixels }) => pixels.read()) : [];
@@ -2428,7 +2434,7 @@ export class DrawingApp extends LitElement {
     }
     const thumbnail = await picture, { stamps, isWhole } = await this._stampsOf(id, held);
     return {
-      mark,
+      mark, version,
       lacksStamps: !isWhole,
       contents: withoutUnnamed({
         meta: { id, name, createdAt, updatedAt: Date.now() },
@@ -2523,6 +2529,7 @@ export class DrawingApp extends LitElement {
       canvasHeight: documentHeight,
       activeLayerId,
       ...(this._activeBeforeChild !== null ? { activeBeforeChild: this._activeBeforeChild } : {}),
+      ...(this._symmetryBeforeChild ? { symmetryBeforeChild: this._symmetryBeforeChild.settings } : {}),
       layersPanelOpen: this._desktopLayersPanelOpen ?? layersPanelOpen,
       ...viewRecord(this.canvas?.getViewport({ toKeep: true }) ?? uprightView(1, 0, 0), this.canvas?.getViewportSize() ?? null),
     };
@@ -2569,7 +2576,6 @@ export class DrawingApp extends LitElement {
     /** Saves, and says whether to do so anew, as there wasn't the room for it but is some now. */
     const save = async (): Promise<boolean> => {
       let size = 0;
-      this._saveInProgress = true;
       this._saveFailed = false;
       if (this._backendReopen) {
         await this._backendReopen;
@@ -3101,7 +3107,6 @@ export class DrawingApp extends LitElement {
       } finally {
         (proceedWrite as ((write: null) => void) | null)?.(null);
         this._saving = false;
-        this._saveInProgress = false;
         // Taken mid-save, but the save got the work in after all.
         if (this._stranded && !this._hasUnsavedWork()) this._stranded = false;
       }
@@ -4154,8 +4159,10 @@ export class DrawingApp extends LitElement {
       documentWidth: record.canvasWidth,
       documentHeight: record.canvasHeight,
     };
-    this._lastSymmetryMode = this._symmetryBeforeChild = null;
+    this._lastSymmetryMode = null;
     this._activeBeforeChild = record.activeBeforeChild ?? null;
+    this._symmetryBeforeChild = !this._state.childMode || !record.symmetryBeforeChild ? null
+      : { settings: normalizeSymmetry(record.symmetryBeforeChild, record.canvasWidth, record.canvasHeight), last: null };
     // The layout the view is restored into: the size observer may not have
     // reported yet, and a phone restored in the desktop layout gets reset.
     // Its content width, as the observer reports it (not the safe-area padding).
@@ -5624,6 +5631,7 @@ export class DrawingApp extends LitElement {
         return this._liveContents({ timeLapse }, signal);
       },
       downloaded: name => this._sayDownloaded('Saved', name),
+      isOut: ({ version }) => { if (version !== undefined) this._copied = { project: project.id, version }; },
     });
   }
 
@@ -6146,13 +6154,13 @@ export class DrawingApp extends LitElement {
    * without recent stamps leaves the person those there are.
    */
   private async _forHost({ meta, state, ...contents }: ProjectContents, name = meta.name, previous: StorageProjectMeta | null): Promise<ProjectContents> {
-    const { zoom: _zoom, panX: _x, panY: _y, viewTurn: _turn, viewportWidth: _width, viewportHeight: _height, activeBeforeChild, ...rest } = state;
+    const { zoom: _zoom, panX: _x, panY: _y, viewTurn: _turn, viewportWidth: _width, viewportHeight: _height, activeBeforeChild, symmetryBeforeChild, ...rest } = state;
     const held = new HeldBlobs(), carries = this.embedded && previous !== null && contents.stamps.length === 0;
     const stamps = carries ? (await this._stampsOf(previous.id, held)).stamps : contents.stamps;
     return {
       ...contents,
       meta: { ...meta, name },
-      state: { ...rest, toolSettings: { ...rest.toolSettings, childMode: false }, activeLayerId: activeBeforeChild ?? rest.activeLayerId },
+      state: { ...rest, toolSettings: { ...rest.toolSettings, childMode: false, symmetry: symmetryBeforeChild ?? rest.toolSettings.symmetry }, activeLayerId: activeBeforeChild ?? rest.activeLayerId },
       stamps,
       blobs: new Map([...contents.blobs, ...held.blobs]),
     };
@@ -6607,6 +6615,7 @@ export class DrawingApp extends LitElement {
       generation: this._documentGeneration,
       exported: this._exportedDocument,
       text: canvas.unplacedText?.() ?? null,
+      beforeChild: { layer: this._activeBeforeChild, symmetry: this._symmetryBeforeChild },
       isMobile: this._isMobile,
       desktopLayersPanelOpen: this._desktopLayersPanelOpen,
       viewport: canvas.getViewport({ toKeep: true }),
@@ -6658,6 +6667,8 @@ export class DrawingApp extends LitElement {
     this._desktopLayersPanelOpen = kept.desktopLayersPanelOpen;
     const failed = this._state.layers;
     this._state = kept.state;
+    this._activeBeforeChild = kept.beforeChild.layer;
+    this._symmetryBeforeChild = kept.beforeChild.symmetry;
     if (this._layoutWidth > 0) this._updateMobileLayout(this._layoutWidth);
     await this.updateComplete;
     await this.canvas?.updateComplete;
@@ -6988,11 +6999,12 @@ export class DrawingApp extends LitElement {
         this._library = library;
         await library.load().catch(err => console.error('Could not load custom brushes:', err));
       }
-      this._storageProvider = new ContextProvider(this, {
+      // (The element keeps them.)
+      new ContextProvider(this, {
         context: storageBackendContext,
         initialValue: this._backend,
       });
-      this._serviceProvider = new ContextProvider(this, {
+      new ContextProvider(this, {
         context: projectServiceContext,
         initialValue: this._projectService,
       });

@@ -108,7 +108,7 @@ describe('a project with everything there is', () => {
     type Known = Record<keyof Required<ProjectContents['state']>, true>;
     const known = {
       activeBeforeChild: true, activeLayerId: true, canvasHeight: true, canvasWidth: true, layers: true, layersPanelOpen: true,
-      panX: true, panY: true, selection: true, toolSettings: true, viewportHeight: true, viewportWidth: true, viewTurn: true, zoom: true,
+      panX: true, panY: true, selection: true, symmetryBeforeChild: true, toolSettings: true, viewportHeight: true, viewportWidth: true, viewTurn: true, zoom: true,
     } satisfies Known; // one more doesn't compile
     expect(fields(state)).toBe(fields(known));
     expect([...new Set(state.layers.flatMap(layer => Object.keys(layer)))].sort()).toEqual([

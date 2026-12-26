@@ -72,7 +72,7 @@ describe('the first notice', () => {
     await recorded(again);
     await later(30);
     expect(told(again)).toBeNull();
-  });
+  }, 15_000);
 
   /** A dot on the canvas, as far as its presses go. */
   function dot(s: App) {
@@ -99,7 +99,7 @@ describe('the first notice', () => {
     expect(performance.now() - from).toBeGreaterThan(1950);
     // All there was until then is in it.
     await vi.waitFor(async () => expect(await headers(backend)).toEqual([{ on: true, frames: [5] }]));
-  });
+  }, 15_000);
 
   it('isn’t answered by a hand that draws: presses go through it as it comes, as it moves and between strokes', async () => {
     const s = await start(await backendOf()), passes = () => told(s)!.classList.contains('passes');

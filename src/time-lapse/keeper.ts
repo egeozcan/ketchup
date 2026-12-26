@@ -146,11 +146,22 @@ export class RecordingKeeper {
     const allowed = allowance(quota);
     let bytes = headers.reduce((sum, header) => sum + header.bytes, 0);
     if (bytes <= allowed) return;
-    let others = await this._others(headers);
+    let others = await this._others(headers), isRefused = false;
     for (let next; (next = nextOfAll(others, bytes, allowed));) {
       await pause();
-      const { of, n, way } = next, smaller = await smallerOf(store, of.projectId, of.records.find(record => record.n === n)!, way, pause);
-      const is = smaller && await this._write(of, [smaller]);
+      const { n, way } = next, of = isRefused ? others[0] : next.of;
+      let is: TimeLapseHeader | null = null;
+      if (!isRefused) {
+        const smaller = await smallerOf(store, of.projectId, of.records.find(record => record.n === n)!, way, pause);
+        try {
+          is = smaller && await this._write(of, [smaller]);
+        } catch (error) {
+          if (!(error instanceof StorageQuotaError)) throw error;
+          // See `_toPictures`.
+          isRefused = true;
+        }
+      }
+      if (isRefused && await this._empty(of)) bytes -= of.bytes;
       // One that another tab has changed meanwhile is left for the next time.
       others = is ? others.map(header => (header === of ? is : header)) : others.filter(header => header !== of);
       if (is) bytes += is.bytes - of.bytes;
@@ -188,28 +199,43 @@ export class RecordingKeeper {
     this.rest();
     if (await this._tidy() > 0) return true;
     const headers = await store.headers(), others = await this._others(headers, own);
-    let left = bytes;
+    let left = bytes, damaged: TimeLapseHeader | null = null;
+    const deleteOne = async (header: TimeLapseHeader) => {
+      if (!await this._empty(header)) return;
+      left -= header.bytes;
+      taken.shortened.delete(header.projectId);
+      taken.deleted.add(header.projectId);
+    };
     for (const header of others) {
       if (left <= 0) return true;
       const is = await this._toPictures(header, left);
+      if (is === null) {
+        // Nor is there the room to make any other smaller.
+        damaged = header;
+        await deleteOne(header);
+        break;
+      }
       if (is === header) continue;
       left -= header.bytes - is.bytes;
       taken.shortened.add(header.projectId);
     }
-    if (left < bytes) return true;
+    if (left < bytes && !damaged) return true;
     for (const header of others) {
       if (left <= 0) return true;
-      if (!await this._empty(header)) continue;
-      left -= header.bytes;
-      taken.shortened.delete(header.projectId);
-      taken.deleted.add(header.projectId);
+      if (header !== damaged) await deleteOne(header);
     }
     if (left < bytes || own === null) return left < bytes;
     return recorder?.projectId === own ? this._giveRecorded(recorder, bytes, taken) : this._giveOwn(headers.find(({ projectId }) => projectId === own), bytes, taken);
   }
 
-  /** A recording of which older records are only pictures, as many as `bytes` need; itself if there was nothing to do, or that failed. */
-  private async _toPictures(header: TimeLapseHeader, bytes: number): Promise<TimeLapseHeader> {
+  /**
+   * A recording of which older records are only pictures, as many as `bytes`
+   * need; itself if there was nothing to do, or that failed. Null where
+   * storage is so full, as the browser has given it less room, that not even
+   * what is left can be put: of that recording the frames may be gone by now,
+   * though nothing says so, and all that can be done is to delete it whole.
+   */
+  private async _toPictures(header: TimeLapseHeader, bytes: number): Promise<TimeLapseHeader | null> {
     const { store } = this._host, slices = new Slices(), smaller: Smaller[] = [];
     try {
       for (const { n, way } of toPictures(header.records)) {
@@ -223,7 +249,7 @@ export class RecordingKeeper {
     } catch (error) {
       // It goes whole, if it has to.
       console.warn('A time-lapse can\'t be made smaller:', error);
-      return header;
+      return error instanceof StorageQuotaError ? null : header;
     }
   }
 
@@ -247,7 +273,8 @@ export class RecordingKeeper {
 
   private async _giveOwn(header: TimeLapseHeader | undefined, bytes: number, taken: Taken): Promise<boolean> {
     if (!header || header.records.length === 0) return false;
-    if (await this._toPictures(header, bytes) !== header) taken.own = 'shortened';
+    const is = await this._toPictures(header, bytes);
+    if (is && is !== header) taken.own = 'shortened';
     else if (await this._empty(header)) taken.own = 'deleted';
     else return false;
     return true;
@@ -257,17 +284,18 @@ export class RecordingKeeper {
   private async _giveRecorded(recorder: TimeLapseRecorder, bytes: number, taken: Taken): Promise<boolean> {
     if (!recorder.isStored) return false;
     const slices = new Slices();
-    let left = bytes;
+    let left = bytes, isRefused = false;
     for (const choice of toPictures(recorder.heads)) {
       if (left <= 0) break;
       const came = await recorder.shorten([choice], () => slices.pause()).catch(error => {
         console.warn('A time-lapse can\'t be made smaller:', error);
+        isRefused = error instanceof StorageQuotaError;
         return null;
       });
       if (came === null) break;
       left -= came;
     }
-    if (left < bytes) {
+    if (left < bytes && !isRefused) {
       taken.own = 'shortened';
       return true;
     }

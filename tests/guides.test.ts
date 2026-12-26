@@ -273,16 +273,18 @@ describe('figures', () => {
   it('go over into the next plane without a jump', () => {
     for (const [kind, from] of [['one', { x: 600, y: 1100 }], ['one', { x: 1500, y: 400 }], ['two', { x: 1024, y: 1100 }], ['three', { x: 1024, y: 400 }], ['isometric', { x: 9, y: 9 }], ['grid', { x: 9, y: 9 }]] as const) {
       const guide = first(kind);
-      let last: Point[] | null = null;
+      let last: Point[] | null = null, most = 0;
       for (let k = 0; k <= 36_000; k++) {
         const b = at(from, k / 100), quad = quadBetween(guide, planeOf(guide, from, b)!, from, b, PAGE)!;
         const sides = [quad[1], quad[3]];
         if (last) {
           const [p, q] = last, moved = Math.min(Math.max(distance(p, sides[0]), distance(q, sides[1])), Math.max(distance(p, sides[1]), distance(q, sides[0])));
-          expect(moved).toBeLessThan(0.7);
+          most = Math.max(most, moved);
         }
         last = sides;
       }
+      expect(most).toBeGreaterThan(0);
+      expect(most).toBeLessThan(0.7);
     }
   });
 

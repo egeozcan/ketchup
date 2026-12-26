@@ -209,10 +209,8 @@ describe('dab spacing', () => {
         const fine = lay(path, pressure, 1, spacing);
         for (const step of [1, 3, 15, 17, 25, 60, 75, 100]) {
           const dabs = step === 1 ? fine : lay(path, pressure, step, spacing);
-          for (let i = 1; i < dabs.length; i++) {
-            const gap = Math.hypot(dabs[i].x - dabs[i - 1].x, dabs[i].y - dabs[i - 1].y) - (dabs[i].w + dabs[i - 1].w) / 2;
-            expect(gap, `trial ${trial}, spacing ${spacing}, step ${step}, dab ${i}`).toBeLessThanOrEqual(0.01);
-          }
+          const gaps = dabs.slice(1).map(({ x, y, w }, i) => Math.hypot(x - dabs[i].x, y - dabs[i].y) - (w + dabs[i].w) / 2);
+          expect(Math.max(...gaps), `trial ${trial}, spacing ${spacing}, step ${step}`).toBeLessThanOrEqual(0.01);
           // Reports that miss knots draw a different pressure; compare those that don't.
           if (path === straight && 75 % step === 0) {
             expect(Math.abs(dabs.length - fine.length) / fine.length, `trial ${trial}, spacing ${spacing}, step ${step}`).toBeLessThan(0.2);
