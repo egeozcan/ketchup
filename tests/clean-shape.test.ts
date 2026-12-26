@@ -175,7 +175,7 @@ describe('a regular figure', () => {
       for (let degrees = 0; degrees < 360; degrees += 7) {
         const drawn = many(n, 100, degrees, way);
         drawn.corners.forEach((p, i) => { Object.assign(p, { x: p.x + 5 * Math.sin(i * 9), y: p.y + 5 * Math.cos(i * 7) }); });
-        const { corners } = regular(drawn) as { corners: Point[] }, middle = areaOf(corners);
+        const { corners } = regular(drawn) as CleanShape & { kind: 'polygon' }, middle = areaOf(corners);
         expect(middle.area).toBeCloseTo(areaOf(drawn.corners).area, 5);
         const lengths = corners.map((p, i) => Math.hypot(p.x - corners[(i + 1) % n].x, p.y - corners[(i + 1) % n].y));
         expect(Math.max(...lengths) - Math.min(...lengths)).toBeLessThan(1e-9);
@@ -189,7 +189,7 @@ describe('a regular figure', () => {
 
   it('comes of one that is adjusted while it is regular: the same steps', () => {
     const triangle = many(3, 80, 95), grab = triangle.corners[0];
-    const turned = regular(adjusted(triangle, grab, { x: grab.x - 30, y: grab.y })) as { corners: Point[] };
+    const turned = regular(adjusted(triangle, grab, { x: grab.x - 30, y: grab.y })) as CleanShape & { kind: 'polygon' };
     expect(offStep(angleOf(turned.corners[0], turned.corners[1]), 15)).toBeLessThan(1e-9);
   });
 });

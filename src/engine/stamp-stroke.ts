@@ -14,7 +14,7 @@ import { TiledSnapshot, SNAPSHOT_WHOLE_PIXELS } from './tiled-snapshot.js';
 import { applyTransform, multiply, sameFootprint, CopyRegions, type Linear, type SymmetryTransform } from './symmetry.js';
 import { limitedAlpha, type MaskLimit } from './mask-limit.js';
 import type { StrokeTrace } from '../time-lapse/stroke-path.js';
-import { intersectRect } from '../utils/image-diff.js';
+import { intersectRect, type PixelRect } from '../utils/image-diff.js';
 import { initInkState, applyDepletion, applyBuildup, applyPickup, lerpOklab, varyColor, type ColorRolls } from './ink-model.js';
 
 /** Mixed into the stroke's seed for the flow jitter's own random stream. */
@@ -100,6 +100,18 @@ export interface PenTilt {
 }
 
 const UPRIGHT: PenTilt = { tiltX: 0, tiltY: 0 };
+
+/** A point of a path that is known: where the pen would have been, how, and when. */
+export interface PathPoint extends PenTilt {
+  x: number;
+  y: number;
+  /** More than 0: a path has no lifts. */
+  pressure: number;
+  timestamp: number;
+}
+
+/** The side of the squares that say where a stroke has been, in document px. */
+const TILE = 128;
 
 function clampTilt(deg: number): number {
   return Number.isFinite(deg) ? Math.max(-MAX_TILT_DEG, Math.min(MAX_TILT_DEG, deg)) : 0;
@@ -314,6 +326,8 @@ export class StampStrokeEngine {
   /** Dabs laid before the smoother's current run (earlier segments, held airbrush dabs): added to a stamp's `dab`, for a fade counted in dabs. */
   private _dabBase = 0;
   private _variantCounter = 0;
+  private _seed = 0;
+  private _stabilizerMs = 0;
   private _rng = new Rng(0);
   private _flowRng = new Rng(0);
   private _scatterRng = new Rng(0);
@@ -371,6 +385,8 @@ export class StampStrokeEngine {
   // Union of every stamp footprint laid down this stroke, in document pixels.
   // Lets the canvas repaint only the touched region of the stroke buffer.
   private _dirtyTiles = new Set<number>();
+  /** Those of what was laid before the stroke was begun afresh, until the preview has taken them. */
+  private _replacedTiles = new Set<number>();
   private _dirtyMinX = Infinity;
   private _dirtyMinY = Infinity;
   private _dirtyMaxX = -Infinity;
@@ -389,13 +405,10 @@ export class StampStrokeEngine {
     this._unpinTip();
     if (this._descriptor.tip.shape === 'image') this._unpinTip = pinTipMask(this._descriptor.tip.imageId);
     this._viewScale = options.viewScale && options.viewScale > 0 ? options.viewScale : 1;
-    this._resetMotion();
     this._color = eraser ? '' : (color.length === 9 ? color.slice(0, 7) : color);
     this._eraser = eraser;
     this._alphaLocked = options.alphaLocked === true;
     this._limit = options.limit ?? null;
-    this._trace = options.trace ?? null;
-    if (this._trace) this._trace.solid = solidityOf(this._descriptor);
     this._secondary = options.secondaryColor && options.secondaryColor.length === 9 ? options.secondaryColor.slice(0, 7) : options.secondaryColor ?? '';
     this._dynamicColor = !eraser && colorDynamicsActive(descriptor.color);
     // The per-dab colour path serves both what is picked up and what varies.
@@ -403,13 +416,26 @@ export class StampStrokeEngine {
     this._docWidth = docWidth;
     this._docHeight = docHeight;
     this._copies = options.symmetry && options.symmetry.length > 1 ? options.symmetry : [];
+    this._stabilizerMs = options.stabilizerMs ?? 0;
+    this._seed = options.seed ?? freshSeed();
+    this._snapshotCaptured = false;
+    this._replacedTiles.clear();
+    this._start(options.trace ?? null, null);
+  }
+
+  /** Makes everything what it is before a stroke's first dab. A wet brush picks up from `snapshot`. */
+  private _start(trace: StrokeTrace | null, snapshot: InkState['layerSnapshot']) {
+    this._resetMotion();
+    const descriptor = this._descriptor!;
+    this._trace = trace;
+    if (trace) trace.solid = solidityOf(descriptor);
     const stale = this._rawDirtyRect();
-    this._bufferPool.acquire(docWidth, docHeight, stale);
+    this._bufferPool.acquire(this._docWidth, this._docHeight, stale);
     if (this._grainCanvas && stale) get2dContext(this._grainCanvas).clearRect(stale.x, stale.y, stale.w, stale.h);
-    this._grain = resolveGrain(this._descriptor.texture);
+    this._grain = resolveGrain(descriptor.texture);
     this._resetGrainDelta();
     this._smoother.reset();
-    this._stabilizer.reset(options.stabilizerMs ?? 0, STABILIZER_SLACK_PX / this._viewScale);
+    this._stabilizer.reset(this._stabilizerMs, STABILIZER_SLACK_PX / this._viewScale);
     this._prevStamp = null;
     this._distBase = 0;
     this._dabBase = 0;
@@ -418,23 +444,49 @@ export class StampStrokeEngine {
     this._lastFeedStep = 0;
     this._tailPending = false;
     this._variantCounter = 0;
-    const seed = options.seed ?? freshSeed();
-    this._rng = new Rng(seed);
-    this._flowRng = new Rng(seed ^ FLOW_STREAM);
-    this._scatterRng = new Rng(seed ^ SCATTER_STREAM);
-    this._colorRng = new Rng(seed ^ COLOR_STREAM);
+    this._rng = new Rng(this._seed);
+    this._flowRng = new Rng(this._seed ^ FLOW_STREAM);
+    this._scatterRng = new Rng(this._seed ^ SCATTER_STREAM);
+    this._colorRng = new Rng(this._seed ^ COLOR_STREAM);
     this._strokeRolls = null;
     this._strokeDabColor = null;
     this._clearTintCache();
-    this._snapshotCaptured = false;
     this._dirtyTiles.clear();
     this._dirtyMinX = Infinity;
     this._dirtyMinY = Infinity;
     this._dirtyMaxX = -Infinity;
     this._dirtyMaxY = -Infinity;
     this._resetPreviewDelta();
-    this._inkState = initInkState(this._color, null);
+    this._inkState = initInkState(this._color, snapshot);
     this._copyInk = this._copies.map(() => initInkState(this._color, null));
+  }
+
+  /**
+   * The stroke begun afresh: with the brush, the seed and everything else it
+   * was begun with, and the layer as it was then for a wet brush to pick up
+   * from. What it has laid so far is gone, and shown gone by the next preview.
+   */
+  restart(trace: StrokeTrace | null = null) {
+    if (!this._descriptor || !this._inkState) return;
+    for (const tile of this._dirtyTiles) this._replacedTiles.add(tile);
+    this._start(trace, this._inkState.layerSnapshot);
+  }
+
+  /**
+   * Lays the stroke anew in place of what it has laid so far, straight from
+   * point to point of `path`, which neither the stabilizer nor the spline
+   * changes. The same path always gives the same bytes. `trace` is told of
+   * these dabs instead of those there were.
+   */
+  relay(path: readonly PathPoint[], trace: StrokeTrace | null = null) {
+    if (!this._descriptor || !this._inkState) return;
+    this.restart(trace);
+    const curveFn = PRESSURE_CURVES[this._descriptor.pressureCurve];
+    for (const p of path) {
+      this._now = p.timestamp;
+      const velocity = this._trackVelocity(p.x, p.y, p.timestamp), channels = { velocity, tiltX: clampTilt(p.tiltX), tiltY: clampTilt(p.tiltY), twist: cleanTwist(p.twist) };
+      this._stampPoints(this._smoother.addLinear(p.x, p.y, curveFn(p.pressure), this._dabSpacing, p.timestamp, channels));
+    }
   }
 
   stroke(x: number, y: number, pressure: number, layerCtx?: CanvasRenderingContext2D, timestamp = 0, tilt: PenTilt = UPRIGHT) {
@@ -801,11 +853,11 @@ export class StampStrokeEngine {
     const { tip, w: drawW, h: drawH, reach, alpha: stampAlpha } = dab;
     const tipW = tip.width;
     const tipH = tip.height;
-    const columns = Math.ceil(this._docWidth / 128);
-    for (let ty = Math.max(0, Math.floor((py - reach) / 128));
-      ty <= Math.floor(Math.min(this._docHeight - 1, py + reach) / 128); ty++) {
-      for (let tx = Math.max(0, Math.floor((px - reach) / 128));
-        tx <= Math.floor(Math.min(this._docWidth - 1, px + reach) / 128); tx++) {
+    const columns = Math.ceil(this._docWidth / TILE);
+    for (let ty = Math.max(0, Math.floor((py - reach) / TILE));
+      ty <= Math.floor(Math.min(this._docHeight - 1, py + reach) / TILE); ty++) {
+      for (let tx = Math.max(0, Math.floor((px - reach) / TILE));
+        tx <= Math.floor(Math.min(this._docWidth - 1, px + reach) / TILE); tx++) {
         this._dirtyTiles.add(ty * columns + tx);
       }
     }
@@ -1145,15 +1197,41 @@ export class StampStrokeEngine {
   /** Disjoint regions for a sparse stroke, or null when one box is cheaper. */
   sparseRegions() {
     const box = this.getDirtyBounds();
-    if (!box || this._dirtyTiles.size * 128 * 128 * 2 >= box.w * box.h) return null;
-    const columns = Math.ceil(this._docWidth / 128);
+    if (!box || this._dirtyTiles.size * TILE * TILE * 2 >= box.w * box.h) return null;
+    const columns = Math.ceil(this._docWidth / TILE);
     // A plain stroke's tiles are neighbours in stroke order, and are read back
     // together; copies take turns, so theirs are put in document order.
     const tiles = this._copies.length > 0 ? [...this._dirtyTiles].sort((a, b) => a - b) : this._dirtyTiles;
     return Array.from(tiles, key => {
-      const x = (key % columns) * 128, y = Math.floor(key / columns) * 128;
-      return { x, y, w: Math.min(128, this._docWidth - x), h: Math.min(128, this._docHeight - y) };
+      const x = (key % columns) * TILE, y = Math.floor(key / columns) * TILE;
+      return { x, y, w: Math.min(TILE, this._docWidth - x), h: Math.min(TILE, this._docHeight - y) };
     });
+  }
+
+  /** The squares of 128 px that the stroke has touched, those side by side joined, and rows that are alike. */
+  touched(): PixelRect[] {
+    return this._rowsOf(this._dirtyTiles);
+  }
+
+  private _rowsOf(tiles: ReadonlySet<number>): PixelRect[] {
+    const columns = Math.ceil(this._docWidth / TILE), sorted = [...tiles].sort((a, b) => a - b), rects: PixelRect[] = [];
+    // Those that reach down to the row at hand, and those in it, by where they begin.
+    let above = new Map<number, PixelRect>(), here = above, row = -1;
+    for (let i = 0; i < sorted.length;) {
+      const first = sorted[i], ty = Math.floor(first / columns), from = i;
+      do i++; while (sorted[i] === sorted[i - 1] + 1 && sorted[i] % columns);
+      if (ty !== row) {
+        above = ty === row + 1 ? here : new Map();
+        here = new Map();
+        row = ty;
+      }
+      const x = first % columns * TILE, y = ty * TILE, w = Math.min((i - from) * TILE, this._docWidth - x), h = Math.min(TILE, this._docHeight - y);
+      let rect = above.get(x);
+      if (rect?.w === w) rect.h += h;
+      else rects.push(rect = { x, y, w, h });
+      here.set(x, rect);
+    }
+    return rects;
   }
 
   releaseBuffer() {
@@ -1338,9 +1416,16 @@ export class StampStrokeEngine {
 
   /**
    * What takePreviewDelta covers, a region per symmetry copy (they may
-   * overlap), or null for a stroke without copies. Take one or the other.
+   * overlap), or for one laid anew what that and what it replaced touch; null
+   * for any other stroke. Take one or the other.
    */
-  takePreviewRegions(): { x: number; y: number; w: number; h: number }[] | null {
+  takePreviewRegions(): PixelRect[] | null {
+    if (this._replacedTiles.size > 0) {
+      const tiles = new Set([...this._replacedTiles, ...this._dirtyTiles]);
+      this._replacedTiles.clear();
+      this._resetPreviewDelta();
+      return this._rowsOf(tiles);
+    }
     return this._copies.length > 0 ? this._copyDelta.take(this._docWidth, this._docHeight) : null;
   }
 

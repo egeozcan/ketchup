@@ -8,6 +8,10 @@ interface RawPoint extends PathChannels {
   timestamp: number;
 }
 
+function rawPoint(x: number, y: number, pressure: number, timestamp: number, { velocity = 0, tiltX = 0, tiltY = 0, twist = 0 }: Partial<PathChannels>): RawPoint {
+  return { x, y, pressure, timestamp, velocity, tiltX, tiltY, twist };
+}
+
 function lerpChannels(a: PathChannels, b: PathChannels, t: number): PathChannels {
   return {
     velocity: a.velocity + (b.velocity - a.velocity) * t,
@@ -105,13 +109,7 @@ export class PathSmoother {
    * speed and tilt it was drawn with.
    */
   addPoint(x: number, y: number, pressure: number, spacing: Spacing, timestamp = 0, channels: Partial<PathChannels> = {}): StampPoint[] {
-    const pt: RawPoint = {
-      x, y, pressure, timestamp,
-      velocity: channels.velocity ?? 0,
-      tiltX: channels.tiltX ?? 0,
-      tiltY: channels.tiltY ?? 0,
-      twist: channels.twist ?? 0,
-    };
+    const pt = rawPoint(x, y, pressure, timestamp, channels);
     this._count++;
 
     // Maintain rolling window of at most 4 points
@@ -125,11 +123,7 @@ export class PathSmoother {
     this._tailLaid = false;
 
     // Single point (stroke start dot)
-    if (n === 1) {
-      const stamp: StampPoint = { x, y, pressure, speedPxPerMs: DEFAULT_SPEED_PX_PER_MS, pathDist: 0, dab: 0, velocity: pt.velocity, tiltX: pt.tiltX, tiltY: pt.tiltY, twist: pt.twist };
-      this._lay(stamp, spacing);
-      return [stamp];
-    }
+    if (n === 1) return this._start(pt, spacing);
 
     // Second point: linear interpolation (only linear segment we emit)
     if (n === 2) {
@@ -150,6 +144,27 @@ export class PathSmoother {
     if (tailLaid) return [];
     const [p0, p1, p2, p3] = this._window;
     return this._walkCatmullRom(p0, p1, p2, p3, spacing);
+  }
+
+  /**
+   * Go straight on to a point, laying what is due on the way: for a path that
+   * is known, whose points are where it goes, not samples of a hand's to be
+   * smoothed. Nothing is left for flush() to lay. A path is made of these or
+   * of addPoint's, never of both.
+   */
+  addLinear(x: number, y: number, pressure: number, spacing: Spacing, timestamp = 0, channels: Partial<PathChannels> = {}): StampPoint[] {
+    const pt = rawPoint(x, y, pressure, timestamp, channels), [before] = this._window;
+    this._window = [pt];
+    this._count++;
+    this._tailLaid = true;
+    return before ? this._walkLinear(before, pt, spacing) : this._start(pt, spacing);
+  }
+
+  /** The dot a path starts with. */
+  private _start({ x, y, pressure, velocity, tiltX, tiltY, twist }: RawPoint, spacing: Spacing): StampPoint[] {
+    const stamp: StampPoint = { x, y, pressure, speedPxPerMs: DEFAULT_SPEED_PX_PER_MS, pathDist: 0, dab: 0, velocity, tiltX, tiltY, twist };
+    this._lay(stamp, spacing);
+    return [stamp];
   }
 
   /**

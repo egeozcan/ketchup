@@ -96,6 +96,20 @@ describe('a stroke that is followed', () => {
     expect(run(brush, { traced: true }).trace!.end()!.solid).toBe(solid);
   });
 
+  it('is told of what a stroke is laid anew as, and no more of what it was', () => {
+    const was = new StrokeTrace(1, 1), is = new StrokeTrace(1, 1), engine = new StampStrokeEngine();
+    const before = vi.spyOn(was, 'add'), told = vi.spyOn(is, 'add');
+    engine.begin(makeBrush({ size: 20, hardness: 1, flow: 1 }), '#000000', false, W, H, { trace: was });
+    engine.stroke(10, 10, 1, undefined, 1);
+    engine.stroke(30, 90, 1, undefined, 9);
+    const drawn = before.mock.calls.length;
+    engine.relay([50, 150].map((x, i) => ({ x, y: 200, pressure: 1, timestamp: 40 * i, tiltX: 0, tiltY: 0 })), is);
+    expect(before).toHaveBeenCalledTimes(drawn);
+    expect(told.mock.calls.length).toBeGreaterThan(5);
+    for (const [, y] of told.mock.calls) expect(y).toBeCloseTo(200);
+    expect(is.end()!.solid).toBe(100);
+  });
+
   it('is let go of with the stroke', () => {
     const trace = new StrokeTrace(1, 1), engine = new StampStrokeEngine(), add = vi.spyOn(trace, 'add');
     engine.begin(makeBrush({ size: 20 }), '#000000', false, W, H, { trace });
