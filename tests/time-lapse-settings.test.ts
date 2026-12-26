@@ -24,6 +24,13 @@ it('has what was set, each by itself', () => {
   expect(loadTimeLapseSettings()).toEqual(all);
 });
 
+it('knows which drawings were recorded before the person answered, and since which record', () => {
+  localStorage.setItem(TIME_LAPSE_SETTINGS_KEY, '{"unanswered":{"cat":4,"dog":0,"fox":"2","hen":1.5,"owl":1}}');
+  expect(loadTimeLapseSettings().unanswered).toEqual({ cat: 4, owl: 1 });
+  storeTimeLapseSettings({ ...DEFAULTS, background: 'white', told: true, unanswered: undefined });
+  expect(loadTimeLapseSettings()).toEqual({ ...DEFAULTS, told: true });
+});
+
 it('goes without storage that is blocked', () => {
   vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('blocked', 'SecurityError'); });
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('blocked', 'SecurityError'); });

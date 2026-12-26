@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import type { FilmSource } from '../src/time-lapse/film.ts';
+import { addProject } from '../src/utils/project-contents.ts';
+import { recordedAs } from './contents.ts';
 import { installFakeEncoder } from './fake-encoder.ts';
 import { readMp4 } from './mp4-reader.ts';
 import { FakeChannel, fakeLocks } from './tabs.ts';
+import { project } from './files-app.ts';
 import { film, recorded, switchRecording } from './time-lapse-editor.ts';
+import { Recording } from './time-lapse-recording.ts';
 import { backendOf, installWholeApp, settle, start } from './whole-app.ts';
 
 // What the person is told of recordings, has of them and decides about them, in the whole app.
@@ -48,7 +52,7 @@ describe('the first notice', () => {
     expect([told(s), write.mock.calls.length]).toEqual([null, 0]);
     held.mockReturnValue(false);
     await vi.waitFor(() => expect(told(s)).not.toBeNull());
-    expect(told(s)!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Ketchup records how you draw, so that you can watch it again or share it as a video. The recording stays on this device. OK Don\'t record');
+    expect(told(s)!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Ketchup records how you draw, so that you can watch it again or share it as a video: under Time-lapse in the project menu. The recording stays on this device. OK Don\'t record');
     await vi.waitFor(async () => expect(await headers(backend)).toEqual([{ on: true, frames: [2] }]));
     // It stays until it is answered, and the drawing goes on.
     s.draw(2);
@@ -88,8 +92,8 @@ describe('the first notice', () => {
     await vi.waitFor(async () => expect(await headers(backend)).toEqual([{ on: false, frames: [] }]));
     await s.app.updateComplete;
     expect([told(s), settings().record, settings().told]).toEqual([null, false, true]);
-    expect(say.mock.calls).toEqual([['Not recording. You can turn it on under Time-lapse in the project menu.']]);
-    expect(s.notice()!.textContent).toContain('Not recording.');
+    expect(say.mock.calls).toEqual([['Not recording, and what was recorded since you were asked is deleted. You can turn it on under Time-lapse in the project menu.']]);
+    expect(s.notice()!.textContent).toContain('Not recording,');
     // From then on nothing is, in this drawing, in one that was there before, or in a new one.
     for (const where of ['Dragon', 'Older', 'New']) {
       if (where === 'Older') await s.open(older);
@@ -98,6 +102,87 @@ describe('the first notice', () => {
       await s.app._recorder?.settle();
       await s.save();
       expect(await headers(backend), where).toEqual([{ on: false, frames: [] }]);
+    }
+  });
+
+  it('has only that go where it is refused which was recorded since it came: not what a file or a backup brought, nor what was there before', async () => {
+    switchRecording(true);
+    const backend = await backendOf(), before = await start(backend);
+    await before.create('Dragon');
+    const dragon = before.app._currentProject;
+    before.draw(1);
+    await recorded(before);
+    await before.save();
+    // A film from somebody else, as a file or a backup has it.
+    const theirs = new Recording();
+    await theirs.begin('start', 100, 100, () => [255, 255, 255, 255]);
+    for (const n of [7, 8]) await theirs.frame({ x: n, y: 0, w: 1, h: 1 }, () => [n, 0, 255, 255]);
+    const cat = (await addProject(backend, await recordedAs({ ...await project('Cat'), meta: { ...(await project('Cat')).meta, id: 'cat' } }, theirs))).id;
+    expect(await film(backend, cat)).toEqual([[], [7], [7, 8]]);
+    // The browser has lost what was set, so they are told once more.
+    before.app.remove();
+    localStorage.clear();
+    const s = await start(backend);
+    await vi.waitFor(() => expect(s.name()).toBe('Dragon'));
+    await drawnAndTold(s, 2);
+    await vi.waitFor(async () => expect(await headers(backend)).toContainEqual({ on: true, frames: [2, 2] }));
+    await s.open({ ...dragon, id: cat });
+    s.draw(3);
+    await recorded(s);
+    await s.save();
+    await s.create('Dog');
+    const dog = s.app._currentProject;
+    s.draw(4);
+    await recorded(s);
+    await s.save();
+    // Nor does it get lost which is which where the page is loaded anew before they answer.
+    const again = await start(backend);
+    await again.open(dragon);
+    await drawnAndTold(again, 5);
+    await again.save();
+    await vi.waitFor(async () => expect((await headers(backend)).map(({ on, frames }) => [on, ...frames].join()).sort()).toEqual(['true,2', 'true,2,3', 'true,3,2']));
+    press(again, 'Don\'t record');
+    await vi.waitFor(async () => expect(await backend.timeLapses!.header(dog.id)).toBeNull());
+    expect([await film(backend, dragon.id), await film(backend, cat)]).toEqual([[[], [1]], [[], [7], [7, 8]]]);
+    expect([(await backend.timeLapses!.header(dragon.id))!.on, (await backend.timeLapses!.header(cat))!.on]).toEqual([false, undefined]);
+    // No drawing goes on being recorded, whatever it still has.
+    for (const id of [cat, dragon.id]) {
+      await again.open({ ...dragon, id });
+      again.draw(6);
+      await again.app._recorder.settle();
+      await again.save();
+      expect(again.context().timeLapse).toEqual({ on: false, hasSteps: true });
+    }
+    expect([(await film(backend, dragon.id)).length, (await film(backend, cat)).length]).toEqual([2, 3]);
+    // And where it is again, it goes on from there.
+    await again.app._recordThis(true);
+    await recorded(again);
+    await again.app._storeTimeLapse();
+    expect((await film(backend, dragon.id)).at(-1)).toEqual([1, 2, 5, 6]);
+  });
+
+  it('is answered by looking at a recording: later nothing goes that was seen there', async () => {
+    const backend = await backendOf(), s = await start(backend);
+    await drawnAndTold(s);
+    s.app._projectCommand('time-lapse');
+    await s.app.updateComplete;
+    expect([told(s), settings().told, settings().unanswered]).toEqual([null, true, undefined]);
+    expect(s.app._timeLapseDialog.open).toBe(true);
+  });
+
+  it('hands the keyboard back to the editor, as every notice does', async () => {
+    const s = await start(await backendOf());
+    s.app.tabIndex = 0;
+    await drawnAndTold(s);
+    for (const label of ['OK', '×']) {
+      const button = [...s.app.shadowRoot.querySelectorAll('.notice button')].find((b): b is HTMLButtonElement => (b as HTMLElement).textContent === label)!;
+      button.focus();
+      expect(s.app.shadowRoot.activeElement).toBe(button);
+      button.click();
+      await settle();
+      expect([button.isConnected, s.app.shadowRoot.activeElement, document.activeElement === s.app]).toEqual([false, null, true]);
+      s.app._say('Something else');
+      await s.app.updateComplete;
     }
   });
 
@@ -135,7 +220,7 @@ describe('the first notice', () => {
     const backend = await backendOf(), s = await start(backend);
     await drawnAndTold(s);
     await vi.waitFor(() => expect(s.app._toldFor).toBe(1), { timeout: 3000 });
-    expect(settings().told).toBeUndefined();
+    expect(settings().told).toBe(false);
     // Behind a dialog nobody reads it.
     s.app._newProjectDialog.show([], null);
     await later(1100);

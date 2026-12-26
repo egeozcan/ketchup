@@ -70,7 +70,7 @@ import { SYMMETRY_SHORTCUT, usesSymmetry } from './symmetry-overlay.js';
 import './app-toolbar.js';
 import './tool-settings.js';
 import { generateUUID } from '../utils/uuid.js';
-import { containsAcrossShadows } from '../utils/focus-editor.js';
+import { containsAcrossShadows, deepActiveElement, focusEditor } from '../utils/focus-editor.js';
 import './drawing-canvas.js';
 import './layers-panel.js';
 import type { LayersPanel } from './layers-panel.js';
@@ -404,10 +404,10 @@ export class DrawingApp extends LitElement {
       white-space: nowrap;
     }
 
-    /* That drawings are recorded: as wide as the save banner, and like that on a phone. */
+    /* That drawings are recorded: wide rather than high, since it stands over the drawing until it is answered; on a phone like the save banner. */
     .telling {
       box-sizing: border-box;
-      max-width: 30rem;
+      max-width: 42rem;
     }
 
     .telling .notice-action {
@@ -4816,6 +4816,25 @@ export class DrawingApp extends LitElement {
   /** After so many it counts as read, and doesn't come back. */
   private static readonly READ_AFTER = 10;
 
+  /** They have what they need to decide, in the notice or by looking at a recording: it goes, and what was recorded until then is like all else. */
+  private _answered(change: Partial<TimeLapseSettings> = {}) {
+    this._isTelling = false;
+    this._stopTellingTimer();
+    this._setTimeLapse({ ...change, told: true, unanswered: undefined });
+  }
+
+  /** Whether they have answered, or won't be told any more. */
+  private get _knowsOfRecording(): boolean {
+    return this.embedded || (this._timeLapseSettings.told && !this._isTelling);
+  }
+
+  /** Remembers what is recorded until then: only that goes where the answer is no, and nothing that came with a drawing from a file or was there before. */
+  private _noteUnanswered({ projectId, ownFrom }: TimeLapseRecorder) {
+    const { unanswered } = this._timeLapseSettings;
+    if (this._knowsOfRecording || unanswered?.[projectId]) return;
+    this._setTimeLapse({ unanswered: { ...unanswered, [projectId]: ownFrom } });
+  }
+
   private get _tellsOfRecording(): boolean {
     return this._isTelling && !this._state.childMode && !this._readOnly && !this._switching && !this._replacing;
   }
@@ -4850,24 +4869,21 @@ export class DrawingApp extends LitElement {
   }
 
   private _answerRecording(goesOn: boolean) {
-    this._isTelling = false;
-    this._stopTellingTimer();
-    this._setTimeLapse(goesOn ? { told: true } : { told: true, record: false });
+    const { unanswered } = this._timeLapseSettings;
+    this._answered(goesOn ? {} : { record: false });
     if (goesOn) return;
-    this._say(`Not recording. You can turn it on under Time-lapse in the ${this._menuOfProjects} menu.`);
-    void this._forgetRecordings();
+    this._say(`Not recording, and what was recorded since you were asked is deleted. You can turn it on under Time-lapse in the ${this._menuOfProjects} menu.`);
+    void this._forgetRecordings(unanswered ?? {});
   }
 
-  /** Switches the open drawing's off, and deletes all that was recorded before the person knew of it: of this drawing, and of others where they left it unanswered. */
-  private async _forgetRecordings() {
-    const recorder = this._recorder, store = this._timeLapses;
+  /** Switches the open drawing's off, and any other's that is on, and deletes what was recorded of them before that was answered. */
+  private async _forgetRecordings(unanswered: Readonly<Record<string, number>>) {
+    const recorder = this._recorder, from = recorder && unanswered[recorder.projectId];
     try {
       await recorder?.setOwnSwitch(false);
-      await recorder?.deleteAll();
+      if (from) await recorder.deleteAll(from);
       await this._storeTimeLapse();
-      for (const { projectId, on } of await store?.headers() ?? []) {
-        if (on && projectId !== recorder?.projectId) await store!.delete(projectId);
-      }
+      await this._keeper.stopOthers(unanswered);
     } catch (err) {
       console.warn('Could not delete a time-lapse:', err);
     }
@@ -4877,8 +4893,7 @@ export class DrawingApp extends LitElement {
   /** Has the open drawing be recorded, or no longer. */
   private async _recordThis(on: boolean) {
     const recorder = this._recorder;
-    this._isTelling = false;
-    this._setTimeLapse({ told: true });
+    this._answered();
     await recorder?.setOwnSwitch(on);
     this.requestUpdate();
     await this._storeTimeLapse();
@@ -4887,9 +4902,8 @@ export class DrawingApp extends LitElement {
   /** Has all those be recorded, or not, that haven't a switch of their own. The open one gets that now, as it is. */
   private async _recordNew(on: boolean) {
     const recorder = this._recorder;
-    this._isTelling = false;
     if (recorder && recorder.ownSwitch === undefined) await recorder.setOwnSwitch(recorder.isOn);
-    this._setTimeLapse({ told: true, record: on });
+    this._answered({ record: on });
     await this._storeTimeLapse();
   }
 
@@ -4932,6 +4946,8 @@ export class DrawingApp extends LitElement {
   private _showTimeLapse() {
     const dialog = this._timeLapseDialog, project = this._currentProject, recorder = this._hasContent ? this._recorder : null;
     if (!dialog || !project || dialog.open || !this._timeLapses) return;
+    // Whoever looks at one knows, and has the switches there.
+    if (this._isTelling) this._answered();
     if (recorder) {
       this.canvas.finishStroke();
       this.canvas.commitPendingText();
@@ -5028,6 +5044,7 @@ export class DrawingApp extends LitElement {
       },
       recorded: () => {
         if (this._findTimeLapse()) this.requestUpdate();
+        this._noteUnanswered(recorder);
         this._tellOfRecording();
         // (Without saves everything counts as stored that is done.)
         if (!this._autosave) void recorder.store(recorder.standing());
@@ -5037,7 +5054,7 @@ export class DrawingApp extends LitElement {
         if (this._findTimeLapse()) this.requestUpdate();
         this._keeper.look();
       },
-    }, { records: this._recordsNew, isPaused: this._state.childMode, ignoresSwitch: this.embedded, blank: this._blankPage ?? undefined });
+    }, { records: this._recordsNew, isPaused: this._state.childMode, ignoresSwitch: this.embedded, isApart: !this._timeLapseSettings.unanswered?.[projectId] && !this._knowsOfRecording, blank: this._blankPage ?? undefined });
     return recorder;
   }
 
@@ -5858,6 +5875,13 @@ export class DrawingApp extends LitElement {
       if (this._notice === text) this._notice = '';
     }, forMs);
   }
+
+  /** A notice's button that goes with it hands the keyboard back to the editor, unless something else has taken it. */
+  private _onNoticePressed = async (e: Event) => {
+    const button = e.target as HTMLElement;
+    await this.updateComplete;
+    if (!button.isConnected && (deepActiveElement() ?? document.body) === document.body) focusEditor(this.renderRoot.firstChild!);
+  };
 
   private _passingNotice = '';
   private _passingNoticeTimer = 0;
@@ -6786,7 +6810,7 @@ export class DrawingApp extends LitElement {
         <app-toolbar ?inert=${this._readOnly || this._switching || this._replacing}></app-toolbar>
         <div class="canvas-area">
           ${this._notice || this._showUpdateNotice || this._saveError || this._tellsOfRecording ? html`
-            <div class="notices" style=${this._edgeTaken ? `${this._isMobile ? 'top' : 'bottom'}: ${this._edgeTaken + 8}px` : ''}>
+            <div class="notices" style=${this._edgeTaken ? `${this._isMobile ? 'top' : 'bottom'}: ${this._edgeTaken + 8}px` : ''} @click=${this._onNoticePressed}>
               ${this._renderSaveBanner()}
               ${this._showUpdateNotice ? html`
                 <div class="notice" role="status">
@@ -6797,7 +6821,7 @@ export class DrawingApp extends LitElement {
               ` : ''}
               ${this._tellsOfRecording ? html`
                 <div class="notice telling" role="status">
-                  <span>Ketchup records how you draw, so that you can watch it again or share it as a video. The recording stays on this device.</span>
+                  <span>Ketchup records how you draw, so that you can watch it again or share it as a video: under Time-lapse in the ${this._menuOfProjects} menu. The recording stays on this device.</span>
                   <div class="save-actions">
                     <button class="notice-action" @click=${() => this._answerRecording(true)}>OK</button>
                     <button class="notice-action" @click=${() => this._answerRecording(false)}>Don't record</button>

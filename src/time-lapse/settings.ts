@@ -12,6 +12,8 @@ export interface TimeLapseSettings {
   record: boolean;
   /** Whether the person knows that drawings are recorded. */
   told: boolean;
+  /** Of the drawings that were recorded before the person answered to that, the first record that was: from there on *Don't record* deletes them. */
+  unanswered?: Readonly<Record<string, number>>;
   /** How long films are, one of `LENGTHS`; null: as long as it took to draw. */
   seconds: number | null;
   /** What see-through pages lie on. */
@@ -25,10 +27,11 @@ export function loadTimeLapseSettings(): TimeLapseSettings {
     const parsed: unknown = JSON.parse(localStorage.getItem(TIME_LAPSE_SETTINGS_KEY) ?? '{}');
     if (parsed && typeof parsed === 'object') stored = parsed;
   } catch { /* blocked storage or a damaged entry */ }
-  const { record, told, seconds, background } = stored;
+  const { record, told, unanswered, seconds, background } = stored;
   return {
     record: record !== false,
     told: told === true,
+    ...(unanswered && typeof unanswered === 'object' ? { unanswered: Object.fromEntries(Object.entries(unanswered).filter(([, n]) => Number.isInteger(n) && n > 0)) } : {}),
     seconds: seconds === null || LENGTHS.includes(seconds as number) ? seconds as number | null : 30,
     background: background === 'black' ? 'black' : 'white',
   };

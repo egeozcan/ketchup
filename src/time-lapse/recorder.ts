@@ -47,6 +47,7 @@ const STEP_MS = 300, MISSED_MS = 600;
 const SMALL_PART = 64;
 
 const NOTHING: Uint8Array = new Uint8Array(0);
+const NO_ORDERS = { on: false, from: null };
 
 export interface RecorderHost {
   readonly projectId: string;
@@ -80,6 +81,8 @@ export interface RecorderOptions {
   isPaused: boolean;
   /** Only `records` says whether the drawing is recorded, as with a host: a switch of its own stays as it is stored, and none is given to it. */
   ignoresSwitch?: boolean;
+  /** What it records goes in records of its own, from `ownFrom` on, and not in one that is there. */
+  isApart?: boolean;
   /** The page is one that nobody has painted on, of this colour (null: see-through), and history begins with it. */
   blank?: { background: string | null };
 }
@@ -127,8 +130,8 @@ export class TimeLapseRecorder {
   private _canRecord = true;
   /** The drawing's own switch. */
   private _own: boolean | undefined;
-  /** What the person has said that isn't stored yet: how that switch is to be, and that what was recorded is to go. */
-  private _orders = { on: false, deletes: false };
+  /** What the person has said that isn't stored yet: how that switch is to be, and from which record on what was recorded is to go (null: nowhere). */
+  private _orders: { on: boolean; from: number | null } = NO_ORDERS;
   /** The revision of the header that is stored; null without one. */
   private _revision: number | null = null;
   private _storedSteps = '[]';
@@ -140,6 +143,7 @@ export class TimeLapseRecorder {
   private _sizes = new Map<number, { bytes: number; ms: number }[]>();
   /** Records that nothing is added to, as they came from a file, and those whose last picture can't be had. */
   private _closed = new Set<number>();
+  private _ownFrom = 1;
   private _lost = new Set<number>();
   /** The recorded picture as whoever plays the recording has it at its end; null if it has to be found first. */
   private _last: Picture | null = null;
@@ -205,6 +209,11 @@ export class TimeLapseRecorder {
     return this._own;
   }
 
+  /** The first record that wasn't there before it. */
+  get ownFrom(): number {
+    return this._ownFrom;
+  }
+
   /** Whether it has read what there was, and has the recording. */
   get isOpen(): boolean {
     return this._isOpen && !this._isEnded;
@@ -237,7 +246,7 @@ export class TimeLapseRecorder {
 
   /** Whether something that the person has said of the recording isn't stored. */
   get hasOrders(): boolean {
-    return this._orders.on || this._orders.deletes;
+    return this._orders.on || this._orders.from !== null;
   }
 
   /** Whether what was recorded waits in memory, as storage is full. */
@@ -268,16 +277,16 @@ export class TimeLapseRecorder {
   /** Gives the drawing a switch of its own. What there is of a recording stays; what is undone later still leaves it. */
   async setOwnSwitch(on: boolean): Promise<void> {
     await this._opened;
-    this._orders.on = true;
+    this._orders = { ...this._orders, on: true };
     this._turn(() => { this._own = on; });
   }
 
-  /** Lets go of all that was recorded. It goes on from the picture as it is, if it is on; storage has it until the next `store`. */
-  async deleteAll(): Promise<void> {
+  /** Lets go of all that was recorded, or of the records `from` one on. It goes on from the picture as it is, if it is on; storage has them until the next `store`. */
+  async deleteAll(from = 0): Promise<void> {
     await this._opened;
     if (!this._isOpen || this._isEnded) return;
-    this._orders.deletes = true;
-    this._empty();
+    this._orders = { ...this._orders, from: Math.min(from, this._orders.from ?? from) };
+    this._empty(from);
     this._start();
   }
 
@@ -457,16 +466,20 @@ export class TimeLapseRecorder {
     this._storedSteps = JSON.stringify(this._marks);
     this._stored = new Map(this._records.map(({ n, frames }) => [n, frames]));
     this._isOpen = true;
-    if (this._orders.deletes) this._empty();
+    const n = this._newest?.n ?? 0;
+    this._ownFrom = n + 1;
+    if (this._options.isApart) this._closed.add(n);
+    if (this._orders.from !== null) this._empty(this._orders.from);
   }
 
-  /** Lets go of the recording, of which what is stored is to be cut off. */
-  private _empty() {
+  /** Lets go of the records `from` one on, of which what is stored is to be cut off. */
+  private _empty(from: number) {
     this._takeBack();
     this._last = null;
-    if (this._records.length > 0) this._cut({ n: this._records[0].n, frame: 0 });
-    this._made = [];
-    this._marks = [];
+    const first = this._records.find(({ n }) => n >= from);
+    if (first) this._cut({ n: first.n, frame: 0 });
+    this._made = this._made.filter(({ n }) => n < from);
+    this._marks = this._marks.filter(({ n }) => n < from);
     this._waiting = [];
     this._comparesWhole = false;
     // The picture that it goes on from is stored with the next step.
@@ -986,9 +999,12 @@ export class TimeLapseRecorder {
     const before = this._stored, orders = this._orders;
     this._stored = stored;
     this._cuts = new Map();
-    this._orders = { on: false, deletes: false };
+    this._orders = NO_ORDERS;
     /** What was to be done still is, with what was said since. */
-    const comeBack = () => { this._orders = { on: orders.on || this._orders.on, deletes: orders.deletes || this._orders.deletes }; };
+    const comeBack = () => {
+      const { on, from } = this._orders;
+      this._orders = { on: orders.on || on, from: orders.from !== null && from !== null ? Math.min(orders.from, from) : orders.from ?? from };
+    };
     let isWritten: boolean;
     try {
       isWritten = await store.write({ header, from, cut: [...cuts].map(([n, frame]) => ({ n, frame })), add });

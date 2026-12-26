@@ -164,9 +164,9 @@ export class RecordingKeeper {
       .sort((a, b) => changed.get(a.projectId)! - changed.get(b.projectId)!);
   }
 
-  /** Stores a recording with smaller records, and gives its header; null if another tab has changed it. */
-  private async _write(header: TimeLapseHeader, smaller: readonly Smaller[]): Promise<TimeLapseHeader | null> {
-    const next = smallerHeader(header, smaller);
+  /** Stores a recording with smaller records, or `change` made to what is said of it, and gives its header; null if another tab has changed it. */
+  private async _write(header: TimeLapseHeader, smaller: readonly Smaller[], said: Partial<TimeLapseHeader> = {}): Promise<TimeLapseHeader | null> {
+    const next = { ...smallerHeader(header, smaller), ...said };
     const change = { header: next, from: header.revision, cut: smaller.map(({ cut }) => cut), add: smaller.flatMap(({ add }) => add) };
     return await this._host.store!.write(change) ? next : null;
   }
@@ -227,18 +227,18 @@ export class RecordingKeeper {
     }
   }
 
-  /** Deletes what was recorded of a drawing, but not what somebody has said of its recording. */
-  private async _empty(header: TimeLapseHeader): Promise<boolean> {
+  /** Deletes what was recorded of a drawing, or its records `from` one on, but not what somebody has `said` of its recording, unless that is another now. */
+  private async _empty(header: TimeLapseHeader, from = 0, said?: Partial<TimeLapseHeader>): Promise<boolean> {
     const { store } = this._host, { projectId } = header;
     try {
       let now: TimeLapseHeader | null = header;
       for (let i = 0; now && i < MOST_TRIES; i++, now = await store!.header(projectId)) {
-        const gone = now.records.map((was): Smaller => ({ was, is: null, cut: { n: was.n, frame: 0 }, add: [] }));
-        if (gone.length === 0 || await this._write(now, gone)) return true;
+        const gone = now.records.filter(({ n }) => n >= from).map((was): Smaller => ({ was, is: null, cut: { n: was.n, frame: 0 }, add: [] }));
+        if ((gone.length === 0 && !said) || await this._write(now, gone, said)) return true;
       }
       return now === null;
     } catch (error) {
-      if (!(error instanceof StorageQuotaError)) throw error;
+      if (!(error instanceof StorageQuotaError) || from > 0) throw error;
       // There isn't even the room to say that nothing is left.
       await store!.delete(projectId);
       return true;
@@ -301,5 +301,22 @@ export class RecordingKeeper {
       if (header.projectId !== recorder?.projectId && header.records.length > 0 && !await this._empty(header)) areGone = false;
     }
     return areGone;
+  }
+
+  /** Has none of those go on being recorded, and deletes what was recorded of them from the record on that `since` says, by drawing. They go by the setting then, as any that nobody has decided about. */
+  async stopOthers(since: Readonly<Record<string, number>>): Promise<void> {
+    const { store, recorder } = this._host;
+    if (!store) return;
+    this.rest();
+    for (const header of await store.headers()) {
+      const { projectId, on, records } = header, from = since[projectId] ?? Infinity;
+      if (projectId === recorder?.projectId || (!on && from === Infinity)) continue;
+      try {
+        if (records.some(({ n }) => n < from)) await this._empty(header, from, { on: undefined });
+        else await store.delete(projectId);
+      } catch (error) {
+        console.warn('A time-lapse can\'t be switched off:', error);
+      }
+    }
   }
 }
