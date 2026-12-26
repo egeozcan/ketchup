@@ -248,6 +248,6 @@ class Plan implements PsdPlan {
     const thumbnail = picture && await smallPicture(picture, picture.width, picture.height);
     const thumbnailRef = thumbnail && await blobs.put(thumbnail);
     signal?.throwIfAborted();
-    return { meta: { name: this._name }, state: newProjectState(layers, width, height), stamps: [], thumbnailRef, brushes: noBrushes(), blobs: blobs.blobs };
+    return { meta: { name: this._name }, state: newProjectState(layers, width, height), stamps: [], thumbnailRef, brushes: noBrushes(), timeLapse: null, blobs: blobs.blobs };
   }
 }

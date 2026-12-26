@@ -6,7 +6,7 @@ import { StorageClosedError, StorageNotFoundError, StorageQuotaError } from '../
 import { withRoom, type MakeRoom } from '../storage/room.js';
 import type { ProjectMeta, StorageBackend } from '../storage/types.js';
 import { freeName } from '../utils/free-name.js';
-import { addProject, libraryContents, noBrushes, storedSize, type LibraryContents, type ProjectContents } from '../utils/project-contents.js';
+import { addProjectIfRoom, libraryContents, noBrushes, storedSize, withoutRecording, type LibraryContents, type ProjectContents } from '../utils/project-contents.js';
 import { Slices, type SliceOptions } from '../utils/slices.js';
 import { checkContents, whatIsLost, withoutParts } from './check-contents.js';
 import {
@@ -74,6 +74,8 @@ export interface RestoredProject {
   name: string;
   /** What of it was damaged, as a sentence. */
   damage: string | null;
+  /** There was only room for the drawing. */
+  lacksTimeLapse: boolean;
 }
 
 /** What came of restoring from a backup. */
@@ -201,8 +203,8 @@ async function restoreProject(
   const name = freeName(own, names) === own ? own : freeName(own, [...names, ...toCome]);
   // Without a part it isn't the one in the file any more, and that list tells them apart by when they were changed.
   const meta = { ...sound.meta, name, updatedAt: damaged.length ? Date.now() : updatedAt };
-  const size = storedSize(sound);
-  const added = await withRoom(() => addProject(backend, { ...sound, meta }, signal), () => size, makeRoom?.(quoted(name), size));
+  const { project: { id }, lacksTimeLapse } = await addProjectIfRoom(
+    backend, { ...sound, meta }, { signal, makeRoom: makeRoom?.(quoted(name), storedSize(withoutRecording(sound))) });
   names.push(name);
-  return { id: added.id, thumbnail: project.thumbnail, name, damage: damaged.length ? whatIsLost(damaged, 'is') : null };
+  return { id, thumbnail: project.thumbnail, name, damage: damaged.length ? whatIsLost(damaged, 'is') : null, lacksTimeLapse };
 }

@@ -20,7 +20,7 @@ export interface Picture {
 
 /** The sides of the largest picture that is recorded: what a video has. */
 const SHORT_SIDE = 1080;
-const LONG_SIDE = 1920;
+export const LONG_SIDE = 1920;
 
 /** By how much a page would have to be enlarged, or reduced, to be as large as a video. */
 const videoScale = (width: number, height: number): number => Math.min(SHORT_SIDE / Math.min(width, height), LONG_SIDE / Math.max(width, height));

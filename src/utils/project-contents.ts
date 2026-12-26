@@ -8,12 +8,17 @@ import { greyMask } from '../engine/mask.js';
 import { copyDescriptor, getPresetById } from '../engine/brush-presets.js';
 import type { BrushDescriptor } from '../engine/types.js';
 import { isShown } from '../engine/layer-tree.js';
-import { StorageNotFoundError } from '../storage/errors.js';
+import { StorageClosedError, StorageError, StorageNotFoundError, StorageQuotaError } from '../storage/errors.js';
+import { withRoom, type MakeRoom } from '../storage/room.js';
 import {
   createBlobRef,
-  type BlobRef, type BlobStore, type BrushTipMeta, type ProjectMeta, type ProjectStateRecord, type SerializedLayer, type SerializedMask,
-  type StampEntry, type StorageBackend, type StoredPattern, type UserBrushPreset,
+  type BlobRef, type BlobStore, type BrushTipMeta, type ProjectMeta, type ProjectStateRecord, type RecordHead, type SerializedLayer, type SerializedMask,
+  type StampEntry, type StorageBackend, type StoredPattern, type TimeLapseStore, type UserBrushPreset, type WholeRecording,
 } from '../storage/types.js';
+import type { FilmSource } from '../time-lapse/film.js';
+import { bytesOf, framesIn, sizeOf } from '../time-lapse/frame.js';
+import { standingPart } from '../time-lapse/history-place.js';
+import { measuresOf, recordBlobs } from '../time-lapse/record-blobs.js';
 import type { Layer } from '../types.js';
 import { imageDataToBlob } from './canvas-helpers.js';
 import { decodeMask, encodeMask } from './mask-codec.js';
@@ -49,6 +54,23 @@ export interface StoredBrushes {
   presets: UserBrushPreset[];
 }
 
+/** A record of a recording, whose frames lie end to end in a blob. */
+export interface StoredRecord extends RecordHead {
+  blobRef: BlobRef;
+  /** What its first frame takes. `addProject` says so to the backend, which can't wait for a blob's bytes in its transaction; absent where not even that is whole. */
+  first?: number;
+}
+
+/** How a project came about, as far as its drawing goes. */
+export interface StoredTimeLapse {
+  version: 1;
+  /** Somebody has said that this drawing isn't to be recorded. */
+  on?: false;
+  records: StoredRecord[];
+  /** Some or all of it can't be read, or makes no sense: `checkContents` says so. */
+  isDamaged?: true;
+}
+
 /** The same record with other names for its blobs. */
 type Renamed<T, Ref> = T extends BlobRef ? Ref : T extends object ? { [K in keyof T]: Renamed<T[K], Ref> } : T;
 
@@ -59,6 +81,8 @@ export interface ProjectParts<Ref> {
   thumbnailRef: Ref | null;
   /** Not the library, but the one brush in use, if it is the user's own (`brushInUse`): at most one of each. */
   brushes: Renamed<StoredBrushes, Ref>;
+  /** Only where it was asked for: it shows everything that was on the page. */
+  timeLapse: Renamed<StoredTimeLapse, Ref> | null;
 }
 
 export interface ProjectContents extends ProjectParts<BlobRef> {
@@ -66,6 +90,7 @@ export interface ProjectContents extends ProjectParts<BlobRef> {
   meta: { id?: string; name: string; createdAt?: number; updatedAt?: number };
   state: StoredState;
   brushes: StoredBrushes;
+  timeLapse: StoredTimeLapse | null;
   /**
    * Everything the above names, and no more. A blob of the drawing that storage
    * has lost is there without a byte, so that it counts as damaged like one
@@ -79,8 +104,8 @@ export const noBrushes = (): StoredBrushes => ({ tips: [], patterns: [], presets
 
 /** What a blob is to the project that names it. */
 export interface BlobPlace {
-  kind: 'image' | 'patch' | 'mask' | 'selection' | 'stamp' | 'thumbnail' | 'tip' | 'pattern';
-  /** Which layer (of the first three), stamp, tip or pattern it is of. */
+  kind: 'image' | 'patch' | 'mask' | 'selection' | 'stamp' | 'thumbnail' | 'tip' | 'pattern' | 'time-lapse';
+  /** Which layer (of the first three), stamp, tip, pattern or record it is of. */
   at: number;
   /** The size that the record gives it. An image may have another than the page, and pictures say it themselves. */
   size?: { width: number; height: number };
@@ -92,7 +117,7 @@ export interface BlobPlace {
  * `stateBlobRefs`): whoever only wants to know them looks on.
  */
 export function mapBlobRefs<From, To>(
-  { state, stamps, thumbnailRef, brushes }: ProjectParts<From>, rename: (ref: From, place: BlobPlace) => To,
+  { state, stamps, thumbnailRef, brushes, timeLapse }: ProjectParts<From>, rename: (ref: From, place: BlobPlace) => To,
 ): ProjectParts<To> {
   type Named = { blobRef?: From; width: number; height: number };
   const masked = <T extends Named>(record: T, kind: BlobPlace['kind'], at: number) => {
@@ -120,6 +145,9 @@ export function mapBlobRefs<From, To>(
       patterns: brushes.patterns.map((pattern, at) => ({ ...pattern, heights: masked(pattern.heights as unknown as Named, 'pattern', at) })),
       presets: brushes.presets,
     },
+    timeLapse: timeLapse && {
+      ...timeLapse, records: timeLapse.records.map((record, at) => ({ ...record, blobRef: rename(record.blobRef as From, { kind: 'time-lapse', at }) })),
+    },
   } as unknown as ProjectParts<To>;
 }
 
@@ -128,7 +156,7 @@ export function newBlobRef(): BlobRef {
   return createBlobRef(generateUUID());
 }
 
-/** The bytes there have to be room for to store it. */
+/** The bytes there have to be room for to store it, with its time-lapse. */
 export const storedSize = ({ blobs }: ProjectContents): number => [...blobs.values()].reduce((sum, { size }) => sum + size, 0);
 
 /**
@@ -273,6 +301,54 @@ export async function libraryContents(library: BrushSource, options: SliceOption
   return { brushes, blobs: held.blobs, unread };
 }
 
+/** What of a project's recording goes along. */
+export interface TimeLapseChoice {
+  /** The recording itself. */
+  timeLapse?: boolean;
+  /** That the drawing isn't to be recorded, if somebody said so: for a copy that is only theirs. */
+  keepsSwitch?: boolean;
+}
+
+/** What goes along of a recording: what is in `source`, if any of it, and whether the drawing's own switch `isOff`. */
+export interface TakenTimeLapse {
+  source: FilmSource | null;
+  isOff: boolean;
+}
+
+/** The recording that `find` gives, for the contents of a project; null where there is nothing to say of it. A record that can't be read costs nothing else. */
+export async function timeLapseContents(find: () => TakenTimeLapse | Promise<TakenTimeLapse>, blobs: BlobStore, options: SliceOptions = {}): Promise<StoredTimeLapse | null> {
+  const records: StoredRecord[] = [];
+  let own: { on?: false } = {}, isDamaged = false;
+  const lose = (error: unknown) => {
+    options.signal?.throwIfAborted();
+    if (error instanceof StorageClosedError) throw error;
+    console.error('A time-lapse can\'t be read:', error);
+    isDamaged = true;
+  };
+  try {
+    const { source, isOff } = await find();
+    if (isOff) own = { on: false };
+    for (const { head, blob } of source ? await recordBlobs(source, new Slices(options), lose) : []) records.push({ ...head, blobRef: await blobs.put(blob) });
+  } catch (error) {
+    lose(error);
+  }
+  if (isDamaged) return { version: 1, ...own, records, isDamaged };
+  return own.on === false || records.length ? { version: 1, ...own, records } : null;
+}
+
+async function storedTimeLapse(
+  store: TimeLapseStore | undefined, id: string, state: ProjectStateRecord | null, { timeLapse, keepsSwitch }: TimeLapseChoice, blobs: BlobStore,
+): Promise<StoredTimeLapse | null> {
+  if (!store || !(timeLapse || keepsSwitch)) return null;
+  return timeLapseContents(async () => {
+    const header = await store.header(id);
+    return {
+      source: header && timeLapse ? { records: await standingPart(store, header, state), record: n => store.record(id, n) } : null,
+      isOff: !!keepsSwitch && header?.on === false,
+    };
+  }, blobs);
+}
+
 /**
  * A stored project, as it was saved last. Read it holding its save lock, or a
  * save may take blobs away in between; what is here then stays readable, as a
@@ -280,13 +356,15 @@ export async function libraryContents(library: BrushSource, options: SliceOption
  * One that was made and never drawn on is only an entry in the list, and the
  * white page that opening it shows.
  */
-export async function storedContents(backend: StorageBackend, id: string, library: BrushSource | null = null): Promise<ProjectContents> {
+export async function storedContents(
+  backend: StorageBackend, id: string, library: BrushSource | null = null, choice: TimeLapseChoice = {},
+): Promise<ProjectContents> {
   const [project, record, stamps] = await Promise.all([backend.projects.get(id), backend.state.get(id), backend.stamps.list(id)]);
   if (!project) throw new StorageNotFoundError(`Project not found: ${id}`);
   const own = new HeldBlobs(), state = record ? withImages(stateOf(record)) : await newPage(own);
   const { activePreset } = state.toolSettings;
   const brushes = library ? await brushInUse({ brush: brushOfRecord(state.toolSettings), activePreset }, library, own) : noBrushes();
-  const parts = { state, stamps, thumbnailRef: project.thumbnailRef ?? null, brushes: noBrushes() } as ProjectParts<BlobRef>;
+  const parts = { state, stamps, thumbnailRef: project.thumbnailRef ?? null, brushes: noBrushes(), timeLapse: null } as ProjectParts<BlobRef>;
   const names = new Map<BlobRef, BlobRef>();
   const nameOf = (ref: BlobRef) => {
     if (!names.has(ref)) names.set(ref, newBlobRef());
@@ -301,7 +379,7 @@ export async function storedContents(backend: StorageBackend, id: string, librar
     thumbnailRef: parts.thumbnailRef && stored.has(parts.thumbnailRef) ? parts.thumbnailRef : null,
   }, nameOf);
   return withoutUnnamed({
-    ...named as ProjectContents, brushes,
+    ...named as ProjectContents, brushes, timeLapse: await storedTimeLapse(backend.timeLapses, id, record, choice, own),
     meta: { id, name: project.name, createdAt: project.createdAt, updatedAt: project.updatedAt },
     blobs: new Map([...[...names].map(([ref, name]): [BlobRef, Blob] => [name, stored.get(ref) ?? own.blobs.get(ref) ?? new Blob()]), ...own.blobs]),
   });
@@ -339,12 +417,33 @@ export function newProjectState(layers: SerializedLayer[], width: number, height
   };
 }
 
-/** The same without its brush, which is kept in the library, and none of whose blobs is for the blob store. */
-const withoutBrushes = (contents: ProjectContents) => withoutUnnamed({ ...contents, brushes: noBrushes() });
+/** The same without its recording, though not without somebody's word on whether it is to be recorded. */
+export function withoutRecording(contents: ProjectContents): ProjectContents {
+  return withoutUnnamed({ ...contents, timeLapse: contents.timeLapse?.on === false ? { version: 1, on: false, records: [] } : null });
+}
+
+/** The same without what the blob store has none of: its brush, which is kept in the library, and its recording. */
+const forBlobStore = (contents: ProjectContents) => withoutUnnamed({ ...contents, brushes: noBrushes(), timeLapse: null });
+
+/** What storage holds of the recording of a new project `id`: a header, and of each record its first picture and all other frames, as the recorder can cut those off. */
+function recordingOf({ timeLapse, blobs }: ProjectContents, id: string): WholeRecording | null {
+  if (!timeLapse || (timeLapse.on !== false && timeLapse.records.length === 0)) return null;
+  const records = timeLapse.records.map(({ blobRef: _ref, first: _first, ...head }): RecordHead => head);
+  return {
+    header: {
+      projectId: id, version: 1, revision: 1, bytes: records.reduce((sum, { bytes }) => sum + bytes, 0),
+      ...(timeLapse.on === false ? { on: false } : {}), records, steps: [],
+    },
+    rows: timeLapse.records.flatMap(({ n, blobRef, first = 0 }) => {
+      const all = blobs.get(blobRef)!;
+      return first > 0 && first < all.size ? [{ n, frame: 0, data: all.slice(0, first) }, { n, frame: 1, data: all.slice(first) }] : [{ n, frame: 0, data: all }];
+    }),
+  };
+}
 
 /** What storage holds of a new project `id`: its records and its blobs. It has no history, and its brush isn't part of it. */
 export function recordsOf(contents: ProjectContents, id: string, newId: () => string): {
-  project: ProjectMeta; state: ProjectStateRecord; stamps: StampEntry[]; blobs: Map<BlobRef, Blob>;
+  project: ProjectMeta; state: ProjectStateRecord; stamps: StampEntry[]; blobs: Map<BlobRef, Blob>; recording: WholeRecording | null;
 } {
   const now = Date.now(), { name, createdAt = now, updatedAt = now } = contents.meta;
   return {
@@ -352,8 +451,20 @@ export function recordsOf(contents: ProjectContents, id: string, newId: () => st
     // Keys that match no entry, should any be left of a project that had this id.
     state: { ...contents.state, projectId: id, historyIndex: -1, historyKeys: [] },
     stamps: contents.stamps.map(stamp => ({ ...stamp, id: newId(), projectId: id })),
-    blobs: withoutBrushes(contents).blobs,
+    blobs: forBlobStore(contents).blobs,
+    recording: recordingOf(contents, id),
   };
+}
+
+/** The recording with heads that say what is in the blobs, whatever they said, and what a backend has to know of those. */
+async function measured(timeLapse: StoredTimeLapse, blobs: ReadonlyMap<BlobRef, Blob>): Promise<StoredTimeLapse> {
+  const records: StoredRecord[] = [];
+  for (const record of timeLapse.records) {
+    const blob = blobs.get(record.blobRef)!, { frames } = framesIn(await bytesOf(blob));
+    // Where not even the first is whole it stays as it is, for the viewer to say so.
+    records.push({ ...record, ...(frames.length ? { ...measuresOf(frames), first: sizeOf(frames.slice(0, 1)) } : { frames: 1, ms: 0 }), bytes: blob.size });
+  }
+  return { ...timeLapse, records };
 }
 
 /** Stores contents as a project of its own, whole or not at all, in one step where the backend can. */
@@ -364,8 +475,31 @@ export async function addProject(backend: StorageBackend, contents: ProjectConte
     blobs.set(ref, await ownBlob(blob));
     signal?.throwIfAborted();
   }
-  const own = { ...contents, blobs };
+  // (Not for a backend that keeps none, which would hold on to its blobs.)
+  const { timeLapse } = contents, own = timeLapse && backend.timeLapses ? { ...contents, blobs, timeLapse: await measured(timeLapse, blobs) } : withoutUnnamed({ ...contents, blobs, timeLapse: null });
+  signal?.throwIfAborted();
   return backend.addProject ? backend.addProject(own, signal) : addProjectInSteps(backend, own, signal);
+}
+
+/**
+ * The same where there may be no room for it: a project goes in without its
+ * time-lapse, as one that is changed now, before `makeRoom` is asked for room
+ * for the drawing.
+ */
+export async function addProjectIfRoom(
+  backend: StorageBackend, contents: ProjectContents, { signal, makeRoom }: { signal?: AbortSignal; makeRoom?: MakeRoom } = {},
+): Promise<{ project: ProjectMeta; lacksTimeLapse: boolean }> {
+  let drawing = contents, lacksTimeLapse = false;
+  if (contents.timeLapse?.records.length) {
+    try {
+      return { project: await addProject(backend, contents, signal), lacksTimeLapse };
+    } catch (error) {
+      if (!(error instanceof StorageQuotaError)) throw error;
+    }
+    drawing = withoutRecording({ ...contents, meta: { ...contents.meta, updatedAt: Date.now() } });
+    lacksTimeLapse = true;
+  }
+  return { project: await withRoom(() => addProject(backend, drawing, signal), () => storedSize(drawing), makeRoom), lacksTimeLapse };
 }
 
 /**
@@ -378,7 +512,7 @@ export async function addProjectInSteps(backend: StorageBackend, contents: Proje
   let project: ProjectMeta | null = null;
   try {
     // A stamp's store puts its picture itself.
-    const own = withoutBrushes({ ...contents, stamps: [] }), refs = [...own.blobs.keys()];
+    const own = forBlobStore({ ...contents, stamps: [] }), refs = [...own.blobs.keys()];
     const names = new Map<BlobRef, BlobRef>();
     signal?.throwIfAborted();
     if (blobs.putMany) {
@@ -398,12 +532,17 @@ export async function addProjectInSteps(backend: StorageBackend, contents: Proje
       signal?.throwIfAborted();
       await backend.stamps.add(project.id, contents.blobs.get(blobRef)!, createdAt);
     }
+    const recording = recordingOf(contents, project.id);
+    signal?.throwIfAborted();
+    if (recording && !await backend.timeLapses!.write({ header: recording.header, from: null, cut: [], add: recording.rows })) {
+      throw new StorageError('There is a time-lapse of a new project already');
+    }
     signal?.throwIfAborted();
     return project;
   } catch (err) {
     const id = project?.id;
     const undo = [
-      ...(id === undefined ? [] : [() => backend.projects.delete(id), () => backend.state.delete(id), () => backend.stamps.deleteForProject(id)]),
+      ...(id === undefined ? [] : [() => backend.projects.delete(id), () => backend.state.delete(id), () => backend.stamps.deleteForProject(id), async () => backend.timeLapses?.delete(id)]),
       ...(made.length ? [() => blobs.deleteMany(made)] : []),
     ];
     for (const step of undo) await step().catch(error => console.error('Could not take back part of a project:', error));

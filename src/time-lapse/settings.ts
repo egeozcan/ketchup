@@ -4,6 +4,8 @@ export const TIME_LAPSE_SETTINGS_KEY = 'ketchup-time-lapse';
 
 /** How long a film can be made, in seconds, where it would be longer as it was drawn. */
 export const LENGTHS: readonly number[] = [15, 30, 60, 120];
+/** The longest film that a video is made of, in seconds: that takes a while, and room. */
+export const LONGEST_VIDEO = 600;
 
 export interface TimeLapseSettings {
   /** Whether drawings are recorded that haven't their own switch (`TimeLapseHeader.on`). */

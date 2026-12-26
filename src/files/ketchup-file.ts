@@ -18,7 +18,7 @@ import {
   DAMAGED, FileProblem, IS_A_BACKUP, NEWER_VERSION, NOT_WRITTEN, TOO_LARGE_FOR_A_FILE, UNKNOWN_KIND, asFileProblem, incomplete, tooLarge,
 } from './file-problem.js';
 import {
-  MAX_LAYERS, nameOf, normalizeBrushes, normalizeMeta, normalizeStamps, normalizeState, normalizeThumbnail, type FileFacts,
+  MAX_LAYERS, MAX_RECORDS, nameOf, normalizeBrushes, normalizeMeta, normalizeStamps, normalizeState, normalizeThumbnail, normalizeTimeLapse, type FileFacts,
 } from './normalize-state.js';
 import { pictureSize, storedImageSize } from './sniff.js';
 
@@ -49,9 +49,11 @@ const RECT_TILES = 9;
  * What a build has to know to show a file as it was drawn. There is a line in
  * a file's `needs` for each thing that builds before would drop or show
  * wrongly without a word (the note at `DEFAULT_VERSION` in
- * `indexeddb-backend.ts` says who adds one); the first version has none.
+ * `indexeddb-backend.ts` says who adds one); a file that has none of them is as the first build wrote it.
  */
-const KNOWN_FEATURES: ReadonlySet<string> = new Set();
+const KNOWN_FEATURES: ReadonlySet<string> = new Set(['time-lapse']);
+/** Without it a drawing is the same. */
+const TIME_LAPSE = { feature: 'time-lapse', says: 'the time-lapse', essential: false };
 
 const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
   for (let bit = 0; bit < 8; bit++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
@@ -108,6 +110,7 @@ class Packing {
   private _values = AROUND;
   private _bytes = AROUND;
   private _saved = Date.now();
+  private _needs = new Set<typeof TIME_LAPSE>();
 
   constructor(private _slices: Slices) {}
 
@@ -137,9 +140,16 @@ class Packing {
     return json;
   }
 
+  /** The same of a project, and what a build has to know for it. */
+  async addProject(contents: ProjectContents): Promise<string | null> {
+    const json = await this.add(contents.blobs, numberOf => projectInFile(contents, numberOf));
+    if (json && contents.timeLapse?.records.length) this._needs.add(TIME_LAPSE);
+    return json;
+  }
+
   /** The file, with these JSONs for its projects and its brushes. */
   async file(kind: 'project' | 'backup', projects: readonly string[], brushes: string): Promise<Blob> {
-    const about = JSON.stringify({ app: 'Ketchup', saved: new Date(this._saved).toISOString(), kind, needs: [] });
+    const about = JSON.stringify({ app: 'Ketchup', saved: new Date(this._saved).toISOString(), kind, needs: [...this._needs] });
     const manifest = new TextEncoder().encode(
       `${about.slice(0, -1)},"blobs":[${this._sizes.join()}],"projects":[${projects.join()}],"brushes":${brushes}}`);
     const { crc } = await scan(manifest, this._slices), head = new DataView(new ArrayBuffer(HEAD_BYTES));
@@ -153,7 +163,7 @@ const named = <T extends { name: string }>(records: readonly T[]) => records.map
 
 /** What a file has of a project beside its brush. */
 function projectInFile(contents: ProjectContents, numberOf: (ref: BlobRef) => number) {
-  const { state, stamps, thumbnailRef } = mapBlobRefs({
+  const { state, stamps, thumbnailRef, timeLapse } = mapBlobRefs({
     ...contents, brushes: noBrushes(),
     stamps: [...contents.stamps].sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_STAMPS),
   } as ProjectParts<BlobRef>, numberOf);
@@ -162,18 +172,24 @@ function projectInFile(contents: ProjectContents, numberOf: (ref: BlobRef) => nu
     id, name: nameOf(name, ''), createdAt, updatedAt,
     state: { ...state, layers: named(state.layers) },
     stamps: stamps.map(({ blobRef: blob, createdAt }) => ({ blob, createdAt })), thumbnail: thumbnailRef,
+    ...(timeLapse && (timeLapse.on === false || timeLapse.records.length) ? { timeLapse: recordingInFile(timeLapse) } : {}),
   };
 }
 
+const recordingInFile = ({ on, records }: NonNullable<ProjectParts<number>['timeLapse']>) => ({
+  version: 1, ...(on === false ? { on } : {}),
+  records: records.slice(-MAX_RECORDS).map(({ n, w, h, begins, frames, bytes, ms, detail, blobRef: blob }) => ({ n, w, h, begins, frames, bytes, ms, detail, blob })),
+});
+
 /** What storage has lost of a project, as far as that shows without decoding: null for nothing, `all` for every layer's pixels. */
-function lostParts({ blobs, state: { layers } }: ProjectContents): 'some' | 'all' | null {
+function lostParts({ blobs, state: { layers }, timeLapse }: ProjectContents): 'some' | 'all' | null {
   const isLost = (ref: BlobRef | undefined) => ref !== undefined && blobs.get(ref)?.size === 0;
-  if (![...blobs.keys()].some(isLost)) return null;
+  if (![...blobs.keys()].some(isLost)) return timeLapse?.isDamaged ? 'some' : null;
   return layers.every(({ imageBlobRef: ref }) => ref === undefined || isLost(ref)) ? 'all' : 'some';
 }
 
 /** Brushes alone, for what goes through the parts of a project. */
-const NO_PROJECT = { state: { layers: [] } as unknown as ProjectParts<never>['state'], stamps: [], thumbnailRef: null };
+const NO_PROJECT = { state: { layers: [] } as unknown as ProjectParts<never>['state'], stamps: [], thumbnailRef: null, timeLapse: null };
 
 const brushesWith = <From, To>(brushes: ProjectParts<From>['brushes'], rename: (ref: From) => To): ProjectParts<To>['brushes'] => (
   mapBlobRefs<From, To>({ ...NO_PROJECT, brushes }, rename).brushes);
@@ -191,7 +207,7 @@ function brushesInFile(all: StoredBrushes, numberOf: (ref: BlobRef) => number) {
  */
 export async function writeKetchupFile(contents: ProjectContents, options: SliceOptions = {}): Promise<Blob> {
   const packing = new Packing(new Slices(options));
-  const project = contents.state.layers.length > MAX_LAYERS ? null : await packing.add(contents.blobs, numberOf => projectInFile(contents, numberOf));
+  const project = contents.state.layers.length > MAX_LAYERS ? null : await packing.addProject(contents);
   const brushes = project && await packing.add(contents.blobs, numberOf => brushesInFile(contents.brushes, numberOf));
   if (!project || !brushes) throw new FileProblem(TOO_LARGE_FOR_A_FILE);
   const file = await packing.file('project', [project], brushes);
@@ -248,7 +264,7 @@ export async function writeBackup(projects: readonly ProjectContents[], library:
       const isSmall = packed.size < MAX_PROJECTS && contents.state.layers.length <= MAX_LAYERS;
       const json = isSmall ? await attempt(contents, () => {
         if (lostParts(contents) === 'all') throw new FileProblem(DAMAGED);
-        return packing.add(contents.blobs, numberOf => projectInFile(contents, numberOf));
+        return packing.addProject(contents);
       }) : null;
       if (json) packed.set(contents, json);
       else if (!unread.has(contents)) noRoomFor.push(contents);
@@ -401,7 +417,7 @@ function partsOf(value: unknown, facts: FileFacts): PartsInFile {
   if (!isObject(value)) throw new FileProblem(DAMAGED);
   return {
     meta: normalizeMeta(value, facts), state: normalizeState(value.state, facts), stamps: normalizeStamps(value.stamps, facts),
-    thumbnailRef: normalizeThumbnail(value.thumbnail, facts),
+    thumbnailRef: normalizeThumbnail(value.thumbnail, facts), timeLapse: normalizeTimeLapse(value.timeLapse, facts),
   };
 }
 
@@ -497,7 +513,7 @@ async function memoryOf(state: ProjectParts<number>['state'], blobAt: BlobAt, sl
   const { canvasWidth: width, canvasHeight: height } = state;
   const wanted: { n: number; kind: BlobPlace['kind'] }[] = [];
   let decoded = 0, stays = state.layers.filter(layer => layer.imageBlobRef !== undefined).length * width * height * 4;
-  mapBlobRefs({ state, stamps: [], thumbnailRef: null, brushes: noBrushes() as ProjectParts<number>['brushes'] }, (n, { kind, size }) => {
+  mapBlobRefs({ state, stamps: [], thumbnailRef: null, brushes: noBrushes() as ProjectParts<number>['brushes'], timeLapse: null }, (n, { kind, size }) => {
     if (kind === 'patch') decoded += size!.width * size!.height * 4;
     else wanted.push({ n, kind });
   });

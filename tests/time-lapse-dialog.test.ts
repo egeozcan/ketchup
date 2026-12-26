@@ -45,20 +45,21 @@ async function drawn(seconds: number, page: Colour = WHITE) {
   return recording;
 }
 
-async function opened(source: FilmSource | Promise<FilmSource>, { settings = {} as Partial<TimeLapseSettings>, on = true as boolean | null, last = null as Picture | null, view = 'film', ...viewing }: Partial<TimeLapseViewing> & {
-  settings?: Partial<TimeLapseSettings>; on?: boolean | null; last?: Picture | null; view?: string;
+async function opened(source: FilmSource | Promise<FilmSource>, { settings = {} as Partial<TimeLapseSettings>, on = true as boolean | null, last = null as Picture | null, view = 'film',
+  others = vi.fn(async () => ({ bytes: 0, drawings: 0 })), ...viewing }: Partial<TimeLapseViewing> & {
+  settings?: Partial<TimeLapseSettings>; on?: boolean | null; last?: Picture | null; view?: string; others?: () => Promise<{ bytes: number; drawings: number }>;
 } = {}) {
   const dialog = new TimeLapseDialog() as any;
   dialogs.push(dialog);
   dialog.settings = { ...SETTINGS, ...settings };
   dialog.recording = { on, hasSteps: true };
   document.body.append(dialog);
-  const changes = { record: vi.fn((on: boolean) => { dialog.recording = { on, hasSteps: true }; }), delete: vi.fn(async (): Promise<'deleted' | 'kept' | 'failed'> => 'deleted') };
+  const record = vi.fn((on: boolean) => { dialog.recording = { on, hasSteps: true }; }), changes = { delete: vi.fn(async (): Promise<'deleted' | 'kept' | 'failed'> => 'deleted') };
   const recordNew = vi.fn((record: boolean) => { dialog.settings = { ...dialog.settings, record }; });
   const remember = vi.fn(look => { dialog.settings = { ...dialog.settings, ...look }; });
-  const others = vi.fn(async () => ({ bytes: 0, drawings: 0 })), deleteAll = vi.fn(async (): Promise<'deleted' | 'kept' | 'failed'> => 'deleted');
+  const deleteAll = vi.fn(async (): Promise<'deleted' | 'kept' | 'failed'> => 'deleted');
   const reload = vi.fn(), videos = vi.fn(async (): Promise<any> => ({ makeVideo: vi.fn() }));
-  dialog.show({ name: 'Dragon', page: { width: 20, height: 16 }, open: async () => ({ source: await source, last }), changes, others, deleteAll, recordNew, remember, videos, reload, ...viewing });
+  dialog.show({ name: 'Dragon', page: { width: 20, height: 16 }, open: async () => ({ source: await source, last }), changes, ours: { record, recordNew, others, deleteAll }, remember, videos, reload, ...viewing });
   const root: ShadowRoot = dialog.shadowRoot, $ = <E extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<E>(selector)!;
   if (view) await vi.waitFor(() => expect(dialog._view).toBe(view));
   const settle = async () => {
@@ -68,7 +69,7 @@ async function opened(source: FilmSource | Promise<FilmSource>, { settings = {} 
   };
   await settle();
   return {
-    dialog, root, $, changes, others, deleteAll, recordNew, remember, reload, settle,
+    dialog, root, $, changes, record, deleteAll, recordNew, remember, reload, settle,
     button: (name: string) => [...root.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === name) as HTMLButtonElement,
     chip: (text: string) => [...root.querySelectorAll('label.chip')].find(c => c.textContent!.trim().startsWith(text))!.querySelector('input')!,
     text: () => $('.body').textContent!.replace(/\s+/g, ' ').trim(),
@@ -368,7 +369,7 @@ describe('without a film', () => {
     s.button('Record from now on').focus();
     s.button('Record from now on').click();
     await s.settle();
-    expect(s.changes.record).toHaveBeenCalledExactlyOnceWith(true);
+    expect(s.record).toHaveBeenCalledExactlyOnceWith(true);
     expect(s.text()).toContain('Nothing recorded yet.');
     expect(s.root.activeElement).toBe(s.button('Close'));
   });
@@ -394,11 +395,11 @@ describe('Recording', () => {
     expect(switches(s.root).map(box => [box.closest('label')!.textContent!.trim().split('Also')[0], box.checked])).toEqual([['Record this drawing', true], ['Record new drawings', true]]);
     switches(s.root)[0].click();
     await s.settle();
-    expect([s.changes.record.mock.calls, s.recordNew.mock.calls]).toEqual([[[false]], []]);
+    expect([s.record.mock.calls, s.recordNew.mock.calls]).toEqual([[[false]], []]);
     expect(s.$('summary').textContent).toContain('Off');
     switches(s.root)[1].click();
     await s.settle();
-    expect([s.changes.record.mock.calls.length, s.recordNew.mock.calls]).toEqual([1, [[false]]]);
+    expect([s.record.mock.calls.length, s.recordNew.mock.calls]).toEqual([1, [[false]]]);
     expect(switches(s.root).map(box => box.checked)).toEqual([false, false]);
     // The film goes on.
     expect(s.dialog._view).toBe('film');

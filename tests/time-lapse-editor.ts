@@ -84,7 +84,11 @@ export async function stored(backend: StorageBackend, projectId: string): Promis
       const frame: Frame = await readFrame(one, picture);
       for (const patch of frame.patches) finish(applyPatch(picture, patch));
       // (Once one of the two is made smaller they are only about the same.)
-      if (i === 0 && begins === 'on' && wasWhole && detail === 'full') expect(picture.data).toEqual(before!.data);
+      if (i === 0 && begins === 'on' && wasWhole && detail === 'full') {
+        // (Not by `toEqual`, which takes seconds for a page.)
+        const { data } = picture, was = before!.data;
+        expect(data.length === was.length && data.every((value, at) => value === was[at]), `record ${n} goes on from the picture`).toBe(true);
+      }
       played.push({ ...frame, n, frame: i, ms: one.ms, data: picture.data.slice(), width: w, height: h });
     }
     wasWhole = detail === 'full';

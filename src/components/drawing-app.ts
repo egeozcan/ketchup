@@ -22,11 +22,14 @@ import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectM
 import { stateBlobRefs } from '../storage/types.js';
 import { roomFor, withRoom, type MakeRoom } from '../storage/room.js';
 import { createLayerCanvas, canvasToBlob, freeCanvas, hasPaper, imageDataToBlob, makeLayerCanvas } from '../utils/canvas-helpers.js';
-import { FIRST_PAGE, HeldBlobs, addProject, brushInUse, noBrushes, storedContents, storedSize, withoutUnnamed, type ProjectContents, type StoredState } from '../utils/project-contents.js';
+import {
+  FIRST_PAGE, HeldBlobs, addProjectIfRoom, brushInUse, noBrushes, storedContents, storedSize, timeLapseContents, withoutRecording, withoutUnnamed,
+  type ProjectContents, type StoredState, type TimeLapseChoice,
+} from '../utils/project-contents.js';
 import { makeBackup, restoreBackup, roomInStorage, summaryOf } from '../files/backup.js';
 import { readKetchupFile, writeKetchupFile, type KetchupBackup } from '../files/ketchup-file.js';
-import { checkContents, describeParts } from '../files/check-contents.js';
-import { BRUSH_NOT_ADDED, FileProblem, NOT_READ, UNKNOWN_KIND, asFileProblem, brushUnread, noRoomFor, partsDamaged, quoted, timeLapsesCanGo, withoutFeatures } from '../files/file-problem.js';
+import { checkContents, describeParts, whatIsLost, withoutParts } from '../files/check-contents.js';
+import { BRUSH_NOT_ADDED, FileProblem, NOTHING_RECORDED, NOT_READ, NO_ROOM_FOR_TIME_LAPSE, TIME_LAPSE_NOT_DELETED, UNKNOWN_KIND, asFileProblem, brushUnread, noRoomFor, partsDamaged, quoted, timeLapsesCanGo, withoutFeatures } from '../files/file-problem.js';
 import { nameOfFile, readPictureFile, readProjectFile, type ReadProject } from '../files/open-file.js';
 import { noticeOf, openPsd, openPsdUnasked, type PsdKind, type ReadPsd } from '../files/open-psd.js';
 import { fileKind, pictureSize, type FileKind } from '../files/sniff.js';
@@ -39,7 +42,7 @@ import { snapshotLayer } from '../utils/layer-snapshot.js';
 import { freshTools, toolSettingsRecord, toolsFromRecord } from '../utils/tool-settings-record.js';
 import { sortableDay } from '../utils/dates.js';
 import { EXPORT_FORMATS, formatFileSize } from '../utils/export-image.js';
-import type { SliceOptions } from '../utils/slices.js';
+import { Slices, type SliceOptions } from '../utils/slices.js';
 import { freeName, freeProjectName } from '../utils/free-name.js';
 import { ADJUSTMENTS, sameAdjustment, type Adjustment } from '../engine/adjustments.js';
 import { descendants, imagePlace, paintPlace, repairStack, stackTree, whiteAround, type Place } from '../engine/layer-tree.js';
@@ -100,12 +103,14 @@ import type { OpenFileDialog } from './open-file-dialog.js';
 import type { EditorDialog } from './editor-dialog.js';
 import { FileDrops } from './file-drops.js';
 import './time-lapse-dialog.js';
-import type { TimeLapseDialog } from './time-lapse-dialog.js';
+import type { FilmParts, TimeLapseDialog } from './time-lapse-dialog.js';
 import { TimeLapseRecorder, hasSteps } from '../time-lapse/recorder.js';
+import { heldSource } from '../time-lapse/record-blobs.js';
+import { bytesIn } from '../time-lapse/shorten.js';
 import { RecordingKeeper, Taken } from '../time-lapse/keeper.js';
-import { TIME_LAPSE_SETTINGS_KEY, loadTimeLapseSettings, storeTimeLapseSettings, type TimeLapseSettings } from '../time-lapse/settings.js';
+import { LONGEST_VIDEO, TIME_LAPSE_SETTINGS_KEY, loadTimeLapseSettings, storeTimeLapseSettings, type TimeLapseSettings } from '../time-lapse/settings.js';
 import { standingPart } from '../time-lapse/history-place.js';
-import type { FilmSource } from '../time-lapse/film.js';
+import { onBackground, type FilmSource } from '../time-lapse/film.js';
 import { recordingScale, type Picture } from '../time-lapse/picture-codec.js';
 import { letterOf, projectCommandForKey, projectCommands, type ProjectCommand } from './project-commands.js';
 
@@ -573,6 +578,17 @@ export class DrawingApp extends LitElement {
    */
   @property({ type: Boolean, reflect: true })
   embedded = false;
+
+  /**
+   * Embedded, records how the drawing comes about, as the app does by itself,
+   * for `showTimeLapse()` and `exportTimeLapse()`: the picture as it changes,
+   * also what is painted over or deleted later. It is kept beside the document,
+   * in memory unless `storageBackend` stores it (`timeLapses`). Nobody is told
+   * of it here, so tell those who draw. Turned off, it goes no further; what
+   * there is stays until `deleteTimeLapse()` or the document goes.
+   */
+  @property({ type: Boolean, attribute: 'record-time-lapse' })
+  recordTimeLapse = false;
 
   @state() private _storageState: 'loading' | 'ready' | 'error' = 'loading';
   /** Opening storage waits on another window still on an older build. */
@@ -2279,20 +2295,29 @@ export class DrawingApp extends LitElement {
    * One layer is read and encoded after another, so that one page of pixels
    * is in memory beside the drawing, and those that storage has as they are
    * aren't read at all. If someone changes one that is still to be read, all
-   * begins again, and those that are left then are read in one go.
+   * begins again, and those that are left then are read in one go. What goes
+   * along of its recording is what there is of that at the same moment, once
+   * all that can be is recorded.
    */
-  private async _liveContents(): Promise<LiveContents> {
+  private async _liveContents(choice: TimeLapseChoice = {}, signal?: AbortSignal): Promise<LiveContents> {
     const opening = this._enterGeneration, held = new HeldBlobs(), images: CommittedImages = new Map();
-    const contents = await this._contentsNow(held, images, false);
-    if (contents) return contents;
-    if (opening !== this._enterGeneration) throw new Error('Another document was opened meanwhile');
-    return (await this._contentsNow(held, images, true))!;
+    if (choice.timeLapse) await this._recorder?.settle(Infinity);
+    for (const inOneGo of [false, true]) {
+      if (opening !== this._enterGeneration) throw new Error('Another document was opened meanwhile');
+      signal?.throwIfAborted();
+      const contents = await this._contentsNow(held, images, inOneGo, choice, signal);
+      if (contents) return contents;
+    }
+    throw new Error('A layer changed while it was read');
   }
 
   /** `images` has what was encoded so far. Null if a layer changed before it was read, which `inOneGo` none can. */
-  private async _contentsNow(held: HeldBlobs, images: CommittedImages, inOneGo: boolean): Promise<LiveContents | null> {
+  private async _contentsNow(
+    held: HeldBlobs, images: CommittedImages, inOneGo: boolean, { timeLapse, keepsSwitch }: TimeLapseChoice, signal?: AbortSignal,
+  ): Promise<LiveContents | null> {
     // All of this belongs together, so nothing is waited for in between.
-    const picture = this._wholePicture();
+    const picture = this._wholePicture(), recorder = timeLapse || keepsSwitch ? this._recorder : null;
+    const recording = recorder?.isOpen ? { source: timeLapse ? recorder.source() : null, isOff: !!keepsSwitch && recorder.ownSwitch === false } : null;
     const { id, name, createdAt } = this._currentProject!, { brush, activePreset } = this._state;
     const layers = this.canvas.committedLayers(), state = this._stateRecord();
     const { selection } = this.canvas.getHistoryAsCommitted(), mark = this._markDocument();
@@ -2326,6 +2351,10 @@ export class DrawingApp extends LitElement {
         stamps,
         thumbnailRef: thumbnail && await held.put(thumbnail),
         brushes: this._library ? await brushInUse({ brush, activePreset }, this._library, held) : noBrushes(),
+        timeLapse: recorder && await timeLapseContents(() => {
+          if (!recording) throw new Error('The recording couldn\'t be opened');
+          return recording;
+        }, held, { signal }),
         blobs: held.blobs,
       }),
     };
@@ -3665,7 +3694,8 @@ export class DrawingApp extends LitElement {
   private async _openWhatIsLeft({ id, name }: StorageProjectMeta) {
     let file: File;
     try {
-      file = new File([await writeKetchupFile(await this._holdingSaveLock(id, () => storedContents(this._backend!, id, this._library)))], name);
+      file = new File([await writeKetchupFile(await this._holdingSaveLock(id, () => (
+        storedContents(this._backend!, id, this._library, { timeLapse: true, keepsSwitch: true }))))], name);
     } catch (err) {
       console.error('Could not read what is left of a project:', err);
       if (!this._isClosed(err)) this._say(`Nothing of ${quoted(name)} can be read.`);
@@ -4731,14 +4761,14 @@ export class DrawingApp extends LitElement {
   /** What the context says of the recording. */
   private _timeLapse: DrawingContextValue['timeLapse'] = null;
 
-  /** Whether drawings are recorded that nobody has switched that on or off for. Never embedded: that is for the host to say, not for this page's settings. */
+  /** Whether drawings are recorded that nobody has switched that on or off for. Embedded that is for the host to say, not for this page's settings. */
   private get _recordsNew(): boolean {
-    return !this.embedded && this._timeLapseSettings.record;
+    return this.embedded ? this.recordTimeLapse : this._timeLapseSettings.record;
   }
 
   private _setTimeLapse(change: Partial<TimeLapseSettings>) {
     this._timeLapseSettings = { ...this._timeLapseSettings, ...change };
-    storeTimeLapseSettings(this._timeLapseSettings);
+    if (!this.embedded) storeTimeLapseSettings(this._timeLapseSettings);
     if (this._recorder) this._recorder.records = this._recordsNew;
   }
 
@@ -4790,9 +4820,9 @@ export class DrawingApp extends LitElement {
     return this._isTelling && !this._state.childMode && !this._readOnly && !this._switching && !this._replacing;
   }
 
-  /** Tells them, unless they know; not under a hand that draws. */
+  /** Tells them, unless they know; not under a hand that draws. (Of what a host records it is the host's to tell them.) */
   private _tellOfRecording = () => {
-    if (this._isTelling || this._timeLapseSettings.told || !this._recorder?.hasUnstored) return;
+    if (this.embedded || this._isTelling || this._timeLapseSettings.told || !this._recorder?.hasUnstored) return;
     this._stopTellingTimer();
     if (this.canvas.isHeld) this._tellingTimer = setTimeout(this._tellOfRecording, 200);
     else this._isTelling = true;
@@ -4869,10 +4899,15 @@ export class DrawingApp extends LitElement {
       message: `Delete how ${quoted(name)} was drawn? The drawing itself stays. This cannot be undone.`, confirmLabel: 'Delete', danger: true,
     });
     if (!isSure || !recorder || recorder !== this._recorder) return 'kept';
+    return await this._deleteRecorded(recorder) ? 'deleted' : 'failed';
+  }
+
+  /** False if storage still has it. */
+  private async _deleteRecorded(recorder: TimeLapseRecorder): Promise<boolean> {
     await recorder.deleteAll();
     await this._storeTimeLapse();
     if (this._findTimeLapse()) this.requestUpdate();
-    return recorder.hasOrders ? 'failed' : 'deleted';
+    return !recorder.hasOrders;
   }
 
   /** All drawings go on being recorded, or not, as they were. */
@@ -4886,13 +4921,8 @@ export class DrawingApp extends LitElement {
       console.warn('Could not delete all time-lapses:', err);
       return false;
     });
-    const recorder = this._recorder;
-    if (recorder?.heads.length) {
-      await recorder.deleteAll();
-      await this._storeTimeLapse();
-    }
-    if (this._findTimeLapse()) this.requestUpdate();
-    return areGone && !recorder?.hasOrders ? 'deleted' : 'failed';
+    const recorder = this._recorder, isGone = !recorder?.heads.length || await this._deleteRecorded(recorder);
+    return areGone && isGone ? 'deleted' : 'failed';
   }
 
   /** How long the viewer waits for what is still to be recorded, at the most. */
@@ -4912,20 +4942,26 @@ export class DrawingApp extends LitElement {
     dialog.show({
       name,
       page: { width, height },
-      open: async () => {
-        await recorder?.settle(DrawingApp.TIME_LAPSE_PATIENCE);
-        if (!recorder?.isOpen) return { source: await this._storedTimeLapse(id), last: null };
-        const source = recorder.source();
-        return { source, last: hasSteps(source.records) ? this._finishedPicture() : null };
+      open: () => this._filmOf(id, recorder, DrawingApp.TIME_LAPSE_PATIENCE),
+      changes: recorder && { delete: () => this._deleteTimeLapse(name) },
+      ours: this.embedded ? null : {
+        record: on => { void this._recordThis(on); },
+        recordNew: on => { void this._recordNew(on); },
+        others: () => this._keeper.others(),
+        deleteAll: drawings => this._deleteAllTimeLapses(drawings),
       },
-      changes: recorder && { record: on => { void this._recordThis(on); }, delete: () => this._deleteTimeLapse(name) },
-      others: () => this._keeper.others(),
-      deleteAll: drawings => this._deleteAllTimeLapses(drawings),
-      recordNew: on => { void this._recordNew(on); },
       remember: look => this._setTimeLapse(look),
       videos: () => this._loadPart(() => import('../time-lapse/video/make-video.js'), 'make videos'),
       reload: () => { void this._reloadForUpdate(); },
     });
+  }
+
+  /** What there is to play of the open drawing, once what is still to be recorded is, or so many milliseconds have gone by. */
+  private async _filmOf(id: string, recorder: TimeLapseRecorder | null, patience: number): Promise<FilmParts> {
+    await recorder?.settle(patience);
+    if (!recorder?.isOpen) return { source: await this._storedTimeLapse(id), last: null };
+    const source = recorder.source();
+    return { source, last: hasSteps(source.records) ? this._finishedPicture() : null };
   }
 
   /** The recording as far as the drawing goes that is stored beside it. */
@@ -4966,12 +5002,14 @@ export class DrawingApp extends LitElement {
     if (this._recorder && (!isOurs || this._recorder.projectId !== id)) this._endRecorder();
     if (!isOurs) return;
     this._recorder ??= this._beginRecorder(id);
-    if (this._recorder) this._recorder.isPaused = this._state.childMode;
+    if (!this._recorder) return;
+    this._recorder.records = this._recordsNew;
+    this._recorder.isPaused = this._state.childMode;
   }
 
   private _beginRecorder(projectId: string): TimeLapseRecorder | null {
     const { canvas, _timeLapses: store } = this;
-    // (A host's drawing has no switch of its own that could have been turned on.)
+    // (Where a host has nothing recorded there is nothing to follow history for. What it had recorded before it turned that off still follows it.)
     if (!canvas || !store || (this.embedded && !this._recordsNew)) return null;
     const recorder: TimeLapseRecorder = new TimeLapseRecorder({
       projectId,
@@ -4983,7 +5021,7 @@ export class DrawingApp extends LitElement {
       isSettled: () => canvas.isSettled,
       makesParts: () => canvas.makesCommitted,
       draw: (ctx, rect, now) => canvas.drawCommitted(ctx, rect, now),
-      mayStore: () => this._hasTold || this._timeLapseSettings.told,
+      mayStore: () => this.embedded || this._hasTold || this._timeLapseSettings.told,
       opened: () => {
         if (this._findTimeLapse()) this.requestUpdate();
         this._keeper.look();
@@ -4999,7 +5037,7 @@ export class DrawingApp extends LitElement {
         if (this._findTimeLapse()) this.requestUpdate();
         this._keeper.look();
       },
-    }, { records: this._recordsNew, isPaused: this._state.childMode, blank: this._blankPage ?? undefined });
+    }, { records: this._recordsNew, isPaused: this._state.childMode, ignoresSwitch: this.embedded, blank: this._blankPage ?? undefined });
     return recorder;
   }
 
@@ -5119,15 +5157,26 @@ export class DrawingApp extends LitElement {
     dialog.show({
       project: { id: project.id, name: project.name },
       waitingFor: isLive ? 'Saving the project\u2026' : 'Reading the project\u2026',
-      contents: async signal => {
-        if (!isLive) return this._holdingSaveLock(project.id, async () => ({ contents: await storedContents(this._backend!, project.id, this._library) }));
+      timeLapse: () => this._sizeOfTimeLapse(project.id, isLive),
+      contents: async (timeLapse, signal) => {
+        if (!isLive) {
+          return this._holdingSaveLock(project.id, async () => ({ contents: await storedContents(this._backend!, project.id, this._library, { timeLapse }) }));
+        }
         // What is stored needn't be encoded again.
         await this._storeForFile(project.id);
         signal.throwIfAborted();
-        return this._liveContents();
+        return this._liveContents({ timeLapse }, signal);
       },
       downloaded: name => this._sayDownloaded('Saved', name),
     });
+  }
+
+  /** What a time-lapse takes that a file could have: 0 where there is nothing to watch. */
+  private async _sizeOfTimeLapse(id: string, isLive: boolean): Promise<number> {
+    // (A first step may be on its way still.)
+    if (isLive && this._recorder && !hasSteps(this._recorder.heads)) await this._recorder.settle();
+    const records = isLive ? this._recorder?.heads : (await this._timeLapses?.header(id))?.records;
+    return records && hasSteps(records) ? bytesIn(records) : 0;
   }
 
   /** Text being typed is on screen, and so are a stroke another finger or the pen still draws and what is being done to a group. */
@@ -5152,17 +5201,19 @@ export class DrawingApp extends LitElement {
     dialog.show({
       fileName: `Ketchup backup ${sortableDay()}`,
       waitingFor: 'Reading your projects\u2026',
-      backup: async options => {
+      timeLapse: () => this._keeper.total(),
+      backup: async (timeLapse, options) => {
         if (isLive && open) await this._storeForFile(open.id);
         let lacksStamps: boolean | undefined;
+        const choice = { timeLapse, keepsSwitch: true };
         const backup = await makeBackup({
           projects: await backend.projects.list(), library,
           read: async ({ id }) => {
             if (!isLive || id !== open?.id || id !== this._currentProject?.id || !this._hasUnsavedWork()) {
-              return this._holdingSaveLock(id, () => storedContents(backend, id));
+              return this._holdingSaveLock(id, () => storedContents(backend, id, null, choice));
             }
             // What storage hasn't taken of the open one is on screen, and only there.
-            const live = await this._liveContents();
+            const live = await this._liveContents(choice, options.signal);
             lacksStamps = live.lacksStamps;
             return live.contents;
           },
@@ -5273,7 +5324,7 @@ export class DrawingApp extends LitElement {
     let size = 0;
     const asks = this._askForRoom(dialog);
     const open = (read: ReadProject) => {
-      size = storedSize(read.contents);
+      size = storedSize(withoutRecording(read.contents));
       return this._openContents(read, {
         signal, makeRoom: asks(quoted(read.contents.meta.name), size),
         onProgress: (done, total) => (
@@ -5411,7 +5462,8 @@ export class DrawingApp extends LitElement {
       const { notes, added } = await this._storeAndEnter({ ...contents, meta: { ...contents.meta, name } }, options);
       await this._listOpened();
       return [
-        ...(added ? [`Opened ${quoted(name)}. Its brush ${quoted(added)} was added to your brushes.`] : []),
+        ...(added || notes.includes(NO_ROOM_FOR_TIME_LAPSE) ? [`Opened ${quoted(name)}.`] : []),
+        ...(added ? [`Its brush ${quoted(added)} was added to your brushes.`] : []),
         ...(leftOut.length ? [brushUnread(leftOut)] : []), ...notes,
       ];
     } finally {
@@ -5468,7 +5520,8 @@ export class DrawingApp extends LitElement {
    * what the person should know of it, such as features of a newer Ketchup that
    * are missing, or what a PSD has that is lost here. A PSD that is too large is
    * made smaller, which they say too; `psd: 'flat'` opens the picture that is
-   * saved in it as a single layer. What can't be opened as it is rejects with
+   * saved in it as a single layer. A file's time-lapse comes in with
+   * `recordTimeLapse`, and goes on from there. What can't be opened as it is rejects with
    * an error whose `name` is `FileProblem` and whose `message` is for people,
    * and leaves the document as it was; so does `signal`, with its reason.
    */
@@ -5490,12 +5543,16 @@ export class DrawingApp extends LitElement {
           throw asFileProblem(err, { signal, size });
         }
       }
-      const { contents, unknown, leftOut, bytes } = await readKetchupFile(source, { signal });
+      const { contents: found, unknown, leftOut, bytes } = await readKetchupFile(source, { signal });
       try {
-        const damaged = await checkContents(contents, { signal });
-        if (damaged.length > 0) throw new FileProblem(partsDamaged(describeParts(damaged)));
-        const { notes } = await open(contents);
-        return { notes: [...unknown.length ? [withoutFeatures(unknown)] : [], ...leftOut.length ? [brushUnread(leftOut)] : [], ...notes] };
+        const contents = this.embedded && !this.recordTimeLapse ? withoutRecording(found) : found, damaged = await checkContents(contents, { signal });
+        // The drawing can do without its time-lapse.
+        const lost = damaged.filter(({ kind }) => kind === 'time-lapse');
+        if (damaged.length > lost.length) throw new FileProblem(partsDamaged(describeParts(damaged)));
+        const { notes } = await open(lost.length ? await withoutParts(contents, lost) : contents);
+        return { notes: [
+          ...unknown.length ? [withoutFeatures(unknown)] : [], ...lost.length ? [whatIsLost(lost)] : [], ...leftOut.length ? [brushUnread(leftOut)] : [], ...notes,
+        ] };
       } catch (err) {
         throw asFileProblem(err, { signal, size: bytes });
       }
@@ -5576,22 +5633,79 @@ export class DrawingApp extends LitElement {
    * masks, adjustments, selection, recent stamps and brush, but not its
    * history, for `openProject` or the app to open again. Work in progress is
    * committed first and `markSaved()` records it, as with `exportImage`.
+   * With `timeLapse` it also has what was recorded, which shows whoever opens
+   * it all that was on the page as it was drawn.
    */
-  async exportProject(): Promise<Blob> {
-    const { contents, mark } = await this._exportInTurn(() => this._liveContents());
+  async exportProject({ timeLapse = false }: { timeLapse?: boolean } = {}): Promise<Blob> {
+    const { contents, mark } = await this._exportInTurn(() => this._liveContents({ timeLapse }));
     const file = await writeKetchupFile(contents);
     this._markExported(file, mark);
     return file;
   }
 
+  /** Shows how the document came about, in the app's own viewer, where a video of it can be made. */
+  showTimeLapse(): Promise<void> {
+    return this._inTurn(async () => {
+      if (!this._timeLapses) throw new FileProblem(NOTHING_RECORDED);
+      this._showTimeLapse();
+    });
+  }
+
+  /**
+   * A video (MP4, without sound) of how the document came about: `seconds`
+   * long, or shorter if it was drawn in less, and on `background` where the
+   * page is see-through. Like the other exports it shows the document that is
+   * open when it is called. `onProgress` is told how much of it is made, 0 to
+   * 1. It rejects with a `FileProblem`, whose `message` is for people, where
+   * nothing was recorded or this browser can't make videos, and with the reason
+   * of `signal`.
+   */
+  async exportTimeLapse(
+    { seconds = 30, background = 'white', signal, onProgress }: {
+      seconds?: number; background?: 'white' | 'black'; signal?: AbortSignal; onProgress?: (share: number) => void;
+    } = {},
+  ): Promise<Blob> {
+    if (!(seconds > 0)) throw new RangeError('A time-lapse has to take some seconds');
+    const loading = this._loadPart(() => import('../time-lapse/video/make-video.js'), 'make videos'), level = background === 'black' ? 0 : 255;
+    const [{ makeVideo }, { source, last }] = await Promise.all([loading, this._exportInTurn(async () => {
+      signal?.throwIfAborted();
+      const { id } = this._currentProject!, film = this._timeLapses ? await this._filmOf(id, this._recorder, Infinity) : null;
+      if (!film || !hasSteps(film.source.records)) throw new FileProblem(NOTHING_RECORDED);
+      // Whatever the host opens next, or the person draws, while the video is made.
+      return { source: await heldSource(film.source, new Slices({ signal })), last: film.last && onBackground(film.last, level).picture };
+    })]);
+    const { file } = await makeVideo({ source, seconds: Math.min(seconds, LONGEST_VIDEO), background: level, last }, {
+      signal, onProgress: (done, total) => onProgress?.(done / total),
+    });
+    return file;
+  }
+
+  /** Deletes what was recorded of the document, without asking. With `recordTimeLapse` it goes on from the picture as it is then. */
+  deleteTimeLapse(): Promise<void> {
+    return this._inTurn(async () => {
+      const recorder = this._recorder;
+      if (recorder ? await this._deleteRecorded(recorder) : !this._timeLapses) return;
+      // Without one it is another tab's to do, if it isn't a host's.
+      if (recorder || !this.embedded) throw new FileProblem(TIME_LAPSE_NOT_DELETED);
+      await this._timeLapses!.delete(this._currentProject!.id);
+    });
+  }
+
   /** Runs an export among the host's calls that replace the document, with what was in the works on it. */
   private _exportInTurn<T>(run: () => Promise<T>): Promise<T> {
-    const turn = this._documentReplacement.then(async () => {
-      await this._ready;
+    return this._inTurn(async () => {
       // Not the empty page that stands in for it.
       if (this._noCanvas) throw new RangeError("There isn't enough memory to open the document");
       // A crop being set up isn't work to commit; it stays for the user.
       this.canvas.finishWork({ keepCrop: true });
+      return run();
+    });
+  }
+
+  /** Runs something for the document that is open once the host's calls before it are done. */
+  private _inTurn<T>(run: () => Promise<T>): Promise<T> {
+    const turn = this._documentReplacement.then(async () => {
+      await this._ready;
       return run();
     });
     this._documentReplacement = turn.then(() => {}, () => {});
@@ -5960,18 +6074,19 @@ export class DrawingApp extends LitElement {
   ): Promise<{ notes: string[]; added: string | null }> {
     // One of its own, whatever it is a copy of, and first in the list, and in a new tab, as the one opened last.
     const { name, createdAt } = contents.meta;
-    const meta = await withRoom(() => addProject(this._backend!, { ...contents, meta: { name, createdAt } }, signal), () => storedSize(contents), makeRoom);
+    const { project: meta, lacksTimeLapse } = await addProjectIfRoom(this._backend!, { ...contents, meta: { name, createdAt } }, { signal, makeRoom });
+    const notes = lacksTimeLapse ? [NO_ROOM_FOR_TIME_LAPSE] : [];
     await this._enterOrReturn(meta, loading => this._loadStored(meta.id, { strict: true, signal: loading, onProgress }), { stored: true, signal, goBack });
     this._announceProjects();
     const { brushes, blobs } = contents;
-    if (brushes.presets.length === 0) return { notes: [], added: null };
+    if (brushes.presets.length === 0) return { notes, added: null };
     try {
       if (!this._library) throw new Error('There is no brush library');
       const [added] = await this._trackBrushOp(this._library.addMissing(brushes, blobs));
-      return { notes: [], added: added?.name ?? null };
+      return { notes, added: added?.name ?? null };
     } catch (err) {
       console.error('Could not add the brush of the project:', err);
-      return { notes: [BRUSH_NOT_ADDED], added: null };
+      return { notes: [...notes, BRUSH_NOT_ADDED], added: null };
     }
   }
 

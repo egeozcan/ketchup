@@ -24,6 +24,7 @@ import type {
   TimeLapseHeader,
   TimeLapseRow,
   TimeLapseStore,
+  WholeRecording,
 } from '../types.js';
 import { firstFrames } from '../../time-lapse/frame.js';
 import type { TipMask } from '../../engine/tip-mask.js';
@@ -283,6 +284,15 @@ class MemoryTimeLapseStore implements TimeLapseStore {
   async delete(projectId: string): Promise<void> {
     this._recordings.delete(projectId);
   }
+
+  /** Has a new project have this recording, if any, whatever there was under its id. */
+  set(projectId: string, recording: WholeRecording | null) {
+    this._recordings.delete(projectId);
+    if (!recording) return;
+    const rows = new Map<number, Map<number, TimeLapseRow>>();
+    for (const { n, frame, data } of recording.rows) rows.set(n, (rows.get(n) ?? new Map()).set(frame, data));
+    this._recordings.set(projectId, { header: structuredClone(recording.header), rows });
+  }
 }
 
 const inOrder = (rows: Map<number, TimeLapseRow> | undefined): [number, TimeLapseRow][] => [...rows ?? []].sort(([a], [b]) => a - b);
@@ -294,26 +304,27 @@ export class MemoryBackend implements StorageBackend {
   readonly history: ProjectHistoryStore;
   readonly stamps: StampStore;
   readonly brushes: BrushLibraryStore = new MemoryBrushStore();
-  readonly timeLapses: TimeLapseStore = new MemoryTimeLapseStore();
-  /** The same three, for what goes in with the names and dates it has. */
-  private _stores: { blobs: MemoryBlobStore; projects: MemoryProjectStore; stamps: MemoryStampStore };
+  readonly timeLapses: TimeLapseStore;
+  /** The same four, for what goes in with the names and dates it has. */
+  private _stores: { blobs: MemoryBlobStore; projects: MemoryProjectStore; stamps: MemoryStampStore; timeLapses: MemoryTimeLapseStore };
 
   /** `newId` generates project, blob and stamp ids; defaults to random UUIDs. */
   constructor(private _newId: () => string = generateUUID) {
-    const blobs = new MemoryBlobStore(_newId), projects = new MemoryProjectStore(_newId), stamps = new MemoryStampStore(blobs, _newId);
-    this._stores = { blobs, projects, stamps };
+    const blobs = new MemoryBlobStore(_newId), projects = new MemoryProjectStore(_newId), stamps = new MemoryStampStore(blobs, _newId), timeLapses = new MemoryTimeLapseStore();
+    this._stores = { blobs, projects, stamps, timeLapses };
     this.blobs = blobs;
     this.projects = projects;
     this.state = new MemoryStateStore();
     this.history = new MemoryHistoryStore();
     this.stamps = stamps;
+    this.timeLapses = timeLapses;
   }
 
   async init(): Promise<void> {}
   async dispose(): Promise<void> {}
 
   async addProject(contents: ProjectContents, signal?: AbortSignal): Promise<ProjectMeta> {
-    const { blobs, projects, stamps } = this._stores;
+    const { blobs, projects, stamps, timeLapses } = this._stores;
     const { id = this._newId() } = contents.meta;
     const taken = await projects.get(id);
     signal?.throwIfAborted();
@@ -321,6 +332,7 @@ export class MemoryBackend implements StorageBackend {
     await this.state.save(records.state);
     for (const [ref, blob] of records.blobs) blobs.add(ref, blob);
     for (const stamp of records.stamps) stamps.addEntry(stamp);
+    timeLapses.set(records.project.id, records.recording);
     projects.add(records.project);
     return records.project;
   }

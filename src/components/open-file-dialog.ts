@@ -2,7 +2,7 @@ import { html, css, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import { brushesAdded, countOf, sizeOfChoice, summaryOf, type RestoreChoice, type Restored } from '../files/backup.js';
-import { brushesNotRestored, cannotBeRestored, mayNotFit, withoutFeatures } from '../files/file-problem.js';
+import { NO_ROOM_FOR_TIME_LAPSE, brushesNotRestored, cannotBeRestored, mayNotFit, withoutFeatures } from '../files/file-problem.js';
 import type { BackupProject, KetchupBackup } from '../files/ketchup-file.js';
 import type { FileQuestion } from '../files/open-file.js';
 import type { PsdReport, PsdWay } from '../files/open-psd.js';
@@ -588,7 +588,7 @@ export class OpenFileDialog extends EditorDialog {
   }
 
   private _renderRestored({ projects, failed, wanted, brushes, brushesLeftOut, ended }: Restored) {
-    const row = (picture: Blob | null, name: string, note: string | null, button: TemplateResult | '') => html`
+    const row = (picture: Blob | null, name: string, note: string, button: TemplateResult | '') => html`
       <li class="row done">
         ${this._renderPicture(picture)}
         <span>
@@ -603,7 +603,9 @@ export class OpenFileDialog extends EditorDialog {
       ${brushesLeftOut.length ? html`<p class="damaged">${brushesNotRestored(brushesLeftOut)}</p>` : ''}
       ${failed.length || projects.length ? html`<ul @keydown=${this._onListKeydown}>
         ${failed.map(({ thumbnail, name, why }) => row(thumbnail, name, `Not restored. ${why}`, ''))}
-        ${projects.map(({ id, thumbnail, name, damage }) => row(thumbnail, name, damage && `Part of it was damaged. ${damage}`, html`
+        ${projects.map(({ id, thumbnail, name, damage, lacksTimeLapse }) => row(thumbnail, name, [
+          ...(damage ? [`Part of it was damaged. ${damage}`] : []), ...(lacksTimeLapse ? [NO_ROOM_FOR_TIME_LAPSE] : []),
+        ].join(' '), html`
           <button type="button" class="open stop" aria-label=${`Open ${name}`} @click=${() => {
             const open = this._openRestored;
             this._close();

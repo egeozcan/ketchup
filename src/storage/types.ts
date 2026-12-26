@@ -476,6 +476,13 @@ export interface TimeLapseHeader {
   steps: StepMark[];
 }
 
+/** All that storage has of a recording. */
+export interface WholeRecording {
+  header: TimeLapseHeader;
+  /** Each begins with `frame` of its record. */
+  rows: { n: number; frame: number; data: TimeLapseRow }[];
+}
+
 /** The frames of record `n` from `frame` on; from 0 all of the record. */
 export interface FramePlace {
   n: number;
@@ -522,8 +529,10 @@ export interface StorageBackend {
    * Optional: stores `contents` as a new project, its brush aside, in one
    * step: whole, or if anything fails or `signal` is aborted before the end,
    * not at all. The names of its blobs are new and stay as they are. It keeps
-   * the id it has, if no project here has that, and its dates. Without this,
-   * the app does it in several steps (`addProjectInSteps`).
+   * the id it has, if no project here has that, and its dates. Its recording,
+   * which it only has if there are `timeLapses`, goes in there, not among the
+   * `blobs` (`recordsOf` has all of it as it is stored). Without this, the app
+   * does it in several steps (`addProjectInSteps`).
    */
   addProject?(contents: ProjectContents, signal?: AbortSignal): Promise<ProjectMeta>;
   /**

@@ -1,9 +1,11 @@
-import type { FramePlace, RecordHead, TimeLapseHeader, TimeLapseRow, TimeLapseStore } from '../types.js';
+import type { FramePlace, RecordHead, TimeLapseHeader, TimeLapseRow, TimeLapseStore, WholeRecording } from '../types.js';
 import { firstFrames } from '../../time-lapse/frame.js';
 import { StorageQuotaError } from '../errors.js';
 import { openTx, txDone, type Connection } from './error-utils.js';
 
 const HEADERS = 'time-lapses', FRAMES = 'time-lapse-frames';
+/** Those that a transaction needs for a recording. */
+export const TIME_LAPSE_STORES = [HEADERS, FRAMES];
 
 /** A row as it is stored, by its key: which project's, which record's, and the frame that it begins with. */
 interface RowRecord {
@@ -24,6 +26,16 @@ const rowsFrom = (projectId: string, { n, frame }: FramePlace) => IDBKeyRange.bo
 const rowsBefore = (projectId: string, { n, frame }: FramePlace) => IDBKeyRange.bound([projectId, n], [projectId, n, frame], false, true);
 const rowsOfProject = (projectId: string) => IDBKeyRange.bound([projectId], [projectId, []]);
 
+/** Has a new project `id` have this recording, in the transaction that it comes in with, and nothing that is left of an earlier project of that id. */
+export function putRecording(tx: IDBTransaction, id: string, recording: WholeRecording | null) {
+  const headers = tx.objectStore(HEADERS), frames = tx.objectStore(FRAMES);
+  headers.delete(id);
+  frames.delete(rowsOfProject(id));
+  if (!recording) return;
+  headers.put(recording.header);
+  for (const row of recording.rows) frames.put({ projectId: id, ...row } satisfies RowRecord);
+}
+
 export class IndexedDBTimeLapseStore implements TimeLapseStore {
   constructor(private _connection: Connection) {}
 
@@ -37,7 +49,7 @@ export class IndexedDBTimeLapseStore implements TimeLapseStore {
   }
 
   async record(projectId: string, n: number): Promise<{ head: RecordHead; rows: TimeLapseRow[] } | null> {
-    const { header, rows } = await this._read([HEADERS, FRAMES], tx => ({
+    const { header, rows } = await this._read(TIME_LAPSE_STORES, tx => ({
       header: tx.objectStore(HEADERS).get(projectId) as IDBRequest<TimeLapseHeader | undefined>,
       rows: tx.objectStore(FRAMES).getAll(rowsFrom(projectId, { n, frame: 0 })) as IDBRequest<RowRecord[]>,
     }));
@@ -86,7 +98,7 @@ export class IndexedDBTimeLapseStore implements TimeLapseStore {
   }
 
   async delete(projectId: string): Promise<void> {
-    const tx = openTx(await this._connection(), [HEADERS, FRAMES], 'readwrite'), done = txDone(tx);
+    const tx = openTx(await this._connection(), TIME_LAPSE_STORES, 'readwrite'), done = txDone(tx);
     tx.objectStore(HEADERS).delete(projectId);
     tx.objectStore(FRAMES).delete(rowsOfProject(projectId));
     await done;
@@ -102,7 +114,7 @@ export class IndexedDBTimeLapseStore implements TimeLapseStore {
 
   /** Runs `change` in a transaction, if the stored header has the revision `from`, and says whether. */
   private async _ifUnchanged(projectId: string, from: number | null, change: (tx: IDBTransaction) => void): Promise<boolean> {
-    const tx = openTx(await this._connection(), [HEADERS, FRAMES], 'readwrite'), done = txDone(tx);
+    const tx = openTx(await this._connection(), TIME_LAPSE_STORES, 'readwrite'), done = txDone(tx);
     const stored = tx.objectStore(HEADERS).get(projectId) as IDBRequest<TimeLapseHeader | undefined>;
     let unchanged = false;
     stored.onsuccess = () => {

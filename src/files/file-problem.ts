@@ -31,6 +31,10 @@ export const PROJECT_DAMAGED = 'It is damaged: none of its layers can be read.';
 export const IS_A_BACKUP = 'This is a backup of several projects, not a single one.';
 export const NO_VIDEO_ENCODER = "This browser can't make videos. Chrome, Edge, Safari 16.4 or later, and Firefox on a computer can.";
 export const VIDEO_NOT_FINISHED = "The video couldn't be finished. Try again.";
+export const NOTHING_RECORDED = 'Nothing of this drawing is recorded.';
+export const TIME_LAPSE_NOT_DELETED = "The time-lapse couldn't be deleted. Try again.";
+/** Of a project that came from a file, whose drawing is there. */
+export const NO_ROOM_FOR_TIME_LAPSE = 'There was no room for its time-lapse.';
 
 export const NOTHING_IN_PSD = 'There is nothing in this file that Ketchup can read.';
 /** Why a PSD with layers can only be opened as one picture, as is `tooManyLayers`. */

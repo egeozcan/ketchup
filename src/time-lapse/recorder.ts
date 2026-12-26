@@ -78,6 +78,8 @@ export interface RecorderOptions {
   /** Whether a drawing is recorded that hasn't its own switch. */
   records: boolean;
   isPaused: boolean;
+  /** Only `records` says whether the drawing is recorded, as with a host: a switch of its own stays as it is stored, and none is given to it. */
+  ignoresSwitch?: boolean;
   /** The page is one that nobody has painted on, of this colour (null: see-through), and history begins with it. */
   blank?: { background: string | null };
 }
@@ -210,7 +212,7 @@ export class TimeLapseRecorder {
 
   /** Whether the drawing is to be recorded, by its own switch or else by the setting. */
   get isOn(): boolean {
-    return !this._isEnded && this._canRecord && (this._own ?? this._options.records);
+    return !this._isEnded && this._canRecord && ((this._options.ignoresSwitch ? undefined : this._own) ?? this._options.records);
   }
 
   /** Whether the drawing's steps are recorded now. */
@@ -316,10 +318,11 @@ export class TimeLapseRecorder {
     if (this._waits) this._armUntilDue();
   }
 
-  /** Records what there is, or as much of it as can be now, for half a second at the most, or as long as is said. (A drawing to which nothing was done is left as it is.) */
+  /** Records what there is, or as much of it as can be now, for half a second at the most, or as long as is said (`Infinity`: until it is done). (A drawing to which nothing was done is left as it is.) */
   async settle(most = SETTLE_MS): Promise<void> {
     if (this._isEnded || (this._isOpen && !(this._isTouched && this._waits))) return;
-    this._settlesUntil = performance.now() + most;
+    const until = performance.now() + most;
+    this._settlesUntil = Math.max(until, this._settlesUntil ?? 0);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const all = async () => {
       await this._opened;
@@ -329,10 +332,11 @@ export class TimeLapseRecorder {
       await this._work();
     };
     try {
-      await Promise.race([all(), new Promise(resolve => { timer = setTimeout(resolve, most); })]);
+      await Promise.race([all(), ...(most < Infinity ? [new Promise(resolve => { timer = setTimeout(resolve, most); })] : [])]);
     } finally {
       clearTimeout(timer);
-      this._settlesUntil = null;
+      // Someone else may wait for longer.
+      if (this._settlesUntil === until) this._settlesUntil = null;
     }
   }
 
@@ -974,7 +978,7 @@ export class TimeLapseRecorder {
     const end = this._marks.findIndex(({ step, n, first, last }) => Math.min((last ?? first) + 1, this._head(n).frames) > (stored.get(n) ?? 0) || (step !== NO_STEP && !covered.has(step)));
     const steps = this._marks.slice(0, end < 0 ? undefined : end), said = JSON.stringify(steps);
     if (add.length === 0 && cuts.size === 0 && said === this._storedSteps && !this.hasOrders) return true;
-    const { projectId, store } = this._host, from = this._revision, on = this._own ?? (this.isRecording ? true : undefined);
+    const { projectId, store } = this._host, from = this._revision, on = this._own ?? (this.isRecording && !this._options.ignoresSwitch ? true : undefined);
     const header: TimeLapseHeader = {
       projectId, version: 1, revision: (from ?? 0) + 1, bytes: records.reduce((sum, { bytes }) => sum + bytes, 0), ...(on === undefined ? {} : { on }), records, steps,
     };
