@@ -1,11 +1,11 @@
 // What a shape or a fill layer is filled with, and the colours that Photoshop
 // writes in settings.
 
+import { fromInks, fromLab, type Rgb } from '../adobe/colours.js';
 import { getBool, getNumber, getObject, readDescriptorBody, type DescObject } from '../adobe/descriptor.js';
 import { AdobeParseError } from '../adobe/errors.js';
 import { ByteReader } from '../adobe/reader.js';
-import { fromInks, levelOf, type FileColours, type Rgb } from './colour.js';
-import { fromLab } from './icc.js';
+import { levelOf, type FileColours } from './colour.js';
 import type { PsdRecord } from './read.js';
 
 export interface Fill {
