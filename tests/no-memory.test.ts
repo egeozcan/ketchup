@@ -120,6 +120,34 @@ describe('without the memory to record it', () => {
     expect(failed).toBeGreaterThan(0);
   });
 
+  it.each([
+    ['what is selected', (s: StackEditor) => { select(s); }, (s: StackEditor) => s.canvas.nudgeSelection(3, 0)],
+    ['a layer', () => {}, (s: StackEditor) => s.canvas.enterTransformMode()],
+    ['a mask', (s: StackEditor) => { drags('rectangle')(s); release(s); mask(s); drags('rectangle')(s); release(s); }, (s: StackEditor) => s.canvas.enterTransformMode()],
+  ])('%s that can\u2019t be lifted stays on its layer', async (_what, before, lifts) => {
+    let failed = 0;
+    for (let nth = 1; nth < 30; nth++) {
+      const s = await stackEditor('paper a', { active: 'a', tool: 'select', change: { a: { mask: newLayerMask(W, H, null, false) } as Partial<Layer> } });
+      s.app._state = { ...s.app._state, useFill: true, maskColor: '#000000' };
+      before(s);
+      s.tool('select');
+      const was = looks(s), steps = s.types(), reading = failReading(nth);
+      lifts(s);
+      reading.end();
+      if (!s.canvas.isTransformActive()) {
+        failed++;
+        expect(looks(s), `reading ${nth}`).toEqual(was);
+        expect([s.types(), s.message(), s.c._beforeDrawCanvas, surfaceShows(s)]).toEqual([steps, NO_MEMORY, null, true]);
+        lifts(s);
+      }
+      expect(s.canvas.isTransformActive()).toBe(true);
+      s.canvas.cancelTransform();
+      expect(looks(s)).toEqual(was);
+      if (reading.count() < nth) break;
+    }
+    expect(failed).toBeGreaterThan(0);
+  });
+
   it('typed text stays in its box', async () => {
     let failed = 0;
     for (const onMask of [false, true]) for (let nth = 1; nth < 20; nth++) {

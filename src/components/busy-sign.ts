@@ -54,12 +54,12 @@ export class BusySign extends LitElement {
       color: #fff;
       font-size: 0.9375rem;
       white-space: nowrap;
-      /* What is done sooner than it looked goes by without a flash. */
-      animation: come 0.12s 0.08s ease-out both;
+      /* What is done sooner than it looked goes by without a flash. (Not by a delay, after which Safari would have the busy page begin it.) */
+      animation: come 0.3s both;
       will-change: opacity;
     }
     @keyframes come {
-      from { opacity: 0; }
+      0%, 50% { opacity: 0; }
     }
   `];
 

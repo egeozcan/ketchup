@@ -5984,8 +5984,8 @@ export class DrawingCanvas extends LitElement {
 
   /**
    * Has the text field take what is typed from now on, for the box that a
-   * press which waits will open. (On a phone, only now does the keyboard come
-   * up for it.) A press after that lies beside that box, and closes it.
+   * press which waits will open: within that press, or a phone wouldn't bring
+   * up its keyboard. One after that lies beside that box, and closes it.
    */
   private _typeAhead(press: HeldPress) {
     if (press.context.state.activeTool !== 'text' || this._textEditing || !this._textAreaEl) return;
