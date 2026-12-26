@@ -147,6 +147,16 @@ describe('a film', () => {
     expect(s.dialog._film.time).toBeCloseTo(0.5, 5);
   });
 
+  it('has its pixels as they are only where that is several times as large as they are, or lines would be ragged', async () => {
+    const isPixelated = async (w: number, h: number) => {
+      const recording = new Recording();
+      await recording.begin('start', w, h, () => WHITE);
+      await recording.frame({ x: 0, y: 0, w: 9, h: 9 }, () => RED, { ms: 500 });
+      return (await opened(recording)).canvas().classList.contains('small');
+    };
+    expect([await isPixelated(20, 16), await isPixelated(320, 180), await isPixelated(400, 300)]).toEqual([true, true, false]);
+  });
+
   it('ends with the drawing as it is, as large as that is recorded', async () => {
     const last = { width: 20, height: 16, data: new Uint8ClampedArray(20 * 16 * 4).fill(90) };
     const s = await opened(await drawn(10), { last });

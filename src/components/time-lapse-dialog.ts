@@ -60,6 +60,8 @@ type Look = Pick<TimeLapseSettings, 'seconds' | 'background'>;
 const STEP = 1, PAGE = 5;
 /** What the film goes on by between two frames at the most: not by all the time that the page was hidden for. */
 const MOST_STEP = 0.1;
+/** How many times as large as a page a video has to be for the stage to show the page's own pixels: that is about three times as large itself then. At less some are twice as wide as others, and every line is ragged. */
+const SMALL = 6;
 const VIDEO_TOO_LONG = 'Choose a shorter length to make a video.';
 
 /** The video of the film as it is now: how far it is, what came of it, or why there is none. */
@@ -145,7 +147,7 @@ export class TimeLapseDialog extends EditorDialog {
       height: 100%;
       object-fit: contain;
     }
-    /* A small page is shown larger than it is: with its pixels, as while drawing. */
+    /* A small page is shown much larger than it is: with its pixels, as while drawing. */
     .stage canvas.small {
       image-rendering: pixelated;
     }
@@ -618,7 +620,7 @@ export class TimeLapseDialog extends EditorDialog {
     const canvas = this._canvas!, { picture } = film, { width, height } = picture;
     canvas.width = width;
     canvas.height = height;
-    canvas.classList.toggle('small', enlargement(picture) > 1);
+    canvas.classList.toggle('small', enlargement(picture) >= SMALL);
     const ctx = canvas.getContext('2d', { alpha: false })!, image = new ImageData(picture.data as Uint8ClampedArray<ArrayBuffer>, width, height);
     paint = ({ x, y, w, h }) => ctx.putImageData(image, 0, 0, x, y, w, h);
     paint({ x: 0, y: 0, w: width, h: height });
