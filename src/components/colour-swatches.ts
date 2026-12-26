@@ -272,7 +272,8 @@ export class ColourSwatches extends LitElement {
     if (to !== null && !e.altKey) buttons[to]?.focus();
     if (!this.arranges) return;
     if (opensMenu) this._tell('open-menu', at);
-    else if (isRemoval) this._tell('remove', at);
+    // (Held down, it would empty the palette.)
+    else if (isRemoval && !e.repeat) this._tell('remove', at);
     else if (to !== null && e.altKey && to !== at) this._tell('arrange', { from: at, to });
   };
 

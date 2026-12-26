@@ -7,7 +7,8 @@ import { copyDescriptor, getPresetById, MAX_BRUSH_SIZE, MIN_BRUSH_SIZE } from '.
 import { BrushLibrary, toBrushPreset } from '../engine/brush-library.js';
 import { AbrParseError } from '../engine/abr/errors.js';
 import type * as Psd from '../engine/psd/index.js';
-import type { Samples, takeSamples } from '../engine/palette-from-picture.js';
+import type * as PaletteFromPicture from '../engine/palette-from-picture.js';
+import type { Samples } from '../engine/palette-from-picture.js';
 import type { TipMask } from '../engine/tip-mask.js';
 import type { Mask } from '../engine/mask.js';
 import { transformSelection } from '../engine/mask-ops.js';
@@ -3198,8 +3199,8 @@ export class DrawingApp extends LitElement {
   /** Makes a palette of a picture's colours, or of those of the drawing as it is on screen. */
   private async _paletteFrom(picture: File | null): Promise<string> {
     try {
-      const { coloursOf, takeSamples } = await this._loadPart(() => import('../engine/palette-from-picture.js'), 'take colours from a picture');
-      const hexes = coloursOf(picture ? await this._samplesOfPicture(picture, takeSamples) : await this._samplesOfDrawing(takeSamples));
+      const part = await this._loadPart(() => import('../engine/palette-from-picture.js'), 'take colours from a picture');
+      const hexes = part.coloursOf(await (picture ? this._samplesOfPicture(picture, part) : this._samplesOfDrawing(part)));
       if (!hexes.length) return picture ? 'There is no colour in this picture.' : 'There is no colour in the drawing yet.';
       const name = picture ? nameOfFile(picture) : this._currentProject?.name ?? 'Drawing';
       const added = await this._addPalettes([{ name, colours: hexes.map(hex => ({ hex })) }]);
@@ -3209,43 +3210,54 @@ export class DrawingApp extends LitElement {
     }
   }
 
-  /** Has `draw` lay rows of something `width` wide on a canvas, from its top on, and reads them back; `done` lets go of that. */
-  private _rowsOf(width: number, draw: (ctx: CanvasRenderingContext2D, y: number, rows: number) => void) {
-    const canvas = makeLayerCanvas(width, 3), ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-    return {
-      read: (y: number, rows: number) => {
-        ctx.clearRect(0, 0, width, rows);
-        draw(ctx, y, rows);
-        return ctx.getImageData(0, 0, width, rows).data;
-      },
-      done: () => freeCanvas(canvas),
-    };
+  /**
+   * Has `draw` draw the strips of a picture that are looked at, each at the
+   * origin, bit by bit, and reads them back all at once, as each reading may
+   * bring all that they are drawn from out of the graphics card. Null where it
+   * isn't current any more.
+   */
+  private async _samplesOf(
+    { samplesOf, stripsOf, STRIP }: typeof PaletteFromPicture, width: number, height: number, draw: (ctx: CanvasRenderingContext2D, strip: { top: number; rows: number }) => void,
+    slices: Slices, isCurrent = () => true,
+  ): Promise<Samples | null> {
+    const strips = stripsOf(height), canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = strips.length * STRIP;
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new RangeError('There is no memory for the strips of a picture');
+      for (const [i, strip] of strips.entries()) {
+        await slices.pause();
+        if (!isCurrent()) return null;
+        ctx.save();
+        ctx.translate(0, i * STRIP);
+        draw(ctx, strip);
+        ctx.restore();
+      }
+      return samplesOf(width, strips, ctx.getImageData(0, 0, width, canvas.height).data);
+    } finally {
+      freeCanvas(canvas);
+    }
   }
 
-  private async _samplesOfPicture(file: File, take: typeof takeSamples): Promise<Samples> {
+  private async _samplesOfPicture(file: File, part: typeof PaletteFromPicture): Promise<Samples> {
     const { image, width, height, close } = await decodePictureFile(file);
     try {
-      const rows = this._rowsOf(width, (ctx, y) => ctx.drawImage(image, 0, -y, width, height));
-      try {
-        return (await take({ width, height }, rows.read, new Slices()))!;
-      } finally {
-        rows.done();
-      }
+      return (await this._samplesOf(part, width, height, (ctx, { top, rows }) => ctx.drawImage(image, 0, top, width, rows, 0, 0, width, rows), new Slices()))!;
     } finally {
       close();
     }
   }
 
-  /** Bit by bit; anew if somebody draws meanwhile, and the third time in one go. */
-  private async _samplesOfDrawing(take: typeof takeSamples): Promise<Samples> {
+  /** Anew if somebody draws meanwhile, and the third time in one go. */
+  private async _samplesOfDrawing(part: typeof PaletteFromPicture): Promise<Samples> {
     for (let tries = 1; ; tries++) {
       const { documentWidth: width, documentHeight: height } = this._state, shown = this.canvas.drawnAsShown();
-      const rows = this._rowsOf(width, (ctx, y, h) => shown.draw(ctx, { x: 0, y, w: width, h }));
       try {
-        const samples = await take({ width, height }, rows.read, new Slices({ inOneGo: tries >= 3 }), shown.isCurrent);
+        const samples = await this._samplesOf(
+          part, width, height, (ctx, { top, rows }) => shown.draw(ctx, { x: 0, y: top, w: width, h: rows }), new Slices({ inOneGo: tries >= 3 }), shown.isCurrent);
         if (samples) return samples;
       } finally {
-        rows.done();
         shown.done();
       }
     }

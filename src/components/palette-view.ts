@@ -316,6 +316,8 @@ export class PaletteView extends LitElement {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    // What was typed counts, also where the browser doesn't tell that the field has lost the focus by going.
+    if (this._nameField) this._rename(this._nameField.value);
     window.removeEventListener('keydown', this._onKeyFirst, true);
     window.removeEventListener('pointerdown', this._onPressAnywhere, true);
     window.removeEventListener('scroll', this._onScroll, true);

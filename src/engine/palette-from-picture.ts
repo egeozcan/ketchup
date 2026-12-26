@@ -5,7 +5,6 @@
 
 import { srgbToOklab } from './ink-model.js';
 import { hexOf, hsvOfRgb, type Rgb } from '../utils/colour.js';
-import type { Slices } from '../utils/slices.js';
 
 /** So many rows across the picture, with so many pixels in each. */
 const ROWS = 64, COLUMNS = 1024;
@@ -37,34 +36,43 @@ export interface Samples {
 const placesOf = (length: number, most: number): number[] => (
   length <= most ? Array.from({ length }, (_, i) => i) : Array.from({ length: most }, (_, i) => Math.floor((i + 0.5) * length / most)));
 
-/**
- * Takes them from a picture, of which `read` gives whole rows as RGBA, three at
- * a time at the most. Null where `isCurrent` says that it is another by now.
- */
-export async function takeSamples(
-  { width, height }: { width: number; height: number }, read: (y: number, rows: number) => Uint8ClampedArray, slices: Slices, isCurrent: () => boolean = () => true,
-): Promise<Samples | null> {
-  const rows = placesOf(height, ROWS), columns = placesOf(width, COLUMNS), step = AROUND + 1;
-  // Red, green and blue, and how opaque.
-  const taken = new Uint32Array(rows.length * columns.length * step);
+/** Rows of a picture that belong together: one that pixels are taken from, and those above and below it. */
+export interface Strip {
+  /** The first of them, and how many there are: three, but at the picture's ends. */
+  top: number;
+  rows: number;
+  /** The one between. */
+  y: number;
+}
+export const STRIP = 3;
+
+/** What of a picture so high is looked at. */
+export const stripsOf = (height: number): Strip[] => placesOf(height, ROWS).map(y => {
+  const top = Math.max(0, y - 1);
+  return { top, rows: Math.min(height, y + 2) - top, y };
+});
+
+/** Takes them from the strips of a picture so wide, which `data` has one below the other as RGBA, one every `STRIP` rows. */
+export function samplesOf(width: number, strips: readonly Strip[], { buffer, byteOffset, byteLength }: Uint8ClampedArray): Samples {
+  const columns = placesOf(width, COLUMNS), pixels = new Uint32Array(buffer, byteOffset, byteLength / 4), taken = new Uint32Array(strips.length * columns.length * (AROUND + 1));
   let at = 0, opaque = 0, solid = 0;
-  for (const y of rows) {
-    await slices.pause();
-    if (!isCurrent()) return null;
-    const top = Math.max(0, y - 1), data = read(top, Math.min(height, y + 2) - top), { buffer, byteOffset, length } = data;
-    const pixels = new DataView(buffer, byteOffset, length), last = length / 4 / width + top;
-    const pixelAt = (x: number, row: number) => (x < 0 || x >= width || row < 0 || row >= last ? 0 : pixels.getUint32(((row - top) * width + x) * 4));
+  for (const [i, { top, rows, y }] of strips.entries()) {
+    const pixelAt = (x: number, row: number) => (x < 0 || x >= width || row < 0 || row >= rows ? 0 : pixels[(i * STRIP + row) * width + x]), own = y - top;
     for (const x of columns) {
-      const alpha = (taken[at++] = pixelAt(x, y)) & 255;
+      // Four bytes, of which the last, the highest, is how opaque it is.
+      const alpha = (taken[at++] = pixelAt(x, own)) >>> 24;
       if (alpha === 255) opaque++;
       if (alpha > 127) solid++;
-      for (let row = y - 1; row <= y + 1; row++) {
-        for (let beside = x - 1; beside <= x + 1; beside++) if (row !== y || beside !== x) taken[at++] = pixelAt(beside, row);
+      for (let row = own - 1; row <= own + 1; row++) {
+        for (let beside = x - 1; beside <= x + 1; beside++) if (row !== own || beside !== x) taken[at++] = pixelAt(beside, row);
       }
     }
   }
   const least = opaque < FEW * solid ? 128 : 255;
-  return { colours: Int32Array.from(taken, pixel => ((pixel & 255) >= least ? pixel >>> 8 : NONE)), count: rows.length * columns.length };
+  return {
+    colours: Int32Array.from(taken, pixel => (pixel >>> 24 >= least ? (pixel & 255) << 16 | (pixel & 0xff00) | (pixel >> 16) & 255 : NONE)),
+    count: strips.length * columns.length,
+  };
 }
 
 type Lab = readonly [L: number, a: number, b: number];

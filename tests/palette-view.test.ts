@@ -161,9 +161,16 @@ describe('the palettes in the panel', () => {
     field().blur();
     await p.drawn();
     expect(p.names()).toEqual(['Basic', '[basic 2]']);
+    // Where the panel closes meanwhile, what was typed counts.
+    await p.choose('Rename');
+    field().value = 'Dusk';
+    p.bar()._closePanel();
+    await p.drawn();
+    expect([p.picker(), await p.stored()]).toEqual([null, { Dusk: [] }]);
+    await p.click(p.bar().shadowRoot.querySelector('.color-trigger'));
     // Empty, there is nothing to ask about.
     await p.choose('Delete palette\u2026');
-    expect([p.names(), p.hexes().length, p.note(), await p.stored()]).toEqual([['[Basic]'], 18, 'Deleted \u201cbasic 2\u201d.', {}]);
+    expect([p.names(), p.hexes().length, p.note(), await p.stored()]).toEqual([['[Basic]'], 18, 'Deleted \u201cDusk\u201d.', {}]);
   });
 
   it('are deleted only once that is confirmed, with the panel open under the question', async () => {
@@ -358,6 +365,8 @@ describe('by keyboard', () => {
   it('Delete removes one, whose place the focus stays at, and Ctrl+Z puts back all, one after the other, before it undoes what was drawn', async () => {
     const p = await panel({ reached: 2, prepare: async s => { s.draw(1); s.draw(2); } }), drawn = p.looks(), undo = { ctrlKey: true, code: 'KeyZ' };
     await p.key('Delete');
+    // Held down, it doesn't empty the palette.
+    await p.key('Delete', { repeat: true });
     expect([p.hexes(), p.focused(), p.note(), p.spoken()]).toEqual([[RED, GREEN], p.buttons()[1], `Removed ${BLUE}Put back`, `Removed ${BLUE}. It can be put back.`]);
     await p.key('Home');
     await p.key('Backspace');

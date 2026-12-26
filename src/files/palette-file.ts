@@ -14,7 +14,7 @@ import { DAMAGED, FileProblem, quoted } from './file-problem.js';
 /** A file of a thousand colours has some 50 KB. */
 const MAX_BYTES = 1 << 20;
 
-export const NO_PALETTE = "This is no palette that Ketchup can read. It can be a .gpl, .ase or .aco file.";
+export const NO_PALETTE = "This isn't a palette that Ketchup can read. It reads .gpl, .ase and .aco files.";
 export const NO_COLOURS = 'There are no colours in this file.';
 export const TOO_LARGE = 'This file is too large to be a palette.';
 export const CONVERTED = 'Some colours were converted and may look slightly different.';

@@ -6,7 +6,7 @@ export { drawingContext, viewportContext } from './contexts/drawing-context.js';
 export type { DrawingContextValue, ViewportValue } from './contexts/drawing-context.js';
 export type { ToolType, Point, DrawingState } from './types.js';
 export { IndexedDBBackend, MemoryBackend } from './storage/index.js';
-export type { StorageBackend } from './storage/index.js';
+export type { Palette, PaletteStore, StorageBackend } from './storage/index.js';
 // Errors a custom StorageBackend throws so the editor can tell them apart:
 // a missing blob (StorageNotFoundError) costs only the history that needs it.
 export {
