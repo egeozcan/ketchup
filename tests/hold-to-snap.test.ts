@@ -97,9 +97,10 @@ describe('a stroke that is held still', () => {
     const { x, y } = draw(plain, path);
     plain.send('Up', x, y);
     drawAndHold(s, path);
-    // On the way back it takes none of what was held into account.
+    // On the way back it takes none of what was held into account, however far it went.
     s.send('Move', x + 20, y + 5);
-    s.send('Up', x + 20, y + 5);
+    s.send('Move', x + 38, y - 40);
+    s.send('Up', x + 38, y - 40);
     expect(pixelsOf(s)).not.toBe(pixelsOf(plain));
     s.chip().press('As drawn');
     expect(pixelsOf(s)).toBe(pixelsOf(plain));

@@ -76,7 +76,12 @@ const STILL = { mouse: 4, pen: 4, touch: 8 };
 const LATE_MS = 50;
 /** Longer strokes aren't kept. */
 const MOST_SAMPLES = 20_000;
-/** Who takes a figure this many px of the screen away from where it had come to rest may have paused in the middle of a stroke, and be drawing the rest of it. */
+/**
+ * Who takes the end of a line or an arc this many px of the screen away from
+ * where it had come to rest may have paused in the middle of a stroke, and be
+ * drawing the rest of it. With any other figure the stroke is back where it
+ * began, and what follows is the figure's.
+ */
 const DRAWN_ON = 40;
 /** A figure that takes longer than this to lay and show, in ms, is only laid once the pointer has rested so long, and then in slices, one a frame, that take about so long. */
 const SLOW_MS = 50, RESTED_MS = 100, SLICE_MS = 25;
@@ -239,7 +244,7 @@ export class HoldToSnap {
       this._untilGrab = samples.length;
     }
     if (samples.length < MOST_SAMPLES) samples.push(p);
-    if (distance(p, snapped.grab) * this._host.scale() >= DRAWN_ON) this._drawnOn = true;
+    if (snapped.shape.kind === 'arc' && distance(p, snapped.grab) * this._host.scale() >= DRAWN_ON) this._drawnOn = true;
     snapped.to = { x: p.x, y: p.y };
     this.update();
     return false;
