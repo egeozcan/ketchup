@@ -374,8 +374,10 @@ export class ReducedCopies implements StackSource {
   }
 
   private _coverage(id: string, mask: Mask, rect: PixelRect): 0 | 255 | Picture {
-    const { x, y, w, h } = onDocument(rect, this.scale);
-    const all = uniformWithin(mask, intersectRect({ x, y, w, h }, { x: 0, y: 0, w: this._docWidth, h: this._docHeight })!);
+    const { x, y, w, h } = onDocument(rect, this.scale), { _docWidth: width, _docHeight: height } = this;
+    // (A mask that is moved by half a pixel of this may have only the empty part of the last column or row here: that is as the page's last pixel.)
+    const left = Math.min(x, width - 1), top = Math.min(y, height - 1);
+    const all = uniformWithin(mask, intersectRect({ x: left, y: top, w: x + w - left, h: y + h - top }, { x: 0, y: 0, w: width, h: height })!);
     return all ?? { image: this._maskCopy(id, mask), x: 0, y: 0 };
   }
 

@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { Adjustment } from '../src/engine/adjustments.ts';
 import { newLayerMask } from '../src/engine/layer-mask.ts';
+import { stackTree } from '../src/engine/layer-tree.ts';
 import { Mask, MASK_TILE, MASK_TILE_BYTES } from '../src/engine/mask.ts';
-import { ReducedCopies } from '../src/engine/stack-source.ts';
+import { renderStack, type StackSource } from '../src/engine/stack-renderer.ts';
+import { liveSource, ReducedCopies } from '../src/engine/stack-source.ts';
 import type { PixelRect } from '../src/utils/image-diff.ts';
-import { makeLayer } from './helpers.ts';
+import { makeAdjustment, makeLayer } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 
 beforeEach(() => installPixelCanvas({ matrices: true }));
@@ -114,4 +117,51 @@ it.each([1 / 2, 1 / 4, 1 / 8])('a small part of a layer that has changed is aver
     if (meant.some((byte, c) => byte !== now[i + c])) wrong.push(`${x},${y}: ${now.slice(i, i + 4)}, not ${meant}`);
   }
   expect(wrong).toEqual([]);
+});
+
+it.each([1 / 2, 1 / 4, 1 / 8])('a mask that is moved over the page lets through at %f what it does there, however far it goes', scale => {
+  const width = 257, height = 201, layer = makeLayer(width, height, { mask: { ...newLayerMask(width, height, null, false), mask: Mask.rect(width, height, { x: 40, y: 30, w: 60, h: 70 }), outside: 255 } });
+  const copies = new ReducedCopies(width, height, scale), all = { x: 0, y: 0, w: copies.width, h: copies.height }, wrong: string[] = [];
+  for (let by = -20; by <= 20; by++) {
+    for (const offset of [{ x: by, y: 0 }, { x: 0, y: by }, { x: by, y: by }]) {
+      copies.live = { of: () => ({ mask: { key: `${offset.x} ${offset.y}`, region: null, offset } }) };
+      // The last column and row, which are a tile of their own on a page of such a size.
+      for (const rect of [{ ...all, x: copies.width - 1, w: 1 }, { ...all, y: copies.height - 1, h: 1 }]) {
+        const there = copies.coverage(layer, rect);
+        if (typeof there !== 'number') there.done?.();
+      }
+      const through = copies.coverage(layer, all);
+      if (typeof through === 'number') throw new Error('It is not the same all over');
+      // (By a part of a pixel nothing is drawn here.)
+      if (by % (1 / scale)) continue;
+      const image = pixels(through.image), columns = through.image.width;
+      const at = (x: number, y: number) => image[((Math.floor(y * scale) - through.y) * columns + Math.floor(x * scale) - through.x) * 4 + 3];
+      // The middle of it, what it hides, and the last pixel of the page, which it leaves behind.
+      const is = [at(70 + offset.x, 65 + offset.y), at(150 + offset.x, 150 + offset.y), ...(by < -8 ? [at(offset.x ? width - 1 : 70, offset.y ? height - 1 : 65)] : [])];
+      if (is.some((alpha, i) => alpha !== [255, 0, 255][i])) wrong.push(`${offset.x},${offset.y}: ${is}`);
+      through.done?.();
+    }
+  }
+  expect(wrong).toEqual([]);
+});
+
+it('noise has the strength it has at full size where a reduced picture is shown in place of that, else that of its pixels\' mean', () => {
+  const size = 512, layer = makeLayer(size, size, { id: 'a' }), ctx = layer.canvas.getContext('2d')!;
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, size, size);
+  const items = stackTree([layer, makeAdjustment('n', { type: 'noise', settings: { amount: 40, colour: false } } as Adjustment)]);
+  /** How far its greys lie from their mean. */
+  const spread = (source: StackSource) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = source.width;
+    canvas.height = source.height;
+    renderStack(canvas.getContext('2d')!, items, { x: 0, y: 0, w: source.width, h: source.height }, source);
+    const greys = pixels(canvas).filter((_, i) => i % 4 === 0), mean = greys.reduce((sum, n) => sum + n, 0) / greys.length;
+    return Math.sqrt(greys.reduce((sum, n) => sum + (n - mean) ** 2, 0) / greys.length);
+  };
+  const full = spread(liveSource(size, size, null, [layer]));
+  for (const scale of [1 / 2, 1 / 4, 1 / 8]) {
+    expect(spread(new ReducedCopies(size, size, scale, true)) / full).toBeCloseTo(1, 1);
+    expect(spread(new ReducedCopies(size, size, scale)) / full).toBeCloseTo(scale, 1);
+  }
 });
