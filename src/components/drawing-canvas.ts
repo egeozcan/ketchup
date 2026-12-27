@@ -1845,7 +1845,7 @@ export class DrawingCanvas extends LitElement {
     const patches = typeof placed === 'object' ? [placed] : entry?.type === 'patch' ? [entry, ...(entry.parts ?? [])] : [];
     const { layers } = this.ctx.state;
     const why = (placed ? whatHidesLayer(layers, layer.id) : null)
-      ?? whatHidesPaint(layers, layer, patches, this._docWidth, this._docHeight, placed ? 'placed' : 'painted');
+      ?? (isPixelLayer(layer) ? whatHidesPaint(layers, layer, patches, this._docWidth, this._docHeight, placed ? 'placed' : 'painted') : null);
     if (why) this._selectionTool.say(why);
   }
 
