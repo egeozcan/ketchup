@@ -78,8 +78,14 @@ const LATE_MS = 50;
 const MOST_SAMPLES = 20_000;
 /** Who takes a figure this many px of the screen away from where it had come to rest may have paused in the middle of a stroke, and be drawing the rest of it. */
 const DRAWN_ON = 40;
-/** A figure that takes longer than this to lay and show, in ms, is only laid once the pointer has rested so long. */
-const SLOW_MS = 50, RESTED_MS = 100;
+/** A figure that takes longer than this to lay and show, in ms, is only laid once the pointer has rested so long, and then in slices, one a frame, that take about so long. */
+const SLOW_MS = 50, RESTED_MS = 100, SLICE_MS = 25;
+/** One that takes so long keeps people waiting where it has to be laid in one go. */
+const LONG_MS = 100;
+/** So much of a figure is laid at once as long as nobody knows how long it takes, in the pixels of `HoldHost.lay`: they take 50 ms where there is no graphics card. */
+const FIRST_WORK = 6_000_000;
+/** A slice is never less than so much: the time may go into something else. */
+const LEAST_WORK = 1_000_000;
 /** What a frame takes with nothing to do, in ms, and some to spare. */
 const FRAME_MS = 20;
 
@@ -93,8 +99,10 @@ export interface HoldHost {
   regular(): boolean;
   /** Whether the pointer is drawing, and not after something else for the moment. */
   drawing(): boolean;
-  /** Lays the stroke under way anew along `path`. */
-  lay(path: readonly PathPoint[]): void;
+  /** Lays the stroke under way anew along `path`, or as much of it as comes to so many pixels. Returns whether anything is left. */
+  lay(path: readonly PathPoint[], work: number): boolean;
+  /** Goes on with what is left. */
+  layOn(work: number): boolean;
   /** Lays it as it was drawn. */
   redraw(samples: readonly PathPoint[]): void;
   /** Has the display show the stroke as it is laid now. */
@@ -155,16 +163,24 @@ export class HoldToSnap {
   /** Nothing is to come of this any more, as it was called off or is too long: whether the brush still follows the pointer. */
   private _ended: 'goes on' | 'stays' | null = null;
 
-  /** What is to be seen, and what the stroke was laid as last, with a key for each. */
+  /** What is to be seen, and what the stroke was laid as last, with a key for each; also as long as there is some of that `_left` to be laid. */
   private _wanted: CleanShape | null = null;
   private _wantedKey = '';
   private _laidKey = '';
+  private _left = false;
   /** Since when it is wanted like that. */
   private _wantedSince = 0;
-  /** When it was laid last, what that took with showing it, and when it may be again. */
+  /** The pointer is let go of: nothing makes it another any more. */
+  private _isLetGo = false;
+  /** When it was laid last, or a slice of it, and what that alone took, until the frame after that. */
   private _laidAt: number | null = null;
+  private _laidFor = 0;
+  /** What laying all of it takes with showing it, and when it may be laid anew. */
   private _took = 0;
   private _next = 0;
+  /** What the slices so far took, and how much work the next may be. */
+  private _spent = 0;
+  private _slice = FIRST_WORK;
   private _frame = 0;
   private _line: CleanShape | null = null;
 
@@ -172,6 +188,9 @@ export class HoldToSnap {
 
   /** Whether the stroke is a figure now. */
   get held(): boolean { return this._snapped !== null; }
+
+  /** Whether it takes so long to lay the stroke that somebody has to be told: the figure did. */
+  get isLong(): boolean { return this._took > LONG_MS; }
 
   /** Whether a finger beside it makes it regular. */
   get takesFinger(): boolean { return this.held && this._pointer === 'touch'; }
@@ -250,9 +269,8 @@ export class HoldToSnap {
     this._snapped = { shape: carriedOn(shape, at), drawn, around: [drawn.at(-1)!, at], grab: null, to: at };
     navigator.vibrate?.(10);
     this._want();
-    this._lay();
-    this._host.show();
-    this._took = performance.now() - this._laidAt!;
+    this._lay(FIRST_WORK);
+    if (this._line) this._host.drawLine();
     this._nextFrame();
     this._host.say();
   }
@@ -266,7 +284,7 @@ export class HoldToSnap {
 
   /** Works out what is to be seen. Returns whether that is something else. */
   private _want(): boolean {
-    if (!this._snapped) return false;
+    if (!this._snapped || this._isLetGo) return false;
     const { shape, grab, to } = this._snapped, held = grab ? adjusted(shape, grab, to) : shape;
     const wanted = this._host.regular() ? regular(held) : held, key = keyOf(wanted);
     if (key === this._wantedKey) return false;
@@ -276,10 +294,35 @@ export class HoldToSnap {
     return true;
   }
 
-  private _lay() {
-    this._laidAt = performance.now();
+  /** Whether anything is to be laid yet for the stroke to be what is wanted. */
+  private get _isBehind(): boolean { return this._left || this._laidKey !== this._wantedKey; }
+
+  /** Lays what is wanted, or goes on with that, by so much work, and shows it once all of it is there; the line until then. */
+  private _lay(work: number) {
+    const now = performance.now(), goesOn = this._left && this._laidKey === this._wantedKey;
     this._laidKey = this._wantedKey;
-    this._host.lay(pathAlong(this._wanted!, this._snapped!.drawn));
+    this._left = goesOn ? this._host.layOn(work) : this._host.lay(pathAlong(this._wanted!, this._snapped!.drawn), work);
+    if (this._left) this._line = this._wanted;
+    else this._host.show();
+    this._laidAt = now;
+    this._laidFor = performance.now() - now;
+    if (!goesOn) this._spent = 0;
+    if (!goesOn && !this._left) this._took = this._laidFor;
+  }
+
+  /** Takes the time that has gone by `now`, in the next frame: the browser may have painted what was laid only after `_lay` had returned. */
+  private _takeTime(now: number) {
+    const since = this._laidAt!, elapsed = now - since;
+    this._laidAt = null;
+    if (!this._left && !this._spent) {
+      this._took = Math.max(this._took, elapsed - FRAME_MS);
+      this._next = since + 3 * this._took;
+      return;
+    }
+    const isLate = elapsed > FRAME_MS;
+    this._spent += isLate ? elapsed : this._laidFor;
+    if (this._left) this._slice = Math.max(LEAST_WORK, this._slice * (isLate ? SLICE_MS / elapsed : 2));
+    this._took = this._left ? Math.max(this._took, this._spent) : this._spent;
   }
 
   private _nextFrame() {
@@ -289,33 +332,25 @@ export class HoldToSnap {
   /**
    * Laying a figure is work, and more so on a large document. So it is laid
    * at most once a frame, and never for more than a third of the time; one
-   * that takes long waits for the hand to rest. Until then a line shows where
-   * it is, so nothing ever sticks.
+   * that takes long waits for the hand to rest, and is laid in slices then,
+   * since a kaleidoscope's copies can make it seconds. Until it is there a line
+   * shows where it is, so nothing ever sticks.
    */
   private _onFrame = () => {
     this._frame = 0;
     if (!this._snapped) return;
     const now = performance.now();
-    if (this._laidAt !== null) {
-      // The browser may have painted it only after this returned.
-      this._took = Math.max(this._took, now - this._laidAt - FRAME_MS);
-      this._next = this._laidAt + 3 * this._took;
-      this._laidAt = null;
-    }
+    if (this._laidAt !== null) this._takeTime(now);
     const lineBefore = this._line;
     this._line = null;
-    if (this._laidKey !== this._wantedKey) this._layOrWait(now);
+    if (this._isBehind) this._layOrWait(now);
     if (this._line !== lineBefore) this._host.drawLine();
   };
 
   private _layOrWait(now: number) {
-    if (now >= this._next && (this._took <= SLOW_MS || now - this._wantedSince >= RESTED_MS)) {
-      this._lay();
-      this._host.show();
-      this._took = performance.now() - now;
-    } else {
-      this._line = this._wanted;
-    }
+    const isSlow = this._left || this._took > SLOW_MS;
+    if (now >= this._next && (!isSlow || now - this._wantedSince >= RESTED_MS)) this._lay(isSlow ? this._slice : Infinity);
+    else this._line = this._wanted;
     this._nextFrame();
   }
 
@@ -332,11 +367,21 @@ export class HoldToSnap {
     return true;
   }
 
-  /** The stroke ends: the figure is laid as it is to be seen. Returns what that is; null for none. */
+  /** The pointer is let go of: the figure stays as it is now. Returns whether it takes long to `finish` that. */
+  letGo(): boolean {
+    this._want();
+    this._isLetGo = true;
+    // (How long isn't known as long as it hasn't been there yet, but that it is more than a frame's work.)
+    if (this._left) this._took = Infinity;
+    return this.held && this._isBehind && this.isLong;
+  }
+
+  /** The stroke ends: the figure is laid as it is to be seen, if it isn't yet. Returns what that is; null for none. */
   finish(): CleanShape | null {
-    if (this._snapped) {
-      this._want();
-      if (this._laidKey !== this._wantedKey) this._lay();
+    this.letGo();
+    if (this._snapped && this._isBehind) {
+      if (this._laidKey === this._wantedKey) this._host.layOn(Infinity);
+      else this._host.lay(pathAlong(this._wanted!, this._snapped.drawn), Infinity);
     }
     const shape = this._wanted;
     this.drop();

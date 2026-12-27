@@ -58,8 +58,8 @@ const scribbles: [number, number][][] = [
   [[700, 80]],
 ];
 
-/** What laying `path` does, and then putting it on a layer, in a stroke that was something else before; twice if asked, noting the second time. */
-function laid(brush: Brush, scribble: [number, number][], path: PathPoint[], options: StrokeOptions = {}, eraser = false) {
+/** What laying `path` does, and then putting it on a layer, in a stroke that was something else before; twice if asked, noting the second time. `slice`: by so much work at a time, and how often. */
+function laid(brush: Brush, scribble: [number, number][], path: PathPoint[], options: StrokeOptions = {}, eraser = false, slice = Infinity) {
   const calls = listen(), engine = new StampStrokeEngine(), ctx = layer();
   engine.begin(makeBrush(brush), '#204060', eraser, W, H, { seed: 5, stabilizerMs: 30, ...options });
   scribble.forEach(([x, y], i) => engine.stroke(x, y, 0.7, ctx, 10 * i));
@@ -68,16 +68,19 @@ function laid(brush: Brush, scribble: [number, number][], path: PathPoint[], opt
   engine.getStrokePreview();
   engine.takePreviewDelta();
   engine.takePreviewRegions();
-  engine.relay(scribble.map(([x, y]) => ({ x, y, pressure: 1, timestamp: 0, tiltX: 0, tiltY: 0, twist: 0 })));
+  engine.relay(scribble.map(([x, y]) => ({ x, y, pressure: 1, timestamp: 0, tiltX: 0, tiltY: 0, twist: 0 })), null, slice);
   calls.length = 0;
-  engine.relay(path);
+  let slices = 1;
+  if (engine.relay(path, null, slice)) {
+    do slices++; while (engine.layOn(slice));
+  }
   // The buffer is cleared where that was: that is all that may differ.
   const laying = calls.filter(call => !call.startsWith('clearRect'));
   calls.length = 0;
   engine.getStrokePreview();
   engine.commit(ctx);
   vi.restoreAllMocks();
-  return { laying, committing: calls };
+  return { laying, committing: calls, slices };
 }
 
 describe('a stroke laid anew along a path', () => {
@@ -90,11 +93,23 @@ describe('a stroke laid anew along a path', () => {
     expect(b.committing).toEqual(a.committing);
   });
 
+  const symmetric = (mode: SymmetryMode): StrokeOptions => ({ symmetry: symmetryTransforms({ ...NO_SYMMETRY, mode, slices: 5, angle: 12 }, W, H) });
+
+  it.each(['round', 'every jitter', 'wet', 'grain on each dab', 'fading out'])('is the same in slices, also in place of one that was never done: %s', name => {
+    const small = along({ ...circle, rx: 50, ry: 50 });
+    for (const mode of ['off', 'kaleidoscope'] as const) {
+      const [whole, sliced] = [Infinity, 9000].map(slice => laid(brushes[name], scribbles[0], small, symmetric(mode), false, slice));
+      expect(whole.slices).toBe(1);
+      expect(sliced.slices).toBeGreaterThan(5);
+      expect(sliced.laying).toEqual(whole.laying);
+      expect(sliced.committing).toEqual(whole.committing);
+    }
+  });
+
   it('nor with symmetry, within a selection, on a locked layer and as an eraser', () => {
     const limit = () => ({ limit: new MaskLimit(Mask.rect(W, H, { x: 300, y: 100, w: 300, h: 400 })) });
     const cases: (() => [StrokeOptions, boolean?])[] = [
-      () => [{ symmetry: symmetryTransforms({ ...NO_SYMMETRY, mode: 'four' }, W, H) }],
-      () => [{ symmetry: symmetryTransforms({ ...NO_SYMMETRY, mode: 'kaleidoscope', slices: 5, angle: 12 }, W, H) }],
+      () => [symmetric('four')], () => [symmetric('kaleidoscope')],
       () => [limit()], () => [{ alphaLocked: true }], () => [{ ...limit(), alphaLocked: true }], () => [{}, true],
     ];
     for (const make of cases) {

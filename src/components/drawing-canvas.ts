@@ -224,6 +224,9 @@ const CUT_OFF_ALPHA = 0.25;
 /** For how long the chip offers a snapped stroke as it was drawn the first time, when it says what that was, in ms. */
 const FIRST_TOLD_MS = 10_000;
 
+/** What is said while a stroke is laid that takes long, and how much work it counts as then: more than any there is no sign for. */
+const DRAWING = 'Drawing\u2026', LONG = Number.MAX_SAFE_INTEGER;
+
 /** A shape that is dragged, as it is drawn: from where it began to `end`, or, on a plane of the guides, between four corners. */
 interface DrawnShape {
   tool: ShapeType;
@@ -3733,7 +3736,7 @@ export class DrawingCanvas extends LitElement {
     if (recorded && region && target) this._hasPainted(target, ...coloursOf(stroke!));
     if (limit && region && recorded === false && !this._engine.landed()) this._selectionTool.say(ONLY_SELECTED);
     // (That it can't be seen comes first.)
-    if (snapped && recorded && this._selectionTool.message === null) this._offerAsDrawn(snapped, stroke!, hold!.asDrawn);
+    if (snapped && recorded && this._selectionTool.message === null) this._offerAsDrawn(snapped, stroke!, hold!);
     if (followed && recorded && this._selectionTool.message === null) this._tellOfFollowing();
     return wasStroke;
   }
@@ -3792,10 +3795,11 @@ export class DrawingCanvas extends LitElement {
       scale: () => this._screenScale(),
       regular: () => this._regular.on,
       drawing: () => !this._altSampling,
-      lay: path => {
+      lay: (path, work) => {
         this._trace = this.newTrace?.() ?? null;
-        this._engine.relay(path, this._trace);
+        return this._engine.relay(path, this._trace, work);
       },
+      layOn: work => this._engine.layOn(work),
       redraw: samples => {
         this._trace = this.newTrace?.() ?? null;
         this._engine.restart(this._trace);
@@ -3829,13 +3833,16 @@ export class DrawingCanvas extends LitElement {
 
   /** Escape, while a figure is held: the stroke is as it was drawn. Returns whether there was one. */
   public callOffSnap(): boolean {
-    return this._hold?.callOff() ?? false;
+    const hold = this._hold;
+    if (!hold?.held) return false;
+    this._soon(DRAWING, () => hold.callOff(), hold.isLong ? LONG : 0);
+    return true;
   }
 
   /** Says what a stroke has become, with the way back to what it was. */
-  private _offerAsDrawn(shape: CleanShape, stroke: StrokeStart, samples: readonly PathPoint[]) {
+  private _offerAsDrawn(shape: CleanShape, stroke: StrokeStart, { asDrawn, isLong }: HoldToSnap) {
     const { article, name } = describeShape(shape), step = this._history[this._historyIndex], is = `Snapped to ${article} ${name}`;
-    const offer = { of: 'Shape', label: 'As drawn', run: () => this._drawAgain(step, stroke, samples) };
+    const offer = { of: 'Shape', label: 'As drawn', run: () => this._soon(DRAWING, () => this._drawAgain(step, stroke, asDrawn), isLong ? LONG : 0) };
     if (heardOfSnapping(this.ctx.embedded)) this._selectionTool.say(is, { offer });
     else this._selectionTool.say(`${is}. Hold at the end of a stroke to snap it. You can turn this off in the brush\u2019s settings.`, { offer, ms: FIRST_TOLD_MS });
   }
@@ -6167,6 +6174,8 @@ export class DrawingCanvas extends LitElement {
       this._pointersChanged();
       return;
     }
+    // A stroke that is being put back as it was drawn goes on from there.
+    if (tracked && this._drawing) this.longWork?.runWaiting();
 
     // While another pointer is down, a pen or mouse merely hovering moves
     // nothing (the gesture under way would follow it).
@@ -6424,6 +6433,7 @@ export class DrawingCanvas extends LitElement {
 
   private _onPointerUp(e: PointerEvent) {
     if (this._endPalm(e)) return;
+    if (this._drawing) this.longWork?.runWaiting();
     // Remove pointer from tracking
     this._pointers.delete(e.pointerId);
     this._refitIfReleased();
@@ -6571,6 +6581,15 @@ export class DrawingCanvas extends LitElement {
     else {
       // Time owed since the last frame is still owed: density follows the clock, not the frames.
       if (this._engine.airbrushActive) this._engine.tick(e.timeStamp);
+      if (this._hold?.letGo()) {
+        // (Until it is there the pointer only passes over it.)
+        this._lastPoint = null;
+        this._soon(DRAWING, () => {
+          this._endStroke();
+          this.composite();
+        }, LONG);
+        return;
+      }
       this._endStroke();
     }
     this.composite();
@@ -7195,6 +7214,7 @@ export class DrawingCanvas extends LitElement {
     this._onPointerUp(releasedAt({
       pointerId, pointerType: type, isPrimary: true, timeStamp: performance.now(), preventDefault() {},
     } as unknown as PointerEvent, x, y));
+    this.longWork?.runWaiting();
   }
 
   /** The frame of the crop being set up; null without one. */

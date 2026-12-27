@@ -112,6 +112,9 @@ export interface PathPoint extends Required<PenTilt> {
 /** The side of the squares that say where a stroke has been, in document px. */
 const TILE = 128;
 
+/** Drawing a small dab takes as long as painting so many pixels, besides its own. */
+const PIXELS_PER_DAB = 1600;
+
 function clampTilt(deg: number): number {
   return Number.isFinite(deg) ? Math.max(-MAX_TILT_DEG, Math.min(MAX_TILT_DEG, deg)) : 0;
 }
@@ -387,6 +390,10 @@ export class StampStrokeEngine {
   /** Those of what was laid before the stroke was begun afresh, until the preview has taken them. */
   private _replacedTiles = new Set<number>();
   private _relaid = false;
+  /** What is still to be laid of a path that is laid anew, dab by dab. */
+  private _laying: Iterator<void> | null = null;
+  /** What all dabs so far come to in pixels, counting for each what else it takes. */
+  private _painted = 0;
   private _dirtyMinX = Infinity;
   private _dirtyMinY = Infinity;
   private _dirtyMaxX = -Infinity;
@@ -428,6 +435,7 @@ export class StampStrokeEngine {
   private _start(trace: StrokeTrace | null, snapshot: InkState['layerSnapshot']) {
     this._resetMotion();
     const descriptor = this._descriptor!;
+    this._laying = null;
     this._trace = trace;
     if (trace) trace.solid = solidityOf(descriptor);
     const stale = this._rawDirtyRect();
@@ -479,16 +487,36 @@ export class StampStrokeEngine {
    * point to point of `path`, which neither the stabilizer nor the spline
    * changes; it is pressed all along (pressure above 0). The same path always
    * gives the same bytes. `trace` is told of these dabs instead of those there
-   * were.
+   * were. It stops after so much `work`, as symmetry can make many dabs of
+   * each, and returns whether anything is left then, for `layOn`. That is what
+   * the dabs come to in pixels, not a time: the browser may only note them, and
+   * paint them once the page is done.
    */
-  relay(path: readonly PathPoint[], trace: StrokeTrace | null = null) {
-    if (!this._descriptor || !this._inkState) return;
+  relay(path: readonly PathPoint[], trace: StrokeTrace | null = null, work = Infinity): boolean {
+    if (!this._descriptor || !this._inkState) return false;
     this.restart(trace);
-    const curveFn = PRESSURE_CURVES[this._descriptor.pressureCurve];
+    this._laying = this._along(path, PRESSURE_CURVES[this._descriptor.pressureCurve]);
+    return this.layOn(work);
+  }
+
+  /** Goes on with what `relay` left, as that does. */
+  layOn(work = Infinity): boolean {
+    const until = this._painted + work;
+    while (this._laying) {
+      if (this._laying.next().done) this._laying = null;
+      else if (this._painted >= until) return true;
+    }
+    return false;
+  }
+
+  private *_along(path: readonly PathPoint[], curveFn: (pressure: number) => number): Generator<void> {
     for (const p of path) {
       this._now = p.timestamp;
       const velocity = this._trackVelocity(p.x, p.y, p.timestamp), channels = { velocity, tiltX: clampTilt(p.tiltX), tiltY: clampTilt(p.tiltY), twist: cleanTwist(p.twist) };
-      this._stampPoints(this._smoother.addLinear(p.x, p.y, curveFn(p.pressure), this._dabSpacing, p.timestamp, channels));
+      for (const stamp of this._smoother.addLinear(p.x, p.y, curveFn(p.pressure), this._dabSpacing, p.timestamp, channels)) {
+        this._stampPoints([stamp]);
+        yield;
+      }
     }
   }
 
@@ -868,6 +896,7 @@ export class StampStrokeEngine {
     if (py - reach < this._dirtyMinY) this._dirtyMinY = py - reach;
     if (px + reach > this._dirtyMaxX) this._dirtyMaxX = px + reach;
     if (py + reach > this._dirtyMaxY) this._dirtyMaxY = py + reach;
+    this._painted += drawW * drawH + PIXELS_PER_DAB;
     if (px - reach < this._deltaMinX) this._deltaMinX = px - reach;
     if (py - reach < this._deltaMinY) this._deltaMinY = py - reach;
     if (px + reach > this._deltaMaxX) this._deltaMaxX = px + reach;
@@ -1254,6 +1283,7 @@ export class StampStrokeEngine {
 
   cancel() {
     this._descriptor = null;
+    this._laying = null;
     this._inkState = null;
     this._trace = null;
     this._unpinTip();

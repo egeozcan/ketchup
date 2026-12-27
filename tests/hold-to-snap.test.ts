@@ -392,6 +392,116 @@ describe('a hand that holds a figure', () => {
     expect(clear.some(Boolean)).toBe(false);
   });
 
+  describe('and comes to so much, by symmetry, that it is laid in slices', () => {
+    /** The kaleidoscope, with which laying the figure takes a quarter of a second, and what is laid at once is only four of the dabs; `whole`: is all of them. The clock is that of the last. */
+    async function kaleidoscope(whole = false) {
+      vi.spyOn(Math, 'random').mockReturnValue(0.3);
+      const s = await editor(), engine = s.c._engine, now = performance.now.bind(performance);
+      s.context().setSymmetry({ mode: 'kaleidoscope', slices: 5 });
+      let spent = 0;
+      vi.spyOn(performance, 'now').mockImplementation(() => now() + spent);
+      // (`relay` begins with this, too.)
+      const layOn = engine.layOn.bind(engine);
+      vi.spyOn(engine, 'layOn').mockImplementation(((work: number) => {
+        const before = engine._painted, left = layOn(whole ? Infinity : work / 100);
+        spent += (engine._painted - before) / 8000;
+        return left;
+      }) as never);
+      return { ...s, busy: () => s.app._doing as string | null };
+    }
+
+    it('shows the line until all of it is there, and then what laying it at once does', async () => {
+      const whole = await kaleidoscope(true), { x, y } = drawAndHold(whole, oval());
+      expect(hold(whole)!.line).toBeNull();
+      const seen = shown(whole);
+      whole.send('Move', x + 12, y);
+      whole.send('Up', x + 12, y);
+      wait(40);
+
+      const s = await kaleidoscope();
+      draw(s, oval());
+      s.c._composite(false);
+      const drawn = shown(s);
+      wait(620);
+      expect([hold(s)!.held, !!hold(s)!.line, shown(s) === drawn]).toEqual([true, true, true]);
+      wait(800);
+      expect(hold(s)!.line).toBeNull();
+      expect(shown(s)).toBe(seen);
+      expect(s.relay).toHaveBeenCalledTimes(1);
+      // The hand goes on before the next is done, to where it rests.
+      s.send('Move', x + 9, y);
+      wait(130);
+      expect([s.relay.mock.calls.length, !!hold(s)!.line]).toEqual([2, true]);
+      s.send('Move', x + 12, y);
+      wait(1000);
+      expect([s.relay.mock.calls.length, hold(s)!.line]).toEqual([3, null]);
+      // Nothing is left for the release to lay.
+      s.send('Up', x + 12, y);
+      expect([s.steps(), s.busy(), s.relay.mock.calls.length]).toEqual([1, null, 3]);
+      expect(pixelsOf(s)).toBe(pixelsOf(whole));
+    });
+
+    it('has a sign shown first where the release has to lay it, and is by then what it was', async () => {
+      const whole = await kaleidoscope(true), s = await kaleidoscope(), shiftKey = true, { x, y } = drawAndHold(whole, oval(), { shiftKey });
+      whole.send('Up', x, y, { shiftKey });
+      expect([whole.steps(), whole.busy()]).toEqual([1, null]);
+      drawAndHold(s, oval(), { shiftKey });
+      s.send('Up', x, y, { shiftKey });
+      expect([s.steps(), s.busy()]).toEqual([0, 'Drawing\u2026']);
+      // Shift let go of, and a pointer that only passes over it, change nothing any more.
+      s.c._regular.shift(false, 0);
+      s.c._regular.passTime(Infinity);
+      s.send('Move', 5, 5);
+      expect(figure(s).ry).toBe(figure(s).rx);
+      wait(40);
+      expect([s.steps(), s.busy(), s.message()]).toEqual([1, null, 'Snapped to a circle']);
+      expect(pixelsOf(s)).toBe(pixelsOf(whole));
+      // The way back takes as long.
+      s.chip().press('As drawn');
+      expect(s.busy()).toBe('Drawing\u2026');
+      whole.chip().press('As drawn');
+      wait(40);
+      expect(pixelsOf(s)).toBe(pixelsOf(whole));
+      expect([s.steps(), s.busy(), s.status()]).toEqual([1, null, 'As drawn']);
+    });
+
+    it('is recorded before anything else that comes meanwhile', async () => {
+      const s = await kaleidoscope(), before = shown(s);
+      const lift = () => {
+        const { x, y } = drawAndHold(s, oval());
+        s.send('Up', x, y);
+        expect(s.busy()).not.toBeNull();
+      };
+      lift();
+      s.canvas.undo();
+      expect([s.c._history.length, s.c._historyIndex, shown(s) === before]).toEqual([1, -1, true]);
+      lift();
+      s.send('Down', 5, 5);
+      expect([s.steps(), s.busy()]).toEqual([1, null]);
+      s.send('Up', 5, 5);
+      drawAndHold(s, oval());
+      // As before an export.
+      s.canvas.finishStroke();
+      expect([s.steps(), s.busy()]).toEqual([3, null]);
+    });
+
+    it('is put back as it was drawn before the brush goes on', async () => {
+      const plain = await kaleidoscope(), s = await kaleidoscope(), { x, y } = oval().at(-1)!;
+      plain.context().setGestures({ snap: false });
+      plain.app._state = { ...plain.app._state };
+      for (const e of [s, plain]) draw(e, oval());
+      wait(1500);
+      expect(s.key('Escape').defaultPrevented).toBe(true);
+      expect(s.busy()).toBe('Drawing\u2026');
+      for (const e of [s, plain]) {
+        e.send('Move', x + 20, y);
+        e.send('Up', x + 20, y);
+      }
+      expect([s.busy(), s.steps(), s.message()]).toEqual([null, 1, null]);
+      expect(pixelsOf(s)).toBe(pixelsOf(plain));
+    });
+  });
+
   it('is nothing any more when the pointer is cancelled or a document is opened', async () => {
     const s = await editor(), before = shown(s), { x, y } = drawAndHold(s, oval());
     s.send('Cancel', x, y);
