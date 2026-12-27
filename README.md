@@ -85,7 +85,8 @@ Below the wheel is the open palette. *Basic* is always there and always the same
 
 - **+** adds the colour you have now.
 - **Change the order** by dragging a colour. With a finger or pen hold it for a moment first, until it rises. A longer hold, or a right click, opens a menu to replace, move or remove it. If holding is hard, choose **Edit colours** in ⋯: until you press *Done*, a press on a colour opens that menu.
-- **With the keyboard**, arrow keys go from colour to colour, Enter takes one, `Alt` with an arrow moves it, Delete removes it and `Ctrl/Cmd+Z` puts it back. *Put back* below the colours does the same, until you change something else in the palette or close the picker.
+- **With the keyboard**, arrow keys go from colour to colour, Enter takes one, `Alt` with an arrow moves it and Delete removes it.
+- **What you removed** comes back by *Put back* below the colours, or by `Ctrl/Cmd+Z` while you are in the picker, until you change something else in the palette or close the picker.
 - **From this drawing** and **From a picture…** in ⋯ make a palette of the colours in it: flat colours exactly as they are, and of soft or shaded paint up to sixteen that stand for it.
 - **Import…** in ⋯ reads `.gpl` (GIMP, Krita, Inkscape), `.ase` (Adobe) and `.aco` (Photoshop) files. The first two can also be dropped on the window. Colours for print and in Lab are converted and may look slightly different.
 - **Export as .gpl** and **Export as .ase** write files that those programs read. New palettes, renaming and deleting are in ⋯ too.

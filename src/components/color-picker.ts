@@ -582,6 +582,11 @@ export class ColorPicker extends LitElement {
     void this.updateComplete.then(() => this._hueInput?.focus({ preventScroll: true }));
   }
 
+  constructor() {
+    super();
+    this.addEventListener('keydown', e => this.renderRoot.querySelector('palette-view')?.takeUndo(e));
+  }
+
   override connectedCallback() {
     super.connectedCallback();
     // Other device pixels, or another place on them.

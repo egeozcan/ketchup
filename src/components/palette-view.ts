@@ -7,7 +7,6 @@ import type { Palette, PaletteColour } from '../storage/types.js';
 import { NO_COLOUR_SETTINGS } from '../utils/colour-settings.js';
 import { fitMenu } from '../utils/fit-menu.js';
 import { keyIsForEditorOf } from '../utils/focus-editor.js';
-import { isForFocused } from '../utils/focus-origin.js';
 import { moveInMenu } from '../utils/menu-keys.js';
 import { BASIC, MAX_COLOURS, PALETTE_FULL, byName, cleanName, countColours, freePaletteName, moved, newPalette, openPalette } from '../utils/palettes.js';
 import { quoted } from '../files/file-problem.js';
@@ -417,13 +416,19 @@ export class PaletteView extends LitElement {
     void this._change(this._palette.colours.map((colour, i) => (i === at ? { hex: this.present } : colour)), `Replaced with ${this.present}`, { at, how: 'focus' });
   }
 
-  /** Ctrl/Cmd+Z on a colour, or on the line that offers it, is for the one that was removed last, and the drawing's once there is none. */
-  private _onKeyDown = (e: KeyboardEvent) => {
-    if (!isForFocused(e) || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || letterOf(e) !== 'Z' || !this._removed.length) return;
+  /**
+   * Ctrl/Cmd+Z anywhere in the panel, wherever the focus came from, is for the
+   * colour that was removed last, as the line says that offers it, and the
+   * drawing's once there is none. In a field it is for what was typed.
+   */
+  takeUndo(e: KeyboardEvent) {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || letterOf(e) !== 'Z' || !this._removed.length) return;
+    const [target] = e.composedPath();
+    if (target instanceof HTMLInputElement && target.type !== 'range') return;
     e.preventDefault();
     e.stopPropagation();
     if (!e.repeat) this._putBack();
-  };
+  }
 
   // ── Palettes ──────────────────────────────────────────────
 
@@ -653,13 +658,13 @@ export class PaletteView extends LitElement {
       ${isEditing ? html`
         <div class="line"><span>Press a colour to change, move or remove it.</span><button type="button" @click=${() => { this._editing = null; }}>Done</button></div>` : nothing}
       <colour-swatches role="group" aria-label=${this._palette.name} .colours=${this._hexes} .names=${this._names} present=${this.present}
-        ?arranges=${!isBasic} ?editing=${isEditing} @keydown=${this._onKeyDown}
+        ?arranges=${!isBasic} ?editing=${isEditing}
         @take=${(e: CustomEvent<string>) => this.dispatchEvent(new CustomEvent('take', { detail: e.detail }))}
         @arrange=${({ detail: { from, to } }: CustomEvent<{ from: number; to: number }>) => this._arrange(from, to)}
         @remove=${(e: CustomEvent<number>) => this._remove(e.detail)}
         @open-menu=${(e: CustomEvent<number>) => { this._menu = { of: e.detail }; }}></colour-swatches>
       ${this._hexes.length ? nothing : html`<p class="hint">There are no colours in it yet. + adds the present one.</p>`}
-      <div class="line note" @keydown=${this._onKeyDown}>${this._renderNote()}</div>
+      <div class="line note">${this._renderNote()}</div>
       <span class="spoken" role="status">${this._spoken}</span>
       <input type="file" hidden @change=${this._onFile} />
       ${this._renderMenu()}

@@ -393,6 +393,36 @@ describe('by keyboard', () => {
     expect(p.looks()).not.toBe(drawn);
   });
 
+  it('Ctrl+Z puts back one that was removed by mouse too, from wherever in the panel, but in a field it is for what was typed', async () => {
+    const p = await panel({ prepare: async s => { s.draw(1); s.draw(2); } }), drawn = p.looks(), undo = { ctrlKey: true, code: 'KeyZ' };
+    const remove = async (at: number) => {
+      p.buttons()[at].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, composed: true, cancelable: true }));
+      await p.drawn();
+      await p.click(p.items().at(-1)!);
+    };
+    await remove(1);
+    expect([p.hexes(), p.focused()]).toEqual([[RED, BLUE], p.buttons()[1]]);
+    expect((await p.key('z', undo)).defaultPrevented).toBe(true);
+    expect([p.hexes(), p.looks()]).toEqual([[RED, GREEN, BLUE], drawn]);
+    const inPicker = (selector: string) => p.picker()!.shadowRoot!.querySelector<HTMLElement>(selector)!;
+    for (const selector of ['.hue-input', '.pick']) {
+      await remove(0);
+      inPicker(selector).focus();
+      await p.key('z', undo);
+      expect([p.hexes(), p.looks()]).toEqual([[RED, GREEN, BLUE], drawn]);
+    }
+    await remove(0);
+    inPicker('input[type=text]').focus();
+    expect((await p.key('z', undo)).defaultPrevented).toBe(false);
+    expect([p.hexes(), p.looks()]).toEqual([[GREEN, BLUE], drawn]);
+    // With nothing to put back it is the drawing's, as everywhere.
+    inPicker('.pick').focus();
+    await p.key('z', undo);
+    await p.key('z', undo);
+    expect(p.hexes()).toEqual([RED, GREEN, BLUE]);
+    expect(p.looks()).not.toBe(drawn);
+  });
+
   it('what else changes the palette, here or in another tab, ends that', async () => {
     const p = await panel({ reached: 0 });
     await p.key('Delete');
