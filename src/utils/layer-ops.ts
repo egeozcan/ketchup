@@ -9,7 +9,7 @@
 import {
   descendants, filtersOf, flatLayers, goneWith, insideOf, isList, isShown, itemOf, layersBelow, newPlace, placeAt, repairStack, stackTree, type Place,
 } from '../engine/layer-tree.js';
-import { ADJUSTMENTS, isFilter } from '../engine/adjustments.js';
+import { ADJUSTMENTS, filterOf, isFilter, withOutline, type Settings } from '../engine/adjustments.js';
 import { invertLayerMask, newLayerMask, withMask } from '../engine/layer-mask.js';
 import type { Mask } from '../engine/mask.js';
 import { placed, StackDraft, type Draft } from '../engine/stack-draft.js';
@@ -112,6 +112,9 @@ const taken = (layers: readonly Layer[], layer: Layer, clipped: boolean): Layer[
 const bare = ({ id, name, canvas }: PixelLayer): PixelLayer => (
   { id, name, visible: true, opacity: 1, blendMode: 'normal', alphaLocked: false, canvas });
 
+/** The filter that a layer is, if it is one that looks around: that sees what else is set for the layer it works on. */
+const looksAround = (layer: Layer) => (layer.kind === 'adjustment' ? filterOf(layer.adjustment, 1) : null);
+
 /** A layer once its settings have gone into its pixels. */
 function settled(layer: PixelLayer, canvas: HTMLCanvasElement): PixelLayer {
   const { mask: _mask, ...rest } = layer;
@@ -169,10 +172,14 @@ export function addAdjustment(layers: readonly Layer[], activeId: string, type: 
   const { label, start } = kind, id = generateUUID();
   // The first goes by the name of its kind alone.
   const number = layers.some(({ name }) => name === label) ? Math.max(2, numberPast(layers, label)) : 1;
-  const after = (kind.isFilter ? withNewFilter : withNew)(layers, activeId, {
+  const added = (settings: Settings) => (kind.isFilter ? withNewFilter : withNew)(layers, activeId, {
     id, kind: 'adjustment', name: number > 1 ? `${label} ${number}` : label, visible: true, opacity: 1, blendMode: 'normal',
-    adjustment: { type, settings: start }, mask: newLayerMask(width, height, selection, false),
+    adjustment: { type, settings }, mask: newLayerMask(width, height, selection, false),
   });
+  // On a layer whose transparent pixels are locked it leaves those alone to begin with. (Later the lock has no part in it.)
+  let after = added(start);
+  const of = itemOf(after, id)?.base?.layer;
+  if (of && isPixelLayer(of) && of.alphaLocked) after = added(withOutline(start, true));
   const { entry, ...change } = stackChange(layers, activeId, after, id, { added: [snapshotLayer(after.find(layer => layer.id === id)!)] });
   return { ...change, entry: selection ? { ...entry, selection: { before: selection, after: null } } : entry };
 }
@@ -466,6 +473,9 @@ const CANT_MERGE = {
 };
 const lowerFirst = ({ layer }: Draft) => `Apply ${quoted(layer.name)} below it first`;
 const groupFirst = ({ layer }: Draft) => `${quoted(layer.name)} is a group, which can be merged first`;
+/** Why a filter can't go into a layer's pixels as they are locked, or null. */
+const lockedFor = ({ layer }: Draft, filter: Draft) => (isPixelLayer(layer) && layer.alphaLocked && looksAround(filter.layer)?.edges
+  ? `The transparent pixels of ${quoted(layer.name)} are locked. Turn on \u201cKeep the outline\u201d, or unlock them first` : null);
 
 /** What the merge command does: works one layer into the one below, a base with what is clipped to it, a group, or several that are marked. */
 export interface Merge {
@@ -490,10 +500,19 @@ export const mergedBy = (layers: readonly Layer[], ids: readonly string[]): Laye
 
 const isVisible = ({ layer }: Draft) => layer.visible;
 
+/** The filters that go into that, as far as they show there: what it takes besides the layers' pixels. */
+export function filtersMerged(layers: readonly Layer[], ids: readonly string[]): Layer[] {
+  const merge = findMerge(layers, ids), shown = (draft: Draft): Draft[] => (isVisible(draft) ? [draft, ...draft.filters.flatMap(shown), ...draft.inside.flatMap(shown)] : []);
+  if (!merge) return [];
+  // (The filters on a group that is merged stay on what becomes of it.)
+  const { kind, parts, onto } = merge, all = kind === 'group' ? onto.inside.flatMap(shown) : kind === 'marked' ? parts.flatMap(shown) : [onto, ...parts.slice(1).flatMap(shown)];
+  return all.map(({ layer }) => layer).filter(isFilter);
+}
+
 /** Working a filter that is for one layer into that. What works on it before has to go in first, or the picture would change. */
 function mergeOfFilter(draft: StackDraft, filter: Draft): MergeDraft {
   const of = filter.of!, lower = of.filters.slice(0, of.filters.indexOf(filter)).find(isVisible);
-  const refusal = !filter.layer.visible ? CANT_MERGE.itself : lower ? lowerFirst(lower) : isPixelLayer(of.layer) ? null : groupFirst(of);
+  const refusal = !filter.layer.visible ? CANT_MERGE.itself : lower ? lowerFirst(lower) : isPixelLayer(of.layer) ? lockedFor(of, filter) : groupFirst(of);
   return { kind: 'down', refusal, draft, parts: [of, filter], onto: of };
 }
 
@@ -511,7 +530,7 @@ function findApply(layers: readonly Layer[], id: string): MergeDraft | null {
   if (onto.group !== filter.group) return found(`${quoted(onto.layer.name)} is outside this group. Move the filter there first`);
   const lower = onto.filters.find(isVisible);
   return found(lower ? lowerFirst(lower) : onto.layer.kind === 'group' ? groupFirst(onto)
-    : draft.clippedTo(onto).some(isVisible) || !isPixelLayer(onto.layer) ? CANT_MERGE.onSeveral : null);
+    : draft.clippedTo(onto).some(isVisible) || !isPixelLayer(onto.layer) ? CANT_MERGE.onSeveral : lockedFor(onto, filter));
 }
 
 /** Why a filter can't be applied to its layer, as people are told; null if it can. */
@@ -570,9 +589,13 @@ function merged(layers: readonly Layer[], activeId: string, merge: MergeDraft | 
     parts.flatMap(({ layer, clipped }) => taken(layers, layer, withClips && clipped)), size);
   let result: PixelLayer;
   if (isPixelLayer(onto.layer) && (kind === 'clipped' || (kind === 'down' && (draft.baseOf(parts[1]) === onto || !isPixelLayer(parts[1].layer))))) {
-    // What is worked into one layer's pixels takes that layer's settings from there on.
-    const canvas = compose([bare(onto.layer), ...parts.slice(1).flatMap(({ layer }) => taken(layers, layer, true))], size);
-    result = { ...onto.layer, canvas };
+    // What is worked into one layer's pixels takes that layer's settings from there on, but for those that a
+    // filter which looks around has seen: its mask would cut off the edge that was just blurred.
+    const { mask, opacity } = onto.layer, around = parts.slice(1).filter(({ layer, of }) => (!of || of === onto) && looksAround(layer));
+    const isMasked = around.length > 0 && mask?.enabled === true, isFaded = around.some(({ of }) => !of);
+    const into = { ...bare(onto.layer), ...(isMasked ? { mask } : {}), ...(isFaded ? { opacity } : {}) };
+    const canvas = compose([into, ...parts.slice(1).flatMap(({ layer }) => taken(layers, layer, !isFaded))], size);
+    result = { ...(isMasked ? withMask(onto.layer, null) : onto.layer) as PixelLayer, canvas, ...(isFaded ? { opacity: 1 } : {}) };
   } else if (kind === 'group' && onto.layer.kind === 'group') {
     const { kind: _kind, closed: _closed, blendMode, ...rest } = onto.layer;
     result = {

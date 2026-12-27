@@ -26,6 +26,13 @@ const W = 12, H = 10, SIZE = { width: W, height: H };
 /** A filter that turns colours into their opposites, one that does nothing, and an adjustment that does the former. */
 const FILTER: Adjustment = { type: 'negative', settings: {} }, IDLE: Adjustment = { type: 'idle', settings: {} }, ADJUST: Adjustment = { type: 'invert', settings: {} };
 
+/** Those that look around, which see more of a layer than its colours. */
+const REACHING: [string, Adjustment][] = [
+  ['Blur', { type: 'blur', settings: { radius: 1.3 } }], ['Blur, keeping the outline,', { type: 'blur', settings: { radius: 1.3, keepOutline: true } }],
+  ['Sharpen', { type: 'sharpen', settings: { amount: 60, radius: 0.8 } }],
+  ['Pixelate', { type: 'pixelate', settings: { size: 3 } }], ['Pixelate, keeping the outline,', { type: 'pixelate', settings: { size: 5, keepOutline: true } }],
+];
+
 let next = random(1);
 /** Numbers that look random and are the same each time. */
 function random(seed: number) {
@@ -343,7 +350,7 @@ function apart(a: Uint8ClampedArray, b: Uint8ClampedArray) {
   return most;
 }
 
-/** Whatever a stack may be. Filters are for one layer each, but for a few where `loose`, and in Normal, or `plainly` with nothing of their own. `empty` layers are quicker, where only their places count. */
+/** Whatever a stack may be. Filters are for one layer each, but for a few where `loose`, and those that look around in any mode, or `plainly` with nothing of their own. `empty` layers are quicker, where only their places count. */
 function anyStack(kind: Adjustment, { plainly = false, loose = false, empty = false } = {}): Layer[] {
   const pixels = (id: string, rest: Partial<PixelLayer> = {}) => (empty ? { ...makeLayer(W, H, { id }), ...rest } : noise(id, rest));
   const layers: Layer[] = [pixels('0'), ...(next() < 0.5 ? [makeAdjustment('f0', kind, { clipped: true })] : [])];
@@ -363,7 +370,7 @@ function anyStack(kind: Adjustment, { plainly = false, loose = false, empty = fa
       }
       if (what === 'adjustment') continue;
       for (let j = pick([0, 0, 1, 1, 2]); j > 0; j--) {
-        const own = plainly ? {} : { opacity: pick([1, next()]), mask: next() < 0.3 ? coverage() : undefined };
+        const own = plainly ? {} : { opacity: pick([1, next()]), mask: next() < 0.3 ? coverage() : undefined, ...(kind === FILTER || kind === IDLE ? {} : { blendMode: pick(['normal', 'normal', ...MODES] as const) }) };
         layers.push(makeAdjustment(`f${++count}`, kind, { ...(parent ? { parent } : {}), ...own, name: `f${count}`, visible: next() < 0.8, clipped: true }));
       }
     }
@@ -452,11 +459,11 @@ describe('over any stack', () => {
     expect(done.size).toBe(9);
   });
 
-  it.each([1, 2, 3])('Apply to layer is refused, or leaves the picture as it is (%i)', seed => {
+  it.each([['One that turns colours', FILTER] as [string, Adjustment], ...REACHING].flatMap(kind => [1, 2, 3].map(seed => [...kind, seed] as const)))('%s: Apply to layer is refused, or leaves the picture as it is (%#)', (_, kind, seed) => {
     next = random(seed + 30);
     const said = new Map<string, number>();
     for (let n = 0; n < 60; n++) {
-      const layers = anyStack(FILTER, { loose: true }), before = picture(layers);
+      const layers = anyStack(kind, { loose: true }), before = picture(layers);
       for (const { id } of layers.filter(isFilter)) {
         const refusal = cantApply(layers, id), made = applyFilter(layers, id, id, SIZE);
         const what = refusal?.replace(/“.*”/, '“…”') ?? 'applied';
@@ -472,11 +479,11 @@ describe('over any stack', () => {
     expect(said.size).toBeGreaterThanOrEqual(5);
   });
 
-  it.each([1, 2])('merging a layer with its filters, or one of those into it, leaves the picture as it is (%i)', seed => {
+  it.each([['One that turns colours', FILTER] as [string, Adjustment], ...REACHING].flatMap(kind => [1, 2].map(seed => [...kind, seed] as const)))('%s: merging a layer with its filters, or one of those into it, leaves the picture as it is (%#)', (_, kind, seed) => {
     next = random(seed + 40);
     let merged = 0;
     for (let n = 0; n < 70; n++) {
-      const layers = anyStack(FILTER, { loose: true }), { id } = pick(layers), merge = mergeOf(layers, [id]);
+      const layers = anyStack(kind, { loose: true }), { id } = pick(layers), merge = mergeOf(layers, [id]);
       if (!merge || merge.refusal || !isShown(layers, id)) continue;
       // (One layer that is merged into another gives another picture where there is more below, as ever.)
       const isOwn = merge.kind === 'clipped' || (isFilter(itemOf(layers, id)!.layer) && baseOf(layers, id) !== null);
@@ -489,14 +496,16 @@ describe('over any stack', () => {
     expect(merged).toBeGreaterThan(8);
   });
 
-  it('merges and flattens what shows with its filters, whose hidden ones go with their layer', () => {
+  it.each([['one that turns colours', FILTER] as [string, Adjustment], ...REACHING])('merges and flattens what shows with its filters, as %s, whose hidden ones go with their layer', (_, kind) => {
     next = random(50);
     for (let n = 0; n < 30; n++) {
-      const layers = anyStack(FILTER, { loose: true }), made = mergeVisible(layers, layers[0].id, SIZE);
+      const layers = anyStack(kind, { loose: true }), made = mergeVisible(layers, layers[0].id, SIZE);
       if (!made) continue;
       expect(apart(picture(layers), picture(made.layers)), texts(layers)).toBeLessThanOrEqual(1.5);
       expect(repairStack(made.layers)).toBe(made.layers);
-      const undone = restoreStack(made.layers, made.entry as StackEntry, 'before', remakeLayers([made.entry], 'before', made.layers).get(made.entry)!);
+      // (A plain list has an entry of its own, which `layer-ops.test.ts` undoes.)
+      if (made.entry.type !== 'stack') continue;
+      const undone = restoreStack(made.layers, made.entry, 'before', remakeLayers([made.entry], 'before', made.layers).get(made.entry)!);
       expect(textOf(undone)).toBe(textOf(layers));
       expect(picture(undone)).toEqual(picture(layers));
     }
@@ -551,6 +560,35 @@ describe('Apply to layer', () => {
     expect(made.activeLayerId).toBe('b');
     const undone = restoreStack(made.layers, made.entry as StackEntry, 'before', remakeLayers([made.entry], 'before', made.layers).get(made.entry)!);
     expect([textOf(undone), picture(undone)]).toEqual(['a b+f', picture(layers)]);
+  });
+
+  it('works in what one that looks around has seen of the layer: its mask, and its opacity under one for all below', () => {
+    const blur = REACHING[0][1], mask = { ...coverage(), enabled: true }, set = { opacity: 0.4, blendMode: 'multiply' as const, mask };
+    const own = [noise('a'), noise('b', set), makeAdjustment('f', blur, { clipped: true })], [, onOwn] = applyFilter(own, 'f', 'f', SIZE)!.layers;
+    expect([onOwn.mask, onOwn.opacity, onOwn.blendMode]).toEqual([undefined, 0.4, 'multiply']);
+    const all = [noise('b', set), makeAdjustment('f', blur)], [onAll] = applyFilter(all, 'f', 'f', SIZE)!.layers;
+    expect([onAll.mask, onAll.opacity, onAll.blendMode]).toEqual([undefined, 1, 'multiply']);
+    // A mask that is off has nothing to do with it.
+    const off = { ...mask, enabled: false }, [, stays] = applyFilter([own[0], { ...own[1], mask: off }, own[2]], 'f', 'f', SIZE)!.layers;
+    expect(stays.mask).toBe(off);
+  });
+
+  it('merges what is clipped to a masked base onto the edge that a Blur gives it', () => {
+    const mask = { ...coverage(), enabled: true }, layers = [
+      noise('paper'), noise('a', { mask, opacity: 0.7, blendMode: 'multiply' }), makeAdjustment('f', REACHING[0][1], { clipped: true }), noise('b', { clipped: true }), makeAdjustment('f2', REACHING[3][1], { clipped: true }),
+    ];
+    const made = mergeLayers(layers, 'a', ['a'], SIZE)!;
+    expect(textOf(made.layers)).toBe('paper a');
+    expect([made.layers[1].mask, made.layers[1].opacity]).toEqual([undefined, 0.7]);
+    expect(apart(picture(layers), picture(made.layers))).toBeLessThanOrEqual(1.5);
+    // With none that looks around on the base it keeps its mask.
+    expect(mergeLayers(layers.filter(({ id }) => id !== 'f'), 'a', ['a'], SIZE)!.layers[1].mask).toBe(mask);
+  });
+
+  it('is refused where the transparent pixels are locked and it would change them', () => {
+    const [[, blur], [, keeping], [, sharpen], [, pixelate]] = REACHING, locked = "The transparent pixels of “a” are locked. Turn on “Keep the outline”, or unlock them first";
+    const on = (kind: Adjustment, clipped: boolean) => cantApply([noise('a', { name: 'a', alphaLocked: true }), makeAdjustment('f', kind, { clipped })], 'f');
+    for (const clipped of [true, false]) expect([on(blur, clipped), on(pixelate, clipped), on(keeping, clipped), on(sharpen, clipped), on(FILTER, clipped)]).toEqual([locked, locked, null, null, null]);
   });
 });
 

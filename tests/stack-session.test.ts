@@ -202,7 +202,7 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
     adjust: () => {
       const adjustments = layers().filter(layer => layer.kind === 'adjustment');
       if (!adjustments.length) return;
-      const { id } = pick(adjustments), set = () => ({ brightness: int(200) - 100, hue: int(360) - 180, rgb: [[0, int(100)], [255, 255 - int(100)]], levels: 2 + int(9), level: 1 + int(255), amount: int(60), reverse: int(2) > 0 });
+      const { id } = pick(adjustments), set = () => ({ brightness: int(200) - 100, hue: int(360) - 180, rgb: [[0, int(100)], [255, 255 - int(100)]], levels: 2 + int(9), level: 1 + int(255), amount: int(60), reverse: int(2) > 0, radius: 0.5 + int(12), size: 2 + int(20), keepOutline: int(2) > 0 });
       s.ctx().setAdjustment(id, set(), false);
       s.ctx().setAdjustment(id, set(), true);
     },

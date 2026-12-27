@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { layerCommandForKey, type LayerCommand } from '../src/components/layer-commands.ts';
+import { LAYER_COMMANDS, layerCommandForKey, type LayerCommand } from '../src/components/layer-commands.ts';
 import { newLayerMask } from '../src/engine/layer-mask.ts';
 import { Mask } from '../src/engine/mask.ts';
 import type { AdjustmentLayer, HistoryEntry, Layer } from '../src/types.ts';
-import { installStreams } from './helpers.ts';
+import { installStreams, makeAdjustment, makeLayer } from './helpers.ts';
 import { failCanvas, installPixelCanvas } from './pixel-canvas.ts';
+import { stackOf } from './stack-text.ts';
 import { apart, drawing as wholeDrawing, H, picture, stackEditor, stackNames, stackText, W, type StackEditor } from './stack-editor.ts';
 
 // The commands of the layers list with the real app and canvas: what they do
@@ -258,6 +259,47 @@ it.each<[string, string, string, LayerCommand, string]>([
   const s = await stackEditor(text, { active });
   s.ctx().layerCommand(command, ids ? ids.split(' ') : undefined);
   expect(s.status()).toBe(said);
+});
+
+describe('filters that look around', () => {
+  it('leave the outline alone from the start on a layer whose transparent pixels are locked, and turning the lock changes nothing', async () => {
+    const s = await stackEditor('a b', { active: 'b' }), keeps = () => s.app._state.layers.find((l: Layer) => l.id === s.app._state.activeLayerId).adjustment.settings.keepOutline;
+    const add = (type: string) => s.ctx().addAdjustment(type);
+    add('blur');
+    expect([s.text().startsWith('a b+'), keeps()]).toEqual([true, false]);
+    s.canvas.undo();
+    s.ctx().setLayerAlphaLocked('b', true);
+    for (const type of ['blur', 'pixelate']) {
+      add(type);
+      expect(keeps()).toBe(true);
+      const locked = picture(s);
+      s.ctx().setLayerAlphaLocked('b', false);
+      expect(picture(s)).toEqual(locked);
+      s.canvas.undo();
+      s.canvas.undo();
+      // For all below there is no one layer whose lock could count.
+      s.app._state = { ...s.app._state, activeLayerId: 'b' };
+    }
+  });
+
+  it('count as what takes long, by what goes in of them', () => {
+    const of = (text: string, change: Record<string, Partial<Layer>> = {}) => stackOf(text, id => (
+      id.startsWith('blur') ? makeAdjustment(id, { type: 'blur', settings: { radius: 2, keepOutline: false } }) : id.startsWith('adj') ? makeAdjustment(id, { type: 'curves', settings: {} }) : makeLayer(8, 8, { id })
+    )).map(layer => ({ ...layer, ...change[layer.id] }) as Layer);
+    // A kernel that reaches 6 pixels: 24.2 times an ordinary adjustment, which takes 0.4 of what the sign counts by.
+    const blur = 0.4 * (8 + 2.7 * 6), pages = (command: LayerCommand, text: string, ids: string, change = {}) => LAYER_COMMANDS[command].long!.layers(of(text, change), ids.split(' '));
+    expect(pages('apply-filter', 'a+blur b', 'blur')).toBeCloseTo(1 + blur);
+    expect(pages('merge', 'a+blur+blur2+b c', 'a')).toBeCloseTo(2 + 2 * blur);
+    expect(pages('merge', 'a+blur+blur2+b c', 'blur')).toBeCloseTo(1 + blur);
+    expect(pages('merge', 'a+blur+b c', 'a', { blur: { visible: false } })).toBe(2);
+    expect(pages('merge', 'g[a+blur b]+blur2 c', 'g')).toBeCloseTo(2 + blur);
+    expect(pages('merge', 'a+blur b c', 'a b')).toBeCloseTo(2 + blur);
+    expect(pages('merge', 'a b+blur', 'b')).toBeCloseTo(1 + blur);
+    for (const command of ['merge-visible', 'flatten'] as const) {
+      expect(pages(command, 'a+blur g[b blur2]+adj blur3', 'a')).toBeCloseTo(2 + 3 * blur);
+      expect(pages(command, 'a+blur g[b blur2]+adj blur3', 'a', { g: { visible: false } })).toBeCloseTo((command === 'flatten' ? 2 : 1) + 2 * blur);
+    }
+  });
 });
 
 describe('a filter that is for one layer, or for all below', () => {

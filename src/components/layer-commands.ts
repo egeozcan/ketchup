@@ -1,8 +1,8 @@
-import { isFilter } from '../engine/adjustments.js';
+import { isFilter, workOf } from '../engine/adjustments.js';
 import { baseOf, filtersOf, goneWith, isShown, itemOf, withinGroup } from '../engine/layer-tree.js';
 import { listed, quoted } from '../files/file-problem.js';
 import { isPixelLayer, type Layer } from '../types.js';
-import { canDelete, canGroup, cantApply, cantMergeVisible, canUngroup, clippingOf, mergedBy, mergeOf, type Merge } from '../utils/layer-ops.js';
+import { canDelete, canGroup, cantApply, cantMergeVisible, canUngroup, clippingOf, filtersMerged, mergedBy, mergeOf, type Merge } from '../utils/layer-ops.js';
 import { copied } from '../utils/before-long-work.js';
 import { MOD_KEY } from '../utils/platform.js';
 
@@ -36,6 +36,10 @@ const isFilterAlone = (...on: For) => {
 
 const MERGING = 'Merging\u2026';
 const countPixels = (layers: Iterable<Layer>) => [...layers].filter(isPixelLayer).length;
+/** How many layers' pixels it takes to have these filters worked in. */
+const filtering = (layers: readonly Layer[]) => layers.reduce((sum, layer) => (
+  sum + (layer.kind === 'adjustment' && isFilter(layer) ? 0.4 * workOf(layer.adjustment) : 0)), 0);
+const shownIn = (layers: readonly Layer[]) => layers.filter(({ id }) => isShown(layers, id));
 
 /**
  * How the commands are shown, in the layers list's menus and wherever else one
@@ -76,21 +80,21 @@ export const LAYER_COMMANDS: Record<LayerCommand, {
   },
   'apply-filter': {
     label: 'Apply to layer', refusal: (...on) => (on[1].length > 1 ? ONE_LAYER : cantApply(on[0], on[1][0])),
-    long: { says: MERGING, layers: () => 1 },
+    long: { says: MERGING, layers: (...on) => 1 + filtering([theOne(...on)!]) },
   },
   'merge': {
     label: (layers, ids) => MERGE_LABELS[mergeOf(layers, ids)?.kind ?? 'down'],
     keys: `${MOD_KEY}E`,
     refusal: (layers, ids) => mergeOf(layers, ids)?.refusal ?? null,
-    long: { says: MERGING, layers: (...on) => countPixels(mergedBy(...on)) },
+    long: { says: MERGING, layers: (...on) => countPixels(mergedBy(...on)) + filtering(filtersMerged(...on)) },
   },
   'merge-visible': {
     label: 'Merge visible', refusal: layers => cantMergeVisible(layers),
-    long: { says: MERGING, layers: layers => countPixels(layers.filter(({ id }) => isShown(layers, id))) },
+    long: { says: MERGING, layers: layers => countPixels(shownIn(layers)) + filtering(shownIn(layers)) },
   },
   'flatten': {
     label: 'Flatten image', refusal: layers => (layers.length > 1 ? null : 'There is only one layer'),
-    long: { says: MERGING, layers: countPixels },
+    long: { says: MERGING, layers: layers => countPixels(layers) + filtering(shownIn(layers)) },
   },
   'select-pixels': {
     label: 'Select pixels',
