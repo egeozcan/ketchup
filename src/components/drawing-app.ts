@@ -1246,8 +1246,9 @@ export class DrawingApp extends LitElement {
     // Undo and Redo of a change of the page leave on its entry where the lines
     // of guides and symmetry were just before. Only that is stored anew, in
     // the same place and under the same key: what stands by it, the marks of a
-    // time-lapse too, goes by those.
-    const replace = entries.flatMap((entry): { entry: HistoryEntry; record: ProjectHistoryRecord }[] => {
+    // time-lapse too, goes by those. A host's store may add before it deletes,
+    // as ours did, and would lose the step, so there it stays as it was.
+    const replace = !this._ownsBackend ? [] : entries.flatMap((entry): { entry: HistoryEntry; record: ProjectHistoryRecord }[] => {
       const { index, entryKey, crop } = saved.get(entry) ?? {};
       if (entry.type !== 'crop' || !crop || (entry.guides === crop.guides && entry.symmetry === crop.symmetry)) return [];
       const lines = { ...(entry.symmetry ? { symmetry: entry.symmetry } : {}), ...(entry.guides ? { guides: entry.guides } : {}) };

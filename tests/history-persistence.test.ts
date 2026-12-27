@@ -64,6 +64,7 @@ describe('incremental history persistence', () => {
 
   it('stores the lines that Undo left on the entry of a change of the page, and nothing else of it anew', async () => {
     const { app, backend, project, layer, save, stored } = await setupApp();
+    (app as any)._ownsBackend = true;
     const at = (spacing: number) => ({ grid: { points: [{ x: 0, y: 0 }], angle: 0, spacing } });
     const snapshot = () => ({ id: 'l1', name: 'L', visible: true, opacity: 1, blendMode: 'normal' as const, alphaLocked: false, imageData: new ImageData(20, 20) });
     const crop: Extract<HistoryEntry, { type: 'crop' }> = {
@@ -89,6 +90,11 @@ describe('incremental history persistence', () => {
     await save(history);
     expect(write).not.toHaveBeenCalled();
     crop.guides = { before: at(5), after: at(10) };
+    // A host's store may add before it deletes, so it isn't asked for that.
+    (app as any)._ownsBackend = false;
+    await save(history);
+    expect(write).not.toHaveBeenCalled();
+    (app as any)._ownsBackend = true;
     await save(history);
     expect(write).toHaveBeenCalledExactlyOnceWith(project.id, [after[1].index], [expect.objectContaining({ index: after[1].index, entryKey: after[1].entryKey })]);
   });

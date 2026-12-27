@@ -349,9 +349,9 @@ export interface ProjectHistoryStore {
   replaceAll(projectId: string, entries: ProjectHistoryRecord[]): Promise<void>;
   /**
    * In one transaction, delete the entries whose `index` is in `removeIndices`
-   * and add `entries`, of which one may have the `index` of one that goes and
-   * then takes its place. Optional: without it, every history save is a
-   * replaceAll.
+   * and then add `entries`. In a store of our own one of these may have the
+   * `index` of one that goes, and takes its place. Optional: without it, every
+   * history save is a replaceAll.
    */
   updateEntries?(projectId: string, removeIndices: number[], entries: ProjectHistoryRecord[]): Promise<void>;
   deleteForProject(projectId: string): Promise<void>;
