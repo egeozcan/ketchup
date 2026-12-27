@@ -71,7 +71,7 @@ With the shape tools, Shift makes a square, a circle or another regular shape, a
 - *Finger painting* begins each stroke with the colour on your finger.
 - *All layers* picks up all that shows and puts it on the layer you are on, so you can smudge on an empty one above and leave the drawing below as it is.
 
-It keeps to a selection, to a layer whose padlock is closed and to the guides, is mirrored by symmetry, and works on masks. A big finger with many mirrored copies may take a moment to catch up; you can go on meanwhile, and Undo or Escape calls the stroke off.
+It keeps to a selection, to a layer whose padlock is closed and to the guides, is mirrored by symmetry, and works on masks. A big finger may take a moment to catch up, above all with many mirrored copies; you can go on meanwhile, and Undo or Escape calls the stroke off.
 
 ## Liquify
 

@@ -65,7 +65,7 @@ export interface DabSurface {
   begin(transforms: readonly SymmetryTransform[]): void;
   /** Where the middles of a dab here and of its copies come to lie, in the order of the transforms. */
   middles(x: number, y: number): { x: number; y: number }[];
-  /** Lays a dab and its copies, which counts as one step, bit by bit. `isFirst`: the pointer has only just come down there. */
+  /** Lays a dab and its copies, which counts as one step, bit by bit; it may lay some of it on the way from the one before. `isFirst`: the pointer has only just come down there. */
   lay(middles: readonly { x: number; y: number }[], pressure: number, isFirst: boolean): Generator<void>;
 }
 
@@ -339,6 +339,8 @@ export class StampStrokeEngine {
   private _waiting: WaitingDab[] = [];
   private _nextWaiting = 0;
   private _step: { dab: WaitingDab; middles: { x: number; y: number }[]; laying: Generator<void> } | null = null;
+  /** Where the step before that was, and its copies. */
+  private _stepBefore: { x: number; y: number }[] = [];
   /** All dabs that it will ever have are among them. */
   private _hasEnded = false;
   /** When what is being laid was drawn: the time `stroke` or `tick` was last given. */
@@ -940,10 +942,12 @@ export class StampStrokeEngine {
         }
       }
       while (!this._step.laying.next().done) if (performance.now() >= until) return true;
-      const { dab, middles } = this._step, { reach } = this._surface;
+      const { dab, middles } = this._step, { reach } = this._surface, before = dab.isFirst ? middles : this._stepBefore;
       this._step = null;
+      this._stepBefore = middles;
       for (const [copy, { x, y }] of middles.entries()) {
-        if (x + reach > 0 && y + reach > 0 && x - reach < this._docWidth && y - reach < this._docHeight) this._noteDab(x, y, reach, copy);
+        const r = reach + Math.max(Math.abs(x - before[copy].x), Math.abs(y - before[copy].y));
+        if (x + r > 0 && y + r > 0 && x - r < this._docWidth && y - r < this._docHeight) this._noteDab(x, y, r, copy);
       }
       this._trace?.add(dab.x, dab.y, reach, dab.time);
       if (performance.now() >= until) return this._nextWaiting < this._waiting.length;

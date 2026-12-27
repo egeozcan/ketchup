@@ -124,6 +124,21 @@ describe('smudging', () => {
     expect(apart(small, smear(1))).toBe(0);
   });
 
+  it.each([[40, 4], [60, 4], [100, 4], [200, 9]])('grows ever fainter where it takes an edge along that lay under the rear of a tip of %i px', (size, most) => {
+    for (const softness of [0, 0.5]) {
+      const tiles = tilesOf(900, 256, x => (x < 200 ? WHITE : [16, 16, 16, 255]));
+      smudge(tiles, [[200 + size * 0.3, 128], [500, 128], [860, 128]], { size, softness, strength: 0.9 });
+      const green = (x: number) => tiles.tile(x >> 8, 0).pixels[(128 * 256 + (x & 255)) * 4 + 1] / 257;
+      let risen = 0, least = green(200);
+      for (let x = 201; x < 700; x++) {
+        least = Math.min(least, green(x));
+        risen = Math.max(risen, green(x) - least);
+      }
+      expect(green(200 + size)).toBeGreaterThan(30);
+      expect(risen).toBeLessThan(most);
+    }
+  });
+
   it.each([[128, 0.5], [300, 0.8]])('shows no bands as far apart as its dabs come, with a tip of %i px', (size, strength) => {
     const tiles = tilesOf(1024, 256, x => (x % 60 < 50 ? RED : WHITE)), apart = size / 32;
     smudge(tiles, [[160, 128], [500, 128], [860, 128]], { size, strength });
@@ -363,6 +378,30 @@ describe('a stroke that smudges, in the engine', () => {
     engine.commit(null as never);
     expect(laid[1]).toEqual(laid[0]);
     expect(pictureOf(tiles)).toEqual(laid[0]);
+  });
+
+  it('says where it was laid, on the way from dab to dab too', () => {
+    const tiles = tilesOf(700, 400, busy), engine = new StampStrokeEngine();
+    const surface = new SmudgeSurface(tiles, { size: 150, strength: 0.6, tip: roundTip(150, 0) });
+    engine.begin(smudgeBrush(150, 0, ROUND), '#000000', false, 700, 400, { surface });
+    for (const [i, [x, y]] of ([[120, 120], [300, 200], [420, 330]] as Point[]).entries()) engine.stroke(x, y, 1, undefined, i * 10);
+    let before = pictureOf(tiles), steps = 0;
+    const lay = surface.lay.bind(surface);
+    // Each dab in one go, so that `layWaiting(0)` is one of them.
+    vi.spyOn(surface, 'lay').mockImplementation(function* (...given) { for (const _ of lay(...given)); });
+    for (let isLeft = true; isLeft; steps++) {
+      isLeft = engine.layWaiting(0);
+      const now = pictureOf(tiles), box = engine.takePreviewDelta();
+      let outside = 0;
+      for (let i = 0; i < now.length; i += 4) {
+        const x = i / 4 % 700, y = Math.floor(i / 2800);
+        if (box && x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h) continue;
+        for (let c = 0; c < 4; c++) if (now[i + c] !== before[i + c]) outside++;
+      }
+      expect(outside).toBe(0);
+      before = now;
+    }
+    expect(steps).toBeGreaterThan(30);
   });
 
   it('waits to be laid, and counts for what is laid of it alone', () => {

@@ -14,11 +14,19 @@ import type { DabSurface } from './stamp-stroke.js';
 /** Dabs come once every so much of the size, or single ones would show as rings, but no closer than a pixel. */
 const SPACING = 1 / 32;
 /**
- * How uneven the way from dab to dab is, by its mean, from this size on. An
- * edge that a tip carries is laid by each of its dabs, and by what those pick
- * up again; with even steps all of that would fall on lines as far apart as
- * they are, and show as bands. Smaller tips go by so few pixels that nobody
- * sees any, or whole pixels make their steps uneven anyway.
+ * An edge that a tip carries is laid by each of its dabs, on lines as far apart
+ * as they come, and would show as bands. So on its way from one to the next it
+ * lays what it carries in between as well: every pixel, but in so many parts at
+ * the most.
+ */
+const PARTS = 4;
+/** The size at which a tip alone lays all of it in one part, as each takes time, and a large one, or many copies, would trail far behind the pointer. */
+const IN_ONE_PART = 800;
+/**
+ * How uneven the way from dab to dab is, by its mean, from this size on. What
+ * is left of such bands there, and what tips pick up again of their own, would
+ * show far more with even steps. Smaller tips go by whole pixels, which makes
+ * theirs uneven anyway.
  */
 const UNEVEN = 0.5, UNEVEN_FROM = 64;
 /** The golden ratio, whose multiples, without their whole parts, spread evenly and never come back to where they were. */
@@ -27,6 +35,8 @@ const GOLDEN = (Math.sqrt(5) - 1) / 2;
 const LAID_OVER = 1 / 8;
 /** Makes the strengths one uses of a range in which paint would hardly be carried until near its end. */
 const STRENGTH_CURVE = 1.5;
+/** In so many steps it is known how much a tip lays of what it carries. */
+const LEVELS = 4096;
 /** So many pixels are laid between two looks at the time. */
 const PIXELS_AT_ONCE = 65536;
 
@@ -113,22 +123,23 @@ function moved({ side, of }: Cover, { a, b, c, d }: Linear): Cover {
   return { side, of: out };
 }
 
-/** What a dab lays of what it carries, for each pixel of a tip, and between which pixels of each row there is any. */
+/** What a tip lays of what it carries, for each pixel, and between which pixels of each row there is any. */
 interface Weights {
   side: number;
-  of: Float32Array;
+  /** For a way as long as the spacing, in `LEVELS`; `_laidAfter` has what each of them comes to for another. */
+  of: Uint16Array;
   /** For each row its first pixel, and the one after its last. */
   spans: Int32Array;
 }
 
 function weightsOf({ side, of }: Cover, exponent: number): Weights {
-  const weights = new Float32Array(of.length), spans = new Int32Array(2 * side);
+  const weights = new Uint16Array(of.length), spans = new Int32Array(2 * side);
   for (let y = 0; y < side; y++) {
     let from = side, to = 0;
     for (let x = 0, i = y * side; x < side; x++, i++) {
       const covered = of[i];
       if (covered === 0) continue;
-      weights[i] = covered >= 1 ? 1 : 1 - (1 - covered) ** exponent;
+      weights[i] = Math.round(LEVELS * (covered >= 1 ? 1 : 1 - (1 - covered) ** exponent));
       if (from === side) from = x;
       to = x + 1;
     }
@@ -145,6 +156,15 @@ interface Copy {
   weights: Weights;
   /** What the tip carries: premultiplied, as in the tiles, but real numbers. */
   carried: Float32Array;
+  /** What it takes at one step for each part of that. */
+  taken: Float32Array | null;
+}
+
+/** One of them where it is laid, with what `_laidAfter` has for its way there. */
+interface Tip {
+  copy: Copy;
+  middle: Middle;
+  laid: Float32Array;
 }
 
 export interface SmudgeOptions {
@@ -199,7 +219,13 @@ export class SmudgeSurface implements DabSurface {
   readonly reach: number;
   /** With a mask, whether anything was laid where that has coverage; null while there was nothing to lay. */
   landed: boolean | null = null;
+  /** Whether it has gone anywhere, so that there would be a smear if there were anything to smear. */
+  hasMoved = false;
   private _copies: Copy[] = [];
+  /** Where they were laid last. */
+  private _at: readonly Middle[] = [];
+  /** What `_laidAfter` has made. */
+  private _tables = new Map<number, Float32Array>();
   /** From one dab to the next in the mean, in document px. */
   private readonly _spacing: number;
   private readonly _strength: number;
@@ -235,6 +261,7 @@ export class SmudgeSurface implements DabSurface {
       exact: isExact(transform),
       weights: i === 0 || tip.round ? weights : weightsOf(isExact(transform) ? moved(own, transform) : tip.cover(transform), exponent),
       carried: new Float32Array(own.side * own.side * 4),
+      taken: null,
     }));
   }
 
@@ -249,28 +276,61 @@ export class SmudgeSurface implements DabSurface {
 
   /** Lays one step, which goes to all of these at once. It may take long, so whoever drives it can stop in between. */
   *lay(middles: readonly Middle[], pressure: number, isFirst: boolean): Generator<void> {
-    const takes = (1 - this._strength * Math.max(0, Math.min(1, pressure))) ** STRENGTH_CURVE;
+    const copies = this._copies;
     if (isFirst) {
-      for (const [i, copy] of this._copies.entries()) {
+      for (const [i, copy] of copies.entries()) {
         this._fill(copy, middles[i]);
         yield;
       }
+      this._at = middles;
       // (What is only just picked up is already there.)
-      if (!this._finger) return;
-      yield* this._layAll(middles, 0);
+      if (this._finger) yield* this._layAll(middles, copies.map(() => this._laidAfter(this._spacing)));
       return;
     }
-    yield* this._layAll(middles, takes);
+    this.hasMoved = true;
+    const from = this._at, ways = middles.map(({ x, y }, i) => ({ x: x - from[i].x, y: y - from[i].y }));
+    this._at = middles;
+    const longest = Math.max(1, ...ways.map(({ x, y }) => Math.max(Math.abs(x), Math.abs(y))));
+    const parts = Math.max(1, Math.min(longest, PARTS, Math.round(IN_ONE_PART / (this._options.size * copies.length))));
+    const takes = (1 - this._strength * Math.max(0, Math.min(1, pressure))) ** STRENGTH_CURVE;
+    // All take from what is there before the step, but what they take comes to
+    // them bit by bit, or in between they would lay it behind where it was.
+    const taking = this._groups(middles).flat();
+    for (const i of taking) {
+      this._take(copies[i], middles[i], takes / parts, parts > 1);
+      yield;
+    }
+    for (let part = 1, last = from; part <= parts; part++) {
+      if (parts > 1) {
+        for (const i of taking) {
+          this._addTaken(copies[i]);
+          yield;
+        }
+      }
+      // (Cut off, not rounded, so that a mirror image is where the stroke itself is.)
+      const there = ways.map(({ x, y }, i) => ({ x: from[i].x + Math.trunc(x * part / parts), y: from[i].y + Math.trunc(y * part / parts) }));
+      yield* this._layAll(there, there.map(({ x, y }, i) => this._laidAfter(Math.hypot(x - last[i].x, y - last[i].y))));
+      last = there;
+    }
   }
 
-  private *_layAll(middles: readonly Middle[], takes: number): Generator<void> {
+  /** Lays what they carry, here. */
+  private *_layAll(middles: readonly Middle[], laid: readonly Float32Array[]): Generator<void> {
     const plain = !this._mask && !this._seen && !this._alphaLocked;
     for (const group of this._groups(middles)) {
-      if (plain && group.length === 1) {
-        this._dab(this._copies[group[0]], middles[group[0]], takes);
+      const tips = group.map(i => ({ copy: this._copies[i], middle: middles[i], laid: laid[i] }));
+      if (plain && tips.length === 1) {
+        this._layOne(tips[0]);
         yield;
-      } else yield* this._layTogether(group.map(i => ({ copy: this._copies[i], middle: middles[i] })), takes);
+      } else yield* this._layTogether(tips);
     }
+  }
+
+  /** How much of what it carries a tip lays by each of the `LEVELS`, so far from where it was laid last. */
+  private _laidAfter(way: number): Float32Array {
+    let table = this._tables.get(way);
+    if (!table) this._tables.set(way, table = Float32Array.from({ length: LEVELS + 1 }, (_, i) => 1 - (1 - i / LEVELS) ** (way / this._spacing)));
+    return table;
   }
 
   /** Those that lie on the page, which carry on what they have while they don't, and together those whose squares overlap. */
@@ -305,8 +365,34 @@ export class SmudgeSurface implements DabSurface {
     }
   }
 
-  /** What one tip alone does without a mask, a lock or another picture to take from: takes `takes` of what is under it into what it carries, and lays that. */
-  private _dab({ weights: { side, of, spans }, carried }: Copy, middle: Middle, takes: number) {
+  /** Mixes `takes` of what is under a tip into what it carries, or with `isLater` has that ready for `_addTaken`. */
+  private _take(copy: Copy, middle: Middle, takes: number, isLater: boolean) {
+    const { weights: { side, spans }, carried } = copy, taken = isLater ? copy.taken ??= new Float32Array(carried.length) : null;
+    // (Beyond the page there is nothing to take.)
+    taken?.fill(0);
+    const from = this._seen ?? this.tiles, left = middle.x - side / 2, top = middle.y - side / 2, right = Math.min(from.width, left + side), bottom = Math.min(from.height, top + side);
+    for (let ty = Math.max(0, top) >> WORK_TILE_SHIFT; ty * WORK_TILE < bottom; ty++) {
+      for (let tx = Math.max(0, left) >> WORK_TILE_SHIFT; tx * WORK_TILE < right; tx++) {
+        const { pixels, rect: { x, y, w: width, h: height } } = from.tile(tx, ty);
+        for (let py = Math.max(y, top), last = Math.min(y + height, bottom); py < last; py++) {
+          const row = py - top, start = Math.max(x, left + spans[2 * row]), end = Math.min(x + width, left + spans[2 * row + 1]);
+          let i = ((py - y) * WORK_TILE + start - x) * 4, k = (row * side + start - left) * 4;
+          const stop = i + (end - start) * 4;
+          if (taken) for (; i < stop; i++, k++) taken[k] = (pixels[i] - carried[k]) * takes;
+          else for (; i < stop; i++, k++) carried[k] += (pixels[i] - carried[k]) * takes;
+        }
+      }
+    }
+  }
+
+  private _addTaken({ weights: { side, spans }, carried, taken }: Copy) {
+    for (let row = 0; row < side; row++) {
+      for (let k = (row * side + spans[2 * row]) * 4, end = (row * side + spans[2 * row + 1]) * 4; k < end; k++) carried[k] += taken![k];
+    }
+  }
+
+  /** Lays what one tip alone carries, without a mask, a lock or another picture. */
+  private _layOne({ copy: { weights: { side, of, spans }, carried }, middle, laid }: Tip) {
     const { tiles } = this, left = middle.x - side / 2, top = middle.y - side / 2, right = Math.min(tiles.width, left + side), bottom = Math.min(tiles.height, top + side);
     for (let ty = Math.max(0, top) >> WORK_TILE_SHIFT; ty * WORK_TILE < bottom; ty++) {
       for (let tx = Math.max(0, left) >> WORK_TILE_SHIFT; tx * WORK_TILE < right; tx++) {
@@ -315,16 +401,14 @@ export class SmudgeSurface implements DabSurface {
         for (let py = Math.max(y, top), last = Math.min(y + height, bottom); py < last; py++) {
           const row = py - top, from = Math.max(x, left + spans[2 * row]), to = Math.min(x + width, left + spans[2 * row + 1]);
           for (let n = row * side + from - left, end = n + to - from, k = n * 4, i = ((py - y) * WORK_TILE + from - x) * 4; n < end; n++, i += 4, k += 4) {
-            const w = of[n];
+            const w = laid[of[n]];
             if (w === 0) continue;
             const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2], a = pixels[i + 3];
-            const cr = carried[k] = Math.fround(carried[k] + (r - carried[k]) * takes), cg = carried[k + 1] = Math.fround(carried[k + 1] + (g - carried[k + 1]) * takes);
-            const cb = carried[k + 2] = Math.fround(carried[k + 2] + (b - carried[k + 2]) * takes), ca = carried[k + 3] = Math.fround(carried[k + 3] + (a - carried[k + 3]) * takes);
             // (As `mix` has it.)
-            pixels[i] = r + (cr - r) * w + 0.5;
-            pixels[i + 1] = g + (cg - g) * w + 0.5;
-            pixels[i + 2] = b + (cb - b) * w + 0.5;
-            pixels[i + 3] = a + (ca - a) * w + 0.5;
+            pixels[i] = r + (carried[k] - r) * w + 0.5;
+            pixels[i + 1] = g + (carried[k + 1] - g) * w + 0.5;
+            pixels[i + 2] = b + (carried[k + 2] - b) * w + 0.5;
+            pixels[i + 3] = a + (carried[k + 3] - a) * w + 0.5;
           }
         }
       }
@@ -332,12 +416,11 @@ export class SmudgeSurface implements DabSurface {
   }
 
   /**
-   * What several do that may lie over each other: row by row all take first,
-   * and then there is laid the mean of what they carry, by the most that any of
-   * them lays there. So where one is alone, or all are in the same place, it is
-   * to the bit what one does.
+   * Lays what several carry that may lie over each other: row by row the mean
+   * of it, by the most that any of them lays there. So where one is alone, or
+   * all are in the same place, it is to the bit what one does.
    */
-  private *_layTogether(tips: { copy: Copy; middle: Middle }[], takes: number): Generator<void> {
+  private *_layTogether(tips: readonly Tip[]): Generator<void> {
     const { tiles, reach, _mask: mask, _seen: seen } = this, xs = tips.map(({ middle }) => middle.x), ys = tips.map(({ middle }) => middle.y);
     const left = Math.max(0, Math.min(...xs) - reach), right = Math.min(tiles.width, Math.max(...xs) + reach);
     const top = Math.max(0, Math.min(...ys) - reach), bottom = Math.min(tiles.height, Math.max(...ys) + reach);
@@ -346,7 +429,7 @@ export class SmudgeSurface implements DabSurface {
       for (let tx = left >> WORK_TILE_SHIFT; tx * WORK_TILE < right; tx++) {
         const covered = mask ? mask.tiles[ty * mask.cols + tx] : 255;
         for (let y = Math.max(top, ty * WORK_TILE), last = Math.min(bottom, (ty + 1) * WORK_TILE); y < last; y++) {
-          const done = this._row(tips, takes, tx, ty, y, covered, seen);
+          const done = this._row(tips, tx, ty, y, covered, seen);
           if ((work += done) < PIXELS_AT_ONCE) continue;
           work = 0;
           yield;
@@ -357,10 +440,10 @@ export class SmudgeSurface implements DabSurface {
   }
 
   /** What these do in one row of one tile, and to how many pixels. */
-  private _row(tips: { copy: Copy; middle: Middle }[], takes: number, tx: number, ty: number, y: number, covered: MaskTile, seen: WorkTiles | null): number {
-    const { tiles, _sums: sums, _laid: laid, _most: most } = this, x0 = tx * WORK_TILE, x1 = Math.min(tiles.width, x0 + WORK_TILE), at = (y & WITHIN) * WORK_TILE;
-    let from = x1, to = x0, work = 0, under: Uint16Array | null = null;
-    for (const { copy: { weights: { side, of, spans }, carried }, middle } of tips) {
+  private _row(tips: readonly Tip[], tx: number, ty: number, y: number, covered: MaskTile, seen: WorkTiles | null): number {
+    const { tiles, _sums: sums, _laid: all, _most: most } = this, x0 = tx * WORK_TILE, x1 = Math.min(tiles.width, x0 + WORK_TILE);
+    let from = x1, to = x0, work = 0;
+    for (const { copy: { weights: { side, of, spans }, carried }, middle, laid } of tips) {
       const row = y - middle.y + side / 2;
       if (row < 0 || row >= side) continue;
       const left = middle.x - side / 2, start = Math.max(x0, left + spans[2 * row]), end = Math.min(x1, left + spans[2 * row + 1]);
@@ -368,17 +451,14 @@ export class SmudgeSurface implements DabSurface {
       from = Math.min(from, start);
       to = Math.max(to, end);
       work += end - start;
-      under ??= (seen ?? tiles).tile(tx, ty).pixels;
-      for (let x = start - x0, n = row * side + start - left, k = n * 4, i = (at + x) * 4; x < end - x0; x++, n++, k += 4, i += 4) {
-        const w = of[n], s = x * 4;
+      for (let x = start - x0, n = row * side + start - left, k = n * 4; x < end - x0; x++, n++, k += 4) {
+        const w = laid[of[n]], s = x * 4;
         if (w === 0) continue;
-        const r = carried[k] = Math.fround(carried[k] + (under[i] - carried[k]) * takes), g = carried[k + 1] = Math.fround(carried[k + 1] + (under[i + 1] - carried[k + 1]) * takes);
-        const b = carried[k + 2] = Math.fround(carried[k + 2] + (under[i + 2] - carried[k + 2]) * takes), a = carried[k + 3] = Math.fround(carried[k + 3] + (under[i + 3] - carried[k + 3]) * takes);
-        sums[s] += r * w;
-        sums[s + 1] += g * w;
-        sums[s + 2] += b * w;
-        sums[s + 3] += a * w;
-        laid[x] += w;
+        sums[s] += carried[k] * w;
+        sums[s + 1] += carried[k + 1] * w;
+        sums[s + 2] += carried[k + 2] * w;
+        sums[s + 3] += carried[k + 3] * w;
+        all[x] += w;
         if (w > most[x]) most[x] = w;
       }
     }
@@ -386,7 +466,7 @@ export class SmudgeSurface implements DabSurface {
     if (covered === 0) this.landed ??= false;
     else this._mixRow(from, to, tx, ty, y, covered, seen);
     sums.fill(0, 4 * (from - x0), 4 * (to - x0));
-    laid.fill(0, from - x0, to - x0);
+    all.fill(0, from - x0, to - x0);
     most.fill(0, from - x0, to - x0);
     return work;
   }
