@@ -168,7 +168,7 @@ describe('incremental history persistence', () => {
 
     expect(replaceAll).not.toHaveBeenCalled();
     expect(serialize).toHaveBeenCalledTimes(1);
-    expect(serialize).toHaveBeenCalledWith(c, expect.anything());
+    expect(serialize).toHaveBeenCalledWith(c, expect.anything(), expect.anything());
     expect((await stored()).map(r => r.index)).toEqual([0, 1, 2]);
   });
 

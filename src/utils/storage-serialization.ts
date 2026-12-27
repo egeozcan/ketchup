@@ -256,14 +256,28 @@ function* imageBatches<T extends { width: number; height: number }>(images: T[])
   }
 }
 
-export async function serializeImages(images: ImageData[], blobs: BlobStore): Promise<SerializedImageData[]> {
-  const result: SerializedImageData[] = [];
-  for (const batch of imageBatches(images)) {
+/** What images are stored as already, and what is noted of those that now are. Nothing may have written to one since. */
+export interface StoredImages {
+  get(image: ImageData): SerializedImageData | undefined;
+  set(image: ImageData, stored: SerializedImageData): unknown;
+}
+
+export async function serializeImages(images: ImageData[], blobs: BlobStore, known?: StoredImages): Promise<SerializedImageData[]> {
+  const stored = new Map<ImageData, SerializedImageData>();
+  for (const batch of imageBatches(images.filter(image => {
+    const there = known?.get(image);
+    if (there) stored.set(image, there);
+    return !there;
+  }))) {
     const encoded = await Promise.all(batch.map(data => imageDataToBlob(data)));
     const refs = blobs.putMany ? await blobs.putMany(encoded) : await Promise.all(encoded.map(b => blobs.put(b)));
-    batch.forEach(({ width, height }, i) => result.push({ width, height, blobRef: refs[i] }));
+    batch.forEach((image, i) => {
+      const { width, height } = image, made = { width, height, blobRef: refs[i] };
+      stored.set(image, made);
+      known?.set(image, made);
+    });
   }
-  return result;
+  return images.map(image => stored.get(image)!);
 }
 
 async function readImageBatch(batch: SerializedImageData[], blobs: BlobStore) {
@@ -626,20 +640,22 @@ async function eachOf<T, U>(list: readonly T[], convert: (part: T) => Promise<U>
   return converted;
 }
 
+/** `images` has those of `patch` steps. */
 export async function serializeHistoryEntry(
   entry: HistoryEntry,
   blobs: BlobStore,
+  images?: StoredImages,
 ): Promise<SerializedHistoryEntry> {
   if (entry.type === 'selection') return { type: 'selection', selection: await serializeSelection(entry.selection, blobs) };
   const { selection, ...drawing } = entry;
   const [stored, change] = await Promise.all([
-    serializeDrawingStep(drawing, blobs),
+    serializeDrawingStep(drawing, blobs, images),
     selection && serializeSelection(selection, blobs),
   ]);
   return change ? { ...stored, selection: change } : stored;
 }
 
-async function serializeDrawingStep(entry: DrawingStep, blobs: BlobStore): Promise<SerializedDrawingStep> {
+async function serializeDrawingStep(entry: DrawingStep, blobs: BlobStore, images?: StoredImages): Promise<SerializedDrawingStep> {
   switch (entry.type) {
     case 'draw': {
       const [before, after] = await Promise.all([
@@ -650,7 +666,7 @@ async function serializeDrawingStep(entry: DrawingStep, blobs: BlobStore): Promi
     }
     case 'patch':
       return {
-        type: 'patch', layerId: entry.layerId, ...await mapPatches(entry, blobs, serializeImages),
+        type: 'patch', layerId: entry.layerId, ...await mapPatches(entry, blobs, (list: ImageData[]) => serializeImages(list, blobs, images)),
         ...(entry.onMask ? { onMask: true } : {}), ...(entry.mask ? { mask: await serializeMaskChange(entry.mask, blobs) } : {}),
       };
     case 'mask':

@@ -87,9 +87,12 @@ class PixelContext {
     this._rows(x, y, w, h, (at, inBox, length) => out.data.set(src.subarray(at, at + length), inBox));
     return out;
   }
-  putImageData(img: ImageData, dx: number, dy: number) {
-    const dst = this.pixels();
-    this._rows(dx, dy, img.width, img.height, (at, inBox, length) => dst.set(img.data.subarray(inBox, inBox + length), at));
+  putImageData(img: ImageData, dx: number, dy: number, left = 0, top = 0, w = img.width, h = img.height) {
+    const dst = this.pixels(), first = (top * img.width + left) * 4;
+    this._rows(dx + left, dy + top, w, h, (at, inBox, length) => {
+      const from = first + Math.floor(inBox / 4 / w) * img.width * 4 + inBox % (w * 4);
+      dst.set(img.data.subarray(from, from + length), at);
+    });
   }
   clearRect(x: number, y: number, w: number, h: number) {
     const dst = this.pixels();

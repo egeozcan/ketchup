@@ -1,5 +1,6 @@
 import { svg } from 'lit';
 import { SHAPE_TOOLS, type ToolType } from '../types.js';
+import type { LiquifyWay } from '../engine/liquify.js';
 import type { SelectionShape } from '../tools/selection-options.js';
 
 /**
@@ -43,6 +44,14 @@ export const toolIcons: Record<ToolType, ReturnType<typeof svg>> = {
     <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <path d="M11 14.7V4.5a2 2 0 0 1 4 0V11l3.9.9a2.8 2.8 0 0 1 2.1 2.7V16a6 6 0 0 1-6 6h-.5a6 6 0 0 1-4.5-2L7 16.5a1.8 1.8 0 0 1 2.7-2.4z"/>
       <path d="M2 3.5h5M3.5 8h3.5"/>
+    </svg>`,
+
+  // Liquify — lines that something has pushed out of the way
+  liquify: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M2 5h3c4 0 3.5 6.5 7 6.5S15 5 19 5h3"/>
+      <path d="M2 12h2c4.5 0 4.5 4.5 8 4.5s3.5-4.5 8-4.5h2"/>
+      <path d="M2 19h3c3.5 0 4.5 2 7 2s3.5-2 7-2h3"/>
     </svg>`,
 
   // Line — diagonal line
@@ -185,6 +194,47 @@ export const selectionShapeIcons: Record<SelectionShape, ReturnType<typeof svg>>
     </svg>`,
 };
 
+/** What Liquify does. A turn is an arrow round a point; the rest are arrows on what they move. */
+export const liquifyWayIcons: Record<LiquifyWay, ReturnType<typeof svg>> = {
+  push: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M2 12h11M9.5 8.5 13 12l-3.5 3.5"/>
+      <path d="M14.5 3c0 4.5 5 5 5 9s-5 4.5-5 9"/>
+    </svg>`,
+
+  'twirl-right': svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20 5v5h-5"/>
+      <path d="M19.4 10A8 8 0 1 0 20 13"/>
+      <path d="M12 9.5a2.5 2.5 0 1 1-2.5 2.5"/>
+    </svg>`,
+
+  'twirl-left': svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 5v5h5"/>
+      <path d="M4.6 10A8 8 0 1 1 4 13"/>
+      <path d="M12 9.5a2.5 2.5 0 1 0 2.5 2.5"/>
+    </svg>`,
+
+  pinch: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m3 3 6.5 6.5M9.5 5v4.5H5M21 3l-6.5 6.5M14.5 5v4.5H19M3 21l6.5-6.5M9.5 19v-4.5H5M21 21l-6.5-6.5M14.5 19v-4.5H19"/>
+    </svg>`,
+
+  bloat: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9.5 9.5 3 3M3 7.5V3h4.5M14.5 9.5 21 3M21 7.5V3h-4.5M9.5 14.5 3 21M3 16.5V21h4.5M14.5 14.5 21 21M21 16.5V21h-4.5"/>
+    </svg>`,
+
+  // Restore — what is bent, straight again
+  restore: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 5c3 0 3 3.5 6 3.5S12 2 15 2s3 3 6 3"/>
+      <path d="M12 10.5V17M9 14l3 3 3-3"/>
+      <path d="M3 21h18"/>
+    </svg>`,
+};
+
 export const selectionShapeLabels: Record<SelectionShape, string> = {
   rectangle: 'Rectangle',
   ellipse: 'Ellipse',
@@ -303,6 +353,7 @@ export const toolShortcuts: Record<ToolType, string> = {
   pencil: 'B',
   eraser: 'E',
   smudge: 'Z',
+  liquify: 'Shift+Z',
   line: 'L',
   rectangle: 'U',
   circle: 'C',
@@ -334,6 +385,7 @@ export const toolLabels: Record<ToolType, string> = {
   pencil: 'Pencil',
   eraser: 'Eraser',
   smudge: 'Smudge',
+  liquify: 'Liquify',
   line: 'Line',
   rectangle: 'Rectangle',
   circle: 'Circle',
@@ -364,7 +416,7 @@ export const CHILD_TOOL_SET: ReadonlySet<string> = new Set(CHILD_TOOLS);
  */
 export const TOOL_GROUPS: ToolType[][][] = [
   [['select'], ['move'], ['crop'], ['hand']],
-  [['pencil'], ['eraser'], ['smudge']],
+  [['pencil'], ['eraser'], ['smudge', 'liquify']],
   [[...SHAPE_TOOLS]],
   [['fill'], ['stamp'], ['text'], ['eyedropper']],
 ];

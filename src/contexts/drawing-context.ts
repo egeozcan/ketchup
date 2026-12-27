@@ -14,6 +14,7 @@ import type { Adjustment } from '../engine/adjustments.js';
 import type { Histogram } from '../engine/histogram.js';
 import type { Place } from '../engine/layer-tree.js';
 import type { SelectMode, SelectOptions } from '../tools/selection-options.js';
+import type { LiquifySettings } from '../tools/liquify-settings.js';
 import type { SmudgeSettings } from '../tools/smudge-settings.js';
 import type { ColourSettings } from '../utils/colour-settings.js';
 import type { GestureSettings } from '../utils/gesture-settings.js';
@@ -71,6 +72,8 @@ export interface DrawingContextValue {
   setFillTolerance: (tolerance: number) => void;
   /** Changes some of the Smudge tool's settings. */
   setSmudge: (change: Partial<SmudgeSettings>) => void;
+  /** The same of the Liquify tool's, which leaves open what has been bent so far. */
+  setLiquify: (change: Partial<LiquifySettings>) => void;
   /** Changes some of the select tool's settings. */
   setSelectOptions: (options: Partial<SelectOptions>) => void;
   setSelectMode: (mode: SelectMode) => void;

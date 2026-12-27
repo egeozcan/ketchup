@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { MaskCommand } from '../src/components/layer-commands.ts';
 import { isShown, stackTree } from '../src/engine/layer-tree.ts';
+import { LIQUIFY_WAYS } from '../src/engine/liquify.ts';
 import { Mask } from '../src/engine/mask.ts';
 import { Rng } from '../src/engine/rng.ts';
 import { renderStack } from '../src/engine/stack-renderer.ts';
@@ -54,6 +55,9 @@ it.each([1, 2, 3, 4])('a session of any kind (%i)', async seed => {
     },
     shape: () => drag('rectangle'),
     smudge: () => { s.ctx().setSmudge({ size: 6 + int(40), strength: 30 + int(71), finger: int(3) === 0, allLayers: int(3) === 0 }); drag('smudge'); },
+    liquify: () => { s.ctx().setLiquify({ way: pick(LIQUIFY_WAYS), size: 20 + int(100), strength: 30 + int(71) }); drag('liquify'); },
+    // What there may be left open of that.
+    open: () => [() => s.c._resetOpenWork(), () => s.c.cancelOpenWork(), () => { if (s.message() === 'Liquify called off') s.chip().press('Bring back'); }][int(3)](),
     fill: () => { s.tool('fill'); s.click(int(W), int(H)); s.canvas.finishPendingFill(); },
     select: () => s.canvas.setSelection(int(3) ? Mask.rect(W, H, { x: int(80), y: int(50), w: 10 + int(30), h: 10 + int(30) }) : null),
     lift: () => { s.tool('select'); s.canvas.enterTransformMode(); },
@@ -75,7 +79,7 @@ it.each([1, 2, 3, 4])('a session of any kind (%i)', async seed => {
     redo: () => s.canvas.redo(),
   };
   // (Often what makes a difference, seldom what ends it.)
-  const often = [...Object.keys(does), 'stroke', 'stroke', 'stroke', 'select', 'mask', 'mask', 'lift', 'place', 'turn'], done: string[] = [];
+  const often = [...Object.keys(does), 'stroke', 'stroke', 'stroke', 'liquify', 'liquify', 'open', 'undo', 'redo', 'select', 'mask', 'mask', 'lift', 'place', 'turn'], done: string[] = [];
   s.app._state = { ...s.app._state, useFill: true };
   for (let i = 0; i < 30; i++) {
     const what = pick(often);

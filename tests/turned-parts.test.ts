@@ -108,7 +108,20 @@ describe('a frame at an angle drawn in parts is the whole one', () => {
         s.drag('a stroke of four', [15, 15], [25, 18], [30, 28]);
         s.tool('smudge');
         s.drag('smudging with four', [15, 15], [35, 28], [30, 48]);
+        s.context().setLiquify({ way: 'pinch', size: 40, strength: 100 });
+        s.tool('liquify');
+        s.drag('pinching with four', [25, 25], [28, 25]);
         s.set({ symmetry: { ...s.app._state.symmetry, mode: 'none' } });
+        s.context().setLiquify({ way: 'push' });
+        s.drag('pushing', [40, 20], [58, 32], [52, 50]);
+        for (const [what, go] of [
+          ['one press undone', () => s.canvas.undo()], ['both undone', () => s.canvas.undo()], ['redone', () => s.canvas.redo()], ['reset', () => s.c._resetOpenWork()],
+          ['as it was reset from', () => s.canvas.undo()], ['called off', () => s.canvas.cancelOpenWork()], ['brought back', () => s.chip().press('Bring back')],
+          ['kept', () => s.canvas.acceptOpenWork()], ['undone as one step', () => s.canvas.undo()],
+        ] as [string, () => void][]) {
+          go();
+          s.frame(`bent, ${what}`);
+        }
         s.tool('rectangle');
         s.drag('a rectangle', [60, 20], [80, 35], [85, 50]);
         s.context().setGuides({ on: true, kind: 'isometric' });

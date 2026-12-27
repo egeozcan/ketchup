@@ -740,7 +740,7 @@ describe('app shortcuts and layer changes with a float', () => {
     expect(esc.preventDefault).toHaveBeenCalled();
   });
 
-  it('keeps a crop being set up when the page is hidden', () => {
+  it('keeps a crop being set up, and what a tool has left open, when the page is hidden', () => {
     const { app, canvas } = makeApp();
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
     try {
@@ -748,7 +748,7 @@ describe('app shortcuts and layer changes with a float', () => {
     } finally {
       hidden.mockRestore();
     }
-    expect(canvas.finishWork).toHaveBeenCalledWith({ keepCrop: true });
+    expect(canvas.finishWork).toHaveBeenCalledWith({ keepCrop: true, keepOpen: true });
   });
 
   it('keeps an Escape it uses (cancelling a crop) from also closing a host dialog', () => {

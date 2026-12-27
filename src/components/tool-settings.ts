@@ -18,11 +18,13 @@ import type { BrushTipMeta } from '../storage/types.js';
 import { StampStrokeEngine, tiltStretch } from '../engine/stamp-stroke.js';
 import { getStampThumbnailUrl, removeStampThumbnail } from '../utils/stamp-thumbnail-cache.js';
 import { MAX_STAMP_SIZE, MIN_STAMP_SIZE } from '../tools/stamp-size.js';
+import { LIQUIFY_WAYS, type LiquifyWay } from '../engine/liquify.js';
+import { MAX_LIQUIFY_SIZE, MIN_LIQUIFY_SIZE } from '../tools/liquify-settings.js';
 import { MAX_SMUDGE_SIZE, MIN_SMUDGE_SIZE } from '../tools/smudge-settings.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { CROP_RATIOS } from '../tools/crop.js';
 import { FONT_FAMILIES, MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
-import { copyIcon, familyOf, projectsIcon, toolIcons, toolLabels, toolShortcuts, trashIcon } from './tool-icons.js';
+import { copyIcon, familyOf, liquifyWayIcons, projectsIcon, toolIcons, toolLabels, toolShortcuts, trashIcon } from './tool-icons.js';
 import { askToDelete, projectCommands, shortcutOf, stateOf, type ProjectCommand, type ProjectCommandInfo } from './project-commands.js';
 import { usesSymmetry } from './symmetry-overlay.js';
 import { guideStyles, linesButton, renderGuideControls } from './guides-panel.js';
@@ -66,6 +68,15 @@ const PRESET_CATEGORIES: { id: BrushPreset['category']; label: string }[] = [
   { id: 'artistic', label: 'Artistic' },
   { id: 'effects', label: 'Effects' },
 ];
+
+const LIQUIFY_WAY_LABELS: Record<LiquifyWay, { label: string; title: string }> = {
+  push: { label: 'Push', title: 'Drag to push things along' },
+  'twirl-right': { label: 'Twirl right', title: 'Hold to turn things to the right, with Alt to the left' },
+  'twirl-left': { label: 'Twirl left', title: 'Hold to turn things to the left, with Alt to the right' },
+  pinch: { label: 'Pinch', title: 'Hold to draw things together, with Alt to blow them up' },
+  bloat: { label: 'Bloat', title: 'Hold to blow things up, with Alt to draw them together' },
+  restore: { label: 'Restore', title: 'Rub over what is bent to straighten it again' },
+};
 
 type SettingsPanel = 'color' | 'brush' | 'smudge' | 'symmetry' | 'selection';
 
@@ -1264,7 +1275,7 @@ export class ToolSettings extends LitElement {
 
     /* What there is to select with, or the numbers of a transform, need more room than other tools' settings. */
     @media (max-width: 1460px) {
-      :host(:not([mobile])) .tight .project-name-btn {
+      :host(:not([mobile])) :is(.tight, .close) .project-name-btn {
         max-width: 6.5rem;
       }
     }
@@ -1296,12 +1307,19 @@ export class ToolSettings extends LitElement {
       }
     }
 
+    /* So do Liquify's six ways, where the bar is at its narrowest. */
+    @media (max-width: 1060px) {
+      .liquify-ways ~ .panel-wrap .symmetry-trigger-label {
+        display: none;
+      }
+    }
+
     /* It takes the place of one small button. */
     :host(:not([mobile])) .mask-paint > input[type="range"] {
       width: 4rem;
     }
 
-    @media (max-width: 1180px) {
+    @media (max-width: 1210px) {
       .family .panel-trigger span {
         display: none;
       }
@@ -1614,6 +1632,7 @@ export class ToolSettings extends LitElement {
     const size = Number((e.target as HTMLInputElement).value), { activeTool } = this.ctx.state;
     if (activeTool === 'stamp') this.ctx.setStampSize(size);
     else if (activeTool === 'smudge') this.ctx.setSmudge({ size });
+    else if (activeTool === 'liquify') this.ctx.setLiquify({ size });
     else this.ctx.setBrushSize(size);
   }
 
@@ -3134,13 +3153,29 @@ export class ToolSettings extends LitElement {
       </div>`;
   }
 
-  private _renderSmudgeSlider(label: string, key: 'strength' | 'softness', min: number, title: string) {
-    const percent = this.ctx.state.smudge[key];
+  /** What a press does. */
+  private _renderLiquifyWays() {
+    const { way } = this.ctx.state.liquify;
+    return html`
+      <div class="select-group liquify-ways" role="group" aria-label="What a press does">
+        ${LIQUIFY_WAYS.map(one => {
+          const { label, title } = LIQUIFY_WAY_LABELS[one];
+          return html`
+            <button class="select-btn ${one === way ? 'active' : ''}" data-way=${one} title=${`${label}: ${title.charAt(0).toLowerCase()}${title.slice(1)}`}
+              aria-label=${label} aria-pressed=${one === way ? 'true' : 'false'} @click=${() => this.ctx.setLiquify({ way: one })}
+            >${liquifyWayIcons[one]}<span>${label}</span></button>`;
+        })}
+      </div>
+      <div class="separator"></div>`;
+  }
+
+  /** How strongly, and the like, a tool works on what is there. */
+  private _renderPercent(name: string, label: string, percent: number, min: number, title: string, set: (percent: number) => void) {
     return html`
       <div class="section">
         <label title=${title}>${label}</label>
-        <input type="range" min=${min} max="100" aria-label=${`Smudge ${label.toLowerCase()}`} .value=${String(percent)}
-          @input=${(e: Event) => this.ctx.setSmudge({ [key]: Number((e.target as HTMLInputElement).value) })} />
+        <input type="range" min=${min} max="100" aria-label=${name} .value=${String(percent)}
+          @input=${(e: Event) => set(Number((e.target as HTMLInputElement).value))} />
         <span class="size-value">${percent}%</span>
       </div>`;
   }
@@ -3156,7 +3191,7 @@ export class ToolSettings extends LitElement {
         </label>
       </div>`;
     return html`
-      ${this._renderSmudgeSlider('Softness', 'softness', 0, 'How gently it fades out towards its edge')}
+      ${this._renderPercent('Smudge softness', 'Softness', smudge.softness, 0, 'How gently it fades out towards its edge', softness => this.ctx.setSmudge({ softness }))}
       ${option('Tip of the brush', 'brushTip', 'Smudge with the shape of the chosen brush\u2019s tip in place of a round one')}
       ${option('Finger painting', 'finger', onMask ? 'Begin with the mask\u2019s paint on your finger' : 'Begin with the stroke colour on your finger')}
       ${option('All layers', 'allLayers', 'Pick up all that shows, and put it on this layer: to smudge on an empty layer above the drawing', onMask ? ' (not on a mask)' : '')}
@@ -3226,7 +3261,7 @@ export class ToolSettings extends LitElement {
     const name = this.ctx.currentProject?.name ?? 'Untitled';
     return html`
       ${this.ctx.embedded ? nothing : html`
-        <div class="section project-section ${this.ctx.state.activeTool === 'select' ? 'tight' : ''}">
+        <div class="section project-section ${({ select: 'tight', liquify: 'close' } as Partial<Record<ToolType, string>>)[this.ctx.state.activeTool] ?? ''}">
           <div class="project-dropdown-wrap">
             <button class="project-name-btn" aria-label=${`Project ${name}`} aria-expanded=${this._projectDropdownOpen} title=${name}
               @click=${this._toggleProjectDropdown} @keydown=${this._onProjectButtonKeydown}>
@@ -3289,7 +3324,7 @@ export class ToolSettings extends LitElement {
     if (!this._ctx.value) return html``;
 
     const state = this.ctx.state;
-    const { useFill, activeTool, stampImage, stampSize, brush, smudge } = state;
+    const { useFill, activeTool, stampImage, stampSize, brush, smudge, liquify } = state;
     const userPresets = this.ctx.userPresets ?? [];
     const knownPreset = BRUSH_PRESETS.find(p => p.id === state.activePreset)
       ?? userPresets.find(p => p.id === state.activePreset);
@@ -3319,7 +3354,8 @@ export class ToolSettings extends LitElement {
       return html`${isMobile ? nothing : this._renderDocumentMenus()}<view-controls place=${isMobile ? 'sheet' : 'bar'}></view-controls>`;
     }
     const size = toolSize(state), [min, max, sizeLabel] = activeTool === 'stamp' ? [MIN_STAMP_SIZE, MAX_STAMP_SIZE, 'Stamp size']
-      : activeTool === 'smudge' ? [MIN_SMUDGE_SIZE, MAX_SMUDGE_SIZE, 'Smudge size'] : [MIN_BRUSH_SIZE, MAX_BRUSH_SIZE, 'Brush size'];
+      : activeTool === 'smudge' ? [MIN_SMUDGE_SIZE, MAX_SMUDGE_SIZE, 'Smudge size']
+      : activeTool === 'liquify' ? [MIN_LIQUIFY_SIZE, MAX_LIQUIFY_SIZE, 'Liquify size'] : [MIN_BRUSH_SIZE, MAX_BRUSH_SIZE, 'Brush size'];
 
     return html`
       ${!isMobile ? html`
@@ -3347,7 +3383,9 @@ export class ToolSettings extends LitElement {
         <div class="separator"></div>
       ` : nothing}
 
-      ${activeTool !== 'eraser' && activeTool !== 'stamp' && (activeTool !== 'smudge' || smudge.finger) ? html`
+      ${activeTool === 'liquify' ? this._renderLiquifyWays() : nothing}
+
+      ${!['eraser', 'stamp', 'liquify'].includes(activeTool) && (activeTool !== 'smudge' || smudge.finger) ? html`
       ${onMask ? this._renderMaskPaint() : this._renderColour()}
 
       <div class="separator"></div>
@@ -3432,10 +3470,13 @@ export class ToolSettings extends LitElement {
       ` : nothing}
 
       ${activeTool === 'smudge' ? html`
-        ${this._renderSmudgeSlider('Strength', 'strength', 1, 'How far paint is pulled along: at 100% it never runs out')}
+        ${this._renderPercent('Smudge strength', 'Strength', smudge.strength, 1, 'How far paint is pulled along: at 100% it never runs out', strength => this.ctx.setSmudge({ strength }))}
         <div class="separator"></div>
         ${this._renderDetails('smudge', 'Smudge settings', () => this._renderSmudgeDetails())}
       ` : nothing}
+
+      ${activeTool === 'liquify' ? this._renderPercent(
+        'Liquify strength', 'Strength', liquify.strength, 1, 'How quickly things give way', strength => this.ctx.setLiquify({ strength })) : nothing}
 
       ${activeTool === 'eyedropper' ? html`
         <div class="section">

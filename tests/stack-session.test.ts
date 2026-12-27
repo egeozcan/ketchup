@@ -5,6 +5,7 @@ import { isShown, itemOf, stackTree } from '../src/engine/layer-tree.ts';
 import { newLayerMask } from '../src/engine/layer-mask.ts';
 import { Mask } from '../src/engine/mask.ts';
 import { ellipsePoints, rasterise } from '../src/engine/mask-ops.ts';
+import { LIQUIFY_WAYS } from '../src/engine/liquify.ts';
 import { Rng } from '../src/engine/rng.ts';
 import { renderStack } from '../src/engine/stack-renderer.ts';
 import { liveSource } from '../src/engine/stack-source.ts';
@@ -128,6 +129,21 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
       drag('smudge', 60);
       delete s.c._layDabs;
     },
+    liquify: () => {
+      // It stays open meanwhile, with an Undo of its own, and is at last recorded by whatever else is done.
+      const drags = () => {
+        s.ctx().setLiquify({ way: pick(LIQUIFY_WAYS), size: 20 + int(100), strength: 30 + int(71) });
+        drag('liquify', 60);
+      };
+      drags();
+      for (let i = int(4); i > 0; i--) {
+        [drags, drags, () => s.canvas.undo(), () => s.canvas.redo(), () => s.c._resetOpenWork(), () => {
+          s.c.cancelOpenWork();
+          if (int(3) && s.message() === 'Liquify called off') s.chip().press('Bring back');
+        }][int(6)]();
+      }
+      if (!int(3)) does[pick(['command', 'make', 'undo', 'select', 'stroke'])]();
+    },
     shape: () => drag(pick(['rectangle', 'rectangle', 'circle', 'line'])),
     fill: () => { s.tool('fill'); s.click(...place()); s.canvas.finishPendingFill(); },
     select: () => s.canvas.setSelection(int(4) ? Mask.rect(...size() as [number, number], { x: int(60), y: int(60), w: 5 + int(30), h: 5 + int(30) }) : null),
@@ -195,7 +211,7 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
     undo: () => { for (let i = int(4); i >= 0; i--) s.canvas.undo(); },
     redo: () => { for (let i = int(3); i >= 0; i--) s.canvas.redo(); },
   };
-  const often = [...Object.keys(does), 'make', 'make', 'order', 'order', 'stroke', 'stroke', 'stroke', 'smudge', 'smudge', 'choose', 'chooseMask', 'move', 'transform', 'adjust', 'opacity'];
+  const often = [...Object.keys(does), 'make', 'make', 'order', 'order', 'stroke', 'stroke', 'stroke', 'smudge', 'smudge', 'liquify', 'liquify', 'choose', 'chooseMask', 'move', 'transform', 'adjust', 'opacity'];
   const done: string[] = [], unseen: string[] = [];
   let sameAgain = 0;
   s.app._state = { ...s.app._state, useFill: true };

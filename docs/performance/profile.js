@@ -13,7 +13,7 @@ async (page) => {
     const errors = [];
     tab.on('pageerror', error => errors.push(error.message));
     if (!['storage', 'encoding', 'verify', 'verify2', 'journal', 'burst', 'noise', 'crop',
-      'floats', 'flush', 'switch', 'stored', 'release-save', 'stack-stored', 'files'].includes(group)) {
+      'floats', 'flush', 'switch', 'stored', 'release-save', 'stack-stored', 'files', 'liquify-stored'].includes(group)) {
       await tab.route(url, async route => {
         const response = await route.fetch();
         const html = (await response.text()).replace('<drawing-app ', '<drawing-app embedded ');
@@ -1745,21 +1745,28 @@ async (page) => {
           await action('save');
         }
       }
-    } else if (group === 'smudge') {
-      // 300 px over ten layers of 4096², beside the eraser at half that; with a kaleidoscope's copies too. Builds of before Smudge give the eraser only.
+    } else if (group === 'smudge' || group === 'liquify') {
+      // Over ten layers of 4096², beside the eraser at half the size that Smudge has; with a kaleidoscope's copies too. Builds of before each tool give the others only.
       await fixture(4096, 4096, 10);
       await tab.evaluate(() => { const c = document.querySelector('drawing-app').canvas; c.ctx.setActiveLayer(c.ctx.state.layers[4].id); });
-      for (const [name, tool, size, symmetry] of [
+      const cases = group === 'liquify' ? [
+        ['push-300', 'push', 300], ['push-500', 'push', 500], ['push-1000', 'push', 1000],
+        ['twirl-500', 'twirl-right', 500], ['twirl-1000', 'twirl-right', 1000], ['bloat-1000', 'bloat', 1000],
+        ['push-500-of-8', 'push', 500, { mode: 'kaleidoscope', slices: 4, mirrorSlices: true, guides: false }],
+      ] : [
         ['eraser-150', 'eraser', 150], ['smudge-150', 'smudge', 150], ['smudge-300', 'smudge', 300],
         ['smudge-300-of-8', 'smudge', 300, { mode: 'kaleidoscope', slices: 4, mirrorSlices: true, guides: false }],
         ['smudge-300-of-32', 'smudge', 300, { mode: 'kaleidoscope', slices: 16, mirrorSlices: true, guides: false }],
-      ]) for (let i = 0; i < 3; i++) {
-        const result = await tab.evaluate(async ([tool, size, symmetry]) => {
+      ];
+      for (const [name, does, size, symmetry] of cases) for (let i = 0; i < 3; i++) {
+        const result = await tab.evaluate(async ([does, size, symmetry]) => {
           const a = document.querySelector('drawing-app'), c = a.canvas, canvas = c.mainCanvas, box = canvas.getBoundingClientRect();
-          if (tool === 'smudge' && !c.ctx.setSmudge) return null;
+          const tool = does === 'smudge' || does === 'eraser' ? does : 'liquify';
+          if (tool === 'smudge' && !c.ctx.setSmudge || tool === 'liquify' && !c.ctx.setLiquify) return null;
           c.ctx.setSymmetry(symmetry ?? { mode: 'off' });
           c.ctx.setTool(tool);
           if (tool === 'smudge') c.ctx.setSmudge({ size, strength: 80, softness: 50 });
+          else if (tool === 'liquify') c.ctx.setLiquify({ way: does, size, strength: 80 });
           else c.ctx.setBrushSize(size);
           const frame = () => new Promise(r => requestAnimationFrame(r));
           for (let i = 0; i < 5; i++) await frame();
@@ -1790,13 +1797,51 @@ async (page) => {
           while (c.laysOn) await frame();
           const all = performance.now() - start;
           delete c._layDabs;
-          if (c.getHistory().at(-1)?.type !== 'patch') throw new Error('Nothing was painted');
+          if ((c.openStep ?? c.getHistory().at(-1))?.type !== 'patch') throw new Error('Nothing was painted');
           c.undo();
           gaps.sort((x, y) => x - y);
           return { press, frame: gaps[20], longestFrame: gaps.at(-1), dabs: Math.max(...dabs), up, all };
-        }, [tool, size, symmetry]);
+        }, [does, size, symmetry]);
         if (result && i) sample(name, result);
       }
+    } else if (group === 'liquify-stored') {
+      // Half of a page of 4096² bent and saved, then a press at one end of it, then Done.
+      await fixture(4096, 4096);
+      const bend = rows => tab.evaluate(async rows => {
+        const a = document.querySelector('drawing-app'), c = a.canvas;
+        if (!c.hasOpenWork) {
+          const ctx = a._state.layers[0].canvas.getContext('2d');
+          for (let i = 0; i < 4000; i++) {
+            ctx.fillStyle = 'hsl(' + i * 37 % 360 + ' 70% 55%)';
+            ctx.fillRect(i * 997 % 4096, i * 1663 % 4096, 40 + i % 90, 30 + i % 70);
+          }
+          c.setHistory([], -1);
+          c.ctx.setTool('liquify');
+          c.ctx.setLiquify({ way: 'push', size: 600, strength: 80 });
+        }
+        const canvas = c.mainCanvas, box = canvas.getBoundingClientRect(), { zoom, panX, panY } = c.getViewport();
+        canvas.setPointerCapture = canvas.releasePointerCapture = () => {};
+        const start = performance.now();
+        for (const [y, from, to] of rows) {
+          for (let x = from; x <= to; x += 60) {
+            canvas.dispatchEvent(new PointerEvent(x === from ? 'pointerdown' : 'pointermove', {
+              bubbles: true, composed: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: x === from ? 0 : -1, buttons: 1,
+              clientX: box.x + panX + x * zoom, clientY: box.y + panY + y * zoom, pressure: 0.5,
+            }));
+            await new Promise(requestAnimationFrame);
+          }
+          canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, composed: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 0 }));
+          while (c.laysOn) await new Promise(requestAnimationFrame);
+        }
+        const { parts = [] } = c.openStep;
+        return { wall: performance.now() - start, tiles: 1 + parts.length };
+      }, rows);
+      sample('bent/half', await bend([[300, 200, 3900], [800, 200, 3900], [1300, 200, 3900], [1800, 200, 3900]]));
+      sample('save/half', await action('save'));
+      sample('bent/one', await bend([[300, 300, 480]]));
+      sample('save/one', await action('save'));
+      await tab.evaluate(() => document.querySelector('drawing-app').canvas.acceptOpenWork());
+      sample('save/done', await action('save'));
     } else if (group === 'pool') {
       for (const [w, h] of [[4096, 256], [256, 4096], [256, 256]]) {
         await fixture(w, h);

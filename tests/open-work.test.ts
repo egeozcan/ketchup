@@ -1,0 +1,308 @@
+import { describe, expect, it, vi } from 'vitest';
+import { MAX_OPEN_BYTES, MAX_OPEN_STEPS, OpenSteps } from '../src/components/open-work.ts';
+import { collectBlobRefsFromEntry } from '../src/storage/project-service.ts';
+import { stateBlobRefs, type BlobRef } from '../src/storage/types.ts';
+import { storedEditor } from './editor.ts';
+import { makeLayer } from './helpers.ts';
+import { installLiquify, liquifyEditor, machine, paint, withLiquify, type LiquifyEditor, type Point } from './liquify-editor.ts';
+import { inHand } from './selection-editor.ts';
+import { drawing, stackEditor } from './stack-editor.ts';
+
+// What a tool leaves open, by the one of Liquify: how it is stored, and how it
+// ends.
+
+installLiquify();
+
+const ONE: Point[] = [[20, 20], [44, 26]], TWO: Point[] = [[24, 40], [50, 30]];
+
+/** The names of all blobs that a drawing has in storage, and of those that anything stored speaks of. */
+async function blobs({ backend, state, records }: Pick<LiquifyEditor, 'backend' | 'state' | 'records'>) {
+  const named = new Set<BlobRef>(stateBlobRefs(await state()));
+  for (const { entry } of await records()) collectBlobRefsFromEntry(entry, named);
+  // (A small picture's as well, if there was one.)
+  const there = [...(backend.blobs as unknown as { _blobs: Map<BlobRef, Blob> })._blobs.keys()], [project] = await backend.projects.list();
+  if (project.thumbnailRef) named.add(project.thumbnailRef);
+  return [there.sort(), [...named].sort()];
+}
+
+const leaves = (s: LiquifyEditor) => {
+  const e = new Event('beforeunload', { cancelable: true });
+  s.app._onBeforeUnload(e);
+  return !e.defaultPrevented;
+};
+
+describe('the states of open work', () => {
+  it('are the first and those of the last steps, as many as there is room for', () => {
+    const steps = new OpenSteps<number>(0, states => states.length), back = () => {
+      const seen = [steps.now];
+      for (; steps.last !== undefined; seen.push(steps.now)) steps.back();
+      return seen;
+    };
+    for (let i = 1; i <= 50; i++) steps.push(i);
+    const seen = back();
+    expect(seen).toHaveLength(MAX_OPEN_STEPS + 2);
+    expect([seen[0], seen.at(-2), seen.at(-1)]).toEqual([50, 10, 0]);
+    steps.forth();
+    steps.push(99);
+    expect([steps.next, back()]).toEqual([undefined, [99, 10, 0]]);
+    // However large they are, there are the last two and the first.
+    const large = new OpenSteps<number>(0, states => states.length * MAX_OPEN_BYTES / 2);
+    for (let i = 1; i <= 5; i++) large.push(i);
+    expect([large.last, large.now]).toEqual([4, 5]);
+    large.back();
+    expect(large.last).toBe(0);
+  });
+});
+
+describe('a drawing with open work', () => {
+  it('is stored after each press as Done would leave it, with nothing left behind', async () => {
+    const s = await liquifyEditor(), before = drawing(s);
+    const stored = async (steps: number) => {
+      await s.save();
+      const again = await s.reload(), [there, named] = await blobs(s);
+      expect(drawing(again)).toEqual(drawing(s));
+      expect(again.canvas.getHistory().length).toBe(steps);
+      expect(there).toEqual(named);
+      again.canvas.undo();
+      expect(drawing(again)).toEqual(before);
+    };
+    s.bend(ONE);
+    await stored(1);
+    s.bend(TWO);
+    await stored(1);
+    s.canvas.undo();
+    await stored(1);
+    s.reset();
+    await stored(0);
+    s.canvas.undo();
+    await stored(1);
+    s.cancel();
+    await stored(0);
+    // (Its pixels had been stored, and are gone from there.)
+    s.chip().press('Bring back');
+    await stored(1);
+    s.canvas.undo();
+    await stored(0);
+    s.canvas.redo();
+    s.keep();
+    await stored(1);
+    expect((await s.records()).map(({ entry }) => entry.type)).toEqual(['patch']);
+  });
+
+  it.each(['a layer', 'a mask'])('has nothing encoded by a save after Done that the one before had: %s', async on => {
+    const s = await liquifyEditor();
+    // (The small picture for the list of projects is made with each save that has a change.)
+    s.app._renderThumbnail = async () => null;
+    if (on === 'a mask') {
+      s.select(30, 10, 12, 60);
+      s.app._buildContextValue().layerCommand('add-mask');
+      s.set({ editMask: true, activeTool: 'liquify' });
+    }
+    await s.save();
+    s.bend(ONE);
+    expect(leaves(s)).toBe(false);
+    await s.save();
+    // Storage has it all, so there is nothing to ask about; nor is there once it is kept.
+    expect([s.app._hasUnsavedWork(), leaves(s), s.open()[0]]).toEqual([false, true, true]);
+    const put = vi.spyOn(s.backend.blobs, 'put'), steps = s.steps(), records = await s.records();
+    s.keep();
+    expect([s.steps(), s.app._hasUnsavedWork(), leaves(s)]).toEqual([steps + 1, false, true]);
+    await s.save();
+    expect(put).not.toHaveBeenCalled();
+    expect(await s.records()).toEqual(records);
+    expect(drawing(await s.reload())).toEqual(drawing(s));
+  });
+
+  it('has its own redo steps back in storage after Cancel', async () => {
+    const s = await liquifyEditor();
+    s.fill(60, 50, 20, 20, [10, 200, 90, 255]);
+    s.fill(80, 60, 20, 20, [200, 200, 90, 255]);
+    const after = drawing(s);
+    s.canvas.undo();
+    const before = drawing(s);
+    s.bend(ONE);
+    await s.save();
+    expect(await s.records()).toHaveLength(2);
+    s.cancel();
+    await s.save();
+    const again = await s.reload();
+    expect([again.canvas.getHistory().length, again.canvas.getHistoryIndex(), drawing(again)]).toEqual([2, 0, before]);
+    again.canvas.redo();
+    expect(drawing(again)).toEqual(after);
+  });
+
+  it('has only the pixels of a press encoded by the save after it, however much was bent before', async () => {
+    const size = 1100, make = () => {
+      const layer = makeLayer(size, size, { id: 'a', name: 'a' }), image = new ImageData(size, size), words = new Uint32Array(image.data.buffer);
+      for (let i = 0; i < words.length; i++) words[i] = 0xc0000000 | (i % size >> 3) * 0x030205 ^ (i / size >> 3) * 0x050103;
+      layer.canvas.getContext('2d')!.putImageData(image, 0, 0);
+      return layer;
+    };
+    const s = withLiquify(inHand(await storedEditor(() => [make()]), { tool: 'liquify', live: true }) as unknown as Awaited<ReturnType<typeof stackEditor>>, { size: 100 });
+    // (Compositing is looked at elsewhere.)
+    s.c.composite = s.c.scheduleComposite = vi.fn();
+    s.app._renderThumbnail = async () => null;
+    s.app._markDirty();
+    await s.save();
+    for (let i = 0; i < 4; i++) for (let k = 0; k < 4; k++) s.bend([[128 + i * 256, 128 + k * 256], [148 + i * 256, 138 + k * 256]]);
+    await s.save();
+    expect(s.canvas.openStep).toMatchObject({ type: 'patch', parts: { length: 15 } });
+    const put = vi.spyOn(s.backend.blobs, 'put');
+    s.bend([[900, 900], [910, 900]]);
+    await s.save();
+    // The pixels on the layer, and the tile as it is now: all others, and what there was before, have been stored.
+    expect(put).toHaveBeenCalledTimes(2);
+    const [there, named] = await blobs(s), again = await s.reload();
+    expect(there).toEqual(named);
+    expect(drawing(again)).toEqual(drawing(s));
+    s.cancel();
+    again.canvas.undo();
+    expect(drawing(again)).toEqual(drawing(s));
+  });
+
+  it('loses nothing by a save that failed', async () => {
+    const s = await liquifyEditor();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    s.bend(ONE);
+    await s.save();
+    const first = drawing(s);
+    s.bend(TWO);
+    for (const what of ['history', 'state'] as const) {
+      const fail = what === 'history' ? vi.spyOn(s.backend.history, 'updateEntries') : vi.spyOn(s.backend.state, 'save');
+      fail.mockRejectedValueOnce(new Error('full'));
+      await s.app._save(true);
+      expect(s.app._saveFailed).toBe(true);
+      expect(drawing(await s.reload())).toEqual(first);
+      expect(leaves(s)).toBe(false);
+    }
+    await s.save();
+    expect(drawing(await s.reload())).toEqual(drawing(s));
+    const [there, named] = await blobs(s);
+    expect(there).toEqual(named);
+  });
+
+  it('is saved with a press under way as it was before that', async () => {
+    const s = await liquifyEditor();
+    s.bend(ONE);
+    const one = drawing(s);
+    s.press(TWO);
+    paint();
+    await s.app._save(true);
+    expect([drawing(await s.reload()), s.c._openWork.isPressed]).toEqual([one, true]);
+    s.send('Up', ...TWO.at(-1)!);
+    await s.save();
+    expect(drawing(await s.reload())).toEqual(drawing(s));
+  });
+});
+
+describe('what only looks elsewhere', () => {
+  it.each([
+    ['hiding the page', s => {
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+      s.app._onVisibilityChange();
+      hidden.mockReturnValue(false);
+      s.app._onVisibilityChange();
+    }],
+    ['leaving it for the cache', s => s.app._onPageHide()],
+    ['being asked whether to leave', s => { leaves(s); }],
+    ['a host that saves', s => {
+      s.app.embedded = true;
+      s.app._requestSave();
+      s.app.embedded = false;
+    }],
+  ] as [string, (s: LiquifyEditor) => void][])('leaves it open with its presses, but for ending the one under way: %s', async (_, look) => {
+    const s = await liquifyEditor(), before = drawing(s), saved = vi.spyOn(s.app, '_save');
+    s.bend(ONE);
+    s.press(TWO);
+    paint();
+    look(s);
+    expect([s.c._openWork.isPressed, s.open(), s.steps()]).toEqual([false, [true, true, false], 0]);
+    await Promise.all(saved.mock.results.map(({ value }) => value));
+    await s.save();
+    const again = await s.reload();
+    expect([drawing(again), again.canvas.getHistory().length]).toEqual([drawing(s), 1]);
+    s.send('Up', ...TWO.at(-1)!);
+    s.canvas.undo();
+    s.canvas.undo();
+    expect([drawing(s), s.open()]).toEqual([before, [true, false, true]]);
+  });
+
+  it('cuts off what isn\'t laid yet of a press as the page goes away', async () => {
+    const s = await liquifyEditor(), whole = await liquifyEditor();
+    whole.bend(TWO);
+    machine.cost = 4;
+    s.press(TWO);
+    paint();
+    s.app._onPageHide();
+    machine.cost = 0;
+    expect([s.canvas.laysOn, s.open()]).toEqual([false, [true, true, false]]);
+    expect(drawing(s)).not.toEqual(drawing(whole));
+    await s.save();
+    expect(drawing(await s.reload())).toEqual(drawing(s));
+  });
+
+  it('gives a host the drawing as it is, and says by that whether it was modified since', async () => {
+    const s = await liquifyEditor(), { app } = s, flags: boolean[] = [];
+    app._markSaved();
+    app.addEventListener('modified-change', (e: CustomEvent) => flags.push(e.detail.modified));
+    s.bend(ONE);
+    expect(app.modified).toBe(true);
+    // Taken back in one way or another it is what it was.
+    s.canvas.undo();
+    expect(app.modified).toBe(false);
+    s.canvas.redo();
+    s.cancel();
+    expect(app.modified).toBe(false);
+    s.chip().press('Bring back');
+    expect(app.modified).toBe(true);
+    s.reset();
+    expect(app.modified).toBe(false);
+    s.canvas.undo();
+    // Saved with it: Done changes nothing, but calling it off does.
+    app.markSaved();
+    expect(app.modified).toBe(false);
+    s.bend(TWO);
+    expect(app.modified).toBe(true);
+    app.markSaved();
+    s.keep();
+    expect(app.modified).toBe(false);
+    s.bend(ONE);
+    app.markSaved();
+    s.cancel();
+    expect(app.modified).toBe(true);
+    s.chip().press('Bring back');
+    // (It is another step than the one that was saved, though with the same pixels.)
+    app.markSaved();
+    s.canvas.undo();
+    expect(app.modified).toBe(true);
+    expect(flags).toEqual([true, false, true, false, true, false, true, false, true, false, true, false, true, false, true]);
+  });
+});
+
+describe('what goes elsewhere', () => {
+  it.each([
+    ['another project', s => s.app._beginSwitch(1)],
+    ['an editor that is taken off its page', s => s.canvas.finishWork({ keepCrop: true })],
+    ['a lost lock', s => s.canvas.finishWork({ keepCrop: true, final: true })],
+    ['storage that is upgraded elsewhere', s => s.app._onStorageVersionChange()],
+  ] as [string, (s: LiquifyEditor) => unknown][])('has it kept as one step: %s', async (_, go) => {
+    const s = await liquifyEditor(), before = drawing(s);
+    s.app._storeBeforeLeaving = async () => s.save();
+    s.bend(ONE);
+    s.press(TWO);
+    await go(s);
+    await s.app._storeBeforeLeaving();
+    expect([s.c._openWork, s.canvas.openStep, s.types()]).toEqual([null, null, ['patch']]);
+    const again = await s.reload();
+    expect([drawing(again), again.canvas.getHistory().length]).toEqual([drawing(s), 1]);
+    again.canvas.undo();
+    expect(drawing(again)).toEqual(before);
+  });
+
+  it('drops it where another document is shown', async () => {
+    const s = await liquifyEditor();
+    s.bend(ONE);
+    s.canvas.setHistory([], -1);
+    expect([s.c._openWork, s.canvas.openStep, s.steps()]).toEqual([null, null, 0]);
+  });
+});

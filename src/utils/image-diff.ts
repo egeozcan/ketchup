@@ -58,7 +58,6 @@ export function unionRect(a: PixelRect, b: PixelRect): PixelRect {
   return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
 }
 
-/** What two rectangles share, or null if that is nothing. */
 /** `rects` with those made one that together take no more room as one, as where they touch or overlap. */
 export function joined(rects: readonly PixelRect[]): PixelRect[] {
   const apart: PixelRect[] = [];
@@ -74,6 +73,7 @@ export function joined(rects: readonly PixelRect[]): PixelRect[] {
   return apart;
 }
 
+/** What two rectangles share, or null if that is nothing. */
 export function intersectRect(a: PixelRect, b: PixelRect): PixelRect | null {
   const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
   const w = Math.min(a.x + a.w, b.x + b.w) - x, h = Math.min(a.y + a.h, b.y + b.h) - y;
