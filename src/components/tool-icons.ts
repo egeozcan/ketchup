@@ -1,5 +1,5 @@
 import { svg } from 'lit';
-import type { ToolType } from '../types.js';
+import { SHAPE_TOOLS, type ToolType } from '../types.js';
 import type { SelectionShape } from '../tools/selection-options.js';
 
 /**
@@ -36,6 +36,13 @@ export const toolIcons: Record<ToolType, ReturnType<typeof svg>> = {
       <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/>
       <path d="M22 21H7"/>
       <path d="m5 11 9 9"/>
+    </svg>`,
+
+  // Smudge — a finger, and what it leaves behind as it goes along
+  smudge: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M11 14.7V4.5a2 2 0 0 1 4 0V11l3.9.9a2.8 2.8 0 0 1 2.1 2.7V16a6 6 0 0 1-6 6h-.5a6 6 0 0 1-4.5-2L7 16.5a1.8 1.8 0 0 1 2.7-2.4z"/>
+      <path d="M2 3.5h5M3.5 8h3.5"/>
     </svg>`,
 
   // Line — diagonal line
@@ -288,12 +295,14 @@ export const actionIcons = {
     </svg>`,
 };
 
+/** A second tool of a family has its first one's with Shift, written `Shift+Z`. */
 export const toolShortcuts: Record<ToolType, string> = {
   select: 'V',
   move: 'M',
   hand: 'H',
   pencil: 'B',
   eraser: 'E',
+  smudge: 'Z',
   line: 'L',
   rectangle: 'U',
   circle: 'C',
@@ -312,11 +321,11 @@ export const toolShortcuts: Record<ToolType, string> = {
 };
 
 const shortcutToTool = new Map<string, ToolType>(
-  (Object.entries(toolShortcuts) as [ToolType, string][]).map(([tool, key]) => [key.toLowerCase(), tool]),
+  (Object.entries(toolShortcuts) as [ToolType, string][]).map(([tool, key]) => [key, tool]),
 );
 
-export function toolForShortcut(key: string): ToolType | undefined {
-  return shortcutToTool.get(key.toLowerCase());
+export function toolForShortcut(key: string, shift = false): ToolType | undefined {
+  return shortcutToTool.get((shift ? 'Shift+' : '') + key.toUpperCase());
 }
 
 export const toolLabels: Record<ToolType, string> = {
@@ -324,6 +333,7 @@ export const toolLabels: Record<ToolType, string> = {
   move: 'Move',
   pencil: 'Pencil',
   eraser: 'Eraser',
+  smudge: 'Smudge',
   line: 'Line',
   rectangle: 'Rectangle',
   circle: 'Circle',
@@ -345,3 +355,22 @@ export const toolLabels: Record<ToolType, string> = {
 /** Tools available in child mode — single source of truth. */
 export const CHILD_TOOLS: readonly ToolType[] = ['pencil', 'eraser', 'rectangle', 'circle', 'triangle', 'fill'] as const;
 export const CHILD_TOOL_SET: ReadonlySet<string> = new Set(CHILD_TOOLS);
+
+/**
+ * The tools in the order of the rail and of the phone's bar, group by group,
+ * and in those by families: tools that are variations of one another share a
+ * button of the rail, which has the one used last, and are chosen between in
+ * the bar. In the phone's sheet each has a button of its own.
+ */
+export const TOOL_GROUPS: ToolType[][][] = [
+  [['select'], ['move'], ['crop'], ['hand']],
+  [['pencil'], ['eraser'], ['smudge']],
+  [[...SHAPE_TOOLS]],
+  [['fill'], ['stamp'], ['text'], ['eyedropper']],
+];
+
+/** All that a tool shares its button with, itself too. */
+export const familyOf = (tool: ToolType): readonly ToolType[] => TOOL_GROUPS.flat().find(family => family.includes(tool))!;
+
+/** What such a button says: "Smudge (Z), Liquify (Shift+Z)". */
+export const familyTitle = (family: readonly ToolType[]): string => family.map(tool => `${toolLabels[tool]} (${toolShortcuts[tool]})`).join(', ');

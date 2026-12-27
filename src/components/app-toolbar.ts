@@ -3,10 +3,10 @@ import { customElement, state } from 'lit/decorators.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
 import type { ToolType } from '../types.js';
-import { toolIcons, selectionShapeIcons, toolLabels, toolShortcuts, actionIcons, CHILD_TOOLS, shapesIcon, trashIcon } from './tool-icons.js';
+import { TOOL_GROUPS, familyOf, familyTitle, toolIcons, selectionShapeIcons, toolLabels, actionIcons, CHILD_TOOLS, shapesIcon, trashIcon } from './tool-icons.js';
 import { askToDelete, projectCommands, stateOf, type ProjectCommand, type ProjectCommandInfo } from './project-commands.js';
 import { MOD_KEY } from '../utils/platform.js';
-import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
+import { isShapeTool } from '../tools/shapes.js';
 import { editedMask } from '../engine/layer-mask.js';
 import { paintPlace } from '../engine/layer-tree.js';
 import { IMAGE_COMMANDS, titleOf } from './image-commands.js';
@@ -17,14 +17,9 @@ import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
 import { guideIcons, guideNames, guidesInUse, guidesOf } from './guides-panel.js';
 import { butterflyIcon, symmetryIcons, symmetryInUse, symmetryLabels, symmetryOf } from './symmetry-panel.js';
 
-const shapeToolGroup: ToolType[] = [...SHAPE_TOOLS];
-
-const toolGroups: ToolType[][] = [
-  ['select', 'move', 'crop', 'hand'],
-  ['pencil', 'eraser'],
-  shapeToolGroup,
-  ['fill', 'stamp', 'text', 'eyedropper'],
-];
+/** All tools of each group, as the phone's sheet has them. */
+const groupTools = (): ToolType[][] => TOOL_GROUPS.map(group => group.flat());
+const groupOf = (tool: ToolType): number => groupTools().findIndex(tools => tools.includes(tool));
 
 /** Bright, kid-friendly color palette with accessible names */
 const childColors: { hex: string; name: string }[] = [
@@ -102,10 +97,36 @@ export class AppToolbar extends LitElement {
 
     /* A usual laptop's height still shows every tool. */
     @media (max-height: 840px) {
+      .tools {
+        gap: 2px;
+      }
+
       .tools .separator,
       :host(:not([mobile])) .action-group .separator {
         margin-block: 1px;
       }
+    }
+
+    /* A finger needs the rest, and has the rail scroll by a button instead. */
+    @media (max-height: 840px) and (pointer: fine) {
+      :host(:not([mobile])) button {
+        height: 40px;
+        padding-block: 8px;
+      }
+    }
+
+    /* That other tools share its button. */
+    .family {
+      position: relative;
+    }
+
+    .family::after {
+      content: '';
+      position: absolute;
+      right: 4px;
+      bottom: 4px;
+      border: 3px solid;
+      border-color: transparent currentColor currentColor transparent;
     }
 
     /* More tools that way: the edge fades, under an arrow. */
@@ -578,6 +599,7 @@ export class AppToolbar extends LitElement {
   @state() private _popoverGroup: number | null = null;
   @state() private _isFullscreen = false;
   private _lastToolPerGroup = new Map<number, ToolType>();
+  private _lastOfFamily = new Map<readonly ToolType[], ToolType>();
 
   private _ctx = new ContextConsumer(this, {
     context: drawingContext,
@@ -645,7 +667,7 @@ export class AppToolbar extends LitElement {
       focusEditor(this);
       return true;
     }
-    this._popoverGroup = toolGroups.findIndex(group => group.includes(this.ctx.state.activeTool));
+    this._popoverGroup = groupOf(this.ctx.state.activeTool);
     // One sheet at a time.
     if (this.ctx.state.layersPanelOpen) this.ctx.toggleLayersPanel();
     void this.updateComplete.then(async () => {
@@ -660,10 +682,8 @@ export class AppToolbar extends LitElement {
     this.toggleAttribute('child-mode', this.ctx?.state?.childMode ?? false);
     const activeTool = this.ctx?.state?.activeTool;
     if (activeTool) {
-      const groupIndex = toolGroups.findIndex(g => g.includes(activeTool));
-      if (groupIndex !== -1) {
-        this._lastToolPerGroup.set(groupIndex, activeTool);
-      }
+      this._lastToolPerGroup.set(groupOf(activeTool), activeTool);
+      this._lastOfFamily.set(familyOf(activeTool), activeTool);
     }
     if (this.ctx?.state?.layersPanelOpen && this._popoverGroup !== null) {
       this._popoverGroup = null;
@@ -711,42 +731,10 @@ export class AppToolbar extends LitElement {
 
     return html`
       <div class="rail"><div class="tools" @scroll=${this._updateRail}>
-      ${toolGroups.map(
-        (group, i) => html`
+      ${TOOL_GROUPS.map((group, i) => html`
           ${i > 0 ? html`<div class="separator"></div>` : ''}
-          <div class="group">
-            ${group === shapeToolGroup
-              ? html`
-                <button
-                  class=${isShapeTool(activeTool) ? 'active' : ''}
-                  title="Shapes (U)"
-                  aria-label="Shapes"
-                  aria-pressed=${isShapeTool(activeTool)}
-                  @click=${() => this._selectTool(
-                    isShapeTool(activeTool)
-                      ? activeTool
-                      : this._lastToolPerGroup.get(i) ?? SHAPE_TOOLS[0],
-                  )}
-                >
-                  ${shapesIcon}
-                </button>
-              `
-              : group.map(
-              (tool) => html`
-                <button
-                  class=${activeTool === tool ? 'active' : ''}
-                  title=${`${toolLabels[tool]} (${toolShortcuts[tool]})`}
-                  aria-label=${toolLabels[tool]}
-                  aria-pressed=${activeTool === tool}
-                  @click=${() => this._selectTool(tool)}
-                >
-                  ${this._toolIcon(tool)}
-                </button>
-              `,
-            )}
-          </div>
-        `,
-      )}
+          <div class="group">${group.map(family => this._renderFamily(family, activeTool))}</div>
+        `)}
       </div></div>
 
       <div class="action-group">
@@ -779,6 +767,19 @@ export class AppToolbar extends LitElement {
         </button>
       </div>
     `;
+  }
+
+  /** The button of a tool, or of several that share it: it has the one used last, which a press chooses. */
+  private _renderFamily(family: readonly ToolType[], activeTool: ToolType) {
+    const isActive = family.includes(activeTool), last = this._lastOfFamily.get(family) ?? family[0], isShapes = isShapeTool(last);
+    return html`
+      <button
+        class="${isActive ? 'active' : ''} ${family.length > 1 && !isShapes ? 'family' : ''}"
+        title=${isShapes ? 'Shapes (U)' : familyTitle(family)}
+        aria-label=${isShapes ? 'Shapes' : family.map(tool => toolLabels[tool]).join(', ')}
+        aria-pressed=${isActive}
+        @click=${() => this._selectTool(last)}
+      >${isShapes ? shapesIcon : this._toolIcon(last)}</button>`;
   }
 
   private _closestChildSize(brushSize: number): number {
@@ -913,11 +914,11 @@ export class AppToolbar extends LitElement {
       <div class="separator"></div>
 
       <!-- Tool groups: show one representative button per group -->
-      ${toolGroups.map((group, i) => {
+      ${groupTools().map((group, i) => {
         const activeToolInGroup = group.find(t => t === activeTool);
         const displayTool = activeToolInGroup ?? group[0];
         const isActiveGroup = group.includes(activeTool);
-        const isShapeGroup = group === shapeToolGroup;
+        const isShapeGroup = isShapeTool(group[0]);
         const mirrored = isActiveGroup && symmetryInUse(this.ctx);
         const mode = symmetryOf(this.ctx).mode;
         const guided = isActiveGroup && guidesInUse(this.ctx), { kind } = guidesOf(this.ctx);
@@ -1028,8 +1029,8 @@ export class AppToolbar extends LitElement {
     if (this._popoverGroup === -1) {
       return html`
         <button class="menu-btn" @click=${() => {
-          const groupIndex = toolGroups.findIndex(group => group.includes(activeTool));
-          if (groupIndex !== -1) this._onMobileToolTap(toolGroups[groupIndex], groupIndex);
+          const groupIndex = groupOf(activeTool);
+          this._onMobileToolTap(groupTools()[groupIndex], groupIndex);
         }}>Tool settings</button>
         <div class="popover-divider"></div>
         <span class="popover-label" id="view-label">View</span>
@@ -1081,11 +1082,11 @@ export class AppToolbar extends LitElement {
       `;
     }
 
-    const group = toolGroups[this._popoverGroup!];
+    const group = groupTools()[this._popoverGroup!];
     if (!group) return html``;
 
     return html`
-      ${group.length > 1 && group !== shapeToolGroup ? html`
+      ${group.length > 1 && !isShapeTool(group[0]) ? html`
         <div class="sub-tools">
           ${group.map(tool => html`
             <button

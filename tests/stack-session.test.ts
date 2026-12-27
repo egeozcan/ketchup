@@ -120,6 +120,14 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
       s.ctx().setSymmetry({ mode: 'off' });
       stroke(s, place(), place());
     },
+    smudge: () => {
+      s.ctx().setSmudge({ size: 6 + int(40), strength: 30 + int(71), softness: int(101), finger: int(3) === 0, allLayers: int(3) === 0 });
+      // Mostly it takes long, and is done as the next thing comes.
+      const lay = s.c._layDabs.bind(s.c);
+      if (int(4)) s.c._layDabs = (ms: number) => lay(ms === Infinity ? ms : 0);
+      drag('smudge', 60);
+      delete s.c._layDabs;
+    },
     shape: () => drag(pick(['rectangle', 'rectangle', 'circle', 'line'])),
     fill: () => { s.tool('fill'); s.click(...place()); s.canvas.finishPendingFill(); },
     select: () => s.canvas.setSelection(int(4) ? Mask.rect(...size() as [number, number], { x: int(60), y: int(60), w: 5 + int(30), h: 5 + int(30) }) : null),
@@ -187,7 +195,7 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
     undo: () => { for (let i = int(4); i >= 0; i--) s.canvas.undo(); },
     redo: () => { for (let i = int(3); i >= 0; i--) s.canvas.redo(); },
   };
-  const often = [...Object.keys(does), 'make', 'make', 'order', 'order', 'stroke', 'stroke', 'stroke', 'choose', 'chooseMask', 'move', 'transform', 'adjust', 'opacity'];
+  const often = [...Object.keys(does), 'make', 'make', 'order', 'order', 'stroke', 'stroke', 'stroke', 'smudge', 'smudge', 'choose', 'chooseMask', 'move', 'transform', 'adjust', 'opacity'];
   const done: string[] = [], unseen: string[] = [];
   let sameAgain = 0;
   s.app._state = { ...s.app._state, useFill: true };

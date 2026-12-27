@@ -18,10 +18,11 @@ import type { BrushTipMeta } from '../storage/types.js';
 import { StampStrokeEngine, tiltStretch } from '../engine/stamp-stroke.js';
 import { getStampThumbnailUrl, removeStampThumbnail } from '../utils/stamp-thumbnail-cache.js';
 import { MAX_STAMP_SIZE, MIN_STAMP_SIZE } from '../tools/stamp-size.js';
+import { MAX_SMUDGE_SIZE, MIN_SMUDGE_SIZE } from '../tools/smudge-settings.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { CROP_RATIOS } from '../tools/crop.js';
 import { FONT_FAMILIES, MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
-import { copyIcon, projectsIcon, toolIcons, toolLabels, toolShortcuts, trashIcon } from './tool-icons.js';
+import { copyIcon, familyOf, projectsIcon, toolIcons, toolLabels, toolShortcuts, trashIcon } from './tool-icons.js';
 import { askToDelete, projectCommands, shortcutOf, stateOf, type ProjectCommand, type ProjectCommandInfo } from './project-commands.js';
 import { usesSymmetry } from './symmetry-overlay.js';
 import { guideStyles, linesButton, renderGuideControls } from './guides-panel.js';
@@ -36,6 +37,7 @@ import { markDismissingPress } from '../utils/dismissing-press.js';
 import { moveInMenu } from '../utils/menu-keys.js';
 import { openPalette } from '../utils/palettes.js';
 import { roomBelow, visiblePart } from '../utils/room-below.js';
+import { toolSize } from '../utils/tool-settings-record.js';
 import { hasColour } from './color-picker.js';
 import type { ColourUse } from './colour-pick.js';
 import './colour-swatches.js';
@@ -65,7 +67,7 @@ const PRESET_CATEGORIES: { id: BrushPreset['category']; label: string }[] = [
   { id: 'effects', label: 'Effects' },
 ];
 
-type SettingsPanel = 'color' | 'brush' | 'symmetry' | 'selection';
+type SettingsPanel = 'color' | 'brush' | 'smudge' | 'symmetry' | 'selection';
 
 type BrushPage = 'stroke' | 'tip' | 'stylus' | 'shape' | 'scatter' | 'color' | 'texture' | 'ink';
 
@@ -1109,6 +1111,39 @@ export class ToolSettings extends LitElement {
       width: 34rem;
     }
 
+    .smudge-panel {
+      width: 20rem;
+    }
+
+    .family {
+      gap: 0;
+    }
+
+    .family .panel-trigger svg {
+      width: 1.125rem;
+      height: 1.125rem;
+    }
+
+    .family .panel-trigger:first-child {
+      border-radius: 0.375rem 0 0 0.375rem;
+    }
+
+    .family .panel-trigger:not(:first-child) {
+      margin-left: -1px;
+      border-radius: 0;
+    }
+
+    .family .panel-trigger:last-child {
+      border-radius: 0 0.375rem 0.375rem 0;
+    }
+
+    .family [aria-checked="true"] {
+      position: relative;
+      border-color: #5b8cf7;
+      background: #5b8cf7;
+      color: #fff;
+    }
+
     .panel-heading {
       color: #999;
       font-size: 0.6875rem;
@@ -1264,6 +1299,12 @@ export class ToolSettings extends LitElement {
     /* It takes the place of one small button. */
     :host(:not([mobile])) .mask-paint > input[type="range"] {
       width: 4rem;
+    }
+
+    @media (max-width: 1180px) {
+      .family .panel-trigger span {
+        display: none;
+      }
     }
 
     @media (max-width: 1160px) {
@@ -1569,12 +1610,11 @@ export class ToolSettings extends LitElement {
     if (!hasTwoColours(state)) this._colourOf = 'stroke';
   }
 
-  private _onBrushSize(e: Event) {
-    this.ctx.setBrushSize(Number((e.target as HTMLInputElement).value));
-  }
-
-  private _onStampSize(e: Event) {
-    this.ctx.setStampSize(Number((e.target as HTMLInputElement).value));
+  private _onSize(e: Event) {
+    const size = Number((e.target as HTMLInputElement).value), { activeTool } = this.ctx.state;
+    if (activeTool === 'stamp') this.ctx.setStampSize(size);
+    else if (activeTool === 'smudge') this.ctx.setSmudge({ size });
+    else this.ctx.setBrushSize(size);
   }
 
   private _onFillTolerance(e: Event) {
@@ -2064,6 +2104,7 @@ export class ToolSettings extends LitElement {
     if (panel === 'symmetry') return usesSymmetry(tool);
     if (panel === 'selection') return tool === 'select' && !ctx.transformActive;
     if (panel === 'brush') return tool === 'pencil' || tool === 'eraser';
+    if (panel === 'smudge') return tool === 'smudge';
     return hasColour(ctx.state);
   }
 
@@ -2731,7 +2772,7 @@ export class ToolSettings extends LitElement {
    * row; the mobile sheet shows them inline, with the tabs in a strip.
    */
   private _renderBrushDetails() {
-    const { brush, activeTool, stabilizer, childMode } = this.ctx.state;
+    const { brush, activeTool, childMode } = this.ctx.state;
     const tipCapabilities = getTipCapabilities(brush.tip.shape);
     const tipDefaults = getDefaultTipDescriptor(brush.tip.shape);
     const speedControl = (label: string, key: keyof BrushDynamics, hint: string) => {
@@ -2841,12 +2882,7 @@ export class ToolSettings extends LitElement {
         <span class="size-value">${Math.round(brush.airbrushRate)}/s</span>
       </div>
       ` : nothing}
-      <div class="section">
-        <label title="Steadies the line: it trails the pointer, more so the higher this is.">Stabilizer</label>
-        <input type="range" min="0" max="100" aria-label="Stabilizer" .value=${String(Math.round(stabilizer))}
-          @input=${(e: Event) => this.ctx.setStabilizer(Number((e.target as HTMLInputElement).value))} />
-        <span class="size-value">${Math.round(stabilizer)}%</span>
-      </div>
+      ${this._renderStabilizer()}
       ${childMode ? nothing : html`
       <div class="section">
         <label class="checkbox-label" title="Hold still at the end of a stroke, and a line, circle, rectangle or the like becomes a clean one. For this browser, whatever the brush.">
@@ -3086,6 +3122,95 @@ export class ToolSettings extends LitElement {
     `;
   }
 
+  /** One for all tools that follow the pointer. */
+  private _renderStabilizer() {
+    const percent = Math.round(this.ctx.state.stabilizer);
+    return html`
+      <div class="section">
+        <label title="Steadies the line: it trails the pointer, more so the higher this is.">Stabilizer</label>
+        <input type="range" min="0" max="100" aria-label="Stabilizer" .value=${String(percent)}
+          @input=${(e: Event) => this.ctx.setStabilizer(Number((e.target as HTMLInputElement).value))} />
+        <span class="size-value">${percent}%</span>
+      </div>`;
+  }
+
+  private _renderSmudgeSlider(label: string, key: 'strength' | 'softness', min: number, title: string) {
+    const percent = this.ctx.state.smudge[key];
+    return html`
+      <div class="section">
+        <label title=${title}>${label}</label>
+        <input type="range" min=${min} max="100" aria-label=${`Smudge ${label.toLowerCase()}`} .value=${String(percent)}
+          @input=${(e: Event) => this.ctx.setSmudge({ [key]: Number((e.target as HTMLInputElement).value) })} />
+        <span class="size-value">${percent}%</span>
+      </div>`;
+  }
+
+  /** What of the Smudge tool isn't in the bar. */
+  private _renderSmudgeDetails() {
+    const { smudge } = this.ctx.state, onMask = editedMask(this.ctx.state) !== null;
+    const option = (label: string, key: 'brushTip' | 'finger' | 'allLayers', title: string, note = '') => html`
+      <div class="section">
+        <label class="checkbox-label" title=${title}>
+          <input type="checkbox" .checked=${smudge[key]} @change=${(e: Event) => this.ctx.setSmudge({ [key]: (e.target as HTMLInputElement).checked })} />
+          ${label}${note}
+        </label>
+      </div>`;
+    return html`
+      ${this._renderSmudgeSlider('Softness', 'softness', 0, 'How gently it fades out towards its edge')}
+      ${option('Tip of the brush', 'brushTip', 'Smudge with the shape of the chosen brush\u2019s tip in place of a round one')}
+      ${option('Finger painting', 'finger', onMask ? 'Begin with the mask\u2019s paint on your finger' : 'Begin with the stroke colour on your finger')}
+      ${option('All layers', 'allLayers', 'Pick up all that shows, and put it on this layer: to smudge on an empty layer above the drawing', onMask ? ' (not on a mask)' : '')}
+      ${this._renderStabilizer()}`;
+  }
+
+  /** What there isn't room for in the bar: in a panel behind a button, or on a phone straight in the sheet. */
+  private _renderDetails(panel: 'brush' | 'smudge', title: string, details: () => unknown) {
+    if (this.ctx.isMobile) return details();
+    const isOpen = this._openPanel === panel;
+    return html`
+      <div class="section panel-wrap" data-panel=${panel} @focusout=${this._onPanelFocusOut}>
+        <button
+          class="panel-trigger ${isOpen ? 'open' : ''}"
+          title=${title}
+          aria-label=${title}
+          aria-haspopup="dialog"
+          aria-controls=${`${panel}-panel`}
+          aria-expanded=${isOpen ? 'true' : 'false'}
+          @click=${() => this._togglePanel(panel)}
+        >
+          ${slidersIcon}
+          <span class="brush-trigger-label">${title}</span>
+          <span class="chevron">&#9660;</span>
+        </button>
+        ${isOpen ? html`
+          <div id=${`${panel}-panel`} class="settings-panel brush-panel ${panel}-panel" role="dialog" tabindex="-1" aria-label=${title}>${details()}</div>
+        ` : nothing}
+      </div>`;
+  }
+
+  /** Between the tools that share a button of the rail. (On a phone each has its own in the sheet, and shapes have their picker.) */
+  private _renderFamily(tool: ToolType) {
+    const family = familyOf(tool);
+    if (this.ctx.isMobile || family.length < 2 || isShapeTool(tool)) return nothing;
+    return html`
+      <div class="section family" role="radiogroup" aria-label="Tool" @keydown=${(e: KeyboardEvent) => this._onFamilyKey(e, family)}>
+        ${family.map(one => html`
+          <button class="panel-trigger" role="radio" aria-checked=${one === tool ? 'true' : 'false'} tabindex=${one === tool ? 0 : -1}
+            title=${`${toolLabels[one]} (${toolShortcuts[one]})`} aria-label=${toolLabels[one]} @click=${() => this.ctx.setTool(one)}
+          >${toolIcons[one]}<span>${toolLabels[one]}</span></button>`)}
+      </div>
+      <div class="separator"></div>`;
+  }
+
+  private _onFamilyKey(e: KeyboardEvent, family: readonly ToolType[]) {
+    const step = ({ ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 } as Record<string, number>)[e.key];
+    if (step === undefined) return;
+    e.preventDefault();
+    const next = (family.indexOf(this.ctx.state.activeTool) + step + family.length) % family.length;
+    this.ctx.setTool(family[next]);
+    (e.currentTarget as HTMLElement).querySelectorAll('button')[next].focus();
+  }
+
   private _renderProjectCommand(command: ProjectCommandInfo) {
     const state = stateOf(command, this.ctx);
     return html`
@@ -3164,7 +3289,7 @@ export class ToolSettings extends LitElement {
     if (!this._ctx.value) return html``;
 
     const state = this.ctx.state;
-    const { useFill, activeTool, stampImage, stampSize, brush } = state;
+    const { useFill, activeTool, stampImage, stampSize, brush, smudge } = state;
     const userPresets = this.ctx.userPresets ?? [];
     const knownPreset = BRUSH_PRESETS.find(p => p.id === state.activePreset)
       ?? userPresets.find(p => p.id === state.activePreset);
@@ -3193,12 +3318,15 @@ export class ToolSettings extends LitElement {
     if (activeTool === 'hand') {
       return html`${isMobile ? nothing : this._renderDocumentMenus()}<view-controls place=${isMobile ? 'sheet' : 'bar'}></view-controls>`;
     }
-    const brushSize = brush.size;
+    const size = toolSize(state), [min, max, sizeLabel] = activeTool === 'stamp' ? [MIN_STAMP_SIZE, MAX_STAMP_SIZE, 'Stamp size']
+      : activeTool === 'smudge' ? [MIN_SMUDGE_SIZE, MAX_SMUDGE_SIZE, 'Smudge size'] : [MIN_BRUSH_SIZE, MAX_BRUSH_SIZE, 'Brush size'];
 
     return html`
       ${!isMobile ? html`
         ${this._renderDocumentMenus()}
       ` : ''}
+
+      ${this._renderFamily(activeTool)}
 
       ${isShapeTool(activeTool) ? html`
         <div class="section">
@@ -3219,7 +3347,7 @@ export class ToolSettings extends LitElement {
         <div class="separator"></div>
       ` : nothing}
 
-      ${activeTool !== 'eraser' && activeTool !== 'stamp' ? html`
+      ${activeTool !== 'eraser' && activeTool !== 'stamp' && (activeTool !== 'smudge' || smudge.finger) ? html`
       ${onMask ? this._renderMaskPaint() : this._renderColour()}
 
       <div class="separator"></div>
@@ -3246,11 +3374,11 @@ export class ToolSettings extends LitElement {
         <label>${activeTool === 'stamp' ? 'Stamp size' : 'Size'}</label>
         <input
           type="range"
-          min=${activeTool === 'stamp' ? MIN_STAMP_SIZE : MIN_BRUSH_SIZE}
-          max=${activeTool === 'stamp' ? MAX_STAMP_SIZE : MAX_BRUSH_SIZE}
-          aria-label=${activeTool === 'stamp' ? 'Stamp size' : 'Brush size'}
-          .value=${String(activeTool === 'stamp' ? stampSize : brushSize)}
-          @input=${activeTool === 'stamp' ? this._onStampSize : this._onBrushSize}
+          min=${min}
+          max=${max}
+          aria-label=${sizeLabel}
+          .value=${String(size)}
+          @input=${this._onSize}
         />
         ${activeTool === 'stamp'
           ? html`
@@ -3263,11 +3391,11 @@ export class ToolSettings extends LitElement {
                 aria-label="Stamp size in pixels"
                 title="Stamp size in pixels"
                 .value=${String(stampSize)}
-                @change=${this._onStampSize}
+                @change=${this._onSize}
                 @keydown=${leaveByEnter}
               />
             `
-          : html`<span class="size-value">${brushSize}</span>`}
+          : html`<span class="size-value">${size}</span>`}
       </div>
       `}
 
@@ -3300,28 +3428,13 @@ export class ToolSettings extends LitElement {
             @input=${(e: Event) => this.ctx.setBrush({ opacity: Number((e.target as HTMLInputElement).value) / 100 })} />
           <span class="size-value">${Math.round(brush.opacity * 100)}%</span>
         </div>
-        ${isMobile ? this._renderBrushDetails() : html`
-          <div class="section panel-wrap" data-panel="brush" @focusout=${this._onPanelFocusOut}>
-            <button
-              class="panel-trigger ${this._openPanel === 'brush' ? 'open' : ''}"
-              title="Brush settings"
-              aria-label="Brush settings"
-              aria-haspopup="dialog"
-              aria-controls="brush-panel"
-              aria-expanded=${this._openPanel === 'brush' ? 'true' : 'false'}
-              @click=${() => this._togglePanel('brush')}
-            >
-              ${slidersIcon}
-              <span class="brush-trigger-label">Brush settings</span>
-              <span class="chevron">&#9660;</span>
-            </button>
-            ${this._openPanel === 'brush' ? html`
-              <div id="brush-panel" class="settings-panel brush-panel" role="dialog" tabindex="-1" aria-label="Brush settings">
-                ${this._renderBrushDetails()}
-              </div>
-            ` : nothing}
-          </div>
-        `}
+        ${this._renderDetails('brush', 'Brush settings', () => this._renderBrushDetails())}
+      ` : nothing}
+
+      ${activeTool === 'smudge' ? html`
+        ${this._renderSmudgeSlider('Strength', 'strength', 1, 'How far paint is pulled along: at 100% it never runs out')}
+        <div class="separator"></div>
+        ${this._renderDetails('smudge', 'Smudge settings', () => this._renderSmudgeDetails())}
       ` : nothing}
 
       ${activeTool === 'eyedropper' ? html`

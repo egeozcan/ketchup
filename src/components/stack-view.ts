@@ -836,10 +836,10 @@ export class StackView {
     ctx.drawImage(this._full.canvas, 0, 0);
   }
 
-  /** The same within `rect` of the document, or of a stack made of some of the layers, bringing nothing up to date. */
-  drawPart(ctx: CanvasRenderingContext2D, rect: PixelRect, layers = this._host.layers()) {
+  /** The same within `rect` of the document, or of a stack made of some of the layers, or without what is live, bringing nothing up to date. */
+  drawPart(ctx: CanvasRenderingContext2D, rect: PixelRect, layers = this._host.layers(), live = this._host.live(true)) {
     const { width, height } = this._host.size();
-    renderStack(ctx, stackTree(layers), rect, liveSource(width, height, this._host.live(true), layers));
+    renderStack(ctx, stackTree(layers), rect, liveSource(width, height, live, layers));
   }
 
   /**

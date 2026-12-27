@@ -26,7 +26,9 @@ const REACH_IN = 4;
 
 /** Whether the bar, or the phone's sheet, has a colour to choose with this tool. */
 export function hasColour(state: DrawingState): boolean {
-  return !['select', 'eraser', 'stamp', 'hand'].includes(state.activeTool) && editedMask(state) === null;
+  return !['select', 'eraser', 'stamp', 'hand'].includes(state.activeTool) && editedMask(state) === null
+    // Smudging has none of its own, but for the paint a finger begins with.
+    && (state.activeTool !== 'smudge' || state.smudge.finger);
 }
 
 interface Chosen {

@@ -37,7 +37,7 @@ To paint, or to move only what is selected, choose a layer: a group has no pixel
 A mask hides parts of a layer, or of a whole group, without deleting anything: paint on it to hide, and paint again to bring back.
 
 - **Make one** with the mask button below the layers list or Shift+M. It shows everything at first, or with something selected only that. With Alt (or *Add mask that hides* in ⋯) it is the other way round.
-- **Paint on it.** The mask's picture beside the layer's own has a ring while it is the one being edited, and the canvas says so. In place of the colours there are *Hide*, *Show* and a slider for anything between. The eraser does the opposite, so `B` hides and `E` brings back. Everything else works on a mask too: shapes, fill, text, stamps, selections, symmetry.
+- **Paint on it.** The mask's picture beside the layer's own has a ring while it is the one being edited, and the canvas says so. In place of the colours there are *Hide*, *Show* and a slider for anything between. The eraser does the opposite, so `B` hides and `E` brings back. Everything else works on a mask too: shapes, fill, text, stamps, smudging, selections, symmetry.
 - **Go back to the layer** with *Edit layer* on the canvas, a press on its picture, or Shift+M, which switches between the two. A group has no pixels, so with a group chosen paint always goes to its mask.
 - **The buttons under the layer**, which ⋯ has by name, turn its mask off and on, show it alone in black and white, invert it, link it to the layer, select what it shows (also Ctrl/Cmd+click on its picture), apply it, which deletes what it hides, or delete it.
 
@@ -99,15 +99,25 @@ Draw a line, an arc, a circle, a triangle, a rectangle or another figure of stra
 
 With the shape tools, Shift makes a square, a circle or another regular shape, and a line in steps of 15°.
 
+## Smudging
+
+**Smudge** (`Z`, on a phone beside the pencil) pulls paint along as a finger would: drag from one colour into another to blend them, or out over an edge to draw it out. *Strength* says how far paint goes, and with a pen so does the pressure; `[` and `]` change the size. In *Smudge settings* (on a phone, below):
+
+- *Softness* fades the finger out towards its edge, and *Tip of the brush* gives it the shape of your brush.
+- *Finger painting* begins each stroke with the colour on your finger.
+- *All layers* picks up all that shows and puts it on the layer you are on, so you can smudge on an empty one above and leave the drawing below as it is.
+
+It keeps to a selection, to a layer whose padlock is closed and to the guides, is mirrored by symmetry, and works on masks. A big finger with many mirrored copies may take a moment to catch up; you can go on meanwhile, and Undo or Escape calls the stroke off.
+
 ## Symmetry drawing
 
-With the brush, the eraser, a shape or the fill, open **Guides** in the top bar (on a phone, *Symmetry* in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show symmetry lines* hides the lines while the mirroring carries on. They are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
+With the brush, the eraser, Smudge, a shape or the fill, open **Guides** in the top bar (on a phone, *Symmetry* in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show symmetry lines* hides the lines while the mirroring carries on. They are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
 
 ## Perspective and grids
 
 Below symmetry, **Guides** also has 1-, 2- and 3-point perspective, a grid and an isometric one. `Shift+Y` turns the one you chose on and off. Their lines are never part of the image, and turning, flipping, cropping or resizing the image takes them along.
 
-- **Strokes follow them.** With the brush or the eraser a stroke runs along the nearest line of the guides from where you begin; so does the line tool. Hold Shift as you begin to draw one freely, or untick *Follow* and hold Shift for those that should follow.
+- **Strokes follow them.** With the brush, the eraser or Smudge a stroke runs along the nearest line of the guides from where you begin; so does the line tool. Hold Shift as you begin to draw one freely, or untick *Follow* and hold Shift for those that should follow.
 - **Rectangles and ellipses lie in the scene.** With 2- or 3-point perspective drag about level for one on the floor (above the horizon, on the ceiling) and slanted for one on a wall; with 1-point, along a line to the point for the floor or a side wall, and across it for the wall in front. The canvas names the side while you drag. Shift, pressed after that, makes a square or a circle in a grid, on an isometric side or on the wall in front.
 - **Put the points where you need them.** *Edit points* lets you drag them and the horizon. A point beside the view has a handle at its edge, which says how far off it is; zoom out as far as 2% to reach it. Arrow keys move the handle you used last, and the fields in the panel take exact positions, also far beside the page.
 - Grids have a *Spacing* and an *Angle*. *Show lines* hides the lines while strokes go on following them.
@@ -138,7 +148,7 @@ All of this is also in the **Selection** panel in the bar (on a phone, below the
 
 A big change of a large image can take a second or two. You can go on meanwhile, and Escape or *Cancel* on the canvas calls it off.
 
-While something is selected, the brush, the eraser, fills, shapes, text, stamps and "Clear" change only what is inside, and soft edges in proportion. What will be cut off shows faintly while you draw a shape, type or place a stamp. Alt+Backspace fills the area with the colour. Text typed where nothing is selected isn't lost: it waits until you deselect or discard it, and with another tool in use *Edit text* on the canvas brings it back.
+While something is selected, the brush, the eraser, Smudge, fills, shapes, text, stamps and "Clear" change only what is inside, and soft edges in proportion. What will be cut off shows faintly while you draw a shape, type or place a stamp. Alt+Backspace fills the area with the colour. Text typed where nothing is selected isn't lost: it waits until you deselect or discard it, and with another tool in use *Edit text* on the canvas brings it back.
 
 The fill tool's *Tolerance* says how different a colour may be and still be filled.
 

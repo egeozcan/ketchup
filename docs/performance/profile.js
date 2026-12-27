@@ -21,6 +21,8 @@ async (page) => {
       });
     }
     await tab.addInitScript(() => {
+      // (Builds of before Smudge know only a fill that is.)
+      window.paintPending = c => c.paintPending ?? c.fillPending;
       const stats = window.benchCounts = { pixels: 0, reads: 0, readMs: 0, transactions: 0, blobPuts: 0, blobBytes: 0, blobGets: 0 };
       const proto = CanvasRenderingContext2D.prototype;
       const read = proto.getImageData;
@@ -155,7 +157,7 @@ async (page) => {
       window.benchEvents = {};
       let fillStart;
       c.addEventListener('composited', () => {
-        if (fillStart !== undefined && !c.fillPending) {
+        if (fillStart !== undefined && !window.paintPending(c)) {
           window.benchEvents.fillWall = performance.now() - fillStart;
           fillStart = undefined;
         }
@@ -186,7 +188,7 @@ async (page) => {
     const press = async () => {
       const [x, y] = await center();
       await tab.mouse.click(x, y);
-      await tab.waitForFunction(() => !document.querySelector('drawing-app').canvas.fillPending);
+      await tab.waitForFunction(() => !window.paintPending(document.querySelector('drawing-app').canvas));
       return tab.evaluate(() => {
         const c = document.querySelector('drawing-app').canvas;
         const entry = c.getHistory()[c.getHistoryIndex()];
@@ -334,7 +336,7 @@ async (page) => {
       await tab.evaluate(() => {
         const c = document.querySelector('drawing-app').canvas, advance = c._advanceFill;
         c._advanceFill = function (flush) {
-          if (!c.fillPending) return advance.call(this, flush);
+          if (!window.paintPending(c)) return advance.call(this, flush);
           const start = performance.now();
           advance.call(this, flush);
           window.slices.push(performance.now() - start);
@@ -360,10 +362,10 @@ async (page) => {
             const args = { clientX, clientY, pointerId: 1, pointerType: 'mouse', bubbles: true, composed: true };
             c.mainCanvas.dispatchEvent(new PointerEvent('pointerdown', { ...args, buttons: 1 }));
             c.mainCanvas.dispatchEvent(new PointerEvent('pointerup', args));
-            if (!c.fillPending) throw new Error('Expected asynchronous fill');
+            if (!window.paintPending(c)) throw new Error('Expected asynchronous fill');
             if (mode === 'drain') c.finishPendingFill();
           }, [x, y, mode]);
-          await tab.waitForFunction(() => !document.querySelector('drawing-app').canvas.fillPending);
+          await tab.waitForFunction(() => !window.paintPending(document.querySelector('drawing-app').canvas));
           const result = await tab.evaluate(([mode, i]) => {
             const c = document.querySelector('drawing-app').canvas;
             const e = c.getHistory()[c.getHistoryIndex()];
@@ -1173,7 +1175,7 @@ async (page) => {
           const args = { pointerId: 1, button: 0, clientX: r.x + v.panX + 700 * v.zoom,
             clientY: r.y + v.panY + 700 * v.zoom, bubbles: true, composed: true };
           c.mainCanvas.dispatchEvent(new PointerEvent('pointerdown', args));
-          const pending = c.fillPending;
+          const pending = window.paintPending(c);
           c.mainCanvas.dispatchEvent(new PointerEvent('pointerup', args));
           if (operation !== 'save') {
             if (operation === 'shortcut') {
@@ -1181,7 +1183,7 @@ async (page) => {
             } else {
               c.enterTransformMode();
             }
-            if (!c.isTransformActive() || c.fillPending) throw new Error('Transform lifted unfinished fill');
+            if (!c.isTransformActive() || window.paintPending(c)) throw new Error('Transform lifted unfinished fill');
             c.cancelTransform();
           }
           await a._save(true);
@@ -1389,7 +1391,7 @@ async (page) => {
         await a.updateComplete;
         const start = performance.now();
         await new Promise(resolve => {
-          const poll = () => (c.fillPending ? setTimeout(poll) : resolve());
+          const poll = () => (window.paintPending(c) ? setTimeout(poll) : resolve());
           const r = c.mainCanvas.getBoundingClientRect(), v = c.getViewport();
           const args = { pointerId: 1, pointerType: 'mouse', bubbles: true, composed: true, clientX: r.x + v.panX + 2048 * v.zoom, clientY: r.y + v.panY + 1500 * v.zoom };
           c.mainCanvas.dispatchEvent(new PointerEvent('pointerdown', { ...args, buttons: 1 }));
@@ -1742,6 +1744,58 @@ async (page) => {
           }, [name, kept]));
           await action('save');
         }
+      }
+    } else if (group === 'smudge') {
+      // 300 px over ten layers of 4096², beside the eraser at half that; with a kaleidoscope's copies too. Builds of before Smudge give the eraser only.
+      await fixture(4096, 4096, 10);
+      await tab.evaluate(() => { const c = document.querySelector('drawing-app').canvas; c.ctx.setActiveLayer(c.ctx.state.layers[4].id); });
+      for (const [name, tool, size, symmetry] of [
+        ['eraser-150', 'eraser', 150], ['smudge-150', 'smudge', 150], ['smudge-300', 'smudge', 300],
+        ['smudge-300-of-8', 'smudge', 300, { mode: 'kaleidoscope', slices: 4, mirrorSlices: true, guides: false }],
+        ['smudge-300-of-32', 'smudge', 300, { mode: 'kaleidoscope', slices: 16, mirrorSlices: true, guides: false }],
+      ]) for (let i = 0; i < 3; i++) {
+        const result = await tab.evaluate(async ([tool, size, symmetry]) => {
+          const a = document.querySelector('drawing-app'), c = a.canvas, canvas = c.mainCanvas, box = canvas.getBoundingClientRect();
+          if (tool === 'smudge' && !c.ctx.setSmudge) return null;
+          c.ctx.setSymmetry(symmetry ?? { mode: 'off' });
+          c.ctx.setTool(tool);
+          if (tool === 'smudge') c.ctx.setSmudge({ size, strength: 80, softness: 50 });
+          else c.ctx.setBrushSize(size);
+          const frame = () => new Promise(r => requestAnimationFrame(r));
+          for (let i = 0; i < 5; i++) await frame();
+          canvas.setPointerCapture = canvas.releasePointerCapture = () => {};
+          const send = (type, i) => {
+            const start = performance.now();
+            canvas.dispatchEvent(new PointerEvent(type, {
+              bubbles: true, composed: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1,
+              clientX: box.x + box.width / 2 - 120 + i * 6, clientY: box.y + box.height / 2 + 60 * Math.sin(i / 9), pressure: 0.5,
+            }));
+            return performance.now() - start;
+          };
+          const dabs = [0], lay = c._layDabs;
+          if (lay) c._layDabs = function (...args) {
+            const start = performance.now(), left = lay.apply(this, args);
+            dabs.push(performance.now() - start);
+            return left;
+          };
+          const press = send('pointerdown', 0), gaps = [];
+          let last = await frame();
+          for (let i = 1; i <= 40; i++) {
+            send('pointermove', i);
+            const now = await frame();
+            gaps.push(now - last);
+            last = now;
+          }
+          const start = performance.now(), up = send('pointerup', 40);
+          while (c.laysOn) await frame();
+          const all = performance.now() - start;
+          delete c._layDabs;
+          if (c.getHistory().at(-1)?.type !== 'patch') throw new Error('Nothing was painted');
+          c.undo();
+          gaps.sort((x, y) => x - y);
+          return { press, frame: gaps[20], longestFrame: gaps.at(-1), dabs: Math.max(...dabs), up, all };
+        }, [tool, size, symmetry]);
+        if (result && i) sample(name, result);
       }
     } else if (group === 'pool') {
       for (const [w, h] of [[4096, 256], [256, 4096], [256, 256]]) {

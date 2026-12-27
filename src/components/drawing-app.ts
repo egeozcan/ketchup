@@ -45,7 +45,7 @@ import {
   invertMask, mergeLayers, mergeVisible, moveLayers, toggleClipping, toggleMask, toggleMaskLink, ungroupLayers, type StackChange,
 } from '../utils/layer-ops.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
-import { freshTools, toolSettingsRecord, toolsFromRecord } from '../utils/tool-settings-record.js';
+import { freshTools, toolSettingsRecord, toolSize, toolsFromRecord } from '../utils/tool-settings-record.js';
 import { ago, sortableDay } from '../utils/dates.js';
 import { downloadFile } from '../utils/download.js';
 import { EXPORT_FORMATS, exportFileBaseName, formatFileSize } from '../utils/export-image.js';
@@ -70,6 +70,7 @@ import { MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
 import { normalizeStabilizer } from '../engine/stabilizer.js';
 import { normalizeFillTolerance } from '../tools/fill.js';
 import { normalizeSelectOptions, type SelectMode, type SelectOptions, type SelectionShape } from '../tools/selection-options.js';
+import { normalizeSmudge, type SmudgeSettings } from '../tools/smudge-settings.js';
 import { normalizeGuides, type GuideSettings } from '../engine/guides.js';
 import { NO_SYMMETRY, normalizeSymmetry, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
 import { guideChange, restoreGuides, transformGuides } from '../utils/document-guides.js';
@@ -199,9 +200,9 @@ const MOBILE_EXIT_WIDTH = 800;
 
 const MAX_DOCUMENT_DIMENSION = MAX_DOCUMENT_SIDE;
 
-/** What only looks at the drawing, or has nothing to do with it, and needn't wait for something long that is yet to be done to it. */
+/** What only looks at the drawing, or has nothing to do with it, and needn't wait for something long that is yet to be done to it; and Undo, which may call that off. */
 const LOOKS: ReadonlySet<keyof DrawingContextValue> = new Set([
-  'drawSmall', 'getTransformValues', 'histogramBelow', 'showWithout', 'loadPalettes', 'loadUserTips', 'endShading', 'viewCommand', 'turnView',
+  'undo', 'drawSmall', 'getTransformValues', 'histogramBelow', 'showWithout', 'loadPalettes', 'loadUserTips', 'endShading', 'viewCommand', 'turnView',
 ] as const);
 
 const TRANSFORMING = 'Transforming\u2026';
@@ -951,8 +952,9 @@ export class DrawingApp extends LitElement {
 
   /** Page going away (also fires where beforeunload doesn't, e.g. mobile): write at once. */
   private _onPageHide = () => {
-    // It takes seconds, which there may not be.
+    // It takes seconds, which there may not be; and so may the rest of a stroke.
     this._longWork.drop();
+    this.canvas?.cutStroke();
     if (!this._ownsProject(this._currentProject?.id ?? '')) return;
     this.canvas?.finishWork({ keepCrop: true });
     this.canvas?.flushViewportChange?.();
@@ -1049,7 +1051,7 @@ export class DrawingApp extends LitElement {
   }
 
   private _pixelEditInProgress() {
-    return this.canvas?.isGestureActive?.() || this.canvas?.fillPending;
+    return this.canvas?.isGestureActive?.() || this.canvas?.paintPending;
   }
 
   /**
@@ -1202,6 +1204,11 @@ export class DrawingApp extends LitElement {
       brush: { ...this._state.brush, ...partial },
       isPresetModified: true,
     };
+    this._markDirty('setting');
+  }
+
+  private _updateSmudge(change: Partial<SmudgeSettings>) {
+    this._state = { ...this._state, smudge: normalizeSmudge(change, this._state.smudge) };
     this._markDirty('setting');
   }
 
@@ -1741,14 +1748,14 @@ export class DrawingApp extends LitElement {
 
   /** Edits in the drawing that storage doesn't have yet. */
   private _hasUnsavedEdits() {
-    return (this._dirty && this._contentVersion !== this._storedContentVersion) || !!this.canvas?.fillPending;
+    return (this._dirty && this._contentVersion !== this._storedContentVersion) || !!this.canvas?.paintPending;
   }
 
   /** What a file has that was downloaded or shared of the open project: leaving that loses nothing then, though storage hasn't got it. */
   private _copied: { project: string; version: number } | null = null;
 
   private get _copyHasAll(): boolean {
-    return this._copied?.project === this._currentProject?.id && this._copied?.version === this._contentVersion && !this.canvas?.fillPending;
+    return this._copied?.project === this._currentProject?.id && this._copied?.version === this._contentVersion && !this.canvas?.paintPending;
   }
 
   /** Those, or text being typed. (Not text put away, which would keep an editor out of the page from letting go of its project.) */
@@ -2563,7 +2570,9 @@ export class DrawingApp extends LitElement {
   }
 
   private async _save(flushing = false) {
-    this._longWork.runWaiting();
+    // (A stroke that is still being laid is stored as one that is drawn is: not yet.)
+    if (flushing) this._longWork.runWaiting();
+    else this._longWork.runSoon();
     if (flushing) this.canvas?.finishPendingFill?.();
     if (this._savePromise) {
       if (flushing) {
@@ -3509,8 +3518,23 @@ export class DrawingApp extends LitElement {
     void this._onceUpdated(run);
   }
 
+  /** Whether a key only looks at the drawing, or does nothing by itself. */
+  private _isForLooking(e: KeyboardEvent): boolean {
+    return ['Shift', 'Control', 'Alt', 'Meta', ' '].includes(e.key) || viewCommandForKey(e) !== undefined
+      || ((e.ctrlKey || e.metaKey) && ['0', '=', '+', '-'].includes(e.key));
+  }
+
   private _onKeyDown = (e: KeyboardEvent) => {
-    this._longWork.runWaiting();
+    if (this._longWork.isGoingOn) {
+      // What is still being laid of a stroke is what these are for.
+      const takesBack = e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z');
+      if (takesBack && !this._isTextEntryTarget(e)) {
+        e.preventDefault();
+        this.canvas.callOffLaying();
+        return;
+      }
+      if (!this._isForLooking(e)) this._longWork.runWaiting();
+    } else this._longWork.runWaiting();
     // Ctrl/Cmd+S saves (standalone, it exports: the drawing saves itself)
     // from anywhere, text fields included, rather than falling through to the
     // browser's "Save page as" (which it never does, even while the key is
@@ -3659,24 +3683,17 @@ export class DrawingApp extends LitElement {
       this.canvas?.zoomOut();
     } else if (!ctrl && !e.altKey && (key === '[' || key === ']')) {
       e.preventDefault();
-      if (this._state.activeTool === 'stamp') {
-        const current = this._state.stampSize;
-        const next = key === ']'
-          ? Math.max(current + 1, Math.round(current * 1.1))
-          : Math.min(current - 1, Math.round(current / 1.1));
-        this._updateStampSize(next);
-        return;
-      }
-      const current = this._state.brush.size;
-      if (key === ']') {
-        const newSize = Math.min(MAX_BRUSH_SIZE, Math.max(current + 1, Math.round(current * 1.1)));
-        this._updateBrush({ size: newSize });
-      } else {
-        const newSize = Math.max(MIN_BRUSH_SIZE, Math.min(current - 1, Math.round(current / 1.1)));
-        this._updateBrush({ size: newSize });
-      }
+      const { activeTool } = this._state, current = toolSize(this._state);
+      const size = key === ']' ? Math.max(current + 1, Math.round(current * 1.1)) : Math.min(current - 1, Math.round(current / 1.1));
+      if (activeTool === 'stamp') this._updateStampSize(size);
+      else if (activeTool === 'smudge') this._updateSmudge({ size });
+      else this._updateBrush({ size: Math.max(MIN_BRUSH_SIZE, Math.min(MAX_BRUSH_SIZE, size)) });
     } else if (!ctrl && !e.altKey && (e.key === '{' || e.key === '}')) {
       e.preventDefault();
+      if (this._state.activeTool === 'smudge') {
+        this._updateSmudge({ softness: Math.round(this._state.smudge.softness / 10 + (e.key === '}' ? -1 : 1)) * 10 });
+        return;
+      }
       const current = this._state.brush.hardness;
       if (e.key === '}') {
         this._updateBrush({ hardness: Math.round(Math.min(1, current + 0.1) * 10) / 10 });
@@ -3707,11 +3724,11 @@ export class DrawingApp extends LitElement {
       if (this._state.childMode || e.repeat || this.canvas?.isGestureActive?.()) return;
       e.preventDefault();
       this._imageCommand(imageCommandForKey(e)!);
-    } else if (!ctrl && !e.altKey && !e.shiftKey && key.length === 1) {
-      const shape = selectionShapeForShortcut(key);
-      const tool = shape ? 'select' : toolForShortcut(key);
-      // Child Mode has no select tool: with nothing selected, or shown to be, there is nothing it could do.
-      if (!tool || (tool === 'select' && this._state.childMode)) return;
+    } else if (!ctrl && !e.altKey && key.length === 1) {
+      const shape = e.shiftKey ? undefined : selectionShapeForShortcut(key);
+      const tool = shape ? 'select' : toolForShortcut(key, e.shiftKey);
+      // Child Mode has no select tool: with nothing selected, or shown to be, there is nothing it could do. Nor has it one to smudge with.
+      if (!tool || ((tool === 'select' || tool === 'smudge') && this._state.childMode)) return;
       if (shape || tool !== this._state.activeTool) e.preventDefault();
       if (tool !== this._state.activeTool) this._setTool(tool, shape);
       else if (shape) this._setSelectOptions({ shape });
@@ -4634,6 +4651,7 @@ export class DrawingApp extends LitElement {
       setStampSize: (size: number) => {
         this._updateStampSize(size);
       },
+      setSmudge: (change: Partial<SmudgeSettings>) => this._updateSmudge(change),
       setFillTolerance: (tolerance: number) => {
         this._state = { ...this._state, fillTolerance: normalizeFillTolerance(tolerance, this._state.fillTolerance) };
         this._markDirty('setting');
@@ -5082,8 +5100,9 @@ export class DrawingApp extends LitElement {
     if (this._noticeButton && this._noticeButton.of !== this._notice) this._noticeButton = null;
     this._syncTipImage();
     // In Child Mode the select tool is only there for a float (Ctrl/Cmd+T or a
-    // paste), and nobody could tell why the canvas did nothing after that.
-    if (this._state.childMode && this._state.activeTool === 'select' && this.canvas && !this.canvas.isTransformActive()) {
+    // paste), and nobody could tell why the canvas did nothing after that. One
+    // to smudge with it hasn't at all, whatever a file says.
+    if (this._state.childMode && ((this._state.activeTool === 'select' && this.canvas && !this.canvas.isTransformActive()) || this._state.activeTool === 'smudge')) {
       this._state = { ...this._state, activeTool: 'pencil' };
     }
     if (this._erasesNothing) this._state = { ...this._state, activeTool: 'pencil' };
@@ -6340,7 +6359,7 @@ export class DrawingApp extends LitElement {
 
   /** True when the document differs from the one opened or last saved (see `markSaved`). */
   get modified(): boolean {
-    this._longWork.runWaiting();
+    this._longWork.runSoon();
     return this._isModified;
   }
 
@@ -6348,7 +6367,7 @@ export class DrawingApp extends LitElement {
     if (!this.canvas) return false;
     // What is on the canvas isn't the document meanwhile.
     if (this._kept) return this._kept.modified;
-    if (this.canvas.fillPending) return true;
+    if (this.canvas.paintPending) return true;
     if (this.canvas.isTransformActive() || this.canvas.hasUnplacedText()) return true;
     const top = this._historyTop();
     if (top !== this._savedDocument.top) return true;

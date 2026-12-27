@@ -13,7 +13,7 @@ const SETTLED_MS = 500;
 
 /** The tools whose work can follow the guides; Shift, as they begin, turns that round. */
 export function followsGuides(tool: ToolType): boolean {
-  return tool === 'pencil' || tool === 'eraser' || tool === 'line' || tool === 'rectangle' || tool === 'circle';
+  return tool === 'pencil' || tool === 'eraser' || tool === 'smudge' || tool === 'line' || tool === 'rectangle' || tool === 'circle';
 }
 
 const distance = (p: Point, q: Point): number => Math.hypot(p.x - q.x, p.y - q.y);

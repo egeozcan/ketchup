@@ -7,6 +7,7 @@ import type { SymmetryChange } from './utils/document-symmetry.js';
 import type { GuideSettings } from './engine/guides.js';
 import type { SymmetrySettings } from './engine/symmetry.js';
 import type { SelectMode, SelectOptions } from './tools/selection-options.js';
+import type { SmudgeSettings } from './tools/smudge-settings.js';
 
 export const SHAPE_TOOLS = [
   'rectangle',
@@ -29,6 +30,7 @@ export const TOOLS = [
   'move',
   'pencil',
   'eraser',
+  'smudge',
   'fill',
   'stamp',
   'text',
@@ -141,6 +143,7 @@ export interface DrawingState {
   stampImage: HTMLImageElement | null;
   activeStampId: string | null;
   stampSize: number;
+  smudge: SmudgeSettings;
   /** How far a pixel may be from the tapped one, 0 to 255 in each channel, for the fill tool to take it. */
   fillTolerance: number;
   /** What the select tool selects with, and how. */

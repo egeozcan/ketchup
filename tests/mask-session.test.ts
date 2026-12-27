@@ -53,6 +53,7 @@ it.each([1, 2, 3, 4])('a session of any kind (%i)', async seed => {
       stroke(s, [int(W), int(H)], [int(W), int(H)]);
     },
     shape: () => drag('rectangle'),
+    smudge: () => { s.ctx().setSmudge({ size: 6 + int(40), strength: 30 + int(71), finger: int(3) === 0, allLayers: int(3) === 0 }); drag('smudge'); },
     fill: () => { s.tool('fill'); s.click(int(W), int(H)); s.canvas.finishPendingFill(); },
     select: () => s.canvas.setSelection(int(3) ? Mask.rect(W, H, { x: int(80), y: int(50), w: 10 + int(30), h: 10 + int(30) }) : null),
     lift: () => { s.tool('select'); s.canvas.enterTransformMode(); },

@@ -92,6 +92,13 @@ describe('a frame at an angle drawn in parts is the whole one', () => {
         s.drag('a stroke', [20, 20], [30, 25], [38, 40], [52, 44]);
         s.tool('eraser');
         s.drag('the eraser', [40, 20], [42, 30], [38, 50]);
+        s.context().setSmudge({ size: 12, strength: 90 });
+        s.tool('smudge');
+        s.drag('smudging', [30, 20], [45, 30], [60, 34], [58, 50]);
+        s.canvas.undo();
+        s.frame('smudging undone');
+        s.canvas.redo();
+        s.tool('eraser');
         s.canvas.undo();
         s.frame('Undo');
         s.canvas.redo();
@@ -99,6 +106,8 @@ describe('a frame at an angle drawn in parts is the whole one', () => {
         s.tool('pencil');
         s.set({ symmetry: { ...s.app._state.symmetry, mode: 'four', guides: false } });
         s.drag('a stroke of four', [15, 15], [25, 18], [30, 28]);
+        s.tool('smudge');
+        s.drag('smudging with four', [15, 15], [35, 28], [30, 48]);
         s.set({ symmetry: { ...s.app._state.symmetry, mode: 'none' } });
         s.tool('rectangle');
         s.drag('a rectangle', [60, 20], [80, 35], [85, 50]);

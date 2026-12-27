@@ -14,6 +14,7 @@ import type { Adjustment } from '../engine/adjustments.js';
 import type { Histogram } from '../engine/histogram.js';
 import type { Place } from '../engine/layer-tree.js';
 import type { SelectMode, SelectOptions } from '../tools/selection-options.js';
+import type { SmudgeSettings } from '../tools/smudge-settings.js';
 import type { ColourSettings } from '../utils/colour-settings.js';
 import type { GestureSettings } from '../utils/gesture-settings.js';
 import type { PixelRect } from '../utils/image-diff.js';
@@ -68,6 +69,8 @@ export interface DrawingContextValue {
   setBrushSize: (size: number) => void;
   setStampSize: (size: number) => void;
   setFillTolerance: (tolerance: number) => void;
+  /** Changes some of the Smudge tool's settings. */
+  setSmudge: (change: Partial<SmudgeSettings>) => void;
   /** Changes some of the select tool's settings. */
   setSelectOptions: (options: Partial<SelectOptions>) => void;
   setSelectMode: (mode: SelectMode) => void;

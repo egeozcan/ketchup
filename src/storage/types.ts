@@ -30,6 +30,8 @@ export interface ToolSettings {
   useFill: boolean;
   brushSize: number;
   stampSize?: number;
+  /** A SmudgeSettings, read through normalizeSmudge; absent in settings stored before there was that tool: the defaults. */
+  smudge?: unknown;
   fillTolerance?: number;
   /** A SelectOptions, read through normalizeSelectOptions; absent in settings stored before the select tool had shapes: the defaults. */
   selectOptions?: unknown;

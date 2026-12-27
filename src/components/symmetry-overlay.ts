@@ -9,7 +9,7 @@ export const SYMMETRY_SHORTCUT = 'y';
 
 /** The tools whose work symmetry repeats; under any other nothing of it shows. */
 export function usesSymmetry(tool: ToolType): boolean {
-  return tool === 'pencil' || tool === 'eraser' || tool === 'fill' || isShapeTool(tool);
+  return tool === 'pencil' || tool === 'eraser' || tool === 'smudge' || tool === 'fill' || isShapeTool(tool);
 }
 
 /** How close (view px) to the document's middle a dragged line or centre jumps to it. */
