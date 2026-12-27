@@ -29,7 +29,7 @@ In code: `TOOL_GROUPS` in `tool-icons.ts` holds families (`ToolType[][]` inside 
 |---|---|---|
 | Smudge: size, strength | in the bar | the sheet |
 | Smudge: softness, tip, finger painting, all layers, stabilizer | a *Smudge settings* panel behind the button that brushes have for theirs | the sheet, below |
-| Liquify: what it does (6), size, strength | in the bar (it stays on one row with the longest name, 4096 × 4096 and symmetry on: up to 1460 px a long project name is cut short, and up to 1060 px *Guides* is its icon alone) | the sheet, the six as tiles |
+| Liquify: what it does (6), size, strength | in the bar (it stays on one row with the longest name, 4096 × 4096 and symmetry on: up to 1460 px a long project name is cut short, and up to 1100 px *Guides* is its icon alone) | the sheet, the six as tiles |
 | Liquify and Gradient: **Done**, **Cancel**, and *Reset* for Liquify | at the lower edge of the canvas, where a crop's *Apply* and *Cancel* are (`.crop-actions`) | the same place |
 | Gradient: kind (4), a strip that opens stops and presets, reverse, opacity | in the bar | the sheet; stops as a page of it, as the colour picker is |
 | Filters | the layers panel's half-filled circle, whose menu has two headings now, **Adjustments** and **Filters** (its tooltip: "Add an adjustment or filter") | the same button in the layers sheet |

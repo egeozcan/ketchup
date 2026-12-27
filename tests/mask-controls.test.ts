@@ -197,6 +197,16 @@ describe('what a mask is painted with', () => {
     expect(eraser.root.querySelector('.mask-paint')).toBeNull();
   });
 
+  it('has the project\'s name give way in narrower windows, with all the shapes or a gradient beside it', async () => {
+    const s = await mount(new ToolSettings(), stateOf('a', 'a', { a: { mask: mask() } })), room = () => s.root.querySelector('.project-section')!.classList;
+    for (const [activeTool, on, off] of [['rectangle', 'tight', ''], ['gradient', 'close', ''], ['pencil', '', '']] as const) {
+      for (const editMask of [true, false]) {
+        await s.show({ activeTool, editMask });
+        expect(['tight', 'close'].find(name => room().contains(name)) ?? '', `${activeTool} ${editMask}`).toBe(editMask ? on : off);
+      }
+    }
+  });
+
   it('is to hide, to show or something between', async () => {
     const s = await bar({ activeTool: 'pencil', editMask: true, maskColor: '#000000' });
     const buttons = () => [...s.root.querySelectorAll<HTMLButtonElement>('.mask-paint button')], slider = () => s.root.querySelector<HTMLInputElement>('.mask-paint input')!;

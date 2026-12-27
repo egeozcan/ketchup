@@ -1347,8 +1347,15 @@ export class ToolSettings extends LitElement {
         width: 3rem;
       }
 
-      :host(:not([mobile])) .mask-paint ~ .panel-wrap :is(.gradient-trigger .chevron, .reverse span) {
+      :host(:not([mobile])) .mask-paint ~ .panel-wrap :is(.gradient-trigger .chevron, .reverse span, .brush-trigger-label) {
         display: none;
+      }
+    }
+
+    /* A long name would take the room that this paint needs. */
+    @media (max-width: 1600px) {
+      :host(:not([mobile])) .project-section:has(~ .mask-paint) .project-name-btn {
+        max-width: 6.5rem;
       }
     }
 
@@ -1359,7 +1366,7 @@ export class ToolSettings extends LitElement {
       }
     }
 
-    @media (max-width: 1380px) {
+    @media (max-width: 1400px) {
       .tight .project-name {
         display: none;
       }
@@ -1375,14 +1382,16 @@ export class ToolSettings extends LitElement {
       }
     }
 
+    /* The paint of a mask needs more room than a colour, which this gives it. */
+    @media (max-width: 1360px) {
+      .mask-paint ~ .panel-wrap .symmetry-trigger-label {
+        display: none;
+      }
+    }
+
     @media (max-width: 1240px) {
       :host(:not([mobile])) .transform-input {
         width: 3rem;
-      }
-
-      /* The paint of a mask needs more room than a colour, which this gives it. */
-      .mask-paint ~ .panel-wrap .symmetry-trigger-label {
-        display: none;
       }
 
       .family .panel-trigger span {
@@ -1391,9 +1400,19 @@ export class ToolSettings extends LitElement {
     }
 
     /* So do Liquify's six ways, where the bar is at its narrowest. */
-    @media (max-width: 1060px) {
+    @media (max-width: 1100px) {
       .liquify-ways ~ .panel-wrap .symmetry-trigger-label {
         display: none;
+      }
+    }
+
+    @media (max-width: 1060px) {
+      .project-section:has(~ .mask-paint) .project-name {
+        display: none;
+      }
+
+      .project-section:has(~ .mask-paint) .project-name-btn > svg {
+        display: block;
       }
     }
 
@@ -3513,8 +3532,8 @@ export class ToolSettings extends LitElement {
 
   /** How much of the project's name goes, in narrower windows, for a tool whose settings need the room. */
   private get _roomForName(): 'tight' | 'close' | '' {
-    const { state } = this.ctx, { activeTool } = state;
-    return activeTool === 'select' ? 'tight' : activeTool === 'liquify' || (activeTool === 'gradient' && editedMask(state)) ? 'close' : '';
+    const { state } = this.ctx, { activeTool } = state, onMask = editedMask(state) !== null;
+    return activeTool === 'select' || (onMask && isShapeTool(activeTool)) ? 'tight' : activeTool === 'liquify' || (onMask && activeTool === 'gradient') ? 'close' : '';
   }
 
   /** The first of the bar with every tool: the project's menu, but not embedded, and the image's. */
