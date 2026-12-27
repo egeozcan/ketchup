@@ -2032,7 +2032,8 @@ export class DrawingCanvas extends LitElement {
 
   private _composite(contentChanged: boolean) {
     if (!this.mainCanvas || this._isAway) return;
-    this._compositeScheduler.cancel();
+    // (The frame that was due would have done more than this: gone on with a stroke that is laid bit by bit, or bent for as long as it is held.)
+    const isDue = this._compositeScheduler.cancel() && this._apart !== null && !this.laysOn;
     this._compositeContentPending = false;
     const displayCtx = this.mainCanvas.getContext('2d', OPAQUE_VIEW)!;
     if (!this._transformManager && !this._gradient?.held && this._transformViewCanvas) {
@@ -2053,6 +2054,7 @@ export class DrawingCanvas extends LitElement {
       detail: { contentChanged },
     }));
     if (contentChanged) this.invalidateSamplingBuffer();
+    if (isDue) this.scheduleComposite(false);
   }
 
   /** On which a view at a quarter turn, or only mirrored, is painted upright; there only in such a view. */

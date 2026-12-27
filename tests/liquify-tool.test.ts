@@ -213,6 +213,16 @@ describe('a press with the Liquify tool', () => {
     s.wait(48);
     expect(differ(field(), at)).toBeGreaterThan(0);
   });
+
+  it('goes on bending where the canvas is drawn in between, as for another size', async () => {
+    const s = await liquifyEditor('a', { liquify: { way: 'bloat' } });
+    s.press([[15, 15]]);
+    s.wait(48);
+    const until = s.c._bentUntil;
+    s.c._composite(false);
+    s.wait(48);
+    expect(s.c._bentUntil).toBeGreaterThan(until);
+  });
 });
 
 describe('what Liquify works on', () => {
