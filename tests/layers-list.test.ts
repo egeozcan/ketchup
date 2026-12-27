@@ -399,15 +399,15 @@ describe('the menus', () => {
     const s = await list('a b', { active: 'a' }), adjust = s.button('Add an adjustment or filter');
     await s.click(adjust);
     const kinds = [...s.root.querySelectorAll('.menu [role="menuitem"]')].map(b => b.textContent!.trim());
-    expect(kinds).toEqual(['Brightness and contrast', 'Levels', 'Curves', 'Hue and saturation', 'Colour balance', 'Invert', 'Posterise', 'Threshold', 'Gradient map', 'Noise']);
-    expect([...s.root.querySelectorAll('.menu [role="group"]')].map(g => [g.getAttribute('aria-label'), g.querySelectorAll('button').length])).toEqual([['Adjustments', 9], ['Filters', 1]]);
+    expect(kinds).toEqual(['Brightness and contrast', 'Levels', 'Curves', 'Hue and saturation', 'Colour balance', 'Invert', 'Posterise', 'Threshold', 'Gradient map', 'Blur', 'Sharpen', 'Noise', 'Pixelate']);
+    expect([...s.root.querySelectorAll('.menu [role="group"]')].map(g => [g.getAttribute('aria-label'), g.querySelectorAll('button').length])).toEqual([['Adjustments', 9], ['Filters', 4]]);
     await s.click(s.item('Curves'));
     expect([s.root.querySelector('.menu'), s.names(), s.focused()]).toEqual([null, 'a Curves b (Curves)', 'editor']);
     adjust.focus();
     await s.type('ArrowDown');
     expect([adjust.getAttribute('aria-expanded'), s.button('More actions').getAttribute('aria-expanded')]).toEqual(['true', 'false']);
     await s.type('End');
-    await s.type('ArrowUp');
+    for (let i = 0; i < 4; i++) await s.type('ArrowUp');
     await s.click(s.root.activeElement!, { detail: 0 });
     expect(s.names()).toBe('a Curves Gradient map b (Gradient map)');
     // A filter is for the active layer alone.

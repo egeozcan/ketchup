@@ -525,6 +525,46 @@ describe('the fields', () => {
     expect(s.settings()).toEqual({ amount: 12, colour: false });
   });
 
+  it('of a Blur are its radius, finely where it is small, and whether the outline stays', async () => {
+    const s = await mounted(['blur']), [slider, number] = s.field('Radius');
+    expect([s.settings(), slider.getAttribute('aria-valuetext'), number.value, number.step]).toEqual([{ radius: 6, keepOutline: false }, '6', '6.0', '0.1']);
+    // From end to end, each stop a radius that can be typed too.
+    const stops: number[] = [];
+    for (let i = +slider.min; i <= +slider.max; i++) {
+      await s.set(slider, String(i));
+      stops.push(s.settings().radius);
+    }
+    expect([stops[0], stops[1], stops.at(-1)]).toEqual([0.3, 0.4, 100]);
+    expect(stops.every((stop, i) => Math.round(stop * 10) / 10 === stop && (!i || stop > stops[i - 1]))).toBe(true);
+    expect(stops.length).toBeGreaterThan(80);
+    await s.set(number, '2.75');
+    expect([s.settings().radius, number.value]).toEqual([2.8, '2.8']);
+    await s.set(number, '0');
+    expect([s.settings().radius, slider.value]).toEqual([0.3, '0']);
+    s.inEditor<HTMLInputElement>('.check input').click();
+    await s.settled();
+    expect([s.inEditor('.check').textContent, s.settings()]).toEqual(['Keep the outline', { radius: 0.3, keepOutline: true }]);
+    await s.click(s.inEditor('[aria-label="Reset"]'));
+    expect(s.settings()).toEqual({ radius: 6, keepOutline: false });
+  });
+
+  it('of Sharpen and Pixelate are how much and how far, and how large, in whole pixels', async () => {
+    const s = await mounted(['sharpen', 'pixelate']), [size, typed] = s.field('Size');
+    expect(s.settings()).toEqual({ size: 12, keepOutline: false });
+    await s.set(size, size.max);
+    expect([s.settings().size, typed.value]).toEqual([256, '256']);
+    await s.set(typed, '7.6');
+    expect([s.settings().size, typed.value, size.getAttribute('aria-valuetext')]).toEqual([8, '8', '8']);
+    s.inEditor<HTMLInputElement>('.check input').click();
+    await s.settled();
+    expect(s.settings()).toEqual({ size: 8, keepOutline: true });
+    await s.choose(s.app._state.layers.find((l: Layer) => l.kind === 'adjustment' && l.adjustment.type === 'sharpen').id);
+    expect(s.settings()).toEqual({ amount: 100, radius: 1.5 });
+    await s.set(s.field('Amount')[1], '900');
+    await s.set(s.field('Radius')[0], s.field('Radius')[0].max);
+    expect([s.settings(), s.inEditor('.check')]).toEqual([{ amount: 300, radius: 5 }, null]);
+  });
+
   describe('of a gradient map', () => {
     const strip = (s: Mounted) => s.inEditor<GradientStops>('gradient-stops');
     const button = (s: Mounted, label: string) => [...s.editor()!.shadowRoot!.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === label)!;

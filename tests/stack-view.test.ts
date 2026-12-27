@@ -5,7 +5,7 @@ import { Mask } from '../src/engine/mask.ts';
 import { loopWork, renderStack, type StackSource } from '../src/engine/stack-renderer.ts';
 import type { LiveContent, LivePart } from '../src/engine/stack-source.ts';
 import type { StackItem } from '../src/engine/layer-tree.ts';
-import type { Layer } from '../src/types.ts';
+import { isPixelLayer, type Layer } from '../src/types.ts';
 import type { PixelRect } from '../src/utils/image-diff.ts';
 import { makeAdjustment, makeGroup, makeLayer } from './helpers.ts';
 
@@ -80,7 +80,7 @@ function view(layers: Layer[], { side = 1024, scale = 1, visible = page(side) } 
   const picture = { scale, visible };
   /** What has been made since this was asked last: at which scale, where (in document pixels), and of how many items of the top level. */
   const made = () => {
-    const calls = vi.mocked(renderStack).mock.calls.map(([, items, { x, y, w, h }, source, base]: [unknown, readonly StackItem[], PixelRect, StackSource, HTMLCanvasElement?]) => {
+    const calls = vi.mocked(renderStack).mock.calls.map(([, items, { x, y, w, h }, source, { base } = {}]: [unknown, readonly StackItem[], PixelRect, StackSource, { base?: HTMLCanvasElement }?]) => {
       const scale = source.width / host.side;
       return { scale, rect: { x: x / scale, y: y / scale, w: w / scale, h: h / scale }, items: items.length, onBase: !!base };
     });
@@ -594,6 +594,33 @@ describe('the full picture or a reduced one', () => {
     v.host.parts = { l1: { pixels: { key: 's', region: null, fresh: () => [at(0, 0, 2000, 2000)], draw: vi.fn() } } };
     v.draw();
     expect(v.shows()).toBe(1);
+  });
+
+  it('stays the full one for a stroke that a filter carries on, unless a frame would take more than four of them', () => {
+    const blur = makeAdjustment('blur', { type: 'blur', settings: { radius: 2 } });
+    // The filter over the layer that is painted on, or below it, where it has nothing to do with the stroke.
+    for (const [layers, side, scale] of [
+      [[...many(3), blur], 200, 1], [[...many(3), blur], 2000, 'less'], [[many(1)[0], blur, ...many(3).slice(1)], 2000, 1],
+    ] as [Layer[], number, 1 | 'less'][]) {
+      const v = view(layers, { side: SIDE, scale: 0.2 });
+      v.draw();
+      v.finish();
+      v.draw();
+      expect(v.shows()).toBe(1);
+      v.host.isHeld = v.host.isStroking = true;
+      const { id } = layers.filter(isPixelLayer).at(-1)!;
+      v.host.parts = { [id]: { pixels: { key: 's', region: null, fresh: () => [at(0, 0, side, side)], draw: vi.fn() } } };
+      v.draw();
+      expect(v.shows() === 1 ? 1 : 'less').toBe(scale);
+      // It is whole again once the pointer is up and there was time for it.
+      v.host.isHeld = v.host.isStroking = false;
+      v.host.parts = {};
+      v.edit(id);
+      v.draw();
+      v.finish();
+      v.draw();
+      expect(v.shows()).toBe(1);
+    }
   });
 
   it('shows a stroke that is begun while the full one follows on the reduced one, at once', () => {

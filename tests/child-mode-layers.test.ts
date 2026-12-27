@@ -49,6 +49,8 @@ describe('a press with a painting tool', () => {
     ['one added on top, with a group active that is the topmost', 'a g[b]', { active: 'g' }, 'a g[b] Layer 2 (Layer 2)'],
     ['one added on top, with a masked layer active', 'a b', { active: 'b', change: { b: { mask: mask() } } }, 'a b Layer 2 (Layer 2)'],
     ['one added on top, with an adjustment active', 'a adj', { active: 'adj' }, 'a adj Layer 2 (Layer 2)'],
+    ['one added on top, with a layer active that a Blur sees', 'a+blur', { active: 'a' }, 'a+blur Layer 2 (Layer 2)'],
+    ['one added on top, with a filter for everything below', 'a b cells', { active: 'a' }, 'a b cells Layer 2 (Layer 2)'],
     ['one added on top, where the topmost is locked', 'a b', { active: 'a', change: { a: { visible: false }, b: { alphaLocked: true } } }, 'a b Layer 2 (Layer 2)'],
   ])('paints on %s', async (_, text, options, expected) => {
     const s = await child(text, options), before = drawing(s);
@@ -429,6 +431,18 @@ describe('the eraser', () => {
     s.ctx().setChildMode(true);
     s.app.willUpdate();
     expect(s.app._state.activeTool).toBe('pencil');
+  });
+
+  it('has nothing to take from a layer that a filter spreads, but from what was painted over that', async () => {
+    const s = await child('a+blur', { active: 'a' }), before = drawing(s);
+    expect((await button(s)).disabled).toBe(true);
+    press(s, [30, 60], [80, 60]);
+    s.send('Up', 80, 60);
+    expect((await button(s)).disabled).toBe(false);
+    s.tool('eraser');
+    press(s, [30, 60], [80, 60]);
+    s.send('Up', 80, 60);
+    expect(drawing(s).layers.slice(0, 2)).toEqual(before.layers);
   });
 
   it('works in the topmost where the active one doesn\'t show', async () => {

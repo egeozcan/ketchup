@@ -42,7 +42,7 @@ beforeEach(() => {
   installPixelCanvas();
   next = random(7);
   ADJUSTMENTS.set('negative', { ...ADJUSTMENTS.get('invert')!, label: 'Negative', isFilter: true });
-  ADJUSTMENTS.set('idle', { label: 'Idle', isFilter: true, start: {}, neutral: {}, normalize: () => ({}), reach: () => 0, compile: () => () => {} });
+  ADJUSTMENTS.set('idle', { label: 'Idle', isFilter: true, start: {}, neutral: {}, normalize: () => ({}), work: () => 1, compile: () => () => {} });
 });
 afterEach(() => {
   for (const { type } of [FILTER, IDLE]) ADJUSTMENTS.delete(type);

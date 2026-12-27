@@ -1,6 +1,7 @@
-import { grown, isShown, itemOf, stackTree, type StackItem } from '../engine/layer-tree.js';
+import { CellPlan, FilterCells, PATCH } from '../engine/filter-cells.js';
+import { filtersOver, fullReach, grown, isShown, itemOf, reachesOf, stackTree, widened, type StackItem } from '../engine/layer-tree.js';
 import { MASK_TILE, type Mask } from '../engine/mask.js';
-import { loopWork, renderStack, stackCost, type StackCost, type StackSource } from '../engine/stack-renderer.js';
+import { loopWork, prepareCells, renderStack, stackCost, type StackCost, type StackSource } from '../engine/stack-renderer.js';
 import { goesWhole, liveSource, pixelLayersOf, readsLayers, ReducedCopies, type LiveContent, type LivePart } from '../engine/stack-source.js';
 import { isPixelLayer, type Layer } from '../types.js';
 import { intersectRect, joined, unionRect, type PixelRect } from '../utils/image-diff.js';
@@ -57,6 +58,8 @@ const ROUGH = 1;
 const STALE = 2;
 /** Changes larger than this, or more of them, are remembered by block. */
 const MAX_REGION = 2 * BLOCK * 2 * BLOCK;
+/** But those that a filter has made larger only from here on: the 950² of a dab under a Blur of 100 would become some 1200². */
+const MAX_GROWN_REGION = 4 * BLOCK * 4 * BLOCK;
 const MAX_REGIONS = 64;
 
 const roundOut = (x0: number, y0: number, x1: number, y1: number): PixelRect => {
@@ -105,11 +108,11 @@ class KeptPicture {
     for (const i of this._blocksIn(rect)) if (this._blocks[i] < state) this._blocks[i] = state;
   }
 
-  /** `rect` of the document has changed; null: all of it. */
-  mark(rect: PixelRect | null) {
+  /** `rect` of the document has changed; null: all of it. `isGrown`: a filter carries the change that far. */
+  mark(rect: PixelRect | null, isGrown = false) {
     const here = this._here(rect);
     if (!here) return;
-    if (here.w * here.h > MAX_REGION || this._regions.length >= MAX_REGIONS) this._atLeast(STALE, here);
+    if (here.w * here.h > (isGrown ? MAX_GROWN_REGION : MAX_REGION) || this._regions.length >= MAX_REGIONS) this._atLeast(STALE, here);
     else if (![...this._blocksIn(here)].every(i => this._blocks[i] === STALE)) this._regions.push(here);
   }
 
@@ -181,9 +184,9 @@ class KeptPicture {
   }
 
   /** Makes the picture again within `rect` of its own pixels. */
-  make(rect: PixelRect, items: readonly StackItem[], source: StackSource, base?: HTMLCanvasElement) {
+  make(rect: PixelRect, items: readonly StackItem[], source: StackSource, cells: FilterCells, base?: HTMLCanvasElement) {
     this.ctx.clearRect(rect.x, rect.y, rect.w, rect.h);
-    renderStack(this.ctx, items, rect, source, base);
+    renderStack(this.ctx, items, rect, source, { base, cells });
   }
 
   /** What `due` gave has been made. */
@@ -215,12 +218,15 @@ class KeptPicture {
 class ReducedPicture {
   readonly copies: ReducedCopies;
   readonly picture: KeptPicture;
+  /** What the far filters in it see. */
+  readonly cells: FilterCells;
   /** The picture of the lowest `count` items, which aren't changing in this drag. */
   private _below: { count: number; picture: KeptPicture } | null = null;
 
   constructor(width: number, height: number, scale: number) {
     this.copies = new ReducedCopies(width, height, scale);
     this.picture = this._blank();
+    this.cells = new FilterCells(this.copies.page);
   }
 
   get scale() { return this.copies.scale; }
@@ -232,10 +238,10 @@ class ReducedPicture {
     return new KeptPicture(canvas, this.copies.scale);
   }
 
-  /** Item `at` of the top level has changed within `rect` of the document; null: anywhere. */
-  mark(at: number, rect: PixelRect | null) {
-    this.picture.mark(rect);
-    if (this._below && at < this._below.count) this._below.picture.mark(rect);
+  /** Item `at` of the top level has changed what shows within `rect` of the document; null: anywhere. */
+  mark(at: number, rect: PixelRect | null, isGrown = false) {
+    this.picture.mark(rect, isGrown);
+    if (this._below && at < this._below.count) this._below.picture.mark(rect, isGrown);
   }
 
   /** Makes what `within` (of the document) needs. `from`: only this item of the top level and those above it are changing in this drag. */
@@ -246,14 +252,15 @@ class ReducedPicture {
       this.dropBelow();
       this._below = { count: from, picture: this._blank() };
     }
-    const below = this._below;
+    const below = this._below, above = below ? items.slice(below.count) : items;
     if (below) {
-      const under = below.picture.due(within);
-      for (const rect of under) below.picture.make(rect, items.slice(0, below.count), this.copies);
+      // As far around as filters above it look, whose cells are made a patch at a time, and out to whole ones of near ones.
+      const { overBase } = reachesOf(above, this.scale), beside = fullReach(overBase) && fullReach(overBase) + PATCH + 4;
+      const under = below.picture.due(widened(within, beside / this.scale)), lowest = items.slice(0, below.count);
+      for (const rect of under) below.picture.make(rect, lowest, this.copies, this.cells);
       below.picture.dueIsMade(under);
     }
-    const above = below ? items.slice(below.count) : items;
-    for (const rect of due) this.picture.make(rect, above, this.copies, below?.picture.canvas);
+    for (const rect of due) this.picture.make(rect, above, this.copies, this.cells, below?.picture.canvas);
     this.picture.dueIsMade(due);
   }
 
@@ -319,6 +326,8 @@ function maskChanges(a: Mask, b: Mask): PixelRect[] {
  */
 export class StackView {
   private _full: KeptPicture | null = null;
+  /** What the far filters see in the full picture, whether there is room for that or not. */
+  private _cells = new FilterCells({ width: 0, height: 0 });
   /** This document's full picture has no room in memory. */
   private _noRoom = false;
   private _reduced: ReducedPicture | null = null;
@@ -395,8 +404,8 @@ export class StackView {
     const full = this._fullPicture();
     if (full && this._showsReduced && !held && this._share(full, visible) <= SINGLE_CHANGE_FRAMES) this._showsReduced = false;
     if (full && !this._showsReduced) {
-      // A stroke is small, and must not have the picture go soft. The rest has a frame's time.
-      const limit = this._showsFull && this._host.stroking() ? Infinity : held ? 1 : SINGLE_CHANGE_FRAMES;
+      // A stroke is small, and must not have the picture go soft, but under a filter it may show in much of the view. The rest has a frame's time.
+      const limit = this._showsFull && this._host.stroking() ? (this._isStrokeFiltered() ? SINGLE_CHANGE_FRAMES : Infinity) : held ? 1 : SINGLE_CHANGE_FRAMES;
       if (this._share(full, visible) <= limit) this._makeFull(full, visible);
       else this._showsReduced = true;
     }
@@ -409,6 +418,12 @@ export class StackView {
     this._shown = shown;
     this._changed = [];
     return changed && changed.map(({ x, y, w, h }) => ({ x: x - reach, y: y - reach, w: w + 2 * reach, h: h + 2 * reach }));
+  }
+
+  /** Whether a filter that looks around sees what is painted. */
+  private _isStrokeFiltered(): boolean {
+    const layers = this._host.layers();
+    return [...this._live.values()].some(({ layer, grows }) => grows && filtersOver(layers, layer).length > 0);
   }
 
   /** Notes where what the pictures keep has changed, for the next `update` to say. */
@@ -431,7 +446,7 @@ export class StackView {
     if (!this._reduced || (this._reduced.scale < coarsest && this._reduced.scale < 0.5)) {
       this._reduced?.dispose();
       this._reduced = this._newReduced(this._affordableScale(visible));
-    } else if (held && !this._reduced.picture.isFresh(visible) && this._cost(visible, this._reduced.scale) > 1) {
+    } else if (held && !this._reduced.picture.isFresh(visible) && this._cost(visible, this._reduced.scale, this._reduced.cells) > 1) {
       // As fine as the view, for looking at; a drag that changes it needs one that is quick.
       const scale = this._affordableScale(visible);
       if (scale < this._reduced.scale) {
@@ -473,14 +488,19 @@ export class StackView {
     return drawn / FRAME_DRAWN + looped * this._pace / FRAME_LOOPS_MS;
   }
 
-  /** Frames it takes to make `rect` of the document at a scale. */
-  private _cost(rect: PixelRect, scale: number): number {
-    return this._frames(this._stackCost(stackTree(this._host.layers()), rect, scale));
+  /** Frames it takes to make `rect` of the document at a scale, with what there is of far filters' cells for that. */
+  private _cost(rect: PixelRect, scale: number, cells: FilterCells | null = null): number {
+    return this._frames(this._stackCost(stackTree(this._host.layers()), rect, scale, this._plan(scale, cells)));
   }
 
-  private _stackCost(items: readonly StackItem[], rect: PixelRect, scale: number): StackCost {
+  /** For a question of what some rectangles would take. */
+  private _plan(scale: number, cells: FilterCells | null): CellPlan<StackCost> {
+    return new CellPlan({ width: this._size.width * scale, height: this._size.height * scale }, cells);
+  }
+
+  private _stackCost(items: readonly StackItem[], rect: PixelRect, scale: number, plan: CellPlan<StackCost>): StackCost {
     const { width, height } = this._size, read = scale === 1 && readsLayers(this._host.layers(), width, height);
-    return stackCost(items, rect, scale, this._resampled(scale), read);
+    return stackCost(items, rect, scale, this._resampled(scale), read, plan);
   }
 
   /** How many images of a layer are resampled for a picture at a scale; undefined if that is nothing to speak of. */
@@ -496,7 +516,8 @@ export class StackView {
 
   /** Frames it takes to bring the full picture up to date within `visible`. */
   private _share(full: KeptPicture, visible: PixelRect): number {
-    return full.due(visible).reduce((sum, rect) => sum + this._cost(rect, 1), 0);
+    const items = stackTree(this._host.layers()), plan = this._plan(1, this._cells);
+    return full.due(visible).reduce((sum, rect) => sum + this._frames(this._stackCost(items, rect, 1, plan)), 0);
   }
 
   /** Runs what draws pictures, and learns how long loops take here, but not from a few pixels, which take next to nothing by themselves. */
@@ -511,7 +532,7 @@ export class StackView {
     const due = full.due(within);
     if (!due.length) return;
     const items = stackTree(this._host.layers()), source = this._source();
-    this._timed(() => { for (const rect of due) full.make(rect, items, source); });
+    this._timed(() => { for (const rect of due) full.make(rect, items, source, this._cells); });
     full.dueIsMade(due);
   }
 
@@ -535,6 +556,7 @@ export class StackView {
     if (size.width !== this._size.width || size.height !== this._size.height) {
       this.free();
       this._size = { width: size.width, height: size.height };
+      this._cells = new FilterCells(this._size);
     }
     const items = stackTree(layers);
     const live = this._content = this._host.live(false);
@@ -546,26 +568,35 @@ export class StackView {
       while (item?.parent || item?.base) item = item.parent ?? item.base!;
       return item ? items.indexOf(item) : 0;
     };
-    const markFrom = (at: number, rects: readonly PixelRect[] | null) => {
+    /** What of a layer that shows has changed within `rects`; null: anything. `isLook`: how it is laid, not what is on it. */
+    const mark = (id: string, rects: readonly PixelRect[] | null, isLook = false) => {
       if (rects?.length === 0) return;
+      const at = placeOf(id);
       this._lowest = Math.min(this._lowest ?? Infinity, at);
-      this._note(rects);
-      for (const rect of rects ?? [null]) {
-        this._full?.mark(rect);
-        for (const picture of this._pictures()) picture.mark(at, rect);
-      }
+      this._note(this._grown(id, rects));
+      this._markIn(id, rects, 1, this._cells, (rect, isGrown) => this._full?.mark(rect, isGrown), isLook);
+      for (const picture of this._pictures()) this._markIn(id, rects, picture.scale, picture.cells, (rect, isGrown) => picture.mark(at, rect, isGrown), isLook);
     };
-    /** What of a layer that shows has changed within `rects`; null: anything. */
-    const mark = (id: string, rects: readonly PixelRect[] | null) => markFrom(placeOf(id), rects && rects.map(rect => grown(layers, id, rect)));
 
     const order = layers.map(({ id, kind, parent, clipped }) => [id, kind, parent, !!clipped].join(' ')).join('\n');
     if (order !== this._order) {
       this._order = order;
-      markFrom(0, null);
+      this._lowest = 0;
+      this._note(null);
+      this._full?.mark(null);
+      this._cells.clear();
+      for (const picture of this._pictures()) {
+        picture.mark(0, null);
+        picture.cells.clear();
+      }
       const ids = new Set(layers.map(layer => layer.id));
       for (const { copies } of this._pictures()) copies.keepOnly(ids);
       for (const id of this._seen.keys()) if (!ids.has(id)) this._seen.delete(id);
     }
+
+    // What a filter works on can be something else though the layers stand as they did, as when its group is passed through now.
+    this._cells.keepFor(reachesOf(items, 1).inputs);
+    for (const { cells, scale } of this._pictures()) cells.keepFor(reachesOf(items, scale).inputs);
 
     for (const layer of layers) {
       const { id } = layer, before = this._seen.get(id);
@@ -584,7 +615,7 @@ export class StackView {
         if (now.shown) mark(id, edits);
       }
       if (!now.shown && !before.shown) continue;
-      if (now.look.some((value, i) => value !== before.look[i])) mark(id, null);
+      if (now.look.some((value, i) => value !== before.look[i])) mark(id, null, now.mask === before.mask);
       else if (now.mask !== before.mask) mark(id, now.mask && before.mask ? maskChanges(before.mask, now.mask) : null);
     }
 
@@ -626,6 +657,31 @@ export class StackView {
   }
 
   /**
+   * Has something marked in one of the pictures that has changed on a layer
+   * within `rects`: as far around as filters carry it, and on the way what
+   * those that are kept their input see of it. (Its own see nothing of its look.)
+   */
+  private _markIn(
+    id: string, rects: readonly PixelRect[] | null, scale: number, cells: FilterCells, mark: (rect: PixelRect | null, isGrown: boolean) => void, isLook = false,
+  ) {
+    const over = filtersOver(this._host.layers(), id, scale);
+    for (const rect of rects ?? [null]) {
+      let reached = rect;
+      for (const { item, filter } of over) {
+        if (filter.cells && !(isLook && item.base?.layer.id === id)) cells.mark(item.layer.id, reached && { x: reached.x * scale, y: reached.y * scale, w: reached.w * scale, h: reached.h * scale });
+        reached &&= widened(reached, filter.reach / scale);
+      }
+      mark(reached, over.length > 0);
+    }
+  }
+
+  /** Where a change of a layer shows in the picture that is shown. */
+  private _grown(id: string, rects: readonly PixelRect[] | null): PixelRect[] | null {
+    const layers = this._host.layers(), scale = this._shown?.scale ?? 1;
+    return rects && rects.map(rect => grown(layers, id, rect, scale));
+  }
+
+  /**
    * What was live on a layer has just been committed as the picture shows it,
    * and its revision, or its mask, changed for that only. With `redo`, but for
    * these regions: a stroke's last dabs. With `key`, if that is what it showed;
@@ -649,18 +705,18 @@ export class StackView {
       // (Moving layers has them change canvases.)
       if (isPixelLayer(layer)) seen.canvas = layer.canvas;
     }
-    const layers = this._host.layers(), committed = key === undefined ? redo : was.region;
-    const reach = (rects: readonly PixelRect[] | null) => rects && rects.map(rect => grown(layers, layer.id, rect));
+    const { id } = layer, committed = key === undefined ? redo : was.region;
     if (seen.shown) {
-      this._note(reach(redo));
-      for (const rect of reach(redo)!) this._full?.mark(rect);
-      if (rough) for (const rect of reach(was.region) ?? [null]) this._full?.markRough(rect);
+      this._note(this._grown(id, redo));
+      this._markIn(id, redo, 1, this._cells, (rect, isGrown) => this._full?.mark(rect, isGrown));
+      if (rough) this._markIn(id, was.region, 1, this._cells, rect => this._full?.markRough(rect));
     }
     for (const picture of this._pictures()) {
-      if (which === 'pixels') picture.copies.mark(layer.id, committed);
-      if (!seen.shown || !((committed && !whole) || this._noRoom)) continue;
-      if (picture.picture === this._shown) this._note(reach(committed));
-      for (const rect of reach(committed) ?? [null]) picture.mark(0, rect);
+      if (which === 'pixels') picture.copies.mark(id, committed);
+      if (!seen.shown) continue;
+      const isShown = (committed && !whole) || this._noRoom;
+      if (isShown && picture.picture === this._shown) this._note(this._grown(id, committed));
+      this._markIn(id, committed, picture.scale, picture.cells, (rect, isGrown) => { if (isShown) picture.mark(0, rect, isGrown); });
     }
   }
 
@@ -744,12 +800,19 @@ export class StackView {
       looped += ms;
       return true;
     };
-    const makeBlocks = (picture: KeptPicture, source: StackSource, done: () => boolean) => {
+    const makeBlocks = (picture: KeptPicture, source: StackSource, cells: FilterCells, done: () => boolean) => {
       while (!done()) {
         const block = picture.next(visible);
         if (!block) return true;
-        if (!fits(this._stackCost(items, picture.onDocument(block), picture.scale))) return false;
-        picture.make(block, items, source);
+        const plan = this._plan(picture.scale, cells), cost = this._stackCost(items, picture.onDocument(block), picture.scale, plan), { first } = plan;
+        // What a far filter needs around the block, patch by patch before that: all of it at once would hold up the frame.
+        if (first) {
+          if (!fits(first.note)) return false;
+          prepareCells(items, source, cells, first.box);
+          continue;
+        }
+        if (!fits(cost)) return false;
+        picture.make(block, items, source, cells);
         picture.isMade(block);
       }
       return true;
@@ -762,13 +825,13 @@ export class StackView {
         if (!fits(cost)) return;
         finer.copies.prepare(layer);
       }
-      if (!makeBlocks(finer.picture, finer.copies, () => finer.picture.isFresh(visible))) return;
+      if (!makeBlocks(finer.picture, finer.copies, finer.cells, () => finer.picture.isFresh(visible))) return;
       this._reduced!.dispose();
       this._reduced = finer;
       this._finer = null;
       this._host.changed();
     }
-    makeBlocks(full, source, () => false);
+    makeBlocks(full, source, this._cells, () => false);
   }
 
   /** The reduced picture to make before the full one, as the one shown is coarser than the view; null if none is. */
@@ -836,10 +899,22 @@ export class StackView {
     ctx.drawImage(this._full.canvas, 0, 0);
   }
 
-  /** The same within `rect` of the document, or of a stack made of some of the layers, or without what is live, bringing nothing up to date. */
-  drawPart(ctx: CanvasRenderingContext2D, rect: PixelRect, layers = this._host.layers(), live = this._host.live(true)) {
+  /**
+   * The same within `rect` of the document, or of a stack made of some of the
+   * layers, or without what is live, bringing nothing up to date but what far
+   * filters see. That is kept with the picture, if this is a part of that;
+   * else in `cells`, which are for who draws part after part of the same.
+   */
+  drawPart(ctx: CanvasRenderingContext2D, rect: PixelRect, layers = this._host.layers(), live = this._host.live(true), cells?: FilterCells) {
     const { width, height } = this._host.size();
-    renderStack(ctx, stackTree(layers), rect, liveSource(width, height, live, layers));
+    renderStack(ctx, stackTree(layers), rect, liveSource(width, height, live, layers), { cells: this._cellsFor(layers, live) ?? cells });
+  }
+
+  /** The full picture's cells, if it is of just these layers with this on them: a few pixels under a wide filter needn't have all of its input made. */
+  private _cellsFor(layers: readonly Layer[], live: LiveContent | null): FilterCells | undefined {
+    if (layers !== this._host.layers() || !reachesOf(stackTree(layers), 1).inputs.size) return undefined;
+    this._lookOver();
+    return (live ? this._isShowing(live) : !this._content) ? this._cells : undefined;
   }
 
   /**
@@ -866,7 +941,7 @@ export class StackView {
           reduced.dispose();
         } else {
           let reduced = this._reduced;
-          if (!reduced || this._cost(page, reduced.scale) > 1) {
+          if (!reduced || this._cost(page, reduced.scale, reduced.cells) > 1) {
             if (this._small?.scale !== scale) {
               this._small?.dispose();
               this._small = this._newReduced(scale);
@@ -890,6 +965,7 @@ export class StackView {
     this._full = this._reduced = this._finer = this._small = null;
     this._noRoom = this._showsReduced = this._showsFull = this._wasHeld = false;
     this._size = { width: 0, height: 0 };
+    this._cells = new FilterCells(this._size);
     this._order = '';
     this._shown = this._changed = null;
     this._whole = null;

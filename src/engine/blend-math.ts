@@ -142,3 +142,50 @@ export function blendKeepingAlpha(dst: ImageData, src: ImageData, opacity: numbe
     d[i + 2] = Math.round(255 * (cover * out[2] + (1 - cover) * SHARE[b]));
   }
 }
+
+/**
+ * Has pixels become others in place, wholly or as much as `opacity` and the
+ * alpha of `cover` say: their coverage, too. All are straight RGBA of the same
+ * size, and mixed as the canvas has them, premultiplied.
+ */
+export function mixInto(dst: Uint8ClampedArray, src: Uint8ClampedArray, opacity: number, cover: Uint8ClampedArray | null) {
+  for (let i = 0; i < dst.length; i += 4) {
+    const share = cover ? SHARE[cover[i + 3]] * opacity : opacity;
+    if (share <= 0) continue;
+    const under = dst[i + 3] * (1 - share), over = src[i + 3] * share, alpha = under + over;
+    // (One that is to become the other altogether does, to the byte.)
+    const a = share === 1 ? 0 : under / alpha, b = 1 - a;
+    dst[i + 3] = alpha;
+    if (alpha === 0) continue;
+    dst[i] = dst[i] * a + src[i] * b;
+    dst[i + 1] = dst[i + 1] * a + src[i + 1] * b;
+    dst[i + 2] = dst[i + 2] * a + src[i + 2] * b;
+  }
+}
+
+/**
+ * Lays pixels over others in place as a layer in `mode` lies over a drawing,
+ * as much of them as `opacity` and the alpha of `cover` say: a canvas's own
+ * modes, for pixels that are in memory. It takes no coverage away.
+ */
+export function blendOver(dst: Uint8ClampedArray, src: Uint8ClampedArray, opacity: number, cover: Uint8ClampedArray | null, mode: Mode) {
+  const table = NON_SEPARABLE.has(mode) ? null : tableOf(mode), out = new Float64Array(3);
+  for (let i = 0; i < dst.length; i += 4) {
+    const over = SHARE[src[i + 3]] * (cover ? SHARE[cover[i + 3]] : 1) * opacity;
+    if (over <= 0) continue;
+    const under = SHARE[dst[i + 3]], alpha = under + over - under * over;
+    const r = dst[i], g = dst[i + 1], b = dst[i + 2], sr = src[i], sg = src[i + 1], sb = src[i + 2];
+    if (table) {
+      out[0] = table[r << 8 | sr];
+      out[1] = table[g << 8 | sg];
+      out[2] = table[b << 8 | sb];
+    } else {
+      blendInto(mode, SHARE[r], SHARE[g], SHARE[b], SHARE[sr], SHARE[sg], SHARE[sb], out);
+    }
+    const kept = (1 - over) * under / alpha, own = over * (1 - under) / alpha, blended = 255 * over * under / alpha;
+    dst[i] = kept * r + own * sr + blended * out[0];
+    dst[i + 1] = kept * g + own * sg + blended * out[1];
+    dst[i + 2] = kept * b + own * sb + blended * out[2];
+    dst[i + 3] = 255 * alpha;
+  }
+}

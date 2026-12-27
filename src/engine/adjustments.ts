@@ -1,6 +1,8 @@
 import type { Layer, LayerSnapshot } from '../types.js';
 import { rgbOf } from '../utils/colour.js';
 import { normalizeStops, stopsAlong, type GradientStop } from '../utils/gradients.js';
+import type { PixelRect } from '../utils/image-diff.js';
+import { blurOf, pixelateOf, sharpenOf } from './blur.js';
 
 /**
  * What an adjustment layer does to the colours below it. The settings are
@@ -19,6 +21,38 @@ export interface PixelsAt { x: number; y: number; w: number; scale: number }
 /** Changes the colours of straight RGBA in place, and leaves its alpha alone. */
 export type Run = (rgba: Uint8ClampedArray, at: PixelsAt) => void;
 
+/** Straight RGBA of a rectangle of a picture. */
+export interface Pixels extends PixelRect {
+  data: Uint8ClampedArray;
+  /** How long the picture's sides are in its pixels: the last of a reduced one may stand for less than a whole. */
+  page: { width: number; height: number };
+}
+
+/** Premultiplied means of a picture's pixels in 16 bits a channel, four to a cell: those that `x`, `y`, `w` and `h` say of a grid from its corner on. */
+export interface Cells extends PixelRect {
+  /** In pixels, and not always a whole number: the grid's lines then lie on the nearest. */
+  side: number;
+  data: Uint16Array;
+}
+
+/** What makes pixels of those around them, at one scale. */
+export interface Filter {
+  /** How many pixels around a pixel it depends on. */
+  reach: number;
+  /** Where it looks so far around that its input is kept averaged: in cells of which side, and how many it needs around those of the pixels it makes. Null: it is given the pixels. */
+  cells: { side: number; around: number } | null;
+  /** Nothing of what it is laid on is needed, if it is laid there whole. */
+  covers: boolean;
+  /** It changes coverage: what it makes has edges of its own. */
+  edges: boolean;
+  /** It spreads what there is, so that little may be left of a single thing. */
+  spreads: boolean;
+  /** How many pixels of an ordinary adjustment one of its takes, with reading and writing them. */
+  work: number;
+  /** What becomes of `below`, by its `input`: that very thing or, with `cells`, those of as much as it asked for. */
+  run(below: Pixels, input: Pixels | Cells): Uint8ClampedArray;
+}
+
 export interface AdjustmentKind {
   label: string;
   /** Listed as a filter, not as an adjustment, and when added for the active layer alone: clipped, it is for the one directly below it (`StackDraft`). */
@@ -27,13 +61,16 @@ export interface AdjustmentKind {
   start: Settings;
   /** The settings that change nothing; null where a kind has none, as Invert. */
   neutral: Settings | null;
-  /** Settings to go by, whatever was stored: only these are given to the other two. */
+  /** Settings to go by, whatever was stored: only these are given to the others. */
   normalize(stored: unknown): Settings;
   /** The same settings for all that do the same, where there are others that do. */
   seen?(settings: Settings): Settings;
-  /** How many pixels around it a pixel depends on. */
-  reach(settings: Settings): number;
-  compile(settings: Settings): Run;
+  /** What it does to each pixel by itself; not of a kind that has `filter`. */
+  compile?(settings: Settings): Run;
+  /** How many pixels of an ordinary adjustment one takes with that. */
+  work(settings: Settings): number;
+  /** What a kind that looks around a pixel does, in a picture at `scale`; null where that is nothing. */
+  filter?(settings: Settings, scale: number): Filter | null;
 }
 
 // ── Settings ──────────────────────────────────────────────
@@ -79,6 +116,18 @@ export type GradientMap = Readonly<{ stops: readonly GradientStop[]; reverse: bo
 export const MAX_MAP_STOPS = 256;
 /** In percent, the same for all channels or for each its own. */
 export type Noise = Readonly<{ amount: number; colour: boolean }>;
+/** `radius`: the standard deviation, in pixels. With `keepOutline` coverage stays as it is, and only colours are blurred. */
+export type Blur = Readonly<{ radius: number; keepOutline: boolean }>;
+/** `amount` in percent. */
+export type Sharpen = Readonly<{ amount: number; radius: number }>;
+/** `size`: the side of its squares, in pixels. */
+export type Pixelate = Readonly<{ size: number; keepOutline: boolean }>;
+/** How far each setting of a filter goes that is a length on the page, and so grows and shrinks with it (`resizedAdjustment`). */
+const LENGTHS: Readonly<Record<string, Readonly<{ key: string; least: number; most: number; places: number; what: string }>>> = {
+  blur: { key: 'radius', least: 0.3, most: 100, places: 1, what: 'radius' },
+  sharpen: { key: 'radius', least: 0.3, most: 5, places: 1, what: 'radius' },
+  pixelate: { key: 'size', least: 2, most: 256, places: 0, what: 'size' },
+};
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 const partOf = (value: unknown, key: string): unknown => (isObject(value) ? value[key] : undefined);
@@ -350,14 +399,29 @@ interface Extras<S> {
   /** What changes nothing, where a new one does something; null where all do. */
   neutral?: S | null;
   seen?: (settings: S) => S;
+  work?: (settings: S) => number;
 }
+
+/** A length of `LENGTHS` that was stored. */
+const lengthOf = (type: keyof typeof LENGTHS & string, stored: unknown, otherwise: number): number => {
+  const { key, least, most, places } = LENGTHS[type];
+  return number(partOf(stored, key), least, most, otherwise, places);
+};
 
 /** A kind that looks at no pixel but the one it changes. */
 const kind = <S extends Settings>(
-  label: string, normalize: (stored: unknown) => S, compile: (settings: S) => Run, { isFilter = false, start, neutral, seen }: Extras<S> = {},
+  label: string, normalize: (stored: unknown) => S, compile: (settings: S) => Run, { isFilter = false, start, neutral, seen, work = () => 1 }: Extras<S> = {},
 ): AdjustmentKind => ({
-  label, isFilter, start: normalize(start), neutral: neutral === undefined ? normalize(start) : neutral,
-  normalize, reach: () => 0, compile: settings => compile(settings as S), ...(seen ? { seen: settings => seen(settings as S) } : {}),
+  label, isFilter, start: normalize(start), neutral: neutral === undefined ? normalize(start) : neutral, normalize,
+  compile: settings => compile(settings as S), work: settings => work(settings as S), ...(seen ? { seen: settings => seen(settings as S) } : {}),
+});
+
+/** One that looks at those around it, too. */
+const wide = <S extends Settings>(
+  label: string, normalize: (stored: unknown) => S, filter: (settings: S, scale: number) => Filter | null, { neutral = null, seen }: Extras<S> = {},
+): AdjustmentKind => ({
+  label, isFilter: true, start: normalize({}), neutral, normalize, work: settings => filter(settings as S, 1)?.work ?? 0,
+  filter: (settings, scale) => filter(settings as S, scale), ...(seen ? { seen: settings => seen(settings as S) } : {}),
 });
 
 /** The kinds there are, by `Adjustment.type`, in the order they are offered. (A map, so no stored name finds what an object inherits.) */
@@ -399,11 +463,16 @@ export const ADJUSTMENTS = new Map<string, AdjustmentKind>([
     const stops = stopsAlong(settings);
     return byBrightness(v => colourBetween(stops, v / 255));
   }, { neutral: null })],
+  ['blur', wide('Blur', (stored): Blur => ({ radius: lengthOf('blur', stored, 6), keepOutline: partOf(stored, 'keepOutline') === true }), blurOf)],
+  ['sharpen', wide('Sharpen', (stored): Sharpen => ({ amount: number(partOf(stored, 'amount'), 0, 300, 100), radius: lengthOf('sharpen', stored, 1.5) }), sharpenOf, {
+    neutral: { amount: 0, radius: 1.5 }, seen: settings => (settings.amount ? settings : { amount: 0, radius: 1.5 }),
+  })],
   ['noise', kind('Noise', (stored): Noise => ({ amount: number(partOf(stored, 'amount'), 0, 100, 12), colour: partOf(stored, 'colour') === true }), noise, {
     isFilter: true, neutral: { amount: 0, colour: false },
     // Of none it doesn't show what colour it has.
-    seen: settings => (settings.amount ? settings : { amount: 0, colour: false }),
+    seen: settings => (settings.amount ? settings : { amount: 0, colour: false }), work: ({ colour }) => (colour ? 3 : 2),
   })],
+  ['pixelate', wide('Pixelate', (stored): Pixelate => ({ size: lengthOf('pixelate', stored, 12), keepOutline: partOf(stored, 'keepOutline') === true }), pixelateOf)],
 ]);
 
 /**
@@ -437,6 +506,12 @@ export function whyWithoutEffect({ type }: Adjustment): string {
 /** Whether a layer is a filter. Clipped, it is for the one layer or group directly below it alone, where any other adjustment works on a base with all that is clipped to it. */
 export const isFilter = (layer: Layer | LayerSnapshot): boolean => layer.kind === 'adjustment' && ADJUSTMENTS.get(layer.adjustment.type)?.isFilter === true;
 
+/** How many pixels of an ordinary adjustment one of this one's takes; 0 for one that does nothing here. */
+export function workOf({ type, settings }: Adjustment): number {
+  const kind = ADJUSTMENTS.get(type);
+  return kind ? kind.work(kind.normalize(settings)) : 0;
+}
+
 /** Whether two adjustments of a known kind do the same. */
 export function sameAdjustment(a: Adjustment, b: Adjustment): boolean {
   const known = ADJUSTMENTS.get(a.type);
@@ -450,16 +525,42 @@ export function sameAdjustment(a: Adjustment, b: Adjustment): boolean {
 
 const compiled = new WeakMap<Settings, Run>();
 
-/** What an adjustment does to straight RGBA, in place; null for one of a kind not known here. */
+/** What an adjustment does to straight RGBA, in place; null for one of a kind not known here, or that looks around a pixel (`filterOf`). */
 export function compileAdjustment({ type, settings }: Adjustment): Run | null {
   const known = compiled.get(settings);
   if (known) return known;
-  const kind = ADJUSTMENTS.get(type);
-  if (!kind) return null;
-  const sound = kind.normalize(settings);
-  // `renderStack` makes a rectangle from the same rectangle below; a kind that needs more asks for it by `grown`.
-  if (kind.reach(sound) !== 0) throw new Error(`The adjustment "${type}" reaches beyond a pixel`);
-  const run = kind.compile(sound);
+  const kind = ADJUSTMENTS.get(type), run = kind?.compile?.(kind.normalize(settings));
+  if (!run) return null;
   compiled.set(settings, run);
   return run;
+}
+
+/** By their scale. */
+const filters = new WeakMap<Settings, Map<number, Filter | null>>();
+
+/** What an adjustment does in a picture at `scale` that looks around each pixel; null for any other, and where it does nothing at that scale. */
+export function filterOf({ type, settings }: Adjustment, scale: number): Filter | null {
+  const kind = ADJUSTMENTS.get(type);
+  if (!kind?.filter) return null;
+  let made = filters.get(settings);
+  if (!made) filters.set(settings, made = new Map());
+  let filter = made.get(scale);
+  if (filter === undefined) made.set(scale, filter = kind.filter(kind.normalize(settings), scale));
+  return filter;
+}
+
+/** Whether a new one keeps the outline of what it is for, if it can. */
+export const withOutline = (settings: Settings, keepOutline: boolean): Settings => ('keepOutline' in settings ? { ...settings, keepOutline } : settings);
+
+/**
+ * An adjustment for the page made `by` times as large: the lengths of a filter
+ * go along, as far as they can. `short` says which can't, and where it ends.
+ */
+export function resizedAdjustment(adjustment: Adjustment, by: number): { adjustment: Adjustment; short: string | null } {
+  const length = Object.hasOwn(LENGTHS, adjustment.type) ? LENGTHS[adjustment.type] : null;
+  if (!length) return { adjustment, short: null };
+  const { key, least, most, what } = length, settings = ADJUSTMENTS.get(adjustment.type)!.normalize(adjustment.settings), wanted = settings[key] as number * by;
+  const now = lengthOf(adjustment.type, { [key]: wanted }, least);
+  const short = wanted > most ? `${what} ends at ${most} px` : wanted < least ? `${what} ends at ${least} px` : null;
+  return { adjustment: now === settings[key] ? adjustment : { ...adjustment, settings: { ...settings, [key]: now } }, short };
 }

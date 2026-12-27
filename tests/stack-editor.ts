@@ -20,9 +20,11 @@ export function painted(id: string, i: number) {
   return layer;
 }
 
-/** What a text calls `adj…` is an adjustment nobody knows, `noise…` a filter, and all else a layer with something on it. */
+/** What a text calls `adj…` is an adjustment nobody knows, `noise…`, `blur…` and `cells…` are filters, and all else is a layer with something on it. */
 const named = (id: string, i: () => number): Layer => (
-  id.startsWith('adj') ? makeAdjustment(id, { type: 'negative', settings: {} }) : id.startsWith('noise') ? makeAdjustment(id, { type: 'noise', settings: { amount: 60, colour: true } }) : painted(id, i()));
+  id.startsWith('adj') ? makeAdjustment(id, { type: 'negative', settings: {} }) : id.startsWith('noise') ? makeAdjustment(id, { type: 'noise', settings: { amount: 60, colour: true } })
+    : id.startsWith('blur') ? makeAdjustment(id, { type: 'blur', settings: { radius: 4, keepOutline: false } }) : id.startsWith('cells') ? makeAdjustment(id, { type: 'pixelate', settings: { size: 6, keepOutline: true } })
+      : painted(id, i()));
 
 /** The editor, stored and shown at 100%, with this stack, some of it with other settings; `active` is active, else the first. */
 export async function stackEditor(

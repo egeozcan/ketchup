@@ -8,7 +8,7 @@ import { liveSource, readsLayers } from '../src/engine/stack-source.ts';
 import type { AdjustmentLayer, Layer, LayerMask } from '../src/types.ts';
 import { makeAdjustment, makeCanvas, makeGroup, makeLayer } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
-import { referencePixel } from './stack-reference.ts';
+import { referencePicture } from './stack-reference.ts';
 
 const W = 12, H = 10;
 const MODES = Object.keys(BLEND_MODE_LABELS) as BlendMode[];
@@ -57,16 +57,16 @@ function picture(layers: readonly Layer[], rect = { x: 0, y: 0, w: W, h: H }, so
 
 /** How far the picture is from the definition: premultiplied colour, and alpha. */
 function distance(layers: readonly Layer[]) {
-  const made = picture(layers), pixelsOf = new Map<HTMLCanvasElement, Uint8ClampedArray>();
-  for (const layer of layers) if (!layer.kind) pixelsOf.set(layer.canvas, layer.canvas.getContext('2d')!.getImageData(0, 0, W, H).data);
+  const made = picture(layers), all = Array.from({ length: W * H }, (_, i) => i);
+  const wanted = referencePicture(layers, { w: W, h: H }, canvas => {
+    const { data } = canvas.getContext('2d')!.getImageData(0, 0, W, H);
+    return all.map(i => [...data.subarray(i * 4, i * 4 + 4)].map(v => v / 255) as [number, number, number, number]);
+  }, ({ mask }) => all.map(i => mask.at(i % W, Math.floor(i / W)) / 255));
   let colour = 0, alpha = 0;
-  for (let i = 0; i < W * H; i++) {
-    const wanted = referencePixel(layers,
-      canvas => [...pixelsOf.get(canvas)!.subarray(i * 4, i * 4 + 4)].map(v => v / 255) as [number, number, number, number],
-      ({ mask }) => mask.at(i % W, Math.floor(i / W)) / 255, [i % W, Math.floor(i / W)]);
+  for (const i of all) {
     const a = made[i * 4 + 3] / 255;
-    alpha = Math.max(alpha, Math.abs(a - wanted[3]) * 255);
-    for (let c = 0; c < 3; c++) colour = Math.max(colour, Math.abs(made[i * 4 + c] * a - wanted[c] * wanted[3] * 255));
+    alpha = Math.max(alpha, Math.abs(a - wanted[i][3]) * 255);
+    for (let c = 0; c < 3; c++) colour = Math.max(colour, Math.abs(made[i * 4 + c] * a - wanted[i][c] * wanted[i][3] * 255));
   }
   return { colour, alpha };
 }
@@ -75,11 +75,11 @@ beforeEach(() => {
   installPixelCanvas();
   next = random(7);
   ADJUSTMENTS.set('negative', {
-    label: 'Negative', isFilter: false, start: {}, neutral: null, normalize: () => ({}), reach: () => 0,
+    label: 'Negative', isFilter: false, start: {}, neutral: null, normalize: () => ({}), work: () => 1,
     compile: () => rgba => { for (let i = 0; i < rgba.length; i++) if (i % 4 < 3) rgba[i] = 255 - rgba[i]; },
   });
   ADJUSTMENTS.set('negative-filter', { ...ADJUSTMENTS.get('negative')!, isFilter: true });
-  ADJUSTMENTS.set('neutral', { label: 'Neutral', isFilter: false, start: {}, neutral: {}, normalize: () => ({}), reach: () => 0, compile: () => () => {} });
+  ADJUSTMENTS.set('neutral', { label: 'Neutral', isFilter: false, start: {}, neutral: {}, normalize: () => ({}), work: () => 1, compile: () => () => {} });
   ADJUSTMENTS.set('neutral-filter', { ...ADJUSTMENTS.get('neutral')!, isFilter: true });
 });
 afterEach(() => {
@@ -218,7 +218,7 @@ describe('renderStack', () => {
     const layers = [noise('a'), noise('b', { blendMode: 'multiply' }), noise('c', { blendMode: 'difference' })];
     const below = makeCanvas(W, H), canvas = makeCanvas(W, H), rect = { x: 0, y: 0, w: W, h: H }, source = liveSource(W, H, null, layers);
     renderStack(below.getContext('2d')!, stackTree(layers).slice(0, 2), rect, source);
-    renderStack(canvas.getContext('2d')!, stackTree(layers).slice(2), rect, source, below);
+    renderStack(canvas.getContext('2d')!, stackTree(layers).slice(2), rect, source, { base: below });
     expect(canvas.getContext('2d')!.getImageData(0, 0, W, H).data).toEqual(picture(layers));
   });
 

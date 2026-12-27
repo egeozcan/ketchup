@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ADJUSTMENTS, CHANNELS, MAX_MAP_STOPS, adjustmentLabel, compileAdjustment, curveOf, curveThrough, isFilter, sameAdjustment, whyWithoutEffect,
+  ADJUSTMENTS, CHANNELS, MAX_MAP_STOPS, adjustmentLabel, compileAdjustment, curveOf, curveThrough, filterOf, isFilter, sameAdjustment, whyWithoutEffect,
   type Adjustment, type Curve, type CurvePoint, type GradientMap, type Tone,
 } from '../src/engine/adjustments.ts';
 import { makeAdjustment, makeLayer } from './helpers.ts';
@@ -42,22 +42,27 @@ function expectFormula(type: string, settings: Adjustment['settings'], formula: 
 const each = (f: (v: number) => number) => (rgb: Rgb): Rgb => rgb.map(f) as Rgb;
 
 describe('every kind', () => {
-  it('has settings that change nothing and starts with those, but for some that have none and Noise, which shows at once', () => {
+  it('has settings that change nothing and starts with those, but for some that have none, and filters, which show at once', () => {
     const [none, others]: string[][] = [[], []];
-    for (const [type, { neutral, start, label }] of ADJUSTMENTS) {
-      if (neutral) {
+    for (const [type, { neutral, start, label, compile }] of ADJUSTMENTS) {
+      if (neutral && compile) {
         expect(made(type, neutral, COLOURS), label).toEqual(COLOURS);
         expect(made(type, neutral, GREYS), label).toEqual(GREYS);
       }
       if (neutral && sameAdjustment({ type, settings: start }, { type, settings: neutral })) continue;
       (neutral ? others : none).push(type);
-      expect(made(type, start, COLOURS), label).not.toEqual(COLOURS);
+      if (compile) expect(made(type, start, COLOURS), label).not.toEqual(COLOURS);
     }
-    expect([none, others]).toEqual([['invert', 'posterize', 'threshold', 'gradient-map'], ['noise']]);
+    expect([none, others]).toEqual([['invert', 'posterize', 'threshold', 'gradient-map', 'blur', 'pixelate'], ['sharpen', 'noise']]);
   });
 
-  it('is an adjustment, but for Noise, a filter', () => {
-    expect([...ADJUSTMENTS].filter(([, { isFilter }]) => isFilter).map(([type]) => type)).toEqual(['noise']);
+  it('is an adjustment, or a filter, of which all but Noise look around', () => {
+    const filters = [...ADJUSTMENTS].filter(([, { isFilter }]) => isFilter);
+    expect(filters.map(([type]) => type)).toEqual(['blur', 'sharpen', 'noise', 'pixelate']);
+    for (const [type, { start, neutral }] of ADJUSTMENTS) {
+      expect([type, filterOf({ type, settings: start }, 1) !== null, compileAdjustment({ type, settings: start }) !== null]).toEqual([type, ['blur', 'sharpen', 'pixelate'].includes(type), !['blur', 'sharpen', 'pixelate'].includes(type)]);
+      if (neutral) expect(filterOf({ type, settings: neutral }, 1)).toBeNull();
+    }
     const clipped = makeAdjustment('n', { type: 'noise', settings: {} }, { clipped: true });
     expect([clipped, makeAdjustment('i', { type: 'invert', settings: {} }), makeAdjustment('x', { type: 'mist', settings: {} }), makeLayer(4, 4)].map(isFilter)).toEqual([true, false, false, false]);
   });
@@ -85,6 +90,9 @@ describe('every kind', () => {
     expect([0, 1, 7.4, 900].map(levels => sound('posterize', { levels }))).toEqual([2, 2, 7, 255].map(levels => ({ levels })));
     expect([0, 127.6, 256].map(level => sound('threshold', { level }))).toEqual([1, 128, 255].map(level => ({ level })));
     expect([-4, 33.3, 101].map(amount => sound('noise', { amount, colour: true }))).toEqual([0, 33, 100].map(amount => ({ amount, colour: true })));
+    expect([-1, 2.34, 1e9].map(radius => sound('blur', { radius, keepOutline: 1 }))).toEqual([0.3, 2.3, 100].map(radius => ({ radius, keepOutline: false })));
+    expect(sound('sharpen', { amount: 999, radius: 6 })).toEqual({ amount: 300, radius: 5 });
+    expect([1, 7.6, 257].map(size => sound('pixelate', { size, keepOutline: true }))).toEqual([2, 8, 256].map(size => ({ size, keepOutline: true })));
     // Stops in their order, each with a colour of its own and all of it, as brightness has neither the drawing's two nor nothing in its place.
     expect(sound('gradient-map', { reverse: true, stops: [
       { at: 1, colour: '#ABCDEF', alpha: 0.2 }, { at: 0.5, colour: 'stroke', alpha: 1 }, { at: 0.123456789, colour: '#010203' }, { at: 0, colour: 'blue', alpha: 1 },
@@ -95,7 +103,8 @@ describe('every kind', () => {
 
   it('says what it is, and whether another is the same', () => {
     expect([...ADJUSTMENTS.values()].map(({ label }) => label)).toEqual([
-      'Brightness and contrast', 'Levels', 'Curves', 'Hue and saturation', 'Colour balance', 'Invert', 'Posterise', 'Threshold', 'Gradient map', 'Noise',
+      'Brightness and contrast', 'Levels', 'Curves', 'Hue and saturation', 'Colour balance', 'Invert', 'Posterise', 'Threshold', 'Gradient map',
+      'Blur', 'Sharpen', 'Noise', 'Pixelate',
     ]);
     expect(adjustmentLabel({ type: 'curves', settings: {} })).toBe('Curves');
     expect(adjustmentLabel({ type: 'toString', settings: {} })).toBe('Unknown adjustment');

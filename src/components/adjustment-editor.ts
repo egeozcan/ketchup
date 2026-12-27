@@ -5,8 +5,8 @@ import { keyed } from 'lit/directives/keyed.js';
 import { live } from 'lit/directives/live.js';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
 import {
-  ADJUSTMENTS, CHANNELS, sameAdjustment, TONES, type Adjustment, type BrightnessContrast, type Channel, type ColorBalance, type Curves, type GradientMap,
-  type HueSaturation, type Levels, type LevelsRange, type Noise, type Posterize, type Threshold, type Tone,
+  ADJUSTMENTS, CHANNELS, sameAdjustment, TONES, type Adjustment, type Blur, type BrightnessContrast, type Channel, type ColorBalance, type Curves, type GradientMap,
+  type HueSaturation, type Levels, type LevelsRange, type Noise, type Pixelate, type Posterize, type Sharpen, type Threshold, type Tone,
 } from '../engine/adjustments.js';
 import { histogramPath, type Histogram } from '../engine/histogram.js';
 import type { AdjustmentLayer } from '../types.js';
@@ -48,6 +48,17 @@ const TINTS = 'linear-gradient(to right, #888, #d33)';
 /** What the slider of the levels of Posterise stops at: most of its way is for the few that look different. */
 const POSTERIZE_STEPS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 20, 24, 32, 48, 64, 96, 128, 192, 255];
 
+const inTenths = (value: number) => Math.round(value * 10) / 10;
+
+/** What a slider stops at from `least` on: so far apart up to each of these. Most of its way is for the small ones, whose steps look different. */
+const stepsTo = (least: number, ...spans: readonly (readonly [upTo: number, apart: number])[]): number[] => {
+  const steps = [least];
+  for (const [upTo, apart] of spans) while (steps.at(-1)! < upTo) steps.push(Math.min(upTo, inTenths(steps.at(-1)! + apart)));
+  return steps;
+};
+const BLUR_STEPS = stepsTo(0.3, [3, 0.1], [10, 0.5], [30, 1], [100, 2]), SHARPEN_STEPS = stepsTo(0.3, [5, 0.1]);
+const PIXELATE_STEPS = stepsTo(2, [16, 1], [32, 2], [64, 4], [128, 8], [256, 16]);
+
 /** How near a mark of the levels a press takes hold of it, in CSS pixels, by mouse or pen and by a finger. */
 const REACH = 14;
 const TOUCH_REACH = 24;
@@ -68,6 +79,8 @@ interface Slider {
   max?: number;
   /** The values it stops at, from its least to its most, if they aren't as far from each other as the whole numbers in between. */
   steps?: readonly number[];
+  /** How far apart the numbers are that can be typed; 1 without it. */
+  apart?: number;
   /** What it runs from and to, as a gradient. */
   track?: string;
   set: (value: number) => Settings;
@@ -536,7 +549,7 @@ export class AdjustmentEditor extends LitElement {
       else this.requestUpdate();
     });
     return html`
-      <input class="number" type="number" min=${min} max=${max} step=${step} aria-label=${name} .value=${live(step < 1 ? value.toFixed(2) : String(value))}
+      <input class="number" type="number" min=${min} max=${max} step=${step} aria-label=${name} .value=${live(step < 1 ? value.toFixed(step < 0.1 ? 2 : 1) : String(value))}
         @pointerdown=${selectWhenPressed} @keydown=${(e: KeyboardEvent) => { change(e); leaveByEnter(e); }}
         @change=${change} @keyup=${change} @blur=${change} />`;
   }
@@ -544,7 +557,7 @@ export class AdjustmentEditor extends LitElement {
   private _sliders(sliders: readonly Slider[]) {
     return html`
       <div class="sliders">
-        ${sliders.map(({ label, end, name = label, value, steps, min = steps?.[0] ?? -100, max = steps?.at(-1) ?? 100, track, set }) => {
+        ${sliders.map(({ label, end, name = label, value, steps, min = steps?.[0] ?? -100, max = steps?.at(-1) ?? 100, apart, track, set }) => {
           const change = inOneStep(({ valueAsNumber: at }, done) => this._set(set(steps ? steps[at] : at), done));
           // (With steps of its own it stands at the last that isn't more.)
           const [least, most, at] = steps ? [0, steps.length - 1, steps.filter(step => step <= value).length - 1] : [min, max, value];
@@ -554,7 +567,7 @@ export class AdjustmentEditor extends LitElement {
             style=${track ? `--track: ${track}` : nothing}
             .value=${live(String(at))} @input=${change} @change=${change} @keydown=${change} @keyup=${change} @blur=${change} />
           ${end ? html`<span>${end}</span>` : nothing}
-          ${this._number(name, value, min, max, set)}`;
+          ${this._number(name, value, min, max, set, apart)}`;
         })}
       </div>`;
   }
@@ -583,6 +596,8 @@ export class AdjustmentEditor extends LitElement {
       <label class="row check"><input type="checkbox" .checked=${live(checked)}
         @change=${(e: Event) => this._set(set((e.target as HTMLInputElement).checked), true)} />${label}</label>`;
   }
+
+  private _keepOutline = (keepOutline: boolean, settings: Settings) => this._check('Keep the outline', keepOutline, checked => ({ ...settings, keepOutline: checked }));
 
   private _renderLevels(settings: Levels) {
     const { _channel: channel } = this, range = settings[channel], { black, gamma, white, outBlack, outWhite } = range;
@@ -787,6 +802,25 @@ export class AdjustmentEditor extends LitElement {
         return html`
           ${this._sliders([{ label: 'Amount', value: amount, min: 0, set: value => ({ ...settings, amount: Math.round(value) }) }])}
           ${this._check('In colour', colour, checked => ({ ...settings, colour: checked }))}`;
+      }
+      case 'blur': {
+        const { radius, keepOutline } = settings as Blur;
+        return html`
+          ${this._sliders([{ label: 'Radius', value: radius, steps: BLUR_STEPS, apart: 0.1, set: value => ({ ...settings, radius: inTenths(value) }) }])}
+          ${this._keepOutline(keepOutline, settings)}`;
+      }
+      case 'sharpen': {
+        const { amount, radius } = settings as Sharpen;
+        return this._sliders([
+          { label: 'Amount', value: amount, min: 0, max: 300, set: value => ({ ...settings, amount: Math.round(value) }) },
+          { label: 'Radius', value: radius, steps: SHARPEN_STEPS, apart: 0.1, set: value => ({ ...settings, radius: inTenths(value) }) },
+        ]);
+      }
+      case 'pixelate': {
+        const { size, keepOutline } = settings as Pixelate;
+        return html`
+          ${this._sliders([{ label: 'Size', value: size, steps: PIXELATE_STEPS, set: value => ({ ...settings, size: Math.round(value) }) }])}
+          ${this._keepOutline(keepOutline, settings)}`;
       }
       case 'invert': return html`<p class="note">Turns every colour into its opposite.</p>`;
       default: return html`<p class="note">There is nothing to set here.</p>`;

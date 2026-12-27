@@ -23,7 +23,7 @@ export interface SmallLayers {
  */
 const sourceOf = ({ images, width, height }: SmallLayers): StackSource => ({
   // (They are single pixels of the page's, not averages, so nothing on them is weaker.)
-  width, height, scale: 1,
+  width, height, page: { width, height }, scale: 1,
   pixels({ id, canvas }, rect) {
     const image = images.get(id), { x, y, w, h } = rect;
     if (!image) return { image: canvas, x, y };

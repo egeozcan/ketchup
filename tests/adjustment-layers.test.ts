@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ADJUSTMENTS, compileAdjustment, type Adjustment } from '../src/engine/adjustments.ts';
+import { ADJUSTMENTS, compileAdjustment, filterOf, type Adjustment } from '../src/engine/adjustments.ts';
 import { newLayerMask } from '../src/engine/layer-mask.ts';
 import { Mask } from '../src/engine/mask.ts';
 import type { AdjustmentLayer, Layer, LayerMask, PixelLayer } from '../src/types.ts';
@@ -305,8 +305,8 @@ describe('the histogram of what is below an adjustment', () => {
   });
 });
 
-describe('every kind', () => {
-  it.each([...ADJUSTMENTS.keys()])('of adjustment (%s) changes nothing outside its mask or in how see-through anything is', async type => {
+describe('every kind that goes by single pixels', () => {
+  it.each([...ADJUSTMENTS.keys()].filter(type => !filterOf({ type, settings: ADJUSTMENTS.get(type)!.start }, 1)))('of adjustment (%s) changes nothing outside its mask or in how see-through anything is', async type => {
     const some: Record<string, Adjustment['settings']> = {
       'brightness-contrast': LIGHTER, levels: { rgb: { black: 40 } }, curves: { red: [[0, 90], [255, 255]] }, 'hue-saturation': { hue: 90 },
       'color-balance': { midtones: [80, 0, 0] }, invert: {}, posterize: { levels: 2 }, threshold: { level: 200 }, 'gradient-map': { reverse: true }, noise: { amount: 90 },

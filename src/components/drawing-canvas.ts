@@ -47,6 +47,7 @@ import { MaskLimit, drawLimited, lands, paintLimited, removePixels, takenPixels,
 import { editedMask, maskBox, maskContent, patchMask, transformLayerMask, translateMask, uniformMask, withMask } from '../engine/layer-mask.js';
 import { MaskSurface, takeMask } from '../engine/mask-surface.js';
 import { histogramOf, type Histogram } from '../engine/histogram.js';
+import { FilterCells } from '../engine/filter-cells.js';
 import { flatLayers, insideOf, isShown, itemOf, layersBelow, lookOf, numberOf, paintPlace } from '../engine/layer-tree.js';
 import { pixelsBroughtBack, remakeLayers, restoreStack, withProps } from '../utils/layer-ops.js';
 import { goingWith, movedLive, movedMasks, oneStep, prepareMove, shiftLayers } from '../utils/move-layers.js';
@@ -2466,13 +2467,13 @@ export class DrawingCanvas extends LitElement {
     this.finishPendingFill();
     const { layers, activeLayerId } = this.ctx.state, flat = this._flat();
     const state = () => [this.ctx.state.layers, this._beforeDrawCanvas, this._apart, this._transformManager?.getStateKey(), ...layers.flatMap(({ id, mask }) => [this.getLayerRevision(id), mask?.mask])];
-    const was = state(), isCurrent = () => state().every((part, i) => part === was[i]);
+    const was = state(), isCurrent = () => state().every((part, i) => part === was[i]), cells = new FilterCells({ width: this._docWidth, height: this._docHeight });
     if (!flat) return {
       draw: (ctx, rect) => {
         if (this._stackView.drawMade(ctx, rect)) return;
         ctx.save();
         ctx.translate(-rect.x, -rect.y);
-        this._stackView.drawPart(ctx, rect);
+        this._stackView.drawPart(ctx, rect, undefined, undefined, cells);
         ctx.restore();
       },
       isCurrent, done: () => {},
@@ -2661,6 +2662,10 @@ export class DrawingCanvas extends LitElement {
         }
         const painted = this._livePainted!.painted;
         if (painted) ctx.drawImage(painted.canvas as HTMLCanvasElement, painted.x, painted.y, painted.canvas.width / scale, painted.canvas.height / scale);
+      },
+      drawStrip: (ctx, rect) => {
+        const at = intersectRect(rect, box), painted = at && paintLimited(at, { width: this._docWidth, height: this._docHeight }, limit, draw);
+        if (painted) ctx.drawImage(painted.canvas as HTMLCanvasElement, painted.x, painted.y);
       },
     };
   }
@@ -4009,13 +4014,14 @@ export class DrawingCanvas extends LitElement {
   private _beginSmudge(target: Target): boolean {
     const { smudge: { size, strength, softness, brushTip: takesTip, finger, allLayers }, brush, stabilizer } = this.ctx.state;
     const soft = softness / 100, mask = this._limit?.mask ?? null, { width, height } = target.ctx.canvas, color = this._paint.stroke;
+    const cells = new FilterCells({ width, height });
     return this._begin(() => {
       this._workOn();
       const tiles = new WorkTiles(width, height, (x, y, w, h) => target.ctx.getImageData(x, y, w, h));
       const surface = new SmudgeSurface(tiles, {
         tip: takesTip ? brushTip(brush.tip, size, soft) : roundTip(size, soft), size, strength: strength / 100, finger: finger ? color : null,
         // (A mask is smudged in its own greys: the drawing is something else.)
-        seen: allLayers && !target.mask ? new WorkTiles(width, height, (x, y, w, h) => this._readSeen({ x, y, w, h })) : null,
+        seen: allLayers && !target.mask ? new WorkTiles(width, height, (x, y, w, h) => this._readSeen({ x, y, w, h }, cells)) : null,
         mask, alphaLocked: target.alphaLocked,
       });
       this._smudging = { surface, mask };
@@ -4026,15 +4032,15 @@ export class DrawingCanvas extends LitElement {
     });
   }
 
-  /** Part of a tile of the drawing as it is seen, without what is under way. */
-  private _readSeen(rect: PixelRect): ImageData {
+  /** Part of a tile of the drawing as it is seen, without what is under way. `cells`: what far filters see of that. */
+  private _readSeen(rect: PixelRect, cells: FilterCells): ImageData {
     const made = takeSurface(rect, 'read'), { ctx } = made, flat = this._flat();
     ctx.save();
     try {
       if (flat) this._drawFlat(ctx, rect, flat);
       else {
         ctx.translate(-rect.x, -rect.y);
-        this._stackView.drawPart(ctx, rect, this.ctx.state.layers, null);
+        this._stackView.drawPart(ctx, rect, this.ctx.state.layers, null, cells);
       }
       return ctx.getImageData(0, 0, rect.w, rect.h);
     } finally {

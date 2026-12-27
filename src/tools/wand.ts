@@ -1,3 +1,4 @@
+import { FilterCells } from '../engine/filter-cells.js';
 import { Mask, MASK_TILE, MASK_TILE_BYTES, normaliseTile, tilesAlong, type MaskTile } from '../engine/mask.js';
 import { matching, smoothOutward, type PixelSource } from '../engine/mask-ops.js';
 import { flatLayers, stackTree } from '../engine/layer-tree.js';
@@ -53,7 +54,7 @@ function* maskOf(width: number, height: number, { bounds, mask: area }: FillArea
 
 /** What the layers shown look like together, on nothing. Made region by region as it is read. */
 export function flattenedPixels(layers: readonly Layer[], width: number, height: number): PixelSource {
-  const canvas = document.createElement('canvas'), flat = flatLayers(layers);
+  const canvas = document.createElement('canvas'), flat = flatLayers(layers), cells = new FilterCells({ width, height });
   return {
     width, height,
     read(x, y, w, h) {
@@ -69,7 +70,7 @@ export function flattenedPixels(layers: readonly Layer[], width: number, height:
         }
       } else {
         ctx.setTransform(1, 0, 0, 1, -x, -y);
-        renderStack(ctx, stackTree(layers), { x, y, w, h }, liveSource(width, height, null, layers));
+        renderStack(ctx, stackTree(layers), { x, y, w, h }, liveSource(width, height, null, layers), { cells });
       }
       return ctx.getImageData(0, 0, w, h);
     },

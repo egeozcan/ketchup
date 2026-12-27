@@ -89,6 +89,9 @@ const SETTINGS: Record<string, () => unknown> = {
     stops: Array.from({ length: within(2, 9) }, () => ({ at: upTo(4097) / 4096, colour: hexOf(upTo(256), upTo(256), upTo(256)), alpha: 1 })), reverse: chance(0.4),
   }),
   noise: () => ({ amount: within(0, 100), colour: chance(0.5) }),
+  blur: () => ({ radius: pick([0.5, 2, 9]), keepOutline: chance(0.4) }),
+  sharpen: () => ({ amount: within(1, 300), radius: pick([0.5, 2]) }),
+  pixelate: () => ({ size: pick([2, 3, 8]), keepOutline: chance(0.4) }),
 };
 /** Those that a PSD has as layers. */
 const LAYERS = [...ADJUSTMENTS.keys()].filter(type => !psdLacks(type)), FILTERS = [...ADJUSTMENTS.keys()].filter(psdLacks);

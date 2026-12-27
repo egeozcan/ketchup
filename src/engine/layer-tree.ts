@@ -8,7 +8,7 @@
 
 import { isPixelLayer, type Layer, type PixelLayer } from '../types.js';
 import type { PixelRect } from '../utils/image-diff.js';
-import { isFilter } from './adjustments.js';
+import { filterOf, isFilter, type Filter } from './adjustments.js';
 import { placed, StackDraft, type Draft } from './stack-draft.js';
 
 /** A layer with what belongs to it, bottom first. */
@@ -200,12 +200,141 @@ export function flatLayers(layers: readonly Layer[]): readonly PixelLayer[] | nu
   return stack.flat;
 }
 
+/** Whether an item is drawn where it stands, as far as that hangs on itself. */
+export const shows = ({ layer }: StackItem) => layer.visible && layer.opacity > 0;
+
+/** A filter in a stack that looks around a pixel. */
+export interface Reaching {
+  item: StackItem;
+  filter: Filter;
+}
+
+/** What a filter works on: `items`, laid on nothing or, `onBase`, on whatever the stack itself is laid on. */
+export interface FilterInput {
+  items: readonly StackItem[];
+  onBase: boolean;
+  /** How far around it that has to be made for it to be right (`Reaches.margin`). */
+  margin: number;
+  /** The same for the same things. */
+  key: string;
+}
+
+/** How far the filters in a stack reach, in a picture of it at some scale. */
+export interface Reaches {
+  /** Those that see what a layer shows, from it outwards, by its id: its own, those for all below that come after it, then the same for the group it is in, and so on. */
+  over: ReadonlyMap<string, readonly Reaching[]>;
+  /** Those that see what the stack is laid on. */
+  overBase: readonly Reaching[];
+  /** How many pixels around a rectangle have to be made for that to be right: the most that filters which are given pixels (`Filter.cells`) reach on any one way outwards. */
+  margin: number;
+  /** For the filters in it that have their input in cells, by id. */
+  inputs: ReadonlyMap<string, FilterInput>;
+}
+
+const NO_REACHES: Reaches = { over: new Map(), overBase: [], margin: 0, inputs: new Map() };
+const reachesByScale = new WeakMap<readonly StackItem[], Map<number, Reaches>>();
+
+/** How far a list of pixel by pixel filters reaches one after the other. */
+const nearReach = (over: readonly Reaching[]) => over.reduce((sum, { filter }) => sum + (filter.cells ? 0 : filter.reach), 0);
+/** The same of all of them. */
+export const fullReach = (over: readonly Reaching[]) => over.reduce((sum, { filter }) => sum + filter.reach, 0);
+
+/** How far the filters among some items of one level reach, with all in them; worked out once for a list. */
+export function reachesOf(items: readonly StackItem[], scale: number): Reaches {
+  let byScale = reachesByScale.get(items);
+  if (!byScale) reachesByScale.set(items, byScale = new Map());
+  let reaches = byScale.get(scale);
+  if (!reaches) byScale.set(scale, reaches = findReaches(items, scale));
+  return reaches;
+}
+
+function findReaches(items: readonly StackItem[], scale: number): Reaches {
+  const over = new Map<string, readonly Reaching[]>(), found: Reaching[] = [];
+  /** The filter that an item is, if it is one that looks around and shows. */
+  const reaching = (item: StackItem): Reaching[] => {
+    const filter = item.layer.kind === 'adjustment' && shows(item) ? filterOf(item.layer.adjustment, scale) : null;
+    return filter ? [{ item, filter }] : [];
+  };
+  /** Goes down a list that those in `seen` see, and gives who sees what lies below it. `isDrawn`: so are the groups it is in. */
+  const goDown = (list: readonly StackItem[], seen: readonly Reaching[], isDrawn: boolean): readonly Reaching[] => {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const item = list[i];
+      const own = whatIsOn(item, seen, isDrawn);
+      if (item.layer.kind === 'group') {
+        const below = goDown(item.children, own, isDrawn && shows(item));
+        if (passesThrough(item) && shows(item)) seen = below;
+      }
+      const filter = reaching(item);
+      if (isDrawn) found.push(...filter);
+      seen = [...filter, ...seen];
+    }
+    return seen;
+  };
+  /** Notes who sees an item and what is clipped to it, and gives those that see it. */
+  const whatIsOn = (item: StackItem, seen: readonly Reaching[], isDrawn: boolean): readonly Reaching[] => {
+    let own = seen;
+    const isOn = isDrawn && shows(item);
+    for (const on of [...item.clipped].reverse()) {
+      if (isFilter(on.layer)) {
+        over.set(on.layer.id, own);
+        const filter = reaching(on);
+        if (isOn) found.push(...filter);
+        own = [...filter, ...own];
+        continue;
+      }
+      const sees = whatIsOn(on, seen, isOn);
+      if (on.layer.kind === 'group') goDown(on.children, sees, isOn && shows(on));
+    }
+    over.set(item.layer.id, own);
+    return own;
+  };
+  const overBase = goDown(items, [], true);
+  if (!found.length) return NO_REACHES;
+  const inputs = new Map<string, FilterInput>(), ways = [...over.values(), overBase];
+  for (const { item, filter } of found) {
+    if (!filter.cells) continue;
+    const before = ways.flatMap(way => {
+      const at = way.findIndex(other => other.item === item);
+      return at < 0 ? [] : [nearReach(way.slice(0, at))];
+    });
+    inputs.set(item.layer.id, { ...inputOf(items, item), margin: Math.max(0, ...before) });
+  }
+  return { over, overBase, margin: Math.max(...ways.map(nearReach)), inputs };
+}
+
+/** What a filter works on, of a stack whose top level is `items`. */
+function inputOf(items: readonly StackItem[], filter: StackItem): Omit<FilterInput, 'margin'> {
+  const { base } = filter, keyOf = (list: readonly StackItem[]) => list.map(({ layer }) => layer.id).join(' ');
+  if (base) {
+    // That layer by itself, with the filters before it. Whatever is set for it comes after.
+    const clipped = base.clipped.slice(0, base.clipped.indexOf(filter));
+    const layer = { ...base.layer, visible: true, opacity: 1, blendMode: 'normal' } as Layer;
+    return { items: [{ ...base, layer, clipped, base: null }], onBase: false, key: `on ${keyOf([base, ...clipped])}` };
+  }
+  const before: StackItem[] = [];
+  for (let at = filter; ; at = at.parent!) {
+    const beside = at.parent?.children ?? items;
+    before.unshift(...beside.slice(0, beside.indexOf(at)));
+    if (at.parent && passesThrough(at.parent)) continue;
+    return { items: before, onBase: !at.parent, key: `over ${keyOf(before)}` };
+  }
+}
+
+/** The filters that see what a layer shows in the whole picture at `scale`, from it outwards. */
+export const filtersOver = (layers: readonly Layer[], id: string, scale = 1): readonly Reaching[] => reachesOf(stackTree(layers), scale).over.get(id) ?? [];
+
+/** A rectangle with `by` more on each side. */
+export const widened = ({ x, y, w, h }: PixelRect, by: number): PixelRect => ({ x: x - by, y: y - by, w: w + 2 * by, h: h + 2 * by });
+
 /**
- * How far a change of a layer within `rect` shows: there and no further, as no
- * adjustment looks beyond a pixel (`AdjustmentKind.reach`). One that does has
- * to be allowed for here.
+ * How far a change of a layer within `rect` shows, in document pixels: there,
+ * and as far around as the filters reach that see it. In a picture at `scale`
+ * they do so by its pixels, which can be a little further.
  */
-export const grown = (_layers: readonly Layer[], _id: string, rect: PixelRect): PixelRect => rect;
+export function grown(layers: readonly Layer[], id: string, rect: PixelRect, scale = 1): PixelRect {
+  const reach = fullReach(filtersOver(layers, id, scale));
+  return reach ? widened(rect, reach / scale) : rect;
+}
 
 /** Where a layer goes: into a group, or the top level (null), directly above another there, or lowest (null). */
 export interface Place {
@@ -348,16 +477,17 @@ export function imagePlace(layers: readonly Layer[], activeId: string): Place {
 /**
  * The layer that Child Mode paints on, so that what is painted shows: the
  * active one where paint shows by itself, else the topmost of all if it does
- * there. Null where a layer has to be added on top for it. One further down
- * is never chosen; what lies above it would cover the paint.
+ * there. Null where a layer has to be added on top for it, as over a filter
+ * that looks around, which would leave little of what is painted below it. One
+ * further down is never chosen; what lies above it would cover the paint.
  */
 export function paintPlace(layers: readonly Layer[], activeId: string): string | null {
   const open = (item: StackItem): boolean => (
     item.layer.visible && !item.base && !item.layer.mask?.enabled && (!item.parent || open(item.parent)));
-  const shows = (item: StackItem | undefined) => !!item && isPixelLayer(item.layer) && open(item);
-  if (shows(itemOf(layers, activeId))) return activeId;
+  const isPlace = (item: StackItem | undefined) => !!item && isPixelLayer(item.layer) && open(item) && !filtersOver(layers, item.layer.id).length;
+  if (isPlace(itemOf(layers, activeId))) return activeId;
   const top = layers.at(-1);
-  return top && isPixelLayer(top) && !top.alphaLocked && shows(itemOf(layers, top.id)) ? top.id : null;
+  return top && isPixelLayer(top) && !top.alphaLocked && isPlace(itemOf(layers, top.id)) ? top.id : null;
 }
 
 /** `layer` without what `keys` name, rather than with it undefined. */

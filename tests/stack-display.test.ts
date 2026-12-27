@@ -3,8 +3,9 @@ import { Mask } from '../src/engine/mask.ts';
 import { stackTree } from '../src/engine/layer-tree.ts';
 import { renderStack, type StackSource } from '../src/engine/stack-renderer.ts';
 import { liveSource } from '../src/engine/stack-source.ts';
-import type { Layer, LayerMask, PixelLayer } from '../src/types.ts';
-import { installStreams, makeCanvas, makeGroup, makeLayer } from './helpers.ts';
+import { flattenedPixels } from '../src/tools/wand.ts';
+import { isPixelLayer, type Layer, type LayerMask, type PixelLayer } from '../src/types.ts';
+import { installStreams, makeAdjustment, makeCanvas, makeGroup, makeLayer } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { H, press, selectionEditor, W, type SelectionEditor as Editor } from './selection-editor.ts';
 
@@ -316,6 +317,43 @@ describe('others who look at the picture', () => {
     made();
     s.canvas.composite();
     expect(made()).toBe(0);
+  });
+
+  it('see what is on the screen, whatever filters look around in it', async () => {
+    vi.unstubAllGlobals();
+    installPixelCanvas({ matrices: true, averages: true });
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    const s = await setup(), [paper, red, blue] = s.app._state.layers as Layer[];
+    // One that keeps what it sees, one that has a tile grow, and one of cells over both.
+    const layers = [
+      paper, red, makeAdjustment('f1', { type: 'blur', settings: { radius: 9 } }, { clipped: true }), blue,
+      makeAdjustment('f2', { type: 'sharpen', settings: { radius: 2 } }), makeAdjustment('f3', { type: 'pixelate', settings: { size: 7 } }, { clipped: false, opacity: 0.5 }),
+    ];
+    s.app._state = { ...s.app._state, layers };
+    s.canvas.composite();
+    const shown = s.shown();
+    expect(off(shown, picture(layers.filter(isPixelLayer)))).toBeGreaterThan(40);
+    expect(off(shown, s.now())).toBe(0);
+    expect(off(data(s.canvas.renderFlattened('#3a3a3a')), shown)).toBe(0);
+    for (const [x, y, w, h] of [[0, 0, W, H], [13, 9, 40, 1], [W - 1, H - 1, 1, 1]]) {
+      const { data: read } = flattenedPixels(layers, W, H).read(x, y, w, h);
+      for (let i = 0; i < w * h; i++) expect([...read.subarray(4 * i, 4 * i + 4)]).toEqual([...shown.subarray(4 * ((y + Math.floor(i / w)) * W + x + i % w)).subarray(0, 4)]);
+    }
+    for (const [x, y] of [[12, 12], [60, 58], [W - 1, 0]]) {
+      const { ctx, left, top } = s.c._sampleAround(x, y);
+      expect([...ctx.getImageData(x + left, y + top, 1, 1).data]).toEqual([...shown.subarray((x + y * W) * 4).subarray(0, 4)]);
+    }
+    // The navigator, the thumbnail and the like have it small, of a reduced picture's filters.
+    const small = makeCanvas(W / 2, H / 2);
+    s.canvas.drawSmall(small.getContext('2d')!, W / 2, H / 2);
+    const reduced = data(small);
+    let sum = 0;
+    for (let i = 0; i < reduced.length; i++) {
+      const at = 4 * (Math.floor((i >> 2) / (W / 2)) * 2 * W + (i >> 2) % (W / 2) * 2) + i % 4;
+      sum += (reduced[i] - (shown[at] + shown[at + 4] + shown[at + 4 * W] + shown[at + 4 * W + 4]) / 4) ** 2;
+    }
+    expect(Math.sqrt(sum / reduced.length)).toBeLessThan(4);
   });
 });
 

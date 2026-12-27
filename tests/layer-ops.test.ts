@@ -81,7 +81,7 @@ beforeEach(() => {
   installPixelCanvas();
   seed = 7;
   ADJUSTMENTS.set('negative', {
-    label: 'Negative', isFilter: false, start: {}, neutral: null, normalize: () => ({}), reach: () => 0,
+    label: 'Negative', isFilter: false, start: {}, neutral: null, normalize: () => ({}), work: () => 1,
     compile: () => rgba => { for (let i = 0; i < rgba.length; i++) if (i % 4 < 3) rgba[i] = 255 - rgba[i]; },
   });
 });
@@ -131,8 +131,8 @@ describe('adding an adjustment', () => {
     expect(layer).toMatchObject({ kind: 'adjustment', visible: true, opacity: 1, blendMode: 'normal', adjustment: { type, settings: ADJUSTMENTS.get(type)!.start } });
     expect(layer.mask).toMatchObject({ enabled: true, outside: 255 });
     expect([...layer.mask!.mask.read(0, 0, W, H)].every(v => v === 255)).toBe(true);
-    // Some have nothing that could be neutral, and Noise shows at once.
-    if (['invert', 'posterize', 'threshold', 'gradient-map', 'noise'].includes(type)) expect(apart(picture(change.layers), picture(before))).toBeGreaterThan(10);
+    // Some have nothing that could be neutral, and filters show at once.
+    if (['invert', 'posterize', 'threshold', 'gradient-map', 'noise', 'blur', 'sharpen', 'pixelate'].includes(type)) expect(apart(picture(change.layers), picture(before))).toBeGreaterThan(10);
     else expect([...picture(change.layers)]).toEqual([...picture(before)]);
   });
 

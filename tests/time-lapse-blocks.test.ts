@@ -1,14 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import * as layerTree from '../src/engine/layer-tree.ts';
+import { filterOf, type Adjustment } from '../src/engine/adjustments.ts';
+import { stackTree } from '../src/engine/layer-tree.ts';
 import { newLayerMask } from '../src/engine/layer-mask.ts';
 import { MASK_TILE, Mask } from '../src/engine/mask.ts';
 import { ellipsePoints, rasterise } from '../src/engine/mask-ops.ts';
 import { Rng } from '../src/engine/rng.ts';
+import { renderStack } from '../src/engine/stack-renderer.ts';
+import { liveSource } from '../src/engine/stack-source.ts';
 import { Blocks, markChanged, markTouched, type Size } from '../src/time-lapse/blocks.ts';
 import { Capture } from '../src/time-lapse/capture.ts';
 import { recordingSize } from '../src/time-lapse/picture-codec.ts';
-import type { HistoryEntry, LayerMask, PatchStep } from '../src/types.ts';
-import { makeCanvas, makeLayer } from './helpers.ts';
+import type { HistoryEntry, Layer, LayerMask, PatchStep } from '../src/types.ts';
+import { makeAdjustment, makeCanvas, makeLayer } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { apart } from './stack-editor.ts';
 
@@ -22,11 +25,11 @@ function patch(x: number, y: number, w: number, h: number, changed: [number, num
   return { type: 'patch', layerId: 'a', x, y, before, after };
 }
 
-function marked(blocks: Blocks, entry: HistoryEntry, mark = 'changed' as 'changed' | 'touched') {
+function marked(blocks: Blocks, entry: HistoryEntry, mark = 'changed' as 'changed' | 'touched', layers: Layer[] = LAYERS) {
   const marks = blocks.none();
   let steps = 0;
-  if (mark === 'touched') markTouched(marks, blocks, entry, LAYERS);
-  else for (const _ of markChanged(marks, blocks, entry, LAYERS)) steps++;
+  if (mark === 'touched') markTouched(marks, blocks, entry, layers);
+  else for (const _ of markChanged(marks, blocks, entry, layers)) steps++;
   return { is: [...marks].flatMap((isMarked, block) => (isMarked ? [block] : [])), steps };
 }
 
@@ -108,14 +111,48 @@ describe('the blocks of the recorded picture', () => {
     }
   });
 
-  it('are those that something above the layer takes the change to', () => {
-    // No kind of adjustment has a reach yet; a live filter will.
-    const grown = vi.spyOn(layerTree, 'grown').mockImplementation((_layers, _id, { x, y, w, h }) => ({ x: x - 50, y: y - 50, w: w + 100, h: h + 100 }));
-    const blocks = blocksOf({ width: 600, height: 400 }), entry = patch(100, 100, 10, 10, [[1, 1]]);
-    expect(marked(blocks, entry).is).toEqual([0, 1, 5, 6]);
-    expect(marked(blocks, entry, 'touched').is).toEqual([0, 1, 5, 6]);
-    grown.mockRestore();
-    expect(marked(blocks, entry).is).toEqual([0]);
+  it('are those that a filter above the layer takes the change to, of each part of a patch that has any', () => {
+    const blocks = blocksOf({ width: 600, height: 400 }), blur = makeAdjustment('f', { type: 'blur', settings: { radius: 12 } }), { reach } = filterOf(blur.adjustment, 1)!;
+    expect(reach).toBeGreaterThan(20);
+    const changed = (entry: HistoryEntry, layers: Layer[]) => [marked(blocks, entry, 'changed', layers).is, marked(blocks, entry, 'touched', layers).is];
+    const entry = patch(130, 130, 10, 10, [[1, 1]]);
+    expect(changed(entry, [...LAYERS, blur])).toEqual([[0, 1, 5, 6], [0, 1, 5, 6]]);
+    expect(changed(entry, [...LAYERS, { ...blur, visible: false }])).toEqual([[6], [6]]);
+    expect(changed(entry, [blur, ...LAYERS])).toEqual([[6], [6]]);
+    // Of a large patch only what differs shows further, though in blocks where the patch itself is as before.
+    expect(changed(patch(0, 0, 600, 400, [[129, 200]]), [...LAYERS, blur])[0]).toEqual([0, 1, 2, 5, 6, 7, 10, 11, 12]);
+    const whole = Mask.rect(600, 400, { x: 0, y: 0, w: 600, h: 400 }), layerMask = newLayerMask(600, 400, null, false);
+    const mask: HistoryEntry = { type: 'mask', layerId: 'a', before: { ...layerMask, mask: whole }, after: { ...layerMask, mask: Mask.rect(600, 400, { x: 0, y: 0, w: 600, h: 250 }) } };
+    expect(changed(mask, LAYERS)[0]).toEqual([5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+  });
+
+  it('miss none in which the picture differs under filters', () => {
+    installPixelCanvas();
+    const [width, height] = [600, 400], blocks = blocksOf({ width, height }), rng = new Rng(9), int = (n: number) => Math.floor(rng.next() * n);
+    const filter = (type: string, settings: Adjustment['settings'], rest = {}) => makeAdjustment(type, { type, settings }, rest);
+    const layer = makeLayer(width, height, { id: 'a' }), ctx = layer.canvas.getContext('2d')!;
+    const layers = [layer, filter('blur', { radius: 30 }, { clipped: true }), filter('pixelate', { size: 40 }, { opacity: 0.5 }), filter('sharpen', { amount: 100, radius: 2 })];
+    const look = () => {
+      const canvas = makeCanvas(width, height), picture = canvas.getContext('2d')!;
+      renderStack(picture, stackTree(layers), { x: 0, y: 0, w: width, h: height }, liveSource(width, height, null, layers));
+      return picture;
+    };
+    let was = look(), most = 0;
+    for (let n = 0; n < 6; n++) {
+      const w = 1 + int(80), h = 1 + int(80), x = int(width - w), y = int(height - h), before = ctx.getImageData(x, y, w, h);
+      ctx.fillStyle = ['#c02040', '#20a0c0', '#101010'][int(3)];
+      ctx.fillRect(x, y, w, h);
+      const is = look(), { is: found } = marked(blocks, { type: 'patch', layerId: 'a', x, y, before, after: ctx.getImageData(x, y, w, h) }, 'changed', layers);
+      for (let block = 0; block < blocks.count; block++) {
+        if (found.includes(block)) continue;
+        const { x, y, w, h } = blocks.rect(block);
+        expect(apart(is.getImageData(x, y, w, h).data, was.getImageData(x, y, w, h).data)).toBe(0);
+      }
+      most = Math.max(most, found.length);
+      was = is;
+    }
+    expect(most).toBeGreaterThan(5);
+    expect(most).toBeLessThan(blocks.count);
   });
 });
 
