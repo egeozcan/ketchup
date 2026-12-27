@@ -107,8 +107,13 @@ export class StrokeBufferPool {
       this._canvas = createOffscreenCanvas(this._width, this._height);
       return this._canvas;
     }
-    if (stale) get2dContext(this._canvas).clearRect(stale.x, stale.y, stale.w, stale.h);
+    this.clear(stale);
     return this._canvas;
+  }
+
+  /** Clears what the last stroke wrote, for one that has no use for the buffer. */
+  clear(stale: BufferRect | null) {
+    if (stale && this._canvas) get2dContext(this._canvas).clearRect(stale.x, stale.y, stale.w, stale.h);
   }
 
   /**
