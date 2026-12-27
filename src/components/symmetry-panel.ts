@@ -144,10 +144,6 @@ export const symmetryStyles = css`
 
   .symmetry-panel {
     width: 25rem;
-    max-width: calc(100vw - 1rem);
-    max-height: calc(100vh - 6rem);
-    overflow-y: auto;
-    overscroll-behavior: contain;
   }
 
   .symmetry-section {

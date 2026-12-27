@@ -62,6 +62,23 @@ describe('Desktop settings bar panels', () => {
     expect(root.querySelector('.brush-panel')!.textContent).toContain('Stylus Size');
   });
 
+  it('keeps each panel where it can be seen, also as the window gets lower', async () => {
+    const { root, click } = await renderDesktopSettings();
+    let height = 600;
+    vi.spyOn(window, 'innerHeight', 'get').mockImplementation(() => height);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ top: 50, left: 0, right: 100 } as DOMRect);
+    const most = (selector: string) => root.querySelector<HTMLElement>(selector)!.style.maxHeight;
+    for (const [trigger, panel] of [['.color-trigger', '.color-panel'], ['button[aria-label="Brush settings"]', '.brush-panel'], ['.symmetry-trigger', '.symmetry-panel']]) {
+      height = 600;
+      await click(trigger);
+      expect(most(panel)).toBe('542px');
+      height = 400;
+      window.dispatchEvent(new Event('resize'));
+      expect(most(panel)).toBe('342px');
+    }
+    vi.restoreAllMocks();
+  });
+
   it('opens the colour panel with the picker for the stroke', async () => {
     const setStrokeColor = vi.fn();
     const { root, click } = await renderDesktopSettings({ setStrokeColor });

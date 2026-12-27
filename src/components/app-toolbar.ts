@@ -243,7 +243,8 @@ export class AppToolbar extends LitElement {
       bottom: calc(52px + env(safe-area-inset-bottom));
       left: 8px;
       right: 8px;
-      max-height: calc(100dvh - 72px - env(safe-area-inset-bottom));
+      /* Of the editor, as an embedded one may be lower than the window: what is above it can be off the page. */
+      max-height: calc(min(100dvh, 100%) - 72px - env(safe-area-inset-bottom));
       box-sizing: border-box;
       overflow-y: auto;
       overscroll-behavior: contain;

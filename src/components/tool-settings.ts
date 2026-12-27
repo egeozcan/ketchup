@@ -35,6 +35,7 @@ import { focusEditor, keyIsForEditorOf, leaveByEnter } from '../utils/focus-edit
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import { moveInMenu } from '../utils/menu-keys.js';
 import { openPalette } from '../utils/palettes.js';
+import { roomBelow } from '../utils/room-below.js';
 import { hasColour } from './color-picker.js';
 import type { ColourUse } from './colour-pick.js';
 import './colour-swatches.js';
@@ -1087,23 +1088,19 @@ export class ToolSettings extends LitElement {
       display: flex;
       flex-direction: column;
       gap: 0.5rem;
+      /* (Once it is there it is told how high it may be: _fitPanels.) */
+      max-width: calc(100vw - 1rem);
+      overflow-y: auto;
+      overscroll-behavior: contain;
     }
 
     .color-panel {
       width: 296px;
       padding: 12px 15px;
-      /* (Where it is, it is told how much room there is: _clampOpenPanel.) */
-      max-height: calc(100vh - 6rem);
-      overflow-y: auto;
-      overscroll-behavior: contain;
     }
 
     .brush-panel {
       width: 34rem;
-      max-width: calc(100vw - 1rem);
-      max-height: calc(100vh - 6rem);
-      overflow-y: auto;
-      overscroll-behavior: contain;
     }
 
     .panel-heading {
@@ -1461,6 +1458,7 @@ export class ToolSettings extends LitElement {
     // Stamps loaded on first willUpdate when projectId is available
     document.addEventListener('keydown', this._onDropdownEscape, true);
     document.addEventListener('pointerdown', this._onDropdownOutsidePointer, true);
+    window.addEventListener('resize', this._fitPanels);
   }
 
   override willUpdate() {
@@ -1499,6 +1497,7 @@ export class ToolSettings extends LitElement {
     super.disconnectedCallback();
     document.removeEventListener('keydown', this._onDropdownEscape, true);
     document.removeEventListener('pointerdown', this._onDropdownOutsidePointer, true);
+    window.removeEventListener('resize', this._fitPanels);
     this._closeDropdown();
     document.removeEventListener('click', this._onBrushDropdownOutsideClick);
     this._closePanel();
@@ -1989,24 +1988,27 @@ export class ToolSettings extends LitElement {
       if (next) next.focus();
       else focusEditor(this);
     }
-    this._clampOpenPanel();
+    this._fitPanels();
   }
 
-  /** Keep the open panel inside the window; the bar's last item sits near the right edge. */
-  private _clampOpenPanel() {
+  /** Keeps what the bar has open where it can be seen: its last item sits near the window's right edge, and a host may cut off what stands out of the editor. */
+  private _fitPanels = () => {
+    if (!this._ctx.value || this.ctx.isMobile) return;
+    const margin = 8;
+    const height = (list: HTMLElement) => `${Math.max(160, roomBelow(list) - margin)}px`;
+    const brushes = this.shadowRoot!.querySelector<HTMLElement>('.brush-dropdown-panel');
+    if (brushes) brushes.style.maxHeight = `min(30rem, ${height(brushes)})`;
     const panel = this._openPanelWrap()?.querySelector<HTMLElement>('.settings-panel');
     if (!panel) return;
     panel.style.left = '';
-    const margin = 8;
     const rect = panel.getBoundingClientRect();
     const overflow = rect.right - (window.innerWidth - margin);
     if (overflow > 0) {
       // Shift left, but never past the window's left edge.
       panel.style.left = `${-Math.min(overflow, Math.max(0, rect.left - margin))}px`;
     }
-    // This one has much to show.
-    if (this._openPanel === 'color') panel.style.maxHeight = `${Math.max(160, window.innerHeight - rect.top - margin)}px`;
-  }
+    panel.style.maxHeight = height(panel);
+  };
 
   /** Whether the desktop bar currently renders the given panel's trigger. */
   private _panelAvailable(panel: SettingsPanel): boolean {
@@ -2090,7 +2092,6 @@ export class ToolSettings extends LitElement {
     if (panel === 'selection') this._showTipMessage(null);
     document.addEventListener('pointerdown', this._onPanelOutsidePointer, true);
     document.addEventListener('keydown', this._onPanelEscape, true);
-    window.addEventListener('resize', this._onPanelResize);
   }
 
   private _closePanel() {
@@ -2101,10 +2102,7 @@ export class ToolSettings extends LitElement {
     this._openedAtFill = false;
     document.removeEventListener('pointerdown', this._onPanelOutsidePointer, true);
     document.removeEventListener('keydown', this._onPanelEscape, true);
-    window.removeEventListener('resize', this._onPanelResize);
   }
-
-  private _onPanelResize = () => this._clampOpenPanel();
 
   private _openPanelWrap(): HTMLElement | null {
     if (this._openPanel === null) return null;
