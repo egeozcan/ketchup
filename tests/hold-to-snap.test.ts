@@ -111,6 +111,26 @@ describe('a stroke that is held still', () => {
     expect(pixelsOf(s)).toBe(pixelsOf(plain));
   });
 
+  it('is all of it as drawn, if it was only a pause at a corner', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.3);
+    const s = await editor(), plain = await editor(), corner = { x: 20, y: 60 }, end = { x: 85, y: 60 };
+    plain.context().setGestures({ snap: false });
+    plain.app._state = { ...plain.app._state };
+    for (const e of [s, plain]) {
+      drawAndHold(e, straight({ x: 20, y: 8 }, corner));
+      for (const { x, y } of [...straight(corner, end), ...straight(end, { x: 85, y: 20 })]) {
+        e.send('Move', x, y);
+        wait(8);
+      }
+      e.send('Up', 85, 20);
+    }
+    expect([s.message(), plain.message()]).toEqual(['Snapped to a line', null]);
+    expect(pixelsOf(s)).not.toBe(pixelsOf(plain));
+    s.chip().press('As drawn');
+    expect(pixelsOf(s)).toBe(pixelsOf(plain));
+    expect(s.steps()).toBe(1);
+  });
+
   it.each([
     ['the brush', {}, () => {}],
     ['a layer at half', {}, (s: Editor) => s.context().setLayerOpacity('l1', 0.5)],
@@ -417,16 +437,16 @@ describe('Escape while a figure is held', () => {
     expect([s.relay.mock.calls.length, s.steps(), s.message()]).toEqual([1, 1, null]);
   });
 
-  it('leaves it at its end once the pointer has gone on with the figure', async () => {
+  it.each([25, 60])('leaves it at its end once the pointer has gone on with the figure, by %i px', async far => {
     vi.spyOn(Math, 'random').mockReturnValue(0.3);
     const s = await editor(), plain = await editor(), path = oval(), { x, y } = draw(plain, path);
     plain.send('Up', x, y);
     drawAndHold(s, path);
-    s.send('Move', x + 25, y);
+    s.send('Move', x + far, y);
     wait(40);
     s.key('Escape');
-    s.send('Move', x + 40, y);
-    s.send('Up', x + 40, y);
+    s.send('Move', x + far + 15, y);
+    s.send('Up', x + far + 15, y);
     expect(shown(s)).toBe(shown(plain));
     expect(s.steps()).toBe(1);
   });

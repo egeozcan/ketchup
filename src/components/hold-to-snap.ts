@@ -76,6 +76,8 @@ const STILL = { mouse: 4, pen: 4, touch: 8 };
 const LATE_MS = 50;
 /** Longer strokes aren't kept. */
 const MOST_SAMPLES = 20_000;
+/** Who takes a figure this many px of the screen away from where it had come to rest may have paused in the middle of a stroke, and be drawing the rest of it. */
+const DRAWN_ON = 40;
 /** A figure that takes longer than this to lay and show, in ms, is only laid once the pointer has rested so long. */
 const SLOW_MS = 50, RESTED_MS = 100;
 /** What a frame takes with nothing to do, in ms, and some to spare. */
@@ -137,8 +139,12 @@ function wayOut(middles: readonly Point[], radius: number, a: Point, b: Point): 
  * by the hand, which is on the screen.
  */
 export class HoldToSnap {
-  /** What the brush was given, as it was drawn; also what would have been drawn while the figure has stayed as it snapped. */
+  /** All that the pointer has done, also since the brush doesn't follow it any more. */
   readonly samples: PathPoint[] = [];
+  /** How many of them there were as the figure began to go with it; null as long as it doesn't. */
+  private _untilGrab: number | null = null;
+  /** Whether it has gone so far since that they may be the rest of what was being drawn. */
+  private _drawnOn = false;
   /** The one with which the pointer came to where it has been since, and when that was. */
   private _rest = 0;
   private _since = 0;
@@ -179,6 +185,15 @@ export class HoldToSnap {
     return `${is}. ${this._pointer === 'touch' ? 'A second finger' : 'Shift'} ${does}`;
   }
 
+  /** The stroke as it would be without the figure: up to where that was taken hold of to put it right, or, if somebody may have drawn on, all of it. */
+  get asDrawn(): readonly PathPoint[] {
+    return this._drawnOn ? this.samples : this._upToGrab;
+  }
+
+  private get _upToGrab(): readonly PathPoint[] {
+    return this.samples.slice(0, this._untilGrab ?? undefined);
+  }
+
   /** The figure as the pointer has it, for as long as it isn't laid like that; else null. */
   get line(): readonly Point[] | null { return this._line && outline(this._line); }
 
@@ -202,7 +217,10 @@ export class HoldToSnap {
         return false;
       }
       snapped.grab = wayOut(snapped.around, still, samples.at(-1)!, p);
+      this._untilGrab = samples.length;
     }
+    if (samples.length < MOST_SAMPLES) samples.push(p);
+    if (distance(p, snapped.grab) * this._host.scale() >= DRAWN_ON) this._drawnOn = true;
     snapped.to = { x: p.x, y: p.y };
     this.update();
     return false;
@@ -308,7 +326,7 @@ export class HoldToSnap {
     this.drop();
     // From where the pointer has gone with the figure there is no way back to the stroke's end.
     this._ended = snapped.grab ? 'stays' : 'goes on';
-    this._host.redraw(this.samples);
+    this._host.redraw(this._upToGrab);
     this._host.show();
     this._host.say();
     return true;

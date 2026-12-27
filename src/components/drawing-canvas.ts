@@ -3733,7 +3733,7 @@ export class DrawingCanvas extends LitElement {
     if (recorded && region && target) this._hasPainted(target, ...coloursOf(stroke!));
     if (limit && region && recorded === false && !this._engine.landed()) this._selectionTool.say(ONLY_SELECTED);
     // (That it can't be seen comes first.)
-    if (snapped && recorded && this._selectionTool.message === null) this._offerAsDrawn(snapped, stroke!, hold!.samples);
+    if (snapped && recorded && this._selectionTool.message === null) this._offerAsDrawn(snapped, stroke!, hold!.asDrawn);
     if (followed && recorded && this._selectionTool.message === null) this._tellOfFollowing();
     return wasStroke;
   }
