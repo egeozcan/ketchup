@@ -26,6 +26,25 @@ describe('O', () => {
     expect([s.picker(), s.focused()]).toEqual([null, s.app]);
   });
 
+  it('gives the keyboard back too where the key of a tool without a colour closes the panel', async () => {
+    const s = await open();
+    for (const [key, tool] of [['e', 'eraser'], ['v', 'select']] as [string, ToolType][]) {
+      await s.key('b');
+      s.app.focus();
+      await s.key('o');
+      await s.key('ArrowRight');
+      await s.key(key);
+      expect([s.app._state.activeTool, s.picker(), s.focused()]).toEqual([tool, null, s.app]);
+    }
+    // After a press on its button it goes to the bar, as with every panel.
+    await s.key('b');
+    s.press(s.bar().shadowRoot.querySelector('.panel-wrap[data-panel=color] .panel-trigger'));
+    await s.drawn();
+    s.picker()!.shadowRoot!.querySelector<HTMLInputElement>('.hue-input')!.focus();
+    await s.key('e');
+    expect([s.picker(), s.bar().shadowRoot.contains(s.focused())]).toEqual([null, true]);
+  });
+
   it('isn\'t taken where the bar has no colour, in a dialog\'s field or Child Mode', async () => {
     const s = await open();
     for (const activeTool of ['eraser', 'stamp', 'select', 'hand'] as ToolType[]) {

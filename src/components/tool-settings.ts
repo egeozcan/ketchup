@@ -1429,7 +1429,8 @@ export class ToolSettings extends LitElement {
   private _panelBack: 'editor' | HTMLElement | null = null;
   /** How far down the sheet was before that page, and whose button opened it. */
   private _sheetBefore: { scrollTop: number; opener: ColourUse } | null = null;
-  private _refocusAfterClose = false;
+  /** What gets the focus once a panel that had it, and what opened it, are gone from the bar. */
+  private _refocusAfterClose: 'editor' | 'bar' | null = null;
   private _previewCache = new Map<string, string>();
   private _tipPreviewCache = new Map<string, string>();
   private _customPreviewKey = '';
@@ -1470,7 +1471,7 @@ export class ToolSettings extends LitElement {
       // A shortcut pressed inside the panel would otherwise drop focus to
       // <body>, where later shortcuts no longer reach the app.
       const wrap = this._openPanelWrap();
-      this._refocusAfterClose = !!wrap && wrap.contains(this.shadowRoot!.activeElement);
+      if (wrap?.contains(this.shadowRoot!.activeElement)) this._refocusAfterClose = this._panelBack === 'editor' ? 'editor' : 'bar';
       this._closePanel();
     }
     if (this._ctx.value) {
@@ -1981,9 +1982,10 @@ export class ToolSettings extends LitElement {
   }
 
   override updated() {
-    if (this._refocusAfterClose) {
-      this._refocusAfterClose = false;
-      const next = this.shadowRoot?.querySelector<HTMLElement>('.panel-trigger, .project-name-btn');
+    const refocus = this._refocusAfterClose;
+    if (refocus) {
+      this._refocusAfterClose = null;
+      const next = refocus === 'bar' ? this.shadowRoot?.querySelector<HTMLElement>('.panel-trigger, .project-name-btn') : null;
       if (next) next.focus();
       else focusEditor(this);
     }
