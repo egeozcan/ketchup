@@ -358,7 +358,7 @@ export function freeCanvas(canvas: HTMLCanvasElement) {
 }
 
 /** Its context, or, where the browser has no room for it beside the page's others, a RangeError and nothing left of it. */
-function contextOf(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
+export function contextOf(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
   const ctx = canvas.getContext('2d');
   if (ctx) return ctx;
   const { width, height } = canvas;

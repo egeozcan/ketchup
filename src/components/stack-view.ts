@@ -853,32 +853,35 @@ export class StackView {
     ctx.save();
     ctx.scale(width / w, height / h);
     ctx.imageSmoothingQuality = 'medium';
-    if (!layers && this._full?.isFresh(page)) {
-      ctx.drawImage(this._full.canvas, 0, 0);
-    } else {
-      let scale = 0.5;
-      while (scale / 2 >= Math.max(width / w, height / h)) scale /= 2;
-      if (layers) {
-        const reduced = this._newReduced(scale);
-        this._makeReduced(reduced, page, null, layers);
-        this._drawScaled(ctx, reduced.picture);
-        reduced.dispose();
+    try {
+      if (!layers && this._full?.isFresh(page)) {
+        ctx.drawImage(this._full.canvas, 0, 0);
       } else {
-        let reduced = this._reduced;
-        if (!reduced || this._cost(page, reduced.scale) > 1) {
-          if (this._small?.scale !== scale) {
-            this._small?.dispose();
-            this._small = this._newReduced(scale);
+        let scale = 0.5;
+        while (scale / 2 >= Math.max(width / w, height / h)) scale /= 2;
+        if (layers) {
+          const reduced = this._newReduced(scale);
+          this._makeReduced(reduced, page, null, layers);
+          this._drawScaled(ctx, reduced.picture);
+          reduced.dispose();
+        } else {
+          let reduced = this._reduced;
+          if (!reduced || this._cost(page, reduced.scale) > 1) {
+            if (this._small?.scale !== scale) {
+              this._small?.dispose();
+              this._small = this._newReduced(scale);
+            }
+            reduced = this._small;
+            this._smallUsed = true;
           }
-          reduced = this._small;
-          this._smallUsed = true;
+          this._makeReduced(reduced, page, null);
+          this._drawScaled(ctx, reduced.picture);
+          this._letReducedExpire();
         }
-        this._makeReduced(reduced, page, null);
-        this._drawScaled(ctx, reduced.picture);
-        this._letReducedExpire();
       }
+    } finally {
+      ctx.restore();
     }
-    ctx.restore();
   }
 
   /** Lets go of all it keeps; it is made anew when it is drawn again. */

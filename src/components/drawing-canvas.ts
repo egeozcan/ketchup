@@ -60,7 +60,7 @@ import { HANDLE_SIDES, resizeCursor } from '../transform/transform-handles.js';
 import { HANDLE_CONFIG_TOUCH, clickSlop, keepsFloat, type TransformModifiers, type TransformRect } from '../transform/transform-types.js';
 import { detectContentBounds } from '../transform/transform-math.js';
 import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
-import { createLayerCanvas, freeCanvas, loadImage } from '../utils/canvas-helpers.js';
+import { contextOf, createLayerCanvas, freeCanvas, loadImage } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
 import { historyByteBudget, historyCost, historyThatFits } from '../utils/history-size.js';
 import { hexOf } from '../utils/colour.js';
@@ -236,6 +236,7 @@ interface DrawnShape {
 
 /** Where the dabs of a stroke have been laid, for each of those who redo only that. */
 type Stamps = Record<'display' | 'merged' | 'picture', PixelRect[]>;
+type StrokePreview = NonNullable<ReturnType<StampStrokeEngine['getStrokePreview']>>;
 const noStamps = (): Stamps => ({ display: [], merged: [], picture: [] });
 /** So many boxes are kept for one who doesn't ask; more become one. */
 const MAX_STAMPED = 64;
@@ -1987,25 +1988,28 @@ export class DrawingCanvas extends LitElement {
 
     // To the document's pixels
     displayCtx.save();
-    applyView(displayCtx, painted.view);
+    // (Whatever fails on the way, as a canvas may be refused for want of memory: the next frame begins from there.)
+    try {
+      applyView(displayCtx, painted.view);
 
-    const alone = this._without === null ? this._alone() : null, flat = alone ?? this._flat();
-    if (flat) this._compositeFlat(displayCtx, flat, contentChanged);
-    else this._compositeStack(displayCtx);
-    if (alone && this._paintsInColour) {
-      // Only its brightness will count, by the formula this blends with.
-      displayCtx.globalCompositeOperation = 'saturation';
-      displayCtx.fillStyle = '#808080';
-      displayCtx.fillRect(0, 0, this._docWidth, this._docHeight);
-      displayCtx.globalCompositeOperation = 'source-over';
+      const alone = this._without === null ? this._alone() : null, flat = alone ?? this._flat();
+      if (flat) this._compositeFlat(displayCtx, flat, contentChanged);
+      else this._compositeStack(displayCtx);
+      if (alone && this._paintsInColour) {
+        // Only its brightness will count, by the formula this blends with.
+        displayCtx.globalCompositeOperation = 'saturation';
+        displayCtx.fillStyle = '#808080';
+        displayCtx.fillRect(0, 0, this._docWidth, this._docHeight);
+        displayCtx.globalCompositeOperation = 'source-over';
+      }
+
+      // Document border
+      displayCtx.strokeStyle = 'rgba(0,0,0,0.3)';
+      displayCtx.lineWidth = 1;
+      displayCtx.strokeRect(-0.5, -0.5, this._docWidth + 1, this._docHeight + 1);
+    } finally {
+      displayCtx.restore();
     }
-
-    // Document border
-    displayCtx.strokeStyle = 'rgba(0,0,0,0.3)';
-    displayCtx.lineWidth = 1;
-    displayCtx.strokeRect(-0.5, -0.5, this._docWidth + 1, this._docHeight + 1);
-
-    displayCtx.restore();
   }
 
   /** Whether what is under way may have other colours than the grey a mask is painted with. */
@@ -2030,8 +2034,11 @@ export class DrawingCanvas extends LitElement {
       return;
     }
     beginParts(displayCtx, parts);
-    this._paintView(displayCtx, { view: parts.view, ...size, clip: parts.clip.length ? parts.clip.reduce(unionRect) : NOWHERE }, contentChanged);
-    displayCtx.restore();
+    try {
+      this._paintView(displayCtx, { view: parts.view, ...size, clip: parts.clip.length ? parts.clip.reduce(unionRect) : NOWHERE }, contentChanged);
+    } finally {
+      displayCtx.restore();
+    }
   }
 
   private _frameNow(): Frame {
@@ -2138,7 +2145,11 @@ export class DrawingCanvas extends LitElement {
       const regions = b && (limit || this._strokeSymmetry.length > 1 || this._engine.relaid) ? this._takeStamped('merged') : null;
 
       if (mergeTransform) {
-        this._drawLayerWithTransformInView(displayCtx, layer, transform);
+        const isDrawn = this._ifRoom(() => {
+          this._drawLayerWithTransformInView(displayCtx, layer, transform);
+          return true;
+        });
+        if (!isDrawn) displayCtx.drawImage(layer.canvas, 0, 0);
       } else if (preview && b) {
         // Source-over is associative, so a plain stroke on an opaque layer can
         // go straight to the display. Erasing cannot: its destination-out would
@@ -2151,62 +2162,16 @@ export class DrawingCanvas extends LitElement {
 
         if (canDrawDirect) {
           displayCtx.drawImage(layer.canvas, 0, 0);
-          let strokeSrc = preview.canvas as HTMLCanvasElement;
-          if (preview.color !== null || limit) {
-            // The stroke's first frame tints it all, on a canvas made or emptied for it.
-            const stale = regions && this._strokeTintCanvas && !this._strokeTintNeedsClear ? regions : [b];
-            for (const r of stale) this._tintStrokeRegion(preview.canvas as HTMLCanvasElement, r, preview.color, limit);
-            strokeSrc = this._strokeTintCanvas!;
-          }
+          const strokeSrc = this._ifRoom(() => this._strokeToLay(preview, b, regions));
           if (regions) this._tintPreviewNeedsCopy = true;
-          displayCtx.globalAlpha = preview.opacity;
-          displayCtx.drawImage(strokeSrc, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
-          displayCtx.globalAlpha = layer.opacity;
+          if (strokeSrc) {
+            displayCtx.globalAlpha = preview.opacity;
+            displayCtx.drawImage(strokeSrc, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
+            displayCtx.globalAlpha = layer.opacity;
+          }
         } else {
-          if (!this._tintPreviewCanvas || this._tintPreviewCanvas.width !== this._docWidth || this._tintPreviewCanvas.height !== this._docHeight) {
-            this._tintPreviewCanvas = document.createElement('canvas');
-            this._tintPreviewCanvas.width = this._docWidth;
-            this._tintPreviewCanvas.height = this._docHeight;
-            this._tintPreviewNeedsCopy = true;
-          }
-          const tintCtx = this._tintPreviewCanvas.getContext('2d')!;
-          tintCtx.globalCompositeOperation = 'source-over';
-
-          // Start with the layer content. The layer doesn't change until the
-          // stroke commits, and the stroke's bounds only grow, so after one full
-          // copy per stroke only the stroke's region needs refreshing.
-          // A stroke blended in memory costs per pixel, so there only what the
-          // latest dabs touched is redone: the buffer is as the last frame saw
-          // it everywhere else, and the copy already holds that frame's result.
-          let stale: readonly PixelRect[] = regions ?? (blendsInMemory(preview) ? this._takeStamped('merged') : [b]);
-          const fresh = this._tintPreviewNeedsCopy;
-          if (fresh) {
-            tintCtx.clearRect(0, 0, this._docWidth, this._docHeight);
-            tintCtx.drawImage(layer.canvas, 0, 0);
-            this._tintPreviewNeedsCopy = false;
-            stale = [b];
-          }
-
-          // The same call commit makes, so the preview shows what commit writes:
-          // erasing, the brush's mode and the layer's alpha lock all apply here.
-          // (An eraser's coverage is never tinted, and used as is unless limited.)
-          for (const r of stale) {
-            if (!fresh) {
-              tintCtx.clearRect(r.x, r.y, r.w, r.h);
-              tintCtx.drawImage(layer.canvas, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
-            }
-            const color = preview.eraser ? null : preview.color;
-            const strokeSrc = color === null && !limit
-              ? preview.canvas
-              : this._tintStrokeRegion(preview.canvas as HTMLCanvasElement, r, color, limit);
-            paintStroke(tintCtx, strokeSrc, r, preview);
-          }
-
-          tintCtx.globalAlpha = 1;
-          tintCtx.globalCompositeOperation = 'source-over';
-
           // Draw the combined layer+stroke preview instead of the raw layer
-          displayCtx.drawImage(this._tintPreviewCanvas, 0, 0);
+          displayCtx.drawImage(this._ifRoom(() => this._layerWithStroke(layer, preview, b, regions)) ?? layer.canvas, 0, 0);
         }
       } else {
         displayCtx.drawImage(asBefore ? this._beforeDrawCanvas! : layer.canvas, 0, 0);
@@ -2224,6 +2189,78 @@ export class DrawingCanvas extends LitElement {
       displayCtx.globalAlpha = 1.0;
     }
     if ((!cached || dynamic) && stacks?.above) displayCtx.drawImage(stacks.above, 0, 0);
+  }
+
+  /**
+   * What a frame shows by way of a canvas of its own. Where there is no memory
+   * for that (null) this one does without, and the next begins anew.
+   */
+  private _ifRoom<T>(make: () => T): T | null {
+    try {
+      return make();
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      this._strokeTintCanvas = null;
+      this._tintPreviewNeedsCopy = true;
+      this._turnedFrames.forget();
+      return null;
+    }
+  }
+
+  /** The stroke under way as it is laid on the display right after its layer: tinted, and limited to what is selected. */
+  private _strokeToLay(preview: StrokePreview, b: PixelRect, regions: readonly PixelRect[] | null): HTMLCanvasElement {
+    const { color, limit } = preview, stroke = preview.canvas as HTMLCanvasElement;
+    if (color === null && !limit) return stroke;
+    // The stroke's first frame tints it all, on a canvas made or emptied for it.
+    const stale = regions && this._strokeTintCanvas && !this._strokeTintNeedsClear ? regions : [b];
+    for (const r of stale) this._tintStrokeRegion(stroke, r, color, limit);
+    return this._strokeTintCanvas!;
+  }
+
+  /** The layer with the stroke under way merged onto it, as the commit will do that. */
+  private _layerWithStroke(layer: PixelLayer, preview: StrokePreview, b: PixelRect, regions: readonly PixelRect[] | null): HTMLCanvasElement {
+    if (!this._tintPreviewCanvas || this._tintPreviewCanvas.width !== this._docWidth || this._tintPreviewCanvas.height !== this._docHeight) {
+      this._tintPreviewCanvas = document.createElement('canvas');
+      this._tintPreviewCanvas.width = this._docWidth;
+      this._tintPreviewCanvas.height = this._docHeight;
+      this._tintPreviewNeedsCopy = true;
+    }
+    const tintCtx = contextOf(this._tintPreviewCanvas), { limit } = preview;
+    tintCtx.globalCompositeOperation = 'source-over';
+
+    // Start with the layer content. The layer doesn't change until the
+    // stroke commits, and the stroke's bounds only grow, so after one full
+    // copy per stroke only the stroke's region needs refreshing.
+    // A stroke blended in memory costs per pixel, so there only what the
+    // latest dabs touched is redone: the buffer is as the last frame saw
+    // it everywhere else, and the copy already holds that frame's result.
+    let stale: readonly PixelRect[] = regions ?? (blendsInMemory(preview) ? this._takeStamped('merged') : [b]);
+    const fresh = this._tintPreviewNeedsCopy;
+    if (fresh) {
+      tintCtx.clearRect(0, 0, this._docWidth, this._docHeight);
+      tintCtx.drawImage(layer.canvas, 0, 0);
+      this._tintPreviewNeedsCopy = false;
+      stale = [b];
+    }
+
+    // The same call commit makes, so the preview shows what commit writes:
+    // erasing, the brush's mode and the layer's alpha lock all apply here.
+    // (An eraser's coverage is never tinted, and used as is unless limited.)
+    for (const r of stale) {
+      if (!fresh) {
+        tintCtx.clearRect(r.x, r.y, r.w, r.h);
+        tintCtx.drawImage(layer.canvas, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+      }
+      const color = preview.eraser ? null : preview.color;
+      const strokeSrc = color === null && !limit
+        ? preview.canvas
+        : this._tintStrokeRegion(preview.canvas as HTMLCanvasElement, r, color, limit);
+      paintStroke(tintCtx, strokeSrc, r, preview);
+    }
+
+    tintCtx.globalAlpha = 1;
+    tintCtx.globalCompositeOperation = 'source-over';
+    return this._tintPreviewCanvas;
   }
 
   /** Draws any other stack by the picture its view keeps, in which what isn't on its layer yet is in that layer's place. */
@@ -2251,8 +2288,11 @@ export class DrawingCanvas extends LitElement {
     ctx.rect(-1e6, -1e6, 2e6, 2e6);
     ctx.rect(0, 0, this._docWidth, this._docHeight);
     ctx.clip('evenodd');
-    tm.renderTransformed(ctx);
-    ctx.restore();
+    try {
+      tm.renderTransformed(ctx);
+    } finally {
+      ctx.restore();
+    }
   }
 
   // --- The drawing as it is committed, for its recording ---
@@ -2293,8 +2333,11 @@ export class DrawingCanvas extends LitElement {
       if (!makes && !now) return false;
       ctx.save();
       ctx.translate(-x, -y);
-      this._stackView.drawPart(ctx, rect);
-      ctx.restore();
+      try {
+        this._stackView.drawPart(ctx, rect);
+      } finally {
+        ctx.restore();
+      }
       return true;
     }
     this._drawFlat(ctx, rect, flat);
@@ -2593,7 +2636,7 @@ export class DrawingCanvas extends LitElement {
       this._strokeTintCanvas.height = h;
       this._strokeTintNeedsClear = false; // a fresh canvas is already blank
     }
-    const ctx = this._strokeTintCanvas.getContext('2d')!;
+    const ctx = contextOf(this._strokeTintCanvas);
     if (this._strokeTintNeedsClear) {
       ctx.clearRect(0, 0, w, h);
       this._strokeTintNeedsClear = false;
@@ -2827,12 +2870,14 @@ export class DrawingCanvas extends LitElement {
     return true;
   }
 
-  private _getCheckerboardPattern(ctx: CanvasRenderingContext2D): CanvasPattern {
+  private _getCheckerboardPattern(ctx: CanvasRenderingContext2D): CanvasPattern | string {
     if (!this._checkerboardPattern) {
       const tile = document.createElement('canvas');
       tile.width = 20;
       tile.height = 20;
-      const tileCtx = tile.getContext('2d')!;
+      const tileCtx = tile.getContext('2d');
+      // Without memory for it, plain for this once.
+      if (!tileCtx) return '#ffffff';
       tileCtx.fillStyle = '#ffffff';
       tileCtx.fillRect(0, 0, 20, 20);
       tileCtx.fillStyle = '#e0e0e0';
@@ -4578,7 +4623,7 @@ export class DrawingCanvas extends LitElement {
     const shown = intersectRect(roundOut(boxUnder(m, { x: 0, y: 0, w: lw, h: lh })), this._painted.clip ?? { x: 0, y: 0, w: width, h: height });
     if (!shown) return;
     const { x: rx, y: ry, w: rw, h: rh } = shown;
-    const sctx = scratch.getContext('2d')!;
+    const sctx = contextOf(scratch);
     sctx.setTransform(1, 0, 0, 1, 0, 0);
     sctx.clearRect(rx, ry, rw, rh);
     sctx.setTransform(m);
@@ -5569,7 +5614,12 @@ export class DrawingCanvas extends LitElement {
       scratch.width = width;
       scratch.height = height;
     }
-    const ctx = scratch.getContext('2d')!;
+    const ctx = scratch.getContext('2d');
+    if (!ctx) {
+      // Without memory for it nothing shows this once: it is only a preview.
+      freeCanvas(scratch);
+      return;
+    }
     const lay = () => {
       target.setTransform(1, 0, 0, 1, 0, 0);
       target.drawImage(scratch, x, y, w, h, x, y, w, h);
