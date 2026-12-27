@@ -108,6 +108,11 @@ export class WorkTiles {
     }
   }
 
+  /** Where something was laid, whatever came of it. */
+  laid(): PixelRect[] {
+    return [...this._tiles.values()].flatMap(({ laid }) => laid ?? []);
+  }
+
   /** What has changed: of each tile the smallest part with all of it, before and after. */
   changes(mask: Mask | null = null): { x: number; y: number; before: ImageData; after: ImageData }[] {
     const patches: { x: number; y: number; before: ImageData; after: ImageData }[] = [];

@@ -227,6 +227,7 @@ const HIDDEN_ALREADY = 'The mask hides all of this already';
 const NOTHING_ON_MASK = 'There is nothing on this mask to move';
 const NOTHING_TO_TRANSFORM = 'There is nothing here to transform';
 const NOTHING_TO_BEND = 'There is nothing here to bend';
+const NOTHING_TO_SMUDGE = 'There is nothing here to smudge';
 const NO_MEMORY = "There isn't enough memory for this";
 
 /** What the chip says for as long as it is so: text or a stamp stands where nothing is selected, or text was put away (`_textAway`). */
@@ -4217,7 +4218,27 @@ export class DrawingCanvas extends LitElement {
       return;
     }
     if (laysOn) this._notifyHistory(false);
-    if (changes && surface.landed === false) this._selectionTool.say(ONLY_SELECTED);
+    if (changes?.length !== 0) return;
+    if (surface.landed === false) this._selectionTool.say(ONLY_SELECTED);
+    else if (surface.hasMoved) this._sayNothingToSmudge(target!, surface.tiles.laid());
+  }
+
+  /** Says that there was nothing to smear in `parts`, and where that is because the paint is on other layers, offers to pick it up from those. */
+  private _sayNothingToSmudge(target: Target, parts: readonly PixelRect[]) {
+    if (!parts.length) return;
+    const cells = new FilterCells(target.ctx.canvas), isOneColour = ({ data }: ImageData) => {
+      const pixels = new Uint32Array(data.buffer);
+      return pixels.every(pixel => pixel === pixels[0]);
+    };
+    const isElsewhere = !target.mask && !target.alphaLocked && !this.ctx.state.smudge.allLayers && this._ifRoom(() => (
+      parts.every(({ x, y, w, h }) => new Uint32Array(target.ctx.getImageData(x, y, w, h).data.buffer).every(pixel => pixel === 0))
+        && parts.some(part => !isOneColour(this._readSeen(part, cells)))
+    ));
+    const run = () => {
+      this._selectionTool.say('Smudge picks up from all layers now');
+      this.ctx.setSmudge({ allLayers: true });
+    };
+    this._selectionTool.say(NOTHING_TO_SMUDGE, isElsewhere ? { offer: { of: 'Smudge', label: 'All layers', run } } : {});
   }
 
   /** The stroke or shape under way is gone, and its layer as it was. */
@@ -4503,9 +4524,11 @@ export class DrawingCanvas extends LitElement {
 
   /** The drag is let go of: what has come of it is laid. */
   private _endDrag() {
+    const isClick = this._gradientDrag?.part === null && !this._gradient?.held;
     this._gradientDrag = null;
     if (!this._layHeld()) this._dropStroke();
     this._dropNothing();
+    if (isClick && !this._gradient) this._selectionTool.say('Drag to lay a gradient');
   }
 
   /** The drag is taken back. */

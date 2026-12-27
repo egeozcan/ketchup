@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SMUDGE, type SmudgeSettings } from '../src/tools/smudge-settings.ts';
-import type { ToolType } from '../src/types.ts';
+import type { Layer, ToolType } from '../src/types.ts';
 import { placed, toView } from '../src/utils/view.ts';
 import { installStreams } from './helpers.ts';
 import { failCanvas, installPixelCanvas } from './pixel-canvas.ts';
@@ -372,6 +372,32 @@ describe('the Smudge tool', () => {
     s.smudge(way);
     expect(s.done()).toBe(1);
     expect(differ(s.dataOf('c'), new Uint8ClampedArray(W * H * 4))).toBe(0);
+  });
+
+  it('says so where there is nothing to smudge, with All layers beside it where other layers have paint there', async () => {
+    const s = await editor('a b c', { active: 'c' }), way: Point[] = [[30, 10], [50, 11], [90, 12]], says = 'There is nothing here to smudge';
+    s.fill(0, 0, W, H, [0, 0, 0, 0]);
+    const done = s.done();
+    s.smudge([[30, 10]]);
+    expect(s.message()).toBeNull();
+    s.smudge(way);
+    expect([s.done(), s.chip().says, s.chip().buttons]).toEqual([done, says, ['All layers']]);
+    s.chip().press('All layers');
+    expect([s.app._state.smudge.allLayers, s.message()]).toEqual([true, 'Smudge picks up from all layers now']);
+    s.smudge(way);
+    expect([s.done(), s.message()]).toEqual([done + 1, null]);
+    s.canvas.undo();
+    // Where all that shows is of one colour that would come to nothing either.
+    s.set({ smudge: { ...s.app._state.smudge, allLayers: false } });
+    s.set({ activeLayerId: 'b', layers: s.app._state.layers.filter((l: Layer) => l.id !== 'a').map((l: Layer) => (l.id === 'c' ? { ...l, visible: false } : l)) });
+    s.fill(0, 0, W, H, [255, 255, 255, 255]);
+    s.smudge(way);
+    expect(s.chip()).toMatchObject({ says, buttons: [] });
+    // A mask has greys of its own.
+    s.ctx().layerCommand('add-mask');
+    s.set({ editMask: true });
+    s.smudge(way);
+    expect(s.message()).toBe(says);
   });
 
   it('smudges a mask in its greys, and nothing of the layer', async () => {

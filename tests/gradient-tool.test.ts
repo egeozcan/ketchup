@@ -545,6 +545,20 @@ describe('a gradient that is open', () => {
     expect(drawing(s)).toEqual(before);
   });
 
+  it('is asked for by a drag, as a click is told where nothing is open', async () => {
+    const s = await gradientEditor(), click = (x: number, y: number) => {
+      s.send('Down', x, y);
+      s.send('Up', x, y);
+      s.hear();
+    };
+    click(30, 30);
+    expect([s.message(), s.open()[0], s.steps()]).toEqual(['Drag to lay a gradient', false, 0]);
+    s.lay();
+    expect([s.message(), s.open()[0]]).toEqual([null, true]);
+    click(5, 80);
+    expect([s.message(), s.open()[0]]).toEqual([null, true]);
+  });
+
   it('stays open for the hand tool, a look around and an export, and shows in that', async () => {
     const s = await gradientEditor();
     s.lay();
