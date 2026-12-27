@@ -523,6 +523,7 @@ Checked against the code. **Settled in packages 6 and 7:**
 | 28 px of turning before it counts; 150 ms after Shift or the second finger | map libraries use the same measure (25 px); judgement |
 | Colours, `.ase` and `.aco` numbers | tried over all values |
 | `persist()` silent in Chromium | measured. Firefox asks, Safari doesn't, seven days: their documentation. A browser that isn't known is treated as one that asks |
+| What Safari puts on the Home Screen or in the Dock starts with a storage of its own | WebKit's documentation; tried with the browser's answers made up, as were Firefox's |
 | Shift+Space with input methods | documentation; hence the other two ways |
 | The sign appearing and turning while the page is busy | measured: a frame every 16 ms through 1.3 s of work, in Chromium. That other browsers run such animations apart from the page, too, is their documentation; where one didn't, the sign would stay unseen, and all be as before |
 
