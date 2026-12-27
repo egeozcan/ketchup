@@ -609,6 +609,41 @@ describe('the mark of an opening', () => {
     expect(marks()).toEqual([]);
   });
 
+  it('is gone once the editor is out of its page, though what it opened never got on the screen', async () => {
+    const backend = await backendOf(), { s, projects } = await stored(backend, [1, 1]), [a] = projects;
+    await vi.waitFor(() => expect(marks()).toEqual([]));
+    const place = s.app.parentNode, frames = requestAnimationFrame, stopDrawing = () => vi.stubGlobal('requestAnimationFrame', () => 0);
+    stopDrawing();
+    await s.open(a.meta);
+    // Moved in the page.
+    place.append(s.app);
+    await settle();
+    expect(marks()).toHaveLength(1);
+    s.app.remove();
+    await settle(2);
+    expect(marks()).toEqual([]);
+
+    // One that is still being read goes on, and may end the page yet.
+    vi.stubGlobal('requestAnimationFrame', frames);
+    const other = await start(backend), get = backend.state.get.bind(backend.state);
+    await other.opened();
+    const { meta } = projects.find(p => p.meta.id !== other.app._currentProject.id)!;
+    let go!: () => void;
+    vi.spyOn(backend.state, 'get').mockImplementation(async id => {
+      if (id === meta.id) await new Promise<void>(resolve => { go = resolve; });
+      return get(id);
+    });
+    other.context().switchProject(meta.id);
+    await vi.waitFor(() => expect(openingIsMarked(meta.id)).toBe(true));
+    other.app.remove();
+    stopDrawing();
+    await settle();
+    expect(openingIsMarked(meta.id)).toBe(true);
+    go();
+    await other.opened();
+    expect(marks()).toEqual([]);
+  });
+
   it('is gone with an opening that fails', async () => {
     const backend = await backendOf(), canvases = room(1000, 1000), { s, projects: [a, b] } = await stored(backend, [4, 1]);
     canvases.limit = 3.5 * PAGE;

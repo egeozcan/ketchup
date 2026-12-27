@@ -1422,8 +1422,8 @@ export class DrawingApp extends LitElement {
       signal?.removeEventListener('abort', cancel);
       this._projectLoads--;
       if (!superseded()) this._opening = false;
-      // It is on the screen some time after it is in.
-      if (isIn && mark && !superseded()) void Promise.resolve(this.canvas?.whenShown()).then(() => mark?.end());
+      // It is on the screen some time after it is in, unless the editor has left the page.
+      if (isIn && mark && !superseded() && this.isConnected) void Promise.resolve(this.canvas?.whenShown()).then(() => mark?.end());
       else mark?.end();
       // Saves wait for loads to end; one may have come due meanwhile.
       if (this._projectLoads === 0 && this._dirty && !this._saveTimer && !this._savePromise) this._scheduleSave();
@@ -7105,8 +7105,13 @@ export class DrawingApp extends LitElement {
     // settles. dispose() closes the IDBDatabase, so calling it while _save()
     // still has open transactions would cause InvalidStateError and silently
     // drop the user's final edits.
-    // The tips and patterns this editor registered are shared by every editor on the page: let go of them if it stays out.
-    setTimeout(() => { if (!this.isConnected) this._library?.release(); }, 0);
+    setTimeout(() => {
+      if (this.isConnected) return;
+      // The tips and patterns this editor registered are shared by every editor on the page: let go of them as it stays out.
+      this._library?.release();
+      // What it opened won't be on the screen, and nobody is to take it for what a page died of. (While that still loads, a page may.)
+      if (this._projectLoads === 0) this._openingMark?.end();
+    }, 0);
     if (this._dirty || this._savePromise || this._recorder?.hasWork) {
       // Capture the backend ref and ownership flag now — if the element
       // reconnects before the save settles, _initStorage() will assign a
