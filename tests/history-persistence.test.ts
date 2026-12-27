@@ -62,6 +62,37 @@ describe('incremental history persistence', () => {
     vi.restoreAllMocks();
   });
 
+  it('stores the lines that Undo left on the entry of a change of the page, and nothing else of it anew', async () => {
+    const { app, backend, project, layer, save, stored } = await setupApp();
+    const at = (spacing: number) => ({ grid: { points: [{ x: 0, y: 0 }], angle: 0, spacing } });
+    const snapshot = () => ({ id: 'l1', name: 'L', visible: true, opacity: 1, blendMode: 'normal' as const, alphaLocked: false, imageData: new ImageData(20, 20) });
+    const crop: Extract<HistoryEntry, { type: 'crop' }> = {
+      type: 'crop', beforeLayers: [snapshot()], afterLayers: [snapshot()], beforeWidth: 10, beforeHeight: 10, afterWidth: 20, afterHeight: 20,
+      change: { type: 'scale', width: 20, height: 20, smooth: true }, guides: { before: at(4), after: at(8) },
+    };
+    const history = [patch(1), crop, patch(2)];
+    await save(history);
+    const before = await stored(), keys = (await backend.state.get(project.id))!.historyKeys;
+    crop.guides = { before: at(4), after: at(10) };
+    await save(history);
+    const after = await stored();
+    expect(after.map(({ index, entryKey }) => [index, entryKey])).toEqual(before.map(({ index, entryKey }) => [index, entryKey]));
+    expect(after[1].entry).toEqual({ ...before[1].entry, guides: { before: at(4), after: at(10) } });
+    expect([after[0], after[2]]).toEqual([before[0], before[2]]);
+    expect((await backend.state.get(project.id))!.historyKeys).toEqual(keys);
+    for (const ref of refsOf(after[1].entry)) expect(await blobExists(backend, ref)).toBe(true);
+    // It is known then, also as a project that was loaded with it.
+    const write = vi.spyOn(backend.history, 'updateEntries');
+    await save(history);
+    (app as any)._trackLoadedProject(project.id, history, after);
+    layer.canvas.getContext('2d')!.fillRect(0, 0, 1, 1);
+    await save(history);
+    expect(write).not.toHaveBeenCalled();
+    crop.guides = { before: at(5), after: at(10) };
+    await save(history);
+    expect(write).toHaveBeenCalledExactlyOnceWith(project.id, [after[1].index], [expect.objectContaining({ index: after[1].index, entryKey: after[1].entryKey })]);
+  });
+
   it('removes a first state record before freeing its blobs on history failure', async () => {
     const { app, backend, project, save } = await setupApp();
     vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -234,9 +234,11 @@ export function shouldUseMobileLayout(width: number, currentlyMobile: boolean): 
   return currentlyMobile ? width <= MOBILE_EXIT_WIDTH : width < MOBILE_ENTER_WIDTH;
 }
 
+type CropRecord = Extract<ProjectHistoryRecord['entry'], { type: 'crop' }>;
+
 /** Keep the same record identity and blob references on save and on reload. */
-function savedHistoryRecord(record: ProjectHistoryRecord) {
-  return { index: record.index, entryKey: record.entryKey, blobRefs: historyRecordBlobRefs(record) };
+function savedHistoryRecord({ index, entryKey, entry, ...rest }: ProjectHistoryRecord) {
+  return { index, entryKey, blobRefs: historyRecordBlobRefs({ index, entry, ...rest }), crop: entry?.type === 'crop' ? entry : undefined };
 }
 
 /** The blobs a stored history record points at; for a malformed one, every `blobRef` found in it. */
@@ -740,11 +742,12 @@ export class DrawingApp extends LitElement {
   /**
    * History entries already in storage for the current project, by entry
    * identity, with the record index each was stored under and the blobs it
-   * owns. A save writes only new entries and deletes only the ones that left
+   * owns, and what was stored of one whose lines may change (`_planHistorySave`).
+   * A save writes only new entries and deletes only the ones that left
    * the undo stack, instead of re-encoding the whole history each time the
    * oldest entry is evicted or redo entries are discarded.
    */
-  private _savedHistory = new Map<HistoryEntry, { index: number; entryKey?: string; blobRefs: BlobRef[] }>();
+  private _savedHistory = new Map<HistoryEntry, { index: number; entryKey?: string; blobRefs: BlobRef[]; crop?: CropRecord }>();
   /** Record index for the next stored history entry; only grows, so stored order is stack order. */
   private _nextHistoryRecordIndex = 0;
   /** Storage may hold history this session knows nothing about; the next save replaces all of it. */
@@ -1237,11 +1240,22 @@ export class DrawingApp extends LitElement {
       }
     }
     if (rewrite) {
-      return { rewrite, remove: [...saved], add: entries, firstIndex: 0 };
+      return { rewrite, remove: [...saved], replace: [], add: entries, firstIndex: 0 };
     }
     const live = new Set(entries);
+    // Undo and Redo of a change of the page leave on its entry where the lines
+    // of guides and symmetry were just before. Only that is stored anew, in
+    // the same place and under the same key: what stands by it, the marks of a
+    // time-lapse too, goes by those.
+    const replace = entries.flatMap((entry): { entry: HistoryEntry; record: ProjectHistoryRecord }[] => {
+      const { index, entryKey, crop } = saved.get(entry) ?? {};
+      if (entry.type !== 'crop' || !crop || (entry.guides === crop.guides && entry.symmetry === crop.symmetry)) return [];
+      const lines = { ...(entry.symmetry ? { symmetry: entry.symmetry } : {}), ...(entry.guides ? { guides: entry.guides } : {}) };
+      return [{ entry, record: { projectId, index: index!, ...(entryKey ? { entryKey } : {}), entry: { ...crop, ...lines } } }];
+    });
     return {
       rewrite,
+      replace,
       remove: [...saved].filter(([entry]) => !live.has(entry)),
       add: entries.filter(entry => !saved.has(entry)),
       firstIndex: this._nextHistoryRecordIndex,
@@ -1257,6 +1271,7 @@ export class DrawingApp extends LitElement {
     this._trackedProjectId = projectId;
     if (plan.rewrite) this._savedHistory.clear();
     for (const [entry] of plan.remove) this._savedHistory.delete(entry);
+    for (const { entry, record } of plan.replace) this._savedHistory.set(entry, savedHistoryRecord(record));
     plan.add.forEach((entry, i) => this._savedHistory.set(entry, savedHistoryRecord(records[i])));
     this._nextHistoryRecordIndex = plan.firstIndex + plan.add.length;
     this._historyNeedsRewrite = false;
@@ -2977,12 +2992,13 @@ export class DrawingApp extends LitElement {
                 stateWritten = true;
                 if (clearExistingHistory) {
                   await backend.history.replaceAll(projectId, serializedEntries);
-                } else if (historyPlan.remove.length > 0 || serializedEntries.length > 0) {
+                } else if (historyPlan.remove.length > 0 || historyPlan.replace.length > 0 || serializedEntries.length > 0) {
+                  const replaced = historyPlan.replace.map(({ record }) => record);
                   // _planHistorySave only plans an incremental save when updateEntries exists.
                   await backend.history.updateEntries!(
                     projectId,
-                    historyPlan.remove.map(([, saved]) => saved.index),
-                    serializedEntries,
+                    [...historyPlan.remove.map(([, saved]) => saved.index), ...replaced.map(({ index }) => index)],
+                    [...replaced, ...serializedEntries],
                   );
                 }
               } catch (saveErr) {
