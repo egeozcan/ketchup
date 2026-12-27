@@ -258,23 +258,24 @@ Files and backups hold the state record, view included, and open with it; so the
 `engine/shape-recognition.ts`: `recogniseShape(points, viewScale): CleanShape | null`, pure, no randomness, 0.5 ms for 4800 samples. The path is cut where the pointer entered the circle it is held in, and resampled to 96 points.
 
 1. *Line*: ends further apart than 90 % of the length and no point further from the chord than 5 % of it (or 2 CSS px).
-2. *Arc*, if it isn't closed: turning one way (net turn at least 80 % of all turn) and nowhere further than 2.5 % of the length from the best circle.
+2. *Arc*, if it isn't closed: turning one way (net turn at least 80 % of all turn) and nowhere further than 2.5 % of the length from the best circle. One that goes round more than once is closed, however far apart its ends are.
 3. *Closed*: the ends nearer than 18 % of the length, and a turn of 220° to 450° in all. What goes past the joint is cut off first, at the two points of the first and the last fifth that are nearest to each other (0.15 of the length lost by it counting as distance).
 4. *Ellipse*: from the area's second moments; distance at most 6.5 % of the mean radius on average (root mean square), 15 % at worst.
-5. *Straight sides*: corners by Douglas–Peucker at 3.5 % of the length on the closed path, begun at its farthest point; a line fitted to each side without its ends, corners where they meet. It counts with 3 to 8 corners that all turn the same way, each by 29° or more, no side under 7 % of the way round, and sides that are straight: on average within 2.5 % of their own length for 3 or 4, within 1.2 % for more, whose sides a circle's would pass for otherwise. It wins over an ellipse if it fits better by 40 %, with more than four corners by 60 %. Four corners within 12° of right angles are a rectangle; else the sides stay as fitted.
+5. *Straight sides*: corners by Douglas–Peucker at 3.5 % of the length on the closed path, begun at its farthest point; a line fitted to each side without its ends, corners where they meet. It counts with 3 to 8 corners that all turn the same way, each by 29° or more, no side under 7 % of the way round, and sides that are straight: on average within 2.5 % of their own length for 3 or 4, within 1.2 % for more, whose sides a circle's would pass for otherwise. In all the sides may turn by 70° at most, by the middle 70 % of each, and no corner may be further than 6 % of the length from what was drawn: the two curves of an eye or a leaf, a slice of melon and a bar with round ends would become figures whose corners stick out well beyond them. It wins over an ellipse if it fits better by 40 %, with more than four corners by 60 %. Four corners within 12° of right angles are a rectangle; else the sides stay as fitted.
 
 These numbers come from people's hands: 32 000 figures drawn in one stroke for 20 words of Google's web game *Quick, Draw!* (raw strokes, CC BY 4.0), half of them to set the numbers and the other half to try them. They were drawn in a hurry; who holds a stroke to have it snapped takes more care. Of that other half:
 
 | drawn | became | stayed |
 |---|---|---|
 | line (3032) | 88 % a line, 2 % an arc | 9 % |
-| circle (1534) | 85 % an ellipse, 1 % straight sides | 14 % |
-| square (1130) | 94 % four sides | 5 % |
-| triangle (1316) | 81 % a triangle, 3 % four sides | 17 % |
-| hexagon, octagon (1763) | 17 % straight sides, 30 % an ellipse, 2 % other | 51 % |
+| circle (1534) | 85 % an ellipse, 0.3 % straight sides | 15 % |
+| square (1130) | 94 % four sides | 6 % |
+| triangle (1316) | 78 % a triangle, 2 % four sides | 19 % |
+| hexagon, octagon (1763) | 17 % straight sides, 30 % an ellipse, 2 % an arc or a line | 51 % |
 | zigzag, squiggle, star, snake, cloud (4192) | 0.2 % anything | 99.8 % |
-| mountain, feather, banana, pear, leaf, string bean, river (1966) | 4 % anything | 96 % |
-| potato, moon (1146) | 27 % an ellipse, 2 % other | 71 % |
+| mountain, feather, banana, pear, leaf, string bean, river (1966) | 3 % anything | 97 % |
+| potato, moon (1146) | 28 % an ellipse, 1 % other | 72 % |
+| the first stroke of an eye, leaf, mouth, watermelon (2654) | 17 % an ellipse, 8 % an arc, 7 % a line, 2 % straight sides | 66 % |
 
 So a figure of 5 to 8 sides snaps where its corners are sharp, and else stays or, being nearly round, becomes an ellipse. (Numbers set by synthetic wobble alone had turned a third of the circles and more than half of the potatoes into polygons.) There was no data for arcs; with synthetic wobble of 2, 5 and 9 px on 260 px, 86, 58 and 31 % were found. Of 1000 each of the letters S, 2, 8, e, a and L, spirals, hatching, hearts and random walks none became anything; of flowing curves with little bend 11 % a line and 2 % an arc. Those, and potatoes, are why there is a hold, a message and *As drawn*.
 

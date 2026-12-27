@@ -27,6 +27,10 @@ const LEAST_CORNER = 0.5, LEAST_SIDE = 0.07;
 /** For up to four sides and for more: how far each may bow, as a share of its own length, and how much better than an ellipse they must fit. A circle would pass for a figure of many sides otherwise. */
 const FEW = { bow: 0.025, better: 0.6 }, MANY = { bow: 0.012, better: 0.4 };
 const MOST_CORNERS = 8;
+/** How far the sides may turn in all: an eye's do by more, and would have their corners well beyond its ends. And how far any corner may be from the line, as a share of the length. */
+const MOST_BENT = 70 * Math.PI / 180, CORNER_OUT = 0.06;
+/** What of a side near its two corners, as a share of it, says nothing of how that turns. */
+const ROUNDED = 0.15;
 /** Four corners this near to right angles are a rectangle's. */
 const NEARLY_RIGHT = 12 * Math.PI / 180;
 
@@ -104,14 +108,13 @@ function lineOf(points: readonly Point[], slack: number): CleanShape | null {
   return points.every(p => offSegment(p, from, to) <= Math.max(slack, LINE_OFF * distance(from, to))) ? { kind: 'arc', from, to, sweep: 0 } : null;
 }
 
-function arcOf(points: readonly Point[], length: number, slack: number): CleanShape | null {
+function arcOf(points: readonly Point[], length: number, slack: number): Extract<CleanShape, { kind: 'arc' }> | null {
   const { turn, either } = turning(points), circle = fitCircle(points);
   if (!circle || Math.abs(turn) < ARC_ONE_WAY * either) return null;
   if (points.some(p => Math.abs(distance(p, circle) - circle.r) > Math.max(slack, ARC_OFF * length))) return null;
-  // From where the line began to where it ended, and as far round as the circle goes between.
-  const from = points[0], to = points.at(-1)!, round = wrapped(Math.atan2(to.y - circle.y, to.x - circle.x) - Math.atan2(from.y - circle.y, from.x - circle.x));
-  const way = Math.sign(turn);
-  return { kind: 'arc', from, to, sweep: round * way < 0 ? round + way * 2 * Math.PI : round };
+  // As far round as the line went, which can be more than once.
+  const angles = points.map(p => Math.atan2(p.y - circle.y, p.x - circle.x)), sweep = angles.slice(1).reduce((sum, angle, i) => sum + wrapped(angle - angles[i]), 0);
+  return { kind: 'arc', from: points[0], to: points.at(-1)!, sweep };
 }
 
 /** The line without what goes past the joint: between those points near its two ends that are nearest to each other. */
@@ -178,6 +181,13 @@ function meeting(a: ReturnType<typeof fitLine>, b: ReturnType<typeof fitLine>): 
   return { x: a.x + a.dx * t, y: a.y + a.dy * t };
 }
 
+/** How far a line along a side turns, clockwise more than 0: twice what its two halves differ by. */
+function bendOf(side: readonly Point[]): number {
+  const half = side.length / 2, a = fitLine(side.slice(0, Math.floor(half) + 1)), b = fitLine(side.slice(Math.ceil(half) - 1));
+  const by = Math.atan2(b.dy, b.dx) - Math.atan2(a.dy, a.dx);
+  return 2 * (by - Math.PI * Math.round(by / Math.PI));
+}
+
 /** The corners of a figure of straight sides that a closed line clearly goes round, and how far that is off them. */
 function fitSides(closed: readonly Point[], length: number, slack: number): { corners: Point[]; off: number } | null {
   const M = closed.length, middle = areaOf(closed);
@@ -186,10 +196,12 @@ function fitSides(closed: readonly Point[], length: number, slack: number): { co
   const ring = Array.from({ length: M + 1 }, (_, i) => closed[(first + i) % M]), at = cornersAt(ring, CORNER_OFF * length), n = at.length;
   if (n < 3 || n > MOST_CORNERS) return null;
   const sides = [];
+  let bent = 0;
   for (const [k, from] of at.entries()) {
-    const to = k + 1 < n ? at[k + 1] : M, off = Math.max(1, Math.min(3, (to - from) >> 2)), side = ring.slice(from + off, to - off + 1);
+    const to = k + 1 < n ? at[k + 1] : M, cut = Math.max(1, Math.round((to - from) * ROUNDED)), off = Math.max(1, Math.min(3, (to - from) >> 2)), side = ring.slice(from + off, to - off + 1);
     if (side.length < 4) return null;
     sides.push(fitLine(side));
+    bent += bendOf(ring.slice(from + cut, to - cut + 1));
   }
   const corners: Point[] = [];
   for (const [k, side] of sides.entries()) {
@@ -200,6 +212,7 @@ function fitSides(closed: readonly Point[], length: number, slack: number): { co
   const angles = corners.map((p, k) => Math.atan2(corners[(k + 1) % n].y - p.y, corners[(k + 1) % n].x - p.x));
   const turns = angles.map((angle, k) => wrapped(angle - angles.at(k - 1)!)), way = Math.sign(turns[0]);
   if (turns.some(turn => turn * way <= LEAST_CORNER) || Math.abs(turns.reduce((a, b) => a + b, 0) * way - 2 * Math.PI) > 0.1) return null;
+  if (bent * way > MOST_BENT || corners.some(c => Math.min(...closed.map((p, i) => offSegment(c, p, closed[(i + 1) % M]))) > CORNER_OUT * length)) return null;
   const lengths = corners.map((p, k) => distance(p, corners[(k + 1) % n])), round = lengths.reduce((a, b) => a + b, 0);
   if (Math.min(...lengths) <= LEAST_SIDE * round || sides.some((side, k) => side.off > (n > 4 ? MANY : FEW).bow * lengths[k])) return null;
   const offs = closed.map(p => Math.min(...corners.map((c, k) => offSegment(p, c, corners[(k + 1) % n])))), off = rootMean(offs);
@@ -229,8 +242,11 @@ export function recogniseShape(drawn: readonly Point[], viewScale: number): Clea
   const { points, length } = resample(drawn, POINTS), slack = 2 / viewScale, start = points[0], gap = distance(start, points.at(-1)!);
   if (!(length * viewScale >= SHORTEST)) return null;
   if (gap > GAP * length) {
-    const line = gap > LINE_ENDS * length && lineOf(points, slack), open = line || arcOf(points, length, slack);
-    return open && nearlyRegular(open);
+    const line = gap > LINE_ENDS * length && lineOf(points, slack);
+    if (line) return nearlyRegular(line);
+    const arc = arcOf(points, length, slack);
+    // What goes round more than once is closed, however far apart its ends are.
+    if (!arc || Math.abs(arc.sweep) <= 2 * Math.PI) return arc && nearlyRegular(arc);
   }
   const turn = Math.abs(turning(points).turn);
   if (turn < LEAST_TURN || turn > MOST_TURN) return null;
