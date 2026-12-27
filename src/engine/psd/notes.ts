@@ -29,7 +29,7 @@ const sentence = (list: List, say: (who: Named, detail: string) => string) => ({
 const looks = (say: (who: Named, detail: string) => string) => sentence('looks', say);
 
 /** Those of whose settings one speaks as of one thing. */
-const SINGULAR = new Set(['Invert', 'Exposure', 'Colour balance']);
+const SINGULAR = new Set(['Invert', 'Exposure', 'Colour balance', 'Posterise', 'Threshold', 'Gradient map']);
 const cut = (name: string) => quoted(name).slice(1, -1);
 
 /** All there is to say, in the order it is said. */
@@ -81,6 +81,7 @@ const SENTENCES = {
   beyond: sentence('also', ({ names, or }) => `${names} ${or('reaches', 'reach')} beyond the page; that part isn't kept`),
   depth: sentence('also', () => '16 bits per colour become 8'),
   asCurves: sentence('also', ({ names, or }) => `${names} ${or('becomes', 'become')} Curves`),
+  asMap: sentence('also', ({ names, or }) => `${names} ${or('becomes a Gradient map', 'become Gradient maps')}`),
   asGroup: sentence('also', ({ names, or }) => `${names} ${or('becomes a group that holds', 'become groups that hold')} what was clipped to ${or('it', 'them')}`),
   worked: sentence('also', ({ names, or }) => `Density and feather are worked into the ${or('mask', 'masks')} of ${names}`),
   maskOff: sentence('also', ({ names, or }) => `The ${or('mask', 'masks')} of ${names} that ${or('is', 'are')} turned off ${or("isn't", "aren't")} kept`),
@@ -90,6 +91,8 @@ const SENTENCES = {
   resolution: sentence('also', (_, ppi) => `The print resolution of ${ppi} ppi isn't kept`),
 
   textEdges: sentence('perhaps', ({ names, or }) => `Soft edges of the ${or('text', 'texts')} ${names} can be a shade off`),
+  smooth: sentence('perhaps', ({ names, or }) => `The colours of the gradient ${or('map', 'maps')} ${names} can be a shade off between those that are set, as Photoshop smooths the way from one to the next`),
+  steps: sentence('perhaps', ({ names }) => `The steps of ${names} can begin a pixel or so elsewhere, as 16 bits per colour become 8`),
   converted: sentence('perhaps', (_, name) => `Colours were converted from ${name ? cut(name) : 'another colour profile'}, so soft edges are a shade off`),
 };
 

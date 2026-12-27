@@ -9,6 +9,7 @@ import { MASK_TILE, type Mask } from './mask.js';
 import { greyCoverage } from './mask-ops.js';
 import { coverageUnder, uniformUnder } from './mask-transform.js';
 import { passesThrough, type StackItem } from './layer-tree.js';
+import { isFilter } from './adjustments.js';
 import { boundsUnder, type Affine } from '../transform/transform-math.js';
 import { intersectRect, type PixelRect } from '../utils/image-diff.js';
 import { isPixelLayer, type Layer, type LayerMask, type PixelLayer, type Point } from '../types.js';
@@ -135,7 +136,7 @@ export const readsLayers = (layers: readonly Layer[], width: number, height: num
 export function liveSource(width: number, height: number, live: LiveContent | null, layers: readonly Layer[]): StackSource {
   const read = readsLayers(layers, width, height);
   return {
-    width, height,
+    width, height, scale: 1,
     pixels(layer, rect) {
       const part = live?.of(layer)?.pixels;
       return part ? livePixels(layer.canvas, part, rect, 1, read) : { image: layer.canvas, x: 0, y: 0, read };
@@ -159,10 +160,10 @@ const composes = (items: readonly StackItem[]): boolean => items.every(item => {
   return layer.blendMode === 'normal' || (passesThrough(item) ? composes(children) : layer.blendMode === 'pass-through');
 });
 
-/** Whether an item can be shown moved or transformed as one image: it is made on its own, or may as well be, and every mask in it goes along. */
+/** Whether an item can be shown moved or transformed as one image: it is made on its own, or may as well be, every mask in it goes along, and no filter is in it, as the grain of those lies on the page. */
 export function goesWhole(item: StackItem): boolean {
   const linked = ({ layer, children, clipped }: StackItem, own = true): boolean => (
-    (!layer.mask?.enabled || layer.mask.linked) && children.every(child => linked(child))
+    (!layer.mask?.enabled || layer.mask.linked) && !(layer.visible && isFilter(layer)) && children.every(child => linked(child))
     && (!own || clipped.every(child => linked(child))));
   // What is clipped to it isn't in it.
   return item.layer.kind !== 'adjustment' && linked(item, false) && (!passesThrough(item) || composes(item.children));
@@ -248,7 +249,7 @@ export class ReducedCopies implements StackSource {
       const canvas = this._blank();
       const { layer } = item, bare = { ...layer, visible: true, opacity: 1, blendMode: 'normal' } as Layer;
       const source: StackSource = {
-        width: this.width, height: this.height,
+        width: this.width, height: this.height, scale: this.scale,
         pixels: layer => ({ image: this._copy(layer), x: 0, y: 0 }),
         coverage: ({ id, mask }, rect) => (mask?.enabled ? this._coverage(id, mask.mask, rect) : 255),
       };

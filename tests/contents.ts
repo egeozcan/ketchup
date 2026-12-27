@@ -103,9 +103,9 @@ export async function everything(): Promise<ProjectContents> {
     { id: 'inner', name: 'Inner', kind: 'group', visible: true, opacity: 1, blendMode: 'multiply', parent: 'outer', ...await masked(9) },
     ...await Promise.all(Object.keys(BLEND_MODE_LABELS).map(async (blendMode, i) => (
       { ...await layer(`mode ${i}`, i, 3, 3), blendMode, parent: 'outer' }))),
-    ...await Promise.all([...ADJUSTMENTS].map(async ([type, { neutral }], i): Promise<SerializedLayer> => ({
+    ...await Promise.all([...ADJUSTMENTS].map(async ([type, { start }], i): Promise<SerializedLayer> => ({
       id: `adj ${type}`, name: type, kind: 'adjustment', visible: true, opacity: 0.5, blendMode: 'normal', parent: 'outer', clipped: i === 0 || undefined,
-      adjustment: { type, settings: { ...neutral as object } }, ...await masked(20 * i, { outside: 255 }),
+      adjustment: { type, settings: { ...start } }, ...await masked(20 * i, { outside: 255 }),
     }) as SerializedLayer)),
     { id: 'outer', name: 'Outer', kind: 'group', closed: true, visible: true, opacity: 1, blendMode: 'pass-through' },
     { id: 'later', name: 'Later', kind: 'adjustment', visible: true, opacity: 1, blendMode: 'normal', adjustment: { type: 'later', settings: { level: 3, curve: [[0, 1]] }, more: { a: [null] } } as never },

@@ -3,7 +3,7 @@ import type { DrawingState, ToolType } from '../types.js';
 import type { ProjectMeta, BrushTipMeta, Palette } from '../storage/types.js';
 import type { GuideSettings } from '../engine/guides.js';
 import type { SymmetrySettings } from '../engine/symmetry.js';
-import type { ColourUse } from '../components/colour-pick.js';
+import type { ColourUse, PickEnded } from '../components/colour-pick.js';
 import type { ConfirmOptions } from '../components/confirm-dialog.js';
 import type { ImageCommand } from '../components/image-commands.js';
 import type { LayerCommand } from '../components/layer-commands.js';
@@ -65,8 +65,12 @@ export interface DrawingContextValue {
   importPalettes: (file: File) => Promise<string>;
   /** Hands the browser a file of one to download; resolves to why that couldn't be, or null. */
   exportPalette: (palette: Palette, format: 'gpl' | 'ase') => Promise<string | null>;
-  /** Has the next press on the canvas give the stroke, the fill or the gradient's stop its colour. Whoever asks closes the panel over the canvas first. */
-  pickFromDrawing: (of: ColourUse) => void;
+  /**
+   * Has the next press on the canvas give the stroke, the fill or the
+   * gradient's stop its colour, or `ended` one for something else. Whoever asks
+   * closes the panel over the canvas first.
+   */
+  pickFromDrawing: (of: ColourUse, ended?: PickEnded) => void;
   setUseFill: (useFill: boolean) => void;
   setBrushSize: (size: number) => void;
   setStampSize: (size: number) => void;

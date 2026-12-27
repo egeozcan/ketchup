@@ -35,14 +35,15 @@ import {
 import { makeBackup, restoreBackup, roomInStorage, summaryOf } from '../files/backup.js';
 import { readKetchupFile, writeKetchupFile, type KetchupBackup } from '../files/ketchup-file.js';
 import { checkContents, describeParts, whatIsLost, withoutParts } from '../files/check-contents.js';
-import { BRUSH_NOT_ADDED, FileProblem, NOTHING_RECORDED, NOT_READ, NO_ROOM_FOR_TIME_LAPSE, TIME_LAPSE_NOT_DELETED, UNKNOWN_KIND, asFileProblem, brushUnread, noRoomFor, partsDamaged, quoted, timeLapsesCanGo, withoutFeatures } from '../files/file-problem.js';
+import { BRUSH_NOT_ADDED, FileProblem, NOTHING_RECORDED, NOT_READ, NO_ROOM_FOR_TIME_LAPSE, TIME_LAPSE_NOT_DELETED, UNKNOWN_KIND, asFileProblem, brushUnread, listed, noRoomFor, partsDamaged, quoted, timeLapsesCanGo, withoutFeatures } from '../files/file-problem.js';
 import { decodePictureFile, nameOfFile, readPictureFile, readProjectFile, type ReadProject } from '../files/open-file.js';
 import { noticeOf, openPsd, openPsdUnasked, type PsdKind, type ReadPsd } from '../files/open-psd.js';
 import { fileKind, pictureSize, type FileKind } from '../files/sniff.js';
 import { NotLoaded, loadPart } from '../utils/load-part.js';
 import {
-  addAdjustment, addCopy, addLayer, addMask, applyMask, clearLayers, deleteLayers, deleteMask, duplicateLayers, flattenLayers, groupLayers,
-  invertMask, mergeLayers, mergeVisible, moveLayers, toggleClipping, toggleMask, toggleMaskLink, ungroupLayers, type StackChange,
+  addAdjustment, addCopy, addLayer, addMask, applyFilter, applyMask, clearLayers, deleteLayers, deleteMask, duplicateLayers, flattenLayers, groupLayers,
+  invertMask, mergeLayers, mergeVisible, moveLayers, putBack, toggleClipping, toggleMask, toggleMaskLink, ungroupLayers,
+  type StackChange, type StackEntry,
 } from '../utils/layer-ops.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
 import { freshTools, toolSettingsRecord, toolSize, toolsFromRecord } from '../utils/tool-settings-record.js';
@@ -51,8 +52,8 @@ import { downloadFile } from '../utils/download.js';
 import { EXPORT_FORMATS, exportFileBaseName, formatFileSize } from '../utils/export-image.js';
 import { Slices, type SliceOptions } from '../utils/slices.js';
 import { freeName, freeProjectName } from '../utils/free-name.js';
-import { ADJUSTMENTS, sameAdjustment, type Adjustment } from '../engine/adjustments.js';
-import { descendants, imagePlace, paintPlace, repairStack, stackTree, whiteAround, type Place } from '../engine/layer-tree.js';
+import { ADJUSTMENTS, isFilter, sameAdjustment, type Adjustment } from '../engine/adjustments.js';
+import { descendants, imagePlace, isShown, paintPlace, repairStack, stackTree, whiteAround, type Place } from '../engine/layer-tree.js';
 import { planLayerPatches } from '../utils/layer-patches.js';
 import { hashImageData } from '../utils/image-diff.js';
 import { hashImageDataOffThread } from '../utils/hash-worker.js';
@@ -106,7 +107,7 @@ import { screenSize } from './document-presets.js';
 import type { ResizeImageDialog } from './resize-image-dialog.js';
 import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
 import { IMMEDIATE_TRANSFORMS, imageCommandForKey, type ImageCommand } from './image-commands.js';
-import { LAYER_COMMANDS, layerCommandDone, layerCommandForKey, layerCommandRefusal, type LayerCommand, type MaskCommand } from './layer-commands.js';
+import { filtersLost, LAYER_COMMANDS, layerCommandDone, layerCommandForKey, layerCommandRefusal, type LayerCommand, type MaskCommand } from './layer-commands.js';
 import { editedMask, transformLayerMask } from '../engine/layer-mask.js';
 import { SELECTION_COMMANDS, nudgeForKey, selectionCommandForKey, type SelectionCommand } from './selection-commands.js';
 import { viewCommandForKey, type ViewCommand } from './view-commands.js';
@@ -116,7 +117,7 @@ import {
   type DocumentTransform,
 } from '../utils/document-transform.js';
 import { LongWork, copied, unlessDropped } from '../utils/before-long-work.js';
-import type { ColourUse } from './colour-pick.js';
+import type { ColourUse, PickEnded } from './colour-pick.js';
 import type { ConfirmDialog, ConfirmOptions } from './confirm-dialog.js';
 import './export-dialog.js';
 import type { ExportDialog } from './export-dialog.js';
@@ -2689,10 +2690,10 @@ export class DrawingApp extends LitElement {
           // if the page goes before the float is committed.
           const float = this.canvas?.getFloatKey() ?? null;
           // One on a mask leaves its layer's pixels as they are; one of pixels
-          // may have the layer's mask go along.
-          const floatMask = float && this.canvas!.previewFloatMask();
+          // may have masks go along, the layer's and its filters'.
+          const floatMasks = float && this.canvas!.previewFloatMasks();
           const floatKey = float?.onMask ? null : float;
-          const layerMasks = this._state.layers.map(layer => (floatMask?.layerId === layer.id ? floatMask.mask : layer.mask));
+          const layerMasks = this._state.layers.map(layer => floatMasks?.get(layer.id) ?? layer.mask);
           // Only the viewport moved since the last save and every layer still has
           // its stored blob: skip the full-canvas readback and hashing.
           const reuseSaved = !float
@@ -4162,7 +4163,7 @@ export class DrawingApp extends LitElement {
   private async _readStored(projectId: string, record: ProjectStateRecord, options: LayersOptions) {
     const { canvasWidth, canvasHeight } = record, { strict = false, signal } = options;
     const blobs = this._backend!.blobs;
-    const { layers, missing, maskLost } = await deserializeLayers(record.layers, canvasWidth, canvasHeight, blobs, options);
+    const { layers, missing, lostFilters, maskLost } = await deserializeLayers(record.layers, canvasWidth, canvasHeight, blobs, options);
     try {
       if (layers.length === 0) throw new MalformedRecordError('None of the stored layers can be used');
       // There is always a layer to paint on.
@@ -4224,7 +4225,7 @@ export class DrawingApp extends LitElement {
           console.error('Opening the project without its selection:', err);
         }
       }
-      return { layers, missing, maskLost, allHistoryRecords, loaded, loadedIndex, selection };
+      return { layers, missing, lostFilters, maskLost, allHistoryRecords, loaded, loadedIndex, selection };
     } catch (err) {
       this._freeLayers(layers);
       throw err;
@@ -4235,7 +4236,7 @@ export class DrawingApp extends LitElement {
   private async _showStored(
     projectId: string,
     record: ProjectStateRecord,
-    { layers, missing, maskLost, allHistoryRecords, loaded, loadedIndex, selection }: Awaited<ReturnType<DrawingApp['_readStored']>>,
+    { layers, missing, lostFilters, maskLost, allHistoryRecords, loaded, loadedIndex, selection }: Awaited<ReturnType<DrawingApp['_readStored']>>,
     signal?: AbortSignal,
   ) {
     const history = loaded.map(l => l.entry), historyRecords = loaded.map(l => l.record);
@@ -4293,6 +4294,7 @@ export class DrawingApp extends LitElement {
     if (missing || maskLost) {
       this._notice = [
         missing && 'Some groups or adjustments of this drawing couldn\u2019t be read and are missing.',
+        lostFilters.length > 0 && `${listed(lostFilters.map(quoted))}, which ${lostFilters.length > 1 ? 'were' : 'was'} for them, ${lostFilters.length > 1 ? 'are' : 'is'} gone too.`,
         maskLost && 'Part of a layer\u2019s mask couldn\u2019t be read.',
       ].filter(Boolean).join(' ');
     }
@@ -4664,7 +4666,8 @@ export class DrawingApp extends LitElement {
         case 'delete': return deleteLayers(layers, activeLayerId, ids);
         case 'group': return groupLayers(layers, activeLayerId, ids);
         case 'ungroup': return ungroupLayers(layers, activeLayerId, ids);
-        case 'clip': return toggleClipping(layers, activeLayerId, ids);
+        case 'clip': return this._toggleClipping(layers, activeLayerId, ids);
+        case 'apply-filter': return applyFilter(layers, activeLayerId, ids[0], size);
         case 'merge': return mergeLayers(layers, activeLayerId, ids, size);
         case 'merge-visible': return mergeVisible(layers, activeLayerId, size);
         case 'flatten': return flattenLayers(layers, activeLayerId, size);
@@ -4674,8 +4677,30 @@ export class DrawingApp extends LitElement {
   }
 
   private _announce(command: LayerCommand, before: readonly Layer[], ids: readonly string[]) {
-    const done = layerCommandDone(command, before, ids, this._state.layers, this._state.activeLayerId);
-    if (done) this.canvas?.announce?.(done);
+    const { layers, activeLayerId } = this._state, done = layerCommandDone(command, before, ids, layers, activeLayerId);
+    if (!done) return;
+    // A filter on a group that is no more leaves what was in that in view, looking otherwise.
+    if (command === 'ungroup' && filtersLost(before, ids, layers).some(({ id, opacity }) => opacity > 0 && isShown(before, id))) {
+      // (Another layer is active, which would take the message off.)
+      this._provider.setValue(this._buildContextValue());
+      this.canvas?.say?.(done);
+    } else {
+      this.canvas?.announce?.(done);
+    }
+  }
+
+  /** The step by which a filter came to work on all below it: until something else is moved, it goes back by that to where it was. */
+  private _loosened: { id: string; step: StackEntry } | null = null;
+
+  /** Clips layers, or releases them; for a filter that is to work on one layer, or on all below. */
+  private _toggleClipping(layers: readonly Layer[], activeId: string, ids: readonly string[]): StackChange | null {
+    const [id] = ids, loosened = ids.length === 1 && this._loosened?.id === id ? this._loosened : null;
+    const layer = layers.find(l => l.id === id), back = loosened && !layer?.clipped ? putBack(layers, activeId, loosened.step) : null;
+    if (back) return back;
+    const change = toggleClipping(layers, activeId, ids);
+    // (Where it only stays where it was, clipping it again brings it back.)
+    if (layer?.clipped && isFilter(layer)) this._loosened = ids.length === 1 && change?.entry.type === 'stack' ? { id, step: change.entry } : null;
+    return change;
   }
 
   /** Copies layers, or of a single one with pixels only what is selected, if anything is. */
@@ -4714,7 +4739,7 @@ export class DrawingApp extends LitElement {
       paletteFrom: picture => this._paletteFrom(picture),
       importPalettes: file => this._importPalettes(file),
       exportPalette: (palette, format) => this._exportPalette(palette, format),
-      pickFromDrawing: (of: ColourUse) => this.canvas?.pickColour(of),
+      pickFromDrawing: (of: ColourUse, ended?: PickEnded) => this.canvas?.pickColour(of, ended),
       setUseFill: (useFill: boolean) => {
         this._state = { ...this._state, useFill };
         this._markDirty('setting');

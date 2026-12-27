@@ -8,6 +8,7 @@
 
 import { isPixelLayer, type Layer, type PixelLayer } from '../types.js';
 import type { PixelRect } from '../utils/image-diff.js';
+import { isFilter } from './adjustments.js';
 import { placed, StackDraft, type Draft } from './stack-draft.js';
 
 /** A layer with what belongs to it, bottom first. */
@@ -15,7 +16,7 @@ export interface StackItem {
   layer: Layer;
   /** What is in it, if it is a group. Clipped layers aren't among them; they are with their base. */
   children: StackItem[];
-  /** The layers clipped to it. */
+  /** The layers clipped to it, the filters that are for it alone first. (To one that is clipped itself there are only such filters.) */
   clipped: StackItem[];
   /** The group it is in. */
   parent: StackItem | null;
@@ -41,13 +42,13 @@ function stackOf(layers: readonly Layer[]): Stack {
 function buildStack(layers: readonly Layer[]): Stack {
   const items: StackItem[] = [], byId = new Map<string, StackItem>();
   for (const layer of layers) byId.set(layer.id, { layer, children: [], clipped: [], parent: null, base: null });
-  /** The lowest layer above which clipped ones are now, for each group. */
-  const bases = new Map<StackItem | null, StackItem>();
+  /** The lowest layer above which clipped ones are now, for each group, and the topmost layer or group there, for which filters are. */
+  const bases = new Map<StackItem | null, StackItem>(), tops = new Map<StackItem | null, StackItem>();
   for (const layer of layers) {
     const item = byId.get(layer.id)!, group = layer.parent === undefined ? undefined : byId.get(layer.parent);
     const parent = item.parent = group?.layer.kind === 'group' ? group : null;
     // An adjustment has nothing to clip to.
-    const below = layer.clipped ? bases.get(parent) : undefined;
+    const below = layer.clipped ? (isFilter(layer) ? tops : bases).get(parent) : undefined;
     if (below && below.layer.kind !== 'adjustment') {
       item.base = below;
       below.clipped.push(item);
@@ -55,6 +56,7 @@ function buildStack(layers: readonly Layer[]): Stack {
       bases.set(parent, item);
       (parent?.children ?? items).push(item);
     }
+    if (layer.kind !== 'adjustment') tops.set(parent, item);
   }
   return { items, byId };
 }
@@ -67,9 +69,13 @@ export const itemOf = (layers: readonly Layer[], id: string): StackItem | undefi
 /**
  * What a clipped layer is clipped to: the nearest one below it in the same
  * group that isn't clipped. Null where there is none or it is an adjustment;
- * the layer's `clipped` then counts as not set.
+ * the layer's `clipped` then counts as not set. A clipped filter is for the
+ * nearest layer or group below it, whether that is clipped or not.
  */
 export const baseOf = (layers: readonly Layer[], id: string): Layer | null => itemOf(layers, id)?.base?.layer ?? null;
+
+/** An item with all that is clipped to it, and the filters of that, in the order of the array. */
+export const withClipped = (item: StackItem): StackItem[] => [item, ...item.clipped.flatMap(withClipped)];
 
 /** Whether a layer is visible and so are the groups it is in and what it, or one of them, is clipped to. */
 export function isShown(layers: readonly Layer[], id: string): boolean {
@@ -106,7 +112,7 @@ export const isList = (layers: readonly Layer[]): boolean => (
 export function descendants(layers: readonly Layer[], id: string): Layer[] {
   const group = itemOf(layers, id), found = new Set<Layer>();
   const add = (item: StackItem) => {
-    for (const inside of [...item.children, ...item.children.flatMap(child => child.clipped)]) {
+    for (const inside of item.children.flatMap(withClipped)) {
       found.add(inside.layer);
       add(inside);
     }
@@ -123,10 +129,18 @@ export const insideOf = (layers: readonly Layer[], id: string): Layer[] => desce
 export const passesThrough = ({ layer, clipped, base }: StackItem) => (
   layer.blendMode === 'pass-through' && !base && !clipped.some(over => over.layer.visible));
 
+/** The group within which an adjustment stays that works on all below it: the nearest around it that is made on its own; null where that is the whole picture. */
+export function withinGroup(layers: readonly Layer[], id: string): Layer | null {
+  let group = itemOf(layers, id)?.parent ?? null;
+  while (group && passesThrough(group)) group = group.parent;
+  return group?.layer ?? null;
+}
+
 /**
  * What an adjustment works on, as a stack of its own: all that lies below it
  * and in its group, and below that too as far as the groups are passed
- * through; or, clipped, its base with what is clipped to that before it.
+ * through; or, clipped, its base with what is clipped to that before it (of
+ * which there are but its other filters for a filter).
  */
 export function layersBelow(layers: readonly Layer[], id: string): Layer[] {
   const item = itemOf(layers, id), top = new Map<Layer, Layer>();
@@ -134,13 +148,11 @@ export function layersBelow(layers: readonly Layer[], id: string): Layer[] {
     // Whatever is set for the base comes after.
     const { layer, clipped } = item.base;
     top.set(layer, placed({ ...layer, visible: true, opacity: 1, blendMode: 'normal' }, undefined, false));
-    for (const { layer: over } of clipped.slice(0, clipped.indexOf(item))) top.set(over, placed(over, undefined, true));
+    for (const { layer: over } of clipped.slice(0, clipped.indexOf(item)).flatMap(withClipped)) top.set(over, placed(over, undefined, true));
   } else {
     for (let at = item; at; at = at.parent && passesThrough(at.parent) ? at.parent : undefined) {
       const beside = at.parent?.children ?? stackTree(layers);
-      for (const { layer, clipped } of beside.slice(0, beside.indexOf(at))) {
-        for (const each of [layer, ...clipped.map(over => over.layer)]) top.set(each, placed(each, undefined, each.clipped === true));
-      }
+      for (const { layer } of beside.slice(0, beside.indexOf(at)).flatMap(withClipped)) top.set(layer, placed(layer, undefined, layer.clipped === true));
     }
   }
   const inside = new Set([...top.keys()].flatMap(layer => descendants(layers, layer.id)));
@@ -207,7 +219,8 @@ const samePlaces = (a: readonly Layer[], b: readonly Layer[]) => a.length === b.
  * The stack with some of its layers in another place, in their order and each
  * with what is in it and clipped to it (`StackDraft.move` has the rules): what
  * every reordering goes through. The array itself where nothing would change
- * or that place can't be taken, as it is in one of them or too deep.
+ * or that place can't be taken, as it is in one of them or too deep, or a
+ * filter that is for one layer would have none below it there.
  */
 export function placeAt(layers: readonly Layer[], ids: readonly string[], { parent, above }: Place): readonly Layer[] {
   const draft = new StackDraft(layers);
@@ -217,9 +230,26 @@ export function placeAt(layers: readonly Layer[], ids: readonly string[], { pare
   if (group && group.layer.kind !== 'group') return layers;
   for (let up = group; up; up = up.group) if (moved.includes(up)) return layers;
   if (!draft.fits(moved, group)) return layers;
+  const filters = moved.filter(({ of }) => of);
   draft.move(moved, group, below);
+  if (filters.some(({ of }) => !of)) return layers;
   const after = draft.layers();
   return samePlaces(layers, after) ? layers : after;
+}
+
+/** The next place up or down for a filter that is for one layer: past the next of that one's filters, else on the next layer or group that the list shows. */
+function stepOfFilter(layers: readonly Layer[], { layer: { id }, of, group }: Draft, up: boolean): Place | null {
+  const { filters } = of!, beside = filters[filters.findIndex(({ layer }) => layer.id === id) + (up ? 1 : -2)];
+  const parent = group?.layer.id ?? null;
+  if (up ? beside : filters[0].layer.id !== id) return { parent, above: (beside ?? of!).layer.id };
+  const isFolded = (item: StackItem) => {
+    for (let around = item.parent; around; around = around.parent) if (around.layer.kind === 'group' && around.layer.closed) return true;
+    return false;
+  };
+  const rows = layers.map(layer => itemOf(layers, layer.id)!).filter(item => item.layer === of!.layer || (item.layer.kind !== 'adjustment' && !isFolded(item)));
+  const next = rows[rows.findIndex(({ layer }) => layer === of!.layer) + (up ? 1 : -1)];
+  // From below it comes directly on that one, from above onto its filters.
+  return next ? { parent: next.parent?.layer.id ?? null, above: (up ? next : next.clipped.filter(({ layer }) => isFilter(layer)).at(-1) ?? next).layer.id } : null;
 }
 
 /**
@@ -230,6 +260,7 @@ export function placeAt(layers: readonly Layer[], ids: readonly string[], { pare
 export function stepPlace(layers: readonly Layer[], id: string, up: boolean): Place | null {
   const draft = new StackDraft(layers), moved = draft.get(id);
   if (!moved) return null;
+  if (moved.of) return stepOfFilter(layers, moved, up);
   const siblings = draft.siblings(moved.group), first = siblings.indexOf(moved), last = first + draft.clippedTo(moved).length;
   const next: Draft | undefined = siblings[up ? last + 1 : first - 1];
   const placeIn = (group: Draft | null, above: Draft | null): Place => ({ parent: group?.layer.id ?? null, above: above?.layer.id ?? null });
@@ -246,8 +277,14 @@ export function stepPlace(layers: readonly Layer[], id: string, up: boolean): Pl
 /** Whether a layer, with what is clipped to it, is the first or last thing in the list, so that it can't step further (`stepPlace` is then null). */
 export function isAtEnd(layers: readonly Layer[], id: string, up: boolean): boolean {
   const layer = layers.find(other => other.id === id);
+  if (layer?.clipped && isFilter(layer)) return stepPlace(layers, id, up) === null;
   if (!layer || layer.parent !== undefined) return !layer;
-  if (up) return layers.at(-1) === layer || baseOf(layers, layers.at(-1)!.id) === layer;
+  if (up) {
+    // With what is clipped to it and the filters of that.
+    let last = itemOf(layers, layers.at(-1)!.id) ?? null;
+    while (last && last.layer !== layer) last = last.base;
+    return last !== null;
+  }
   // What is in a group is below it.
   let lowest: Layer | undefined = layers[0];
   while (lowest && lowest !== layer) lowest = lowest.parent === undefined ? undefined : itemOf(layers, lowest.parent)?.layer;
@@ -257,8 +294,16 @@ export function isAtEnd(layers: readonly Layer[], id: string, up: boolean): bool
 /** Everything that goes along when these are moved: they, what is clipped to them, and what is in any of that. */
 export function movesWith(layers: readonly Layer[], ids: readonly string[]): Set<string> {
   const draft = new StackDraft(layers), moved = draft.withClipped(draft.topmost(ids)).map(({ layer }) => layer.id);
-  return new Set(moved.flatMap(id => [id, ...descendants(layers, id).map(layer => layer.id)]));
+  return new Set([...goneWith(layers, moved)].map(({ id }) => id));
 }
+
+/** The filters that are for a layer alone. */
+export const filtersOf = (layers: readonly Layer[], id: string): Layer[] => (
+  itemOf(layers, id)?.clipped.map(({ layer }) => layer).filter(isFilter) ?? []);
+
+/** Layers with all that is in them and their filters: what goes when they go. */
+export const goneWith = (layers: readonly Layer[], ids: readonly string[]): Set<Layer> => new Set(
+  ids.flatMap(id => [...descendants(layers, id), ...layers.filter(layer => layer.id === id), ...filtersOf(layers, id)]));
 
 /** How many groups a layer is in. */
 export function depthOf(layers: readonly Layer[], id: string): number {
@@ -294,7 +339,8 @@ export function imagePlace(layers: readonly Layer[], activeId: string): Place {
     above = group.layer.id;
   }
   const drafts = new StackDraft(layers), siblings = drafts.siblings(parent === null ? null : drafts.get(parent)!);
-  let at = siblings.findIndex(({ layer }) => layer.id === above) + 1;
+  const below = above === null ? null : drafts.get(above)!;
+  let at = siblings.indexOf(below?.of ?? below!) + 1;
   while (siblings[at]?.clipped) at++;
   return { parent, above: siblings[at - 1]?.layer.id ?? null };
 }
@@ -325,7 +371,9 @@ function without(layer: Layer, ...keys: ('parent' | 'clipped')[]): Layer {
  * The stack made sound, whatever was stored: a layer in a group that isn't
  * there, or in itself, goes to the top level, one that has strayed from its
  * group to just below it, and one marked as clipped with nothing to clip to is
- * clipped no more. No layer is ever dropped. The array itself if it is sound.
+ * clipped no more. A filter that is for one layer stands directly on the
+ * nearest below it: a build from before there were any may have moved others in
+ * between. No layer is ever dropped. The array itself if it is sound.
  */
 export function repairStack(layers: readonly Layer[]): readonly Layer[] {
   const byId = new Map(layers.map(layer => [layer.id, layer]));
@@ -356,7 +404,8 @@ export function repairStack(layers: readonly Layer[]): readonly Layer[] {
     }
   };
   add(inside.get(null));
-  const sound = ordered.map(layer => (layer.clipped && !baseOf(ordered, layer.id) ? without(layer, 'clipped') : layer));
+  const settled = new StackDraft(ordered).layers();
+  const sound = settled.map(layer => (layer.clipped && !baseOf(settled, layer.id) ? without(layer, 'clipped') : layer));
   return sound.every((layer, i) => layer === layers[i]) ? layers : sound;
 }
 

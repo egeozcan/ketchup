@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dropAt, LayerDrag, type RowBox } from '../src/components/layer-drag.ts';
-import { depthOf, isAtEnd, itemOf, movesWith, placeAt, stepPlace, type Place } from '../src/engine/layer-tree.ts';
+import { isFilter } from '../src/engine/adjustments.ts';
+import { baseOf, depthOf, isAtEnd, itemOf, movesWith, placeAt, repairStack, stepPlace, type Place } from '../src/engine/layer-tree.ts';
 import type { Layer } from '../src/types.ts';
-import { makeLayer } from './helpers.ts';
+import { makeAdjustment, makeLayer } from './helpers.ts';
 import { stackOf, textOf } from './stack-text.ts';
 
-/** A stack from a line of text, with these groups closed. */
-const stack = (text: string, closed: string[] = []) => stackOf(text, id => makeLayer(4, 4, { id }))
+/** A stack from a line of text, with these groups closed. In it f, f2 and so on are filters. */
+const stack = (text: string, closed: string[] = []) => stackOf(text, id => (/^f\d*$/.test(id) ? makeAdjustment(id, { type: 'noise', settings: {} }) : makeLayer(4, 4, { id })))
   .map(layer => (closed.includes(layer.id) ? { ...layer, closed: true } as Layer : layer));
 
 /** The rows of the list: the topmost first, 40 px each, with pictures 12 px further in for each group. */
@@ -25,19 +26,19 @@ function drop(layers: readonly Layer[], ids: string[], row: string, down: number
   return found && [textOf(placeAt(layers, ids, found.place)), found.into ?? `${found.y / 40}:${found.depth}${found.clipped ? '+' : ''}`];
 }
 
-/** Small stacks, each its own mix of groups, clipping and closed groups. */
-function* mixed(count: number) {
+/** Small stacks, each its own mix of groups, clipping and closed groups, and with filters too if it says so. */
+function* mixed(count: number, filters = false) {
   let seed = 7;
   const next = (n: number) => (seed = (seed * 1103515245 + 12345) % 2 ** 31) >> 8 & 0xffff ? (seed >> 8) % n : 0;
   for (let i = 0; i < count; i++) {
     let n = 0;
     const closed: string[] = [];
     const list = (depth: number): string => Array.from({ length: 1 + next(3) }, (_, at) => {
-      const id = `l${n++}`, isGroup = depth < 3 && next(3) === 0;
+      const id = `${filters && at > 0 && next(3) === 0 ? 'f' : 'l'}${n++}`, isGroup = id[0] === 'l' && depth < 3 && next(3) === 0;
       if (isGroup && next(4) === 0) closed.push(id);
       return `${at === 0 ? '' : next(3) === 0 ? '+' : ' '}${id}${isGroup ? `[${next(4) === 0 ? '' : list(depth + 1)}]` : ''}`;
     }).join('');
-    yield stack(list(0), closed);
+    yield repairStack(stack(list(0), closed));
   }
 }
 
@@ -111,9 +112,37 @@ describe('where layers are dropped', () => {
     expect(drop(stack('a g[b c] d'), ['g', 'c', 'a'], 'd', 0.1)).toEqual(['d a g[b c]', '0:0']);
   });
 
-  it('is what the line shows, and every place there is has one', () => {
+  it('is for a filter the nearest layer below the gap, with the line where it will stand', () => {
+    const s = stack('a+f b+c+f2+d');
+    // Of the layers clipped to b, c has one already; the rows are d, f2, c, b, f, a.
+    expect(drop(s, ['f'], 'd', 0.2)).toEqual(['a b+c+f2+d+f', '0:0+']);
+    expect(drop(s, ['f'], 'd', 0.8)).toEqual(['a b+c+f2+f+d', '1:0+']);
+    expect(drop(s, ['f'], 'f2', 0.8)).toEqual(['a b+c+f+f2+d', '2:0+']);
+    expect(drop(s, ['f'], 'c', 0.8)).toEqual(['a b+f+c+f2+d', '3:0+']);
+    // Below the lowest there is none.
+    expect(drop(s, ['f'], 'a', 0.9)).toBeNull();
+    expect(drop(stack('a+f g[b] h[]'), ['f'], 'h', 0.5)).toBeNull();
+    // At a group's lower end it is only out of that.
+    expect(drop(stack('a g[b c+f]'), ['f'], 'b', 0.9)).toEqual(['a+f g[b c]', '4:0+']);
+    // One for all below is that wherever it goes, but between clipped layers.
+    expect(drop(stack('a b f'), ['f'], 'b', 0.8)).toEqual(['a f b', '2:0']);
+    expect(drop(stack('a b+c f'), ['f'], 'c', 0.8)).toEqual(['a b+f+c', '2:0+']);
+    const found = dropAt(s, rowsOf(s), ['f'], 200, 30);
+    expect([found?.clipped, found?.onClipped, dropAt(s, rowsOf(s), ['f'], 200, 110)?.onClipped]).toEqual([true, true, false]);
+  });
+
+  it('is for a layer above the filters of the one below, where the line is then', () => {
+    const s = stack('a+f+f2 b c');
+    expect(drop(s, ['c'], 'a', 0.1)).toEqual(['a+f+f2 c b', '2:0']);
+    expect(drop(s, ['c'], 'f', 0.1)).toEqual(['a+f+f2 c b', '2:0']);
+    expect(drop(s, ['c'], 'a', 0.9)).toEqual(['c a+f+f2 b', '5:0']);
+    expect(drop(s, ['b'], 'f', 0.5)).toBeNull();
+    expect(drop(s, ['a'], 'c', 0.1)).toEqual(['b c a+f+f2', '0:0']);
+  });
+
+  it.each([false, true])('is what the line shows, and every place there is has one (filters: %s)', filters => {
     let drops = 0;
-    for (const layers of mixed(60)) {
+    for (const layers of mixed(60, filters)) {
       const rows = rowsOf(layers);
       for (const { id } of rows) {
         const moving = movesWith(layers, [id]), reached = new Set([textOf(layers)]), said = `${id} in ${textOf(layers)}`;
@@ -123,6 +152,8 @@ describe('where layers are dropped', () => {
             if (!found) continue;
             const after = placeAt(layers, [id], found.place), layer = after.find(l => l.id === id)!;
             reached.add(textOf(after));
+            if (isFilter(layer) && baseOf(layers, id)) expect(baseOf(after, id), said).not.toBeNull();
+            expect(found.onClipped, said).toBe(baseOf(after, id)?.clipped === true);
             expect([found.depth, found.clipped], said).toEqual([depthOf(after, id), !!layer.clipped]);
             if (found.into !== null) {
               expect(layer.parent, said).toBe(found.into);
@@ -148,7 +179,7 @@ describe('where layers are dropped', () => {
   });
 
   it('leaves the buttons for up and down off only where there is no further step', () => {
-    for (const layers of mixed(200)) {
+    for (const layers of [...mixed(200), ...mixed(200, true)]) {
       for (const { id } of layers) {
         for (const up of [true, false]) expect(isAtEnd(layers, id, up), `${id} ${up} in ${textOf(layers)}`).toBe(stepPlace(layers, id, up) === null);
       }

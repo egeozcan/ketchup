@@ -8,8 +8,11 @@ import { toDocument, toView } from '../utils/view.js';
 import { LOUPE_HEIGHT, LOUPE_SIZE, loupeBeside } from './loupe.js';
 import type { SymmetryView } from './symmetry-overlay.js';
 
-/** What a colour is for: lines, fills with one tap and text, what shapes enclose and a brush varies towards, or the chosen stop of the gradient. */
-export type ColourUse = 'stroke' | 'fill' | 'stop';
+/** What a colour is for: lines, fills with one tap and text, what shapes enclose and a brush varies towards, the chosen stop of the gradient, or one of a gradient map. */
+export type ColourUse = 'stroke' | 'fill' | 'stop' | 'map';
+
+/** Is told once how picking a colour has ended: by that colour, or by null as it was called off. */
+export type PickEnded = (colour: string | null) => void;
 
 export interface ColourPickHost {
   view(): SymmetryView;
@@ -51,9 +54,11 @@ export class ColourPick {
 
   get missed(): boolean { return this.on && this._missed; }
 
-  start(of: ColourUse) {
+  start(of: ColourUse, ended: PickEnded | null = null) {
+    this._end(null);
     this._forget();
     this._of = of;
+    this._ended = ended;
     this._missed = false;
     this._host.changed();
   }
@@ -65,7 +70,16 @@ export class ColourPick {
     this._of = null;
     this._forget();
     this._host.changed();
+    this._end(null);
     return true;
+  }
+
+  private _ended: PickEnded | null = null;
+
+  private _end(colour: string | null) {
+    const ended = this._ended;
+    this._ended = null;
+    ended?.(colour);
   }
 
   private _forget() {
@@ -152,6 +166,7 @@ export class ColourPick {
       this._host.changed();
       return;
     }
+    this._end(colour);
     this.callOff();
     this._host.taken(of, colour);
   }

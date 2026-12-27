@@ -4,6 +4,7 @@
 // say: in a stack of masks, bases and groups that isn't plain to see.
 
 import { isPixelLayer, type Layer } from '../types.js';
+import { isFilter } from '../engine/adjustments.js';
 import { insideOf, itemOf, type StackItem } from '../engine/layer-tree.js';
 import type { Mask } from '../engine/mask.js';
 import type { PixelSource } from '../engine/mask-ops.js';
@@ -15,12 +16,14 @@ import { flattenedPixels } from './wand.js';
 export function whatHidesLayer(layers: readonly Layer[], id: string): string | null {
   const item = itemOf(layers, id);
   if (!item) return null;
-  const what = item.layer.kind === 'group' ? 'group' : 'layer';
+  const what = item.layer.kind === 'group' ? 'group' : isFilter(item.layer) ? 'filter' : 'layer';
   if (!item.layer.visible) return `This ${what} is hidden`;
   for (let at: StackItem | null = item; at; at = at.parent) {
     if (at !== item && !at.layer.visible) return `This ${what} is in "${at.layer.name}", which is hidden`;
-    if (at.base && !at.base.layer.visible) {
-      return `${at === item ? `This ${what}` : `"${at.layer.name}"`} is clipped to "${at.base.layer.name}", which is hidden`;
+    // (A filter may be for one that is clipped itself.)
+    for (let over = at; over.base; over = over.base) {
+      if (over.base.layer.visible) continue;
+      return `${over === item ? `This ${what}` : `"${over.layer.name}"`} ${isFilter(over.layer) ? 'works on' : 'is clipped to'} "${over.base.layer.name}", which is hidden`;
     }
   }
   return null;

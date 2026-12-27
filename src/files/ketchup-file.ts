@@ -54,7 +54,7 @@ const RECT_TILES = 9;
  * wrongly without a word (the note at `DEFAULT_VERSION` in
  * `indexeddb-backend.ts` says who adds one); a file that has none of them is as the first build wrote it.
  */
-const KNOWN_FEATURES: ReadonlySet<string> = new Set(['time-lapse', 'guides', 'palettes', 'gradients']);
+const KNOWN_FEATURES: ReadonlySet<string> = new Set(['time-lapse', 'guides', 'palettes', 'gradients', 'more-adjustments']);
 interface Need { feature: string; says: string; essential: boolean }
 /** Without it a drawing is the same. */
 const TIME_LAPSE: Need = { feature: 'time-lapse', says: 'the time-lapse', essential: false };
@@ -65,6 +65,9 @@ const OWN = {
 } satisfies Record<string, Need>;
 /** Only of those that are on: a drawing without them would look and draw the same. */
 const GUIDES: Need = { feature: 'guides', says: 'the perspective guides or grid', essential: false };
+/** For layers of the kinds that came after the first ones: a build before keeps them, but they change nothing there. */
+const MORE_ADJUSTMENTS: Need = { feature: 'more-adjustments', says: 'noise and newer adjustments', essential: false };
+const NEWER_KINDS: ReadonlySet<unknown> = new Set(['posterize', 'threshold', 'gradient-map', 'noise']);
 
 const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
   for (let bit = 0; bit < 8; bit++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
@@ -156,6 +159,7 @@ class Packing {
     const json = await this.add(contents.blobs, numberOf => projectInFile(contents, numberOf));
     if (json && contents.timeLapse?.records.length) this._needs.add(TIME_LAPSE);
     if (json && (contents.state.toolSettings.guides as Partial<GuideSettings> | undefined)?.on) this._needs.add(GUIDES);
+    if (json && contents.state.layers.some(({ adjustment }) => NEWER_KINDS.has(adjustment?.type))) this._needs.add(MORE_ADJUSTMENTS);
     return json;
   }
 

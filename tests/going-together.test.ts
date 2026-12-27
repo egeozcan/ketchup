@@ -472,6 +472,151 @@ describe('a layer with a mask', () => {
   });
 });
 
+describe('a layer with filters that are for it alone', () => {
+  // The first has a mask that goes along; that of the second stays, as do those of the layer clipped to it, and of what is beside it.
+  const change = () => ({
+    b: { mask: mask(10, 10, 70, 60) }, noise1: { mask: mask(20, 8, 30, 30) }, noise2: { mask: { ...mask(15, 25, 40, 30), linked: false } }, noise3: { mask: mask(30, 20, 20, 30, true) },
+    c: { mask: mask(40, 20, 60, 60) }, noise4: { mask: mask(50, 20, 30, 40) }, noise5: { mask: mask(0, 30, 90, 20) },
+  });
+  const open = (tool: 'move' | 'select' = 'select', of: Record<string, Partial<Layer>> = change()) => (
+    cornered('a b+noise1+noise2+noise3+c+noise4 noise5', { active: 'b', tool, change: of }));
+  // How fast this machine is at them says when a drag shows a reduced picture, so to a busy one it is as fast as any.
+  beforeEach(() => vi.spyOn(performance, 'now').mockReturnValue(1));
+  const ALONG = ['b', 'noise1', 'noise3'], STAY = ['noise2', 'c', 'noise4', 'noise5'];
+
+  it.each(CHANGES)('takes their masks along, %s, as they show and in one step', async (_, make) => {
+    const s = await open(), before = drawing(s), were = new Map([...ALONG, ...STAY].map(id => [id, maskOf(s, id)]));
+    s.canvas.enterTransformMode();
+    make(s);
+    const waiting = looks(s);
+    expect([...were].filter(([id, was]) => maskOf(s, id) !== was)).toEqual([]);
+    s.canvas.commitTransform();
+    same(waiting, looks(s));
+    expect(steps(s)).toBe('several');
+    expect(ALONG.filter(id => covers(maskOf(s, id).mask) === covers(were.get(id)!.mask))).toEqual([]);
+    expect(STAY.filter(id => maskOf(s, id) !== were.get(id))).toEqual([]);
+    // What the filter was on is what it is on.
+    if (_ === 'moved') expect(maskBox(maskOf(s, 'noise1'))).toEqual({ x: 27, y: 4, w: 30, h: 30 });
+    await goesBack(s, before);
+  });
+
+  it('does so with the Move tool and with everything selected, but not with a part, or where a mask alone is chosen', async () => {
+    const s = await open('move'), before = drawing(s);
+    s.send('Down', 40, 30);
+    s.send('Move', 52, 20);
+    const dragged = looks(s);
+    expect(drawing(s)).toEqual(before);
+    s.send('Up', 52, 20);
+    same(dragged, looks(s));
+    expect([steps(s), ALONG.map(id => maskOf(s, id).mask.bounds!.x)]).toEqual(['several', [22, 32, 0]]);
+    await goesBack(s, before);
+    s.canvas.undo();
+    s.canvas.setSelection(Mask.rect(W, H, { x: 0, y: 0, w: W, h: H }));
+    s.key('ArrowRight');
+    s.canvas.commitTransform();
+    expect([s.types().at(-1), maskBox(maskOf(s, 'noise1'))]).toEqual(['several', { x: 21, y: 8, w: 30, h: 30 }]);
+    s.canvas.undo();
+    s.select(20, 20, 30, 30);
+    s.key('ArrowRight');
+    s.canvas.commitTransform();
+    s.canvas.deselect();
+    s.ctx().setActiveLayer('noise1');
+    s.drag(40, 30, 6, 7);
+    expect([s.types().at(-1), maskBox(maskOf(s, 'noise1')), maskOf(s, 'b').mask.bounds!.x]).toEqual(['mask', { x: 26, y: 15, w: 30, h: 30 }, 10]);
+  });
+
+  it('is what it was when it is called off, and stored while it waits as the ✓ would leave it', async () => {
+    const s = await open();
+    // (The picture that is kept lacks the corners.)
+    s.canvas.setHistory([], -1);
+    const before = drawing(s), looked = looks(s);
+    await s.save();
+    s.canvas.enterTransformMode();
+    s.canvas.setTransformValue('flipH', true);
+    s.app._markDirty();
+    await s.save();
+    const stored = await s.reload();
+    clearTimeout(stored.app._saveTimer);
+    s.canvas.cancelTransform();
+    expect(drawing(s)).toEqual(before);
+    same(looked, looks(s));
+    s.canvas.enterTransformMode();
+    s.canvas.setTransformValue('flipH', true);
+    // In the very pixels and masks that the save has stored.
+    s.app._markDirty();
+    await s.save();
+    const waiting = looks(s);
+    s.canvas.commitTransform();
+    same(waiting, looks(s));
+    expect([drawing(stored), stored.types()]).toEqual([drawing(s), ['several']]);
+    expect(s.app._storedContentVersion).toBe(s.app._contentVersion);
+    stored.canvas.undo();
+    expect(drawing(stored)).toEqual(before);
+  });
+
+  it('is one step in the masks alone where only they have anything', async () => {
+    const s = await open('move');
+    layerOf(s, 'b').canvas.getContext('2d')!.clearRect(0, 0, W, H);
+    const before = drawing(s);
+    s.drag(40, 30, 5, 5);
+    expect([steps(s), maskBox(maskOf(s, 'noise1'))]).toEqual(['several', { x: 25, y: 13, w: 30, h: 30 }]);
+    await goesBack(s, before);
+    s.canvas.undo();
+    s.canvas.enterTransformMode();
+    expect(s.box()).toEqual([10, 8, 70, 62, 0]);
+    s.canvas.setTransformValue('flipV', true);
+    const waiting = looks(s);
+    s.canvas.commitTransform();
+    same(waiting, looks(s));
+    await goesBack(s, before);
+  });
+
+  it('is where it was if letting go of it, or its ✓, runs out of memory at any point', async () => {
+    const s = await open('move');
+    runsShort(s, () => s.send('Up', 52, 35), { canvas: 0, read: 1, mask: 5 }, { before: () => { s.send('Down', 40, 30); s.send('Move', 52, 35); } });
+    let floating: ReturnType<typeof drawing>;
+    // (A mask that was made once is there at the next try.)
+    runsShort(s, () => s.canvas.commitTransform(), { canvas: 0, read: 1, mask: 2 }, {
+      after: () => expect([s.canvas.isTransformActive(), drawing(s)]).toEqual([true, floating]),
+      before: () => {
+        if (s.canvas.isTransformActive()) return;
+        s.canvas.enterTransformMode();
+        s.canvas.setTransformValue('flipH', true);
+        floating = drawing(s);
+      },
+    });
+  });
+
+  it('goes along in a group too, and where they are for all of a group with that', async () => {
+    const s = await cornered('a g[b+noise1 c]+noise2 d', {
+      active: 'g', change: { noise1: { mask: mask(20, 8, 30, 30) }, noise2: { mask: mask(15, 25, 60, 30) } },
+    }), before = drawing(s);
+    for (const [name, make] of CHANGES) {
+      s.canvas.enterTransformMode();
+      make(s);
+      const waiting = looks(s);
+      s.canvas.commitTransform();
+      same(waiting, looks(s));
+      expect([name, s.steps()]).toEqual([name, 1]);
+      if (name === 'moved') expect(['noise1', 'noise2'].map(id => maskBox(maskOf(s, id)))).toEqual([{ x: 27, y: 4, w: 30, h: 30 }, { x: 22, y: 21, w: 60, h: 30 }]);
+      expect(['noise1', 'noise2'].filter(id => covers(maskOf(s, id).mask) === before.layers.find((l: Layer) => l.id === id).mask.mask)).toEqual([]);
+      s.canvas.undo();
+      expect(drawing(s)).toEqual(before);
+    }
+  });
+
+  it('gives a file of another program the picture as its ✓ leaves it', async () => {
+    const s = await open();
+    s.canvas.enterTransformMode();
+    s.canvas.setTransformValue('flipH', true);
+    const { layers } = s.canvas.drawingAsShown(), kept = s.canvas.committedLayers().map(({ layer }) => layer);
+    s.canvas.commitTransform();
+    for (const id of ALONG) for (const given of [layers, kept]) {
+      expect(covers(given.find(l => l.id === id)!.mask!.mask)).toBe(covers(maskOf(s, id).mask));
+    }
+  });
+});
+
 describe('a mask much larger than the pixels', () => {
   /** b is 50 × 40 at (22, 16); its mask reaches across the page. */
   const open = (hides: boolean) => cornered('a b', { active: 'b', tool: 'select', change: { b: { mask: mask(4, 6, 108, 70, hides) } } });

@@ -309,7 +309,7 @@ describe('every kind', () => {
   it.each([...ADJUSTMENTS.keys()])('of adjustment (%s) changes nothing outside its mask or in how see-through anything is', async type => {
     const some: Record<string, Adjustment['settings']> = {
       'brightness-contrast': LIGHTER, levels: { rgb: { black: 40 } }, curves: { red: [[0, 90], [255, 255]] }, 'hue-saturation': { hue: 90 },
-      'color-balance': { midtones: [80, 0, 0] }, invert: {},
+      'color-balance': { midtones: [80, 0, 0] }, invert: {}, posterize: { levels: 2 }, threshold: { level: 200 }, 'gradient-map': { reverse: true }, noise: { amount: 90 },
     };
     const half: LayerMask = { ...newLayerMask(W, H, null, false), mask: Mask.rect(W, H, { x: 0, y: 0, w: 30, h: H }) };
     const s = await stackEditor('a b', { active: 'a' }), before = picture(s), adjustment = { type, settings: some[type] };
@@ -322,7 +322,7 @@ describe('every kind', () => {
     }
     expect([outside, alpha]).toEqual([0, 0]);
     wanted.set(before.slice(at, at + 4));
-    compileAdjustment(adjustment)!(wanted);
+    compileAdjustment(adjustment)!(wanted, { x: 20, y: 20, w: 1, scale: 1 });
     expect([...after.slice(at, at + 4)]).toEqual([...wanted]);
     expect([...after.slice(at, at + 4)]).not.toEqual([...before.slice(at, at + 4)]);
   });

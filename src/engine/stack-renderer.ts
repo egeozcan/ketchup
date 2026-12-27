@@ -12,6 +12,9 @@
 //                        clipped to it (whose colours change its own, never its
 //                        alpha), and is laid down with its mode and w
 //
+// What is clipped is made likewise, with the filters that are for it alone on
+// it, before it is laid on its base.
+//
 // It is made in tiles on a few scratch canvases, so what that takes doesn't
 // grow with the document.
 
@@ -43,6 +46,8 @@ export interface StackSource {
   /** The picture's size: the document's, or that of a reduced one. */
   readonly width: number;
   readonly height: number;
+  /** How many of its pixels there are to one of the document's, along a side: 1, or less for a reduced one. */
+  readonly scale: number;
   /** A layer's pixels, at least those within `rect`. */
   pixels(layer: PixelLayer, rect: PixelRect): Picture;
   /** What a layer's mask lets through within `rect`, as an image's alpha, or as a number where it is the same all over. */
@@ -316,7 +321,7 @@ class Tile {
       if (through === 0) continue;
       if (layer.kind === 'adjustment') this._adjust(base, layer, through);
       else {
-        const laid = whole ?? this._own(item, through), mode = layingMode(layer.blendMode);
+        const laid = this._made(item, whole ?? this._own(item, through)), mode = layingMode(layer.blendMode);
         // The one mode a canvas has that leaves alpha alone.
         if (mode === 'normal') drawPicture(base.ctx, laid, this._rect, 'source-atop', layer.opacity);
         else this._blendOn(base, laid, mode, layer.opacity);
@@ -339,14 +344,14 @@ class Tile {
   private _adjust(to: Surface, { adjustment, blendMode, opacity }: AdjustmentLayer, through: 255 | Picture) {
     const run = compileAdjustment(adjustment);
     if (!run) return;
-    const { w, h } = this._rect;
+    const { x, y, w, h } = this._rect, at = { x, y, w, scale: this._source.scale };
     inLoops(w * h, () => {
       const below = readPixels(this._picture(to), this._rect);
       if (through === 255 && opacity === 1 && blendMode === 'normal') {
-        run(below.data);
+        run(below.data, at);
       } else {
         const adjusted = new ImageData(new Uint8ClampedArray(below.data), w, h);
-        run(adjusted.data);
+        run(adjusted.data, at);
         // It covers everything, but for its mask.
         const cover = through === 255 ? null : readPixels(through, this._rect).data;
         for (let i = 3; i < adjusted.data.length; i += 4) adjusted.data[i] = cover ? cover[i] : 255;
@@ -427,6 +432,21 @@ export function stackCost(
     const images = resampled?.(layer) ?? 0;
     cost.drawn += (images ? RESAMPLING * images : read && !layer.kind ? READING : 0) * area;
   };
+  const onTop = (clipped: readonly StackItem[]) => {
+    const over = clipped.filter(shows);
+    if (over.length) cost.drawn += area;
+    for (const item of over) {
+      const { layer } = item, through = masked(layer);
+      if (through === 'hidden') continue;
+      if (layer.kind === 'adjustment') cost.looped += area;
+      else {
+        own(item, through);
+        onTop(item.clipped);
+        if (layingMode(layer.blendMode) === 'normal') cost.drawn += area;
+        else cost.looped += area;
+      }
+    }
+  };
   const list = (items: readonly StackItem[]) => {
     for (const item of items) {
       const { layer } = item, through = shows(item) ? masked(layer) : 'hidden';
@@ -437,18 +457,7 @@ export function stackCost(
         if (layer.opacity < 1 || through === 'part') cost.drawn += (through === 'part' ? 4 : 3) * area;
       } else {
         own(item, through);
-        const over = item.clipped.filter(shows);
-        if (over.length) cost.drawn += area;
-        for (const clipped of over) {
-          const through = masked(clipped.layer);
-          if (through === 'hidden') continue;
-          if (clipped.layer.kind === 'adjustment') cost.looped += area;
-          else {
-            own(clipped, through);
-            if (layingMode(clipped.layer.blendMode) === 'normal') cost.drawn += area;
-            else cost.looped += area;
-          }
-        }
+        onTop(item.clipped);
         cost.drawn += area;
       }
     }

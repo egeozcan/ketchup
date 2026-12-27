@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { layerCommandForKey, type LayerCommand } from '../src/components/layer-commands.ts';
 import { newLayerMask } from '../src/engine/layer-mask.ts';
 import { Mask } from '../src/engine/mask.ts';
-import type { HistoryEntry, Layer } from '../src/types.ts';
+import type { AdjustmentLayer, HistoryEntry, Layer } from '../src/types.ts';
 import { installStreams } from './helpers.ts';
 import { failCanvas, installPixelCanvas } from './pixel-canvas.ts';
 import { apart, drawing as wholeDrawing, H, picture, stackEditor, stackNames, stackText, W, type StackEditor } from './stack-editor.ts';
@@ -48,9 +48,18 @@ const COMMANDS: [string, string, LayerCommand, string | undefined, string][] = [
   ['merges marked layers', 'a b c d', 'merge', 'b c', 'a c d (c)'],
   ['merges all that shows', 'a g[b c] d', 'merge-visible', undefined, 'a (a)'],
   ['makes one layer of all', 'a g[b c]+d', 'flatten', undefined, 'a (a)'],
+  ['duplicates a layer with the filters on it', 'a b+noise c', 'duplicate', 'b', 'a b+noise b copy+noise c (b copy)'],
+  ['deletes a layer with the filters on it', 'a b+noise+c d', 'delete', 'b', 'a c d (c)'],
+  ['groups a layer by a filter on it', 'a b+noise c', 'group', 'noise', 'a Group 1[b+noise] c (Group 1)'],
+  ['ungroups, with the filters on the group gone', 'a g[b c]+noise d', 'ungroup', 'g', 'a b c d (c)'],
+  ['has a filter be for the layer below', 'a b noise c', 'clip', 'noise', 'a b+noise c (noise)'],
+  ['has a filter be for all below, above what is clipped to its layer', 'a b+noise+c d', 'clip', 'noise', 'a b+c noise d (noise)'],
+  ['applies a filter to its layer', 'a b+noise+c d', 'apply-filter', 'noise', 'a b+c d (b)'],
+  ['applies a filter that is for all below to the one layer there is', 'a noise b', 'apply-filter', 'noise', 'a b (a)'],
+  ['merges a base with a filter on it and its run', 'a b+noise+c d', 'merge', 'b', 'a b d (b)'],
 ];
 /** Those whose picture mustn't be another for it. */
-const SAME_PICTURE = /duplicates a (?!group|layer)|^groups a layer|merges (a clipped|a base|a group|all)/;
+const SAME_PICTURE = /duplicates a (?!group|layer)|^groups a layer|merges (a clipped|a base|a group|all)|applies/;
 
 describe('a command of the layers list', () => {
   it.each(COMMANDS)('%s, which undo, redo and a reload keep to the pixel', async (what, text, command, ids, expected) => {
@@ -127,6 +136,7 @@ describe('a command of the layers list', () => {
     expect(refused('merge')).toBe('There is no layer below to merge with');
     expect(refused('delete', ['a', 'g', 'm'])).toBe('One layer to paint on has to stay');
     expect(refused('merge', ['a', 'c'])).toBe('Mark layers of one group, with what they are clipped to');
+    expect(refused('apply-filter')).toBe('This is not a filter');
     expect(s.steps()).toBe(0);
     expect(notice(s)).toBe('');
   });
@@ -237,10 +247,74 @@ it.each<[string, string, string, LayerCommand, string]>([
   ['a b', 'b', 'b', 'merge', 'Merged into a'],
   ['a b c', 'b', '', 'merge-visible', 'Merged into a'],
   ['a b', 'b', '', 'flatten', 'Merged into a'],
+  ['a b+noise c', 'b', 'b', 'delete', 'b deleted, and noise with it'],
+  ['a b+noise+noise2 c+noise3', 'b', 'b c', 'delete', '2 layers deleted, and noise, noise2 and noise3 with them'],
+  ['a b+noise', 'b', 'b noise', 'delete', '2 layers deleted'],
+  ['a b+noise+c', 'noise', 'noise', 'clip', 'noise works on everything below'],
+  ['a b noise', 'noise', 'noise', 'clip', 'noise works on \u201cb\u201d'],
+  ['a b+noise', 'noise', 'noise', 'apply-filter', 'noise applied to b'],
+  ['a noise', 'noise', 'noise', 'apply-filter', 'noise applied to a'],
 ])('tells a screen reader what became of "%s" with %s active and %s chosen: %s, %s', async (text, active, ids, command, said) => {
   const s = await stackEditor(text, { active });
   s.ctx().layerCommand(command, ids ? ids.split(' ') : undefined);
   expect(s.status()).toBe(said);
+});
+
+describe('a filter that is for one layer, or for all below', () => {
+  it('goes back to where it was, as long as nothing else moved', async () => {
+    const s = await stackEditor('a b+noise+c d', { active: 'noise' }), before = drawing(s);
+    s.ctx().layerCommand('clip', ['noise']);
+    expect(s.text()).toBe('a b+c noise d (noise)');
+    // What a slider did meanwhile stays.
+    s.ctx().setAdjustment('noise', { amount: 5, colour: false }, true);
+    s.ctx().layerCommand('clip', ['noise']);
+    expect(s.text()).toBe('a b+noise+c d (noise)');
+    expect((s.app._state.layers[2] as AdjustmentLayer).adjustment.settings).toEqual({ amount: 5, colour: false });
+    expect(steps(s)).toBe('stack,props,stack');
+    for (let i = 0; i < 3; i++) s.canvas.undo();
+    expect(drawing(s)).toEqual(before);
+    for (let i = 0; i < 3; i++) s.canvas.redo();
+    expect(s.text()).toBe('a b+noise+c d (noise)');
+    // Of Undo in between it takes no harm either.
+    s.ctx().layerCommand('clip', ['noise']);
+    s.canvas.undo();
+    s.canvas.redo();
+    s.ctx().layerCommand('clip', ['noise']);
+    expect(s.text()).toBe('a b+noise+c d (noise)');
+  });
+
+  it('is for the nearest layer below it where something did', async () => {
+    const s = await stackEditor('a b+noise+c d', { active: 'noise' });
+    s.ctx().layerCommand('clip', ['noise']);
+    s.ctx().setActiveLayer('c');
+    s.ctx().addLayer();
+    const added = s.app._state.activeLayerId;
+    expect(s.text()).toBe(`a b+c ${added} noise d (${added})`);
+    s.ctx().layerCommand('clip', ['noise']);
+    expect(s.text()).toBe(`a b+c ${added}+noise d (${added})`);
+  });
+
+  it('says what became of one whose group is no more, on the chip if that showed', async () => {
+    const s = await stackEditor('a g[b c]+noise', { active: 'g' });
+    s.ctx().layerCommand('ungroup');
+    expect(s.message()).toBe('g ungrouped, and noise on it deleted');
+    const hidden = await stackEditor('a g[b c]+noise', { active: 'g', change: { noise: { visible: false } } });
+    hidden.ctx().layerCommand('ungroup');
+    expect([hidden.message(), hidden.status()]).toEqual([null, 'g ungrouped, and noise on it deleted']);
+  });
+
+  it('can\'t be applied where that would change the picture, or there is nothing to apply it to', async () => {
+    const s = await stackEditor('a g[b+noise+noise2]+noise3 noise4', { active: 'b' });
+    const refused = (id: string) => {
+      s.c._selectionTool.hush();
+      s.ctx().layerCommand('apply-filter', [id]);
+      return s.message();
+    };
+    expect(refused('noise2')).toBe('Apply \u201cnoise\u201d below it first');
+    expect(refused('noise3')).toBe('\u201cg\u201d is a group, which can be merged first');
+    expect(refused('noise4')).toBe('It works on several layers. Choose \u201cThis layer\u201d first, or merge them');
+    expect(steps(s)).toBe('');
+  });
 });
 
 describe('with no memory', () => {

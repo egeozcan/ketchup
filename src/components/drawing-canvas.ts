@@ -3,7 +3,7 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue, type TransformValues } from '../contexts/drawing-context.js';
 import {
-  isPixelLayer, type GroupLayer, type HistoryEntry, type Layer, type LayerMask, type LayerSnapshot, type MaskChange, type PatchStep, type PixelLayer, type Point,
+  isPixelLayer, type GroupLayer, type HistoryEntry, type Layer, type LayerMask, type LayerSnapshot, type MaskChange, type MaskStep, type PatchStep, type PixelLayer, type Point,
   type SelectionChange, type ShapeType, type ToolType,
 } from '../types.js';
 import { isShapeTool, regularEnd } from '../tools/shapes.js';
@@ -20,7 +20,7 @@ import { stabilizerTimeConstant } from '../engine/stabilizer.js';
 import { symmetryTransforms, NO_SYMMETRY, type SymmetryTransform } from '../engine/symmetry.js';
 import { guideOf, NO_GUIDES, type Guide, type Quad } from '../engine/guides.js';
 import { drawGuidedShape, drawSymmetricShape, guidedShapeBoxes, shapeRegion, symmetricShapeBoxes, type GuidedShape } from '../tools/symmetric-shapes.js';
-import { ColourPick, type ColourUse } from './colour-pick.js';
+import { ColourPick, type ColourUse, type PickEnded } from './colour-pick.js';
 import { drawLoupe, loupeBeside, loupePixels, LOUPE_HEIGHT, LOUPE_SIZE } from './loupe.js';
 import { GuideOverlay } from './guide-overlay.js';
 import { GuidePoints } from './guide-points.js';
@@ -44,12 +44,12 @@ import { toolSize } from '../utils/tool-settings-record.js';
 import { Mask } from '../engine/mask.js';
 import { fromImageAt, greyCoverage, invert, transformSelection, translate, type PixelSource } from '../engine/mask-ops.js';
 import { MaskLimit, drawLimited, lands, paintLimited, removePixels, takenPixels, type Painted } from '../engine/mask-limit.js';
-import { editedMask, maskBox, maskContent, patchMask, sameMask, transformLayerMask, translateMask, uniformMask, withMask } from '../engine/layer-mask.js';
+import { editedMask, maskBox, maskContent, patchMask, transformLayerMask, translateMask, uniformMask, withMask } from '../engine/layer-mask.js';
 import { MaskSurface, takeMask } from '../engine/mask-surface.js';
 import { histogramOf, type Histogram } from '../engine/histogram.js';
 import { flatLayers, insideOf, isShown, itemOf, layersBelow, lookOf, numberOf, paintPlace } from '../engine/layer-tree.js';
 import { pixelsBroughtBack, remakeLayers, restoreStack, withProps } from '../utils/layer-ops.js';
-import { goingWith, movedLive, prepareMove, shiftLayers } from '../utils/move-layers.js';
+import { goingWith, movedLive, movedMasks, oneStep, prepareMove, shiftLayers } from '../utils/move-layers.js';
 import { contentBox } from '../utils/content-box.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
 import type { LiveContent, LivePart } from '../engine/stack-source.js';
@@ -65,7 +65,7 @@ import { planSymmetricFill } from '../tools/symmetric-fill.js';
 import { cropGrips, drawCropOverlay, hitTestCropHandle, parseAspectRatio, constrainCropToRatio, type CropRect, type CropHandle } from '../tools/crop.js';
 import { drawText, isBlankText, measureTextBlock, buildFontString, textBounds, textLineBoxes, LINE_HEIGHT } from '../tools/text.js';
 import { TransformManager } from '../transform/transform-manager.js';
-import { MaskCompanion, Together } from '../transform/companions.js';
+import { committedMasks, maskCompanions, Together, type MaskCompanion } from '../transform/companions.js';
 import { HANDLE_SIDES, resizeCursor } from '../transform/transform-handles.js';
 import { HANDLE_CONFIG_TOUCH, clickSlop, keepsFloat, type TransformModifiers, type TransformRect } from '../transform/transform-types.js';
 import { detectContentBounds } from '../transform/transform-math.js';
@@ -160,8 +160,7 @@ const patchStep = ({ layer, mask }: Pick<Target, 'layer' | 'mask'>, [first, ...p
   type: 'patch', layerId: layer.id, ...first, ...(mask ? { onMask: true } : {}), ...(parts.length ? { parts } : {}),
 });
 
-/** The mask that goes along when a layer's pixels are moved or transformed as a whole. */
-const linkedMask = ({ layer, mask }: Pick<Target, 'layer' | 'mask'>): LayerMask | null => (!mask && layer.mask?.linked ? layer.mask : null);
+const NO_MASKS: ReadonlyMap<string, MaskCompanion> = new Map();
 
 /** A drag of the Move tool. */
 interface Move {
@@ -709,8 +708,8 @@ export class DrawingCanvas extends LitElement {
   private _transformManager: TransformManager | null = null;
   /** A group, or an empty layer's mask, that goes by that box without having been lifted. */
   private _together: Together | null = null;
-  /** The mask linked to the layer whose pixels float. */
-  private _maskAlong: MaskCompanion | null = null;
+  /** The masks linked to the layer whose pixels float and to its filters, by whose they are. */
+  private _masksAlong = NO_MASKS;
   /** Inserted content is not present on the layer until commit; lifted content is. */
   private _transformContentMode: 'lifted' | 'inserted' = 'lifted';
   /**
@@ -836,7 +835,7 @@ export class DrawingCanvas extends LitElement {
         const { gradient: { stops }, gradientStop } = this.ctx.state;
         this.ctx.setGradient({ stops: changedStop(stops, gradientStop, { colour }) });
       } else if (of === 'fill') this.ctx.setFillColor(colour);
-      else this.ctx.setStrokeColor(colour);
+      else if (of === 'stroke') this.ctx.setStrokeColor(colour);
       this._selectionTool.say(`${name[0].toUpperCase()}${name.slice(1)}: ${colour}`, { swatch: colour });
       // The keyboard goes back to where it was.
       if (!this.focusText()) focusEditor(this);
@@ -1235,7 +1234,7 @@ export class DrawingCanvas extends LitElement {
       image = ctx.getImageData(rect.x, rect.y, rect.w, rect.h);
       ctx.clearRect(0, 0, width, height);
     }
-    this._startFloat(image, rect, 'lifted', after, this._takeMaskAlong(target));
+    this._startFloat(image, rect, 'lifted', after, this._takeMasksAlong(target));
   }
 
   /** Keeps the layer as it is before something floats over it; false, after saying so, where there is no memory for that. */
@@ -1250,10 +1249,11 @@ export class DrawingCanvas extends LitElement {
     }
   }
 
-  /** For `_startFloat`: has the mask linked to a layer go along, if there is one. */
-  private _takeMaskAlong(target: Target) {
-    const mask = linkedMask(target);
-    return mask ? (float: TransformManager) => { this._maskAlong = new MaskCompanion(mask, float); } : undefined;
+  /** For `_startFloat`: has the masks that go with a layer as a whole go along, where it isn't its mask that floats. */
+  private _takeMasksAlong({ layer, mask }: Target) {
+    return (float: TransformManager) => {
+      if (!mask) this._masksAlong = maskCompanions(goingWith(this.ctx.state.layers, layer.id).masks, float);
+    };
   }
 
   /** The active group, if it is that which moving and transforming mean, and not its mask. */
@@ -1423,7 +1423,7 @@ export class DrawingCanvas extends LitElement {
     });
     if (!isTaken) return false;
     // With everything selected it is the layer that is lifted, and not a part of it.
-    this._startFloat(image, selection.bounds!, 'lifted', 'follow', selection.everything ? this._takeMaskAlong(target) : undefined);
+    this._startFloat(image, selection.bounds!, 'lifted', 'follow', selection.everything ? this._takeMasksAlong(target) : undefined);
     return this._transformManager !== null;
   }
 
@@ -1544,7 +1544,7 @@ export class DrawingCanvas extends LitElement {
     if (!target) return null;
     const { ctx, layer } = target;
     // Before a pixel is laid, as there may be no memory for it.
-    const along = this._maskAlong?.committed();
+    const along = committedMasks(this._masksAlong);
     // Worked out already (a save stored the float merged): the same entry,
     // so the stack matches what is stored.
     const cached = this._floatCommitCache && this._floatCommitCache.key === this._floatCommitKey() ? this._floatCommitCache : null;
@@ -1563,7 +1563,8 @@ export class DrawingCanvas extends LitElement {
       // this one would, and Redo or a reload would bring others back.
       if (this._transformContentMode === 'lifted') this._restoreBeforeDraw(ctx);
       ({ entry } = cached);
-      if (entry?.type === 'patch') ctx.putImageData(entry.after, entry.x, entry.y);
+      const laid = entry?.type === 'several' ? entry.steps.find(step => step.type === 'patch') : entry;
+      if (laid?.type === 'patch') ctx.putImageData(laid.after, laid.x, laid.y);
     } else {
       const region = this._floatRegion();
       const before = region && this._readUnderFloat(ctx, region);
@@ -1577,7 +1578,7 @@ export class DrawingCanvas extends LitElement {
       }
       this._keepMask(target);
     }
-    if (along) layer.mask = along;
+    for (const other of this.ctx.state.layers) if (along.has(other.id)) other.mask = along.get(other.id)!;
     const limit = entry ? null : this._floatLimit;
     return { entry, cached: cached !== null, missed: limit !== null && !lands(tm.getBounds(), limit, this._drawWholeFloat) };
   }
@@ -1599,11 +1600,11 @@ export class DrawingCanvas extends LitElement {
 
   /** Lets go of the float, wherever its pixels are now. */
   private _endFloat() {
-    this._maskAlong?.dispose();
+    for (const mask of this._masksAlong.values()) mask.dispose();
     this._together?.dispose();
     this._transformManager?.dispose();
     this._transformManager = null;
-    this._maskAlong = null;
+    this._masksAlong = NO_MASKS;
     this._together = null;
     this._transformContentMode = 'lifted';
     this._floatSelection = 'stay';
@@ -1799,9 +1800,11 @@ export class DrawingCanvas extends LitElement {
   }
 
   /** Records what has been drawn on a target, and has the layer keep its mask as that leaves it. */
-  private _pushPatches(target: Target, [first, ...parts]: Pick<PatchStep, 'x' | 'y' | 'before' | 'after'>[], selection?: SelectionChange, mask?: MaskChange) {
+  private _pushPatches(
+    target: Target, patches: Pick<PatchStep, 'x' | 'y' | 'before' | 'after'>[], selection?: SelectionChange, masks: readonly Omit<MaskStep, 'type'>[] = [],
+  ) {
     this._keepMask(target);
-    const entry: HistoryEntry = { ...patchStep(target, [first, ...parts]), ...(mask ? { mask } : {}), ...(selection ? { selection } : {}) };
+    const entry: HistoryEntry = { ...oneStep([patchStep(target, patches)], masks)!, ...(selection ? { selection } : {}) };
     if (this._strokePath) strokePaths.set(entry, this._strokePath);
     this._pushHistoryEntry(entry);
   }
@@ -2504,9 +2507,13 @@ export class DrawingCanvas extends LitElement {
     if (!part) return null;
     const { layer: { id }, mask } = edited;
     if (mask) return { of: layer => (layer.id === id ? { mask: part } : null) };
-    // With the mask that goes along, of which nothing is touched on the way.
-    const along = this._move ? linkedMask(edited) && { key: part.key, region: null, offset: this._move.by } : this._maskAlong?.live(exact);
-    return { of: layer => (layer.id === id ? { pixels: part, ...(along ? { mask: along } : {}) } : null) };
+    // With the masks that go along, of which nothing is touched on the way.
+    const parts = new Map<string, { pixels?: LivePart; mask?: LivePart }>([[id, { pixels: part }]]);
+    const along: Iterable<readonly [string, LivePart | null]> = this._move
+      ? goingWith(this.ctx.state.layers, id).masks.map(layer => [layer.id, { key: part.key, region: null, offset: this._move!.by }] as const)
+      : [...this._masksAlong].map(([id, companion]) => [id, companion.live(exact)] as const);
+    for (const [id, mask] of along) if (mask) parts.set(id, { ...parts.get(id), mask });
+    return { of: layer => parts.get(layer.id) ?? null };
   }
 
   private _livePart(exact = false): LivePart | null {
@@ -3815,11 +3822,13 @@ export class DrawingCanvas extends LitElement {
    * rectangle that changed, not the whole layer. `region` bounds where the
    * operation can have drawn, when the caller knows it, so only that much of
    * the document is read back and compared. `selection` is what the operation
-   * did to what is selected, for the same step, and `mask` what it does to the
-   * layer's mask, which that gets here. Returns whether there is one. Without
+   * did to what is selected, for the same step, and `along` what it does to
+   * layers' masks, which they get here. Returns whether there is one. Without
    * the memory for it it throws, with nothing recorded: see `_orPutBack`.
    */
-  private _pushDrawHistory(force = false, region?: PixelRect | PixelRect[], selection?: SelectionChange, mask?: MaskChange): boolean {
+  private _pushDrawHistory(
+    force = false, region?: PixelRect | PixelRect[], selection?: SelectionChange, along: ReturnType<typeof movedMasks> = [],
+  ): boolean {
     const target = this._beforeDrawCanvas && this._target();
     if (!target || !this._beforeDrawCanvas) return false;
     const { ctx } = target;
@@ -3829,17 +3838,16 @@ export class DrawingCanvas extends LitElement {
       : [this._readChangedPatch(ctx, region, false)].filter(p => p !== null);
     const [first, ...parts] = patches;
     if (selection?.before === selection?.after) selection = undefined;
-    const patch = first ?? (force && !selection && !mask ? this._readChangedPatch(ctx, { x: 0, y: 0, w: 1, h: 1 }, true) : null);
+    const patch = first ?? (force && !selection && !along.length ? this._readChangedPatch(ctx, { x: 0, y: 0, w: 1, h: 1 }, true) : null);
     this._beforeDrawCanvas = null;
-    if (patch) {
-      if (mask) target.layer.mask = mask.after!;
-      this._pushPatches(target, [patch, ...parts], selection, mask);
-    } else if (mask) {
-      this._pushMask(target.layer, mask.after!);
-    } else if (selection) {
-      this._pushHistoryEntry({ type: 'selection', selection });
-    }
-    return patch !== null || mask !== undefined || selection !== undefined;
+    const masks = along.map(({ layer, before, after }) => {
+      layer.mask = after;
+      return { layerId: layer.id, before, after };
+    });
+    if (patch) this._pushPatches(target, [patch, ...parts], selection, masks);
+    else if (masks.length) this._pushHistoryEntry({ ...oneStep([], masks)!, ...(selection ? { selection } : {}) });
+    else if (selection) this._pushHistoryEntry({ type: 'selection', selection });
+    return patch !== null || masks.length > 0 || selection !== undefined;
   }
 
   /**
@@ -4826,7 +4834,7 @@ export class DrawingCanvas extends LitElement {
   /**
    * The history entry committing the float pushes, null for none: `before`
    * and `after` are the layer within `region`, all it can change, on either
-   * side of the commit; the mask that goes along is in the same entry. A lifted
+   * side of the commit; the masks that go along are in the same entry. A lifted
    * float that was changed always makes one.
    */
   private _floatCommitEntry(
@@ -4836,10 +4844,10 @@ export class DrawingCanvas extends LitElement {
     const patch = region && before && after ? changedPixelPatch(before, after, region.x, region.y) : null;
     const selected = { before: this._selection, after: this._selectionAfterFloat() };
     const selection = selected.before === selected.after ? null : selected;
-    const along = this._maskAlong, masks = along && { before: along.before, after: along.committed() };
-    const mask = masks && masks.after !== masks.before ? masks : null;
-    if (patch) return { ...at, ...patch, ...(mask ? { mask } : {}), ...(selection ? { selection } : {}) };
-    if (mask) return { type: 'mask', layerId: layer.id, ...mask, ...(selection ? { selection } : {}) };
+    const masks = [...this._masksAlong].map(([layerId, along]) => ({ layerId, before: along.before, after: along.committed() }))
+      .filter(({ before, after }) => before !== after);
+    const step = oneStep(patch ? [{ ...at, ...patch }] : [], masks);
+    if (step) return { ...step, ...(selection ? { selection } : {}) };
     if (selection) return { type: 'selection', selection };
     if (this._transformContentMode === 'inserted' || !region || !before || !after) return null;
     const pixel = { x: 0, y: 0, w: 1, h: 1 };
@@ -4889,10 +4897,10 @@ export class DrawingCanvas extends LitElement {
     }
   }
 
-  /** The mask that committing the float leaves its layer with, if the float is on that or it goes along; null if not. Throws like `previewFloatCommit`. */
-  public previewFloatMask(): { layerId: string; mask: LayerMask } | null {
-    const edited = this._float && this._edited(), mask = edited?.mask ? this.previewFloatCommit()!.mask : this._maskAlong?.committed();
-    return edited && mask ? { layerId: edited.layer.id, mask } : null;
+  /** The masks that committing the float leaves layers with, by these: the one it is on, or those that go along. Throws like `previewFloatCommit`. */
+  public previewFloatMasks(): ReadonlyMap<string, LayerMask> {
+    const edited = this._float && this._edited();
+    return edited?.mask ? new Map([[edited.layer.id, this.previewFloatCommit()!.mask!]]) : committedMasks(this._masksAlong);
   }
 
   /**
@@ -4904,12 +4912,12 @@ export class DrawingCanvas extends LitElement {
    * are asked for, so that only one layer's need be in memory at a time.
    */
   public committedLayers(): CommittedLayer[] {
-    const floatMask = this.previewFloatMask(), revisionOf = (id: string) => {
+    const floatMasks = this.previewFloatMasks(), revisionOf = (id: string) => {
       const float = this.getFloatKey();
       return `${this.getLayerRevision(id)}|${float?.layerId === id && !float.onMask ? float.key : ''}`;
     };
     return this.ctx.state.layers.map((layer): CommittedLayer => {
-      const { id } = layer, mask = floatMask?.layerId === id ? floatMask.mask : layer.mask;
+      const { id } = layer, mask = floatMasks.get(id) ?? layer.mask;
       const committed = { ...layer, mask };
       if (!isPixelLayer(layer)) return { layer: committed, pixels: null };
       const { canvas } = layer, revision = revisionOf(id);
@@ -4932,8 +4940,8 @@ export class DrawingCanvas extends LitElement {
    */
   public drawingAsShown(): PsdDrawing {
     this.finishPendingFill();
-    const { layers } = this.ctx.state, tm = this._transformManager, edited = this._edited(), floatMask = this.previewFloatMask();
-    const masks = this._together?.committedMasks() ?? new Map(floatMask && [[floatMask.layerId, floatMask.mask]]);
+    const { layers } = this.ctx.state, tm = this._transformManager, edited = this._edited();
+    const masks = this._together?.committedMasks() ?? this.previewFloatMasks();
     let live = this._together?.live(true) ?? null;
     // (A drag that is under way isn't done: then the layer is what it was before.)
     const before = this._beforeDrawCanvas, id = edited && !edited.mask ? edited.layer.id : null;
@@ -5949,7 +5957,7 @@ export class DrawingCanvas extends LitElement {
   /** What a colour that is being picked is for, as whoever paints with it calls it. */
   private _pickFor(of: ColourUse): string {
     const { activeTool } = this.ctx.state;
-    if (of === 'stop') return 'stop';
+    if (of === 'stop' || of === 'map') return 'stop';
     return of === 'fill' || activeTool === 'fill' ? 'fill' : activeTool === 'text' ? 'text' : 'stroke';
   }
 
@@ -5961,10 +5969,13 @@ export class DrawingCanvas extends LitElement {
     return missed ? `No colour there${this._samplesPicture ? '' : ' on this layer'}. ${asks}` : asks;
   }
 
-  /** The next press on the canvas gives the stroke or the fill its colour, whatever is under way. */
-  public pickColour(of: ColourUse) {
-    if (this.isGestureActive() || this.ctx.state.childMode || this.ctx.imageEditable === false) return;
-    this._pick.start(of);
+  /** The next press on the canvas gives the stroke or the fill its colour, or `ended` one, whatever is under way. */
+  public pickColour(of: ColourUse, ended?: PickEnded) {
+    if (this.isGestureActive() || this.ctx.state.childMode || this.ctx.imageEditable === false) {
+      ended?.(null);
+      return;
+    }
+    this._pick.start(of, ended);
     // Its keys are heard there, and the button that asked is going away.
     focusEditor(this);
   }
@@ -7569,9 +7580,9 @@ export class DrawingCanvas extends LitElement {
       return;
     }
     // Before a pixel is laid, as there may be no memory for it.
-    const before = linkedMask(target), after = before && translateMask(before, x, y);
+    const along = movedMasks(goingWith(this.ctx.state.layers, target.layer.id), { x, y });
     this._layMove();
-    this._pushDrawHistory(force, undefined, undefined, before && after && !sameMask(before, after) ? { before, after } : undefined);
+    this._pushDrawHistory(force, undefined, undefined, along);
   }
 
   private _endGroupMove(by: Point) {

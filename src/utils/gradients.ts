@@ -41,7 +41,7 @@ export interface GradientPreset {
 }
 
 /** Places are kept to so much of the way, or one that is seen from the other end and set there would come back as another. */
-const tidy = (at: number): number => Math.round(at * 1e5) / 1e5;
+export const tidy = (at: number): number => Math.round(at * 1e5) / 1e5;
 
 const evenly = (...colours: string[]): GradientStop[] => colours.map((colour, i) => ({ at: tidy(i / (colours.length - 1)), colour, alpha: 1 }));
 
@@ -64,11 +64,11 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 /** A share, 0 to 1, or null for what is none. */
 const share = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : null);
 
-/** The stops of a list, in their order; null where there aren't as many as it takes. */
-export function normalizeStops(given: unknown): readonly GradientStop[] | null {
+/** The stops of a list, `most` at the most, in their order; null where there aren't as many as it takes. */
+export function normalizeStops(given: unknown, most = MAX_STOPS): readonly GradientStop[] | null {
   if (!Array.isArray(given)) return null;
   const stops: GradientStop[] = [];
-  for (const value of given.slice(0, MAX_STOPS)) {
+  for (const value of given.slice(0, most)) {
     const { at: place, colour: called, alpha: much } = isObject(value) ? value : {}, at = share(place);
     const colour = called === 'stroke' || called === 'fill' ? called : typeof called === 'string' ? parseHex(called) : null;
     if (at !== null && colour) stops.push({ at: tidy(at), colour, alpha: share(much) ?? 1 });

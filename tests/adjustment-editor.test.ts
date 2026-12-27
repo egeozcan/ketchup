@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdjustmentEditor } from '../src/components/adjustment-editor.ts';
+import type { ColorPicker } from '../src/components/color-picker.ts';
 import type { CurveEditor } from '../src/components/curve-editor.ts';
 import { DrawingApp } from '../src/components/drawing-app.ts';
+import type { GradientStops, StopsChangeEvent } from '../src/components/gradient-stops.ts';
 import { Mask } from '../src/engine/mask.ts';
 import type { AdjustmentLayer, Layer } from '../src/types.ts';
+import type { GradientStop } from '../src/utils/gradients.ts';
 import { makeAdjustment } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 
@@ -477,6 +480,156 @@ describe('the fields', () => {
     strip.dispatchEvent(at('pointercancel', 200, 90));
     expect(s.settings().rgb.white).toBe(41);
     expect(s.types()).toHaveLength(5);
+  });
+
+  it('of Posterise run over what looks different, and take any number of levels', async () => {
+    const s = await mounted(['posterize']), [slider, number] = s.field('Levels');
+    expect([s.settings(), slider.value, slider.max, slider.getAttribute('aria-valuetext')]).toEqual([{ levels: 4 }, '2', '20', '4']);
+    await s.set(slider, '20');
+    expect([s.settings(), number.value]).toEqual([{ levels: 255 }, '255']);
+    await s.set(slider, '13');
+    expect(s.settings()).toEqual({ levels: 24 });
+    // One in between: the slider stands before it, and goes on to the next.
+    await s.set(number, '27');
+    expect([s.settings(), slider.value, slider.getAttribute('aria-valuetext')]).toEqual([{ levels: 27 }, '13', '27']);
+    await s.set(number, '900');
+    expect([s.settings(), number.value]).toEqual([{ levels: 255 }, '255']);
+  });
+
+  it('of a threshold are a mark below the histogram of brightness, and its number', async () => {
+    const s = await mounted(['threshold']), strip = s.inEditor('.levels'), [number] = s.field('White from');
+    expect([number.value, strip.querySelectorAll('.mark').length]).toEqual(['128', 1]);
+    vi.spyOn(strip, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 255, 100));
+    // Not from anywhere.
+    strip.dispatchEvent(at('pointerdown', 60, 50));
+    expect(s.settings()).toEqual({ level: 128 });
+    strip.dispatchEvent(at('pointerdown', 130, 50));
+    strip.dispatchEvent(at('pointermove', 72, 50));
+    expect(s.settings()).toEqual({ level: 70 });
+    strip.dispatchEvent(at('pointermove', -40, 50));
+    strip.dispatchEvent(at('pointerup', -40, 50));
+    await s.settled();
+    expect([s.settings(), number.value, s.types()]).toEqual([{ level: 1 }, '1', ['stack', 'props']]);
+    await s.set(number, '200');
+    expect([s.settings(), s.types().length]).toEqual([{ level: 200 }, 3]);
+  });
+
+  it('of noise are how much, and whether in colour', async () => {
+    const s = await mounted(['noise']);
+    expect(s.settings()).toEqual({ amount: 12, colour: false });
+    await s.set(s.field('Amount')[0], '40');
+    s.inEditor<HTMLInputElement>('.check input').click();
+    await s.settled();
+    expect([s.settings(), s.types()]).toEqual([{ amount: 40, colour: true }, ['stack', 'props', 'props']]);
+    await s.click(s.inEditor('[aria-label="Reset"]'));
+    expect(s.settings()).toEqual({ amount: 12, colour: false });
+  });
+
+  describe('of a gradient map', () => {
+    const strip = (s: Mounted) => s.inEditor<GradientStops>('gradient-stops');
+    const button = (s: Mounted, label: string) => [...s.editor()!.shadowRoot!.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === label)!;
+    const colours = (s: Mounted) => s.settings().stops.map((stop: GradientStop) => `${stop.colour} ${stop.at}`);
+    /** What the strip gives, as while something is dragged on it. */
+    const change = async (s: Mounted, detail: StopsChangeEvent['detail']) => {
+      strip(s).dispatchEvent(new CustomEvent('stops-change', { detail }));
+      await s.settled();
+    };
+
+    it('are its stops, which are added, moved and taken away, each a step', async () => {
+      const s = await mounted(['gradient-map']);
+      expect(colours(s)).toEqual(['#000000 0', '#ffffff 1']);
+      expect(button(s, 'Remove this stop').getAttribute('aria-disabled')).toBe('true');
+      await s.click(button(s, 'Remove this stop'));
+      expect(s.inEditor('[role=alert]').textContent).toBe('It takes two stops.');
+      await s.click(button(s, 'Add a stop'));
+      expect([colours(s), strip(s).chosen, s.editor()!.shadowRoot!.querySelector('[role=alert]')]).toEqual([['#000000 0', '#808080 0.5', '#ffffff 1'], 1, null]);
+      await s.set(s.field('Position of the stop, in percent')[0], '30');
+      expect(colours(s)).toEqual(['#000000 0', '#808080 0.3', '#ffffff 1']);
+      await s.set(s.field('Position of the stop, in percent')[0], '100');
+      expect([colours(s), s.types()]).toEqual([['#000000 0', '#808080 1', '#ffffff 1'], ['stack', 'props', 'props', 'props']]);
+      await s.click(button(s, 'Remove this stop'));
+      expect(colours(s)).toEqual(['#000000 0', '#ffffff 1']);
+      await change(s, { stops: [{ at: 0, colour: '#000000', alpha: 1 }, { at: 0.7, colour: '#ffffff', alpha: 1 }], stop: 1, done: false });
+      expect([s.settings().stops[1].at, s.types().length]).toEqual([0.7, 5]);
+      await change(s, { stops: [{ at: 0, colour: '#000000', alpha: 1 }, { at: 0.8, colour: '#ffffff', alpha: 1 }], stop: 1, done: true });
+      expect([s.settings().stops[1].at, s.types().length]).toEqual([0.8, 6]);
+    });
+
+    it('lie on the strip as they do from dark to bright, turned round too', async () => {
+      const s = await mounted(['gradient-map']);
+      s.inEditor<HTMLInputElement>('.check input').click();
+      await s.settled();
+      expect([s.settings().reverse, strip(s).stops.map(({ colour }) => colour), strip(s).chosen]).toEqual([true, ['#ffffff', '#000000'], 1]);
+      await change(s, { stops: [{ at: 0.2, colour: '#ffffff', alpha: 1 }, { at: 1, colour: '#000000', alpha: 1 }], stop: 0, done: true });
+      expect([colours(s), strip(s).chosen, strip(s).stops[0].at]).toEqual([['#000000 0', '#ffffff 0.8'], 0, 0.2]);
+    });
+
+    it('have the picker in their place for a stop\u2019s colour, which is one step for each thing held', async () => {
+      const s = await mounted(['gradient-map']), stroke = s.app._state.strokeColor;
+      await s.click(button(s, 'Colour of the stop, #000000'));
+      const picker = s.inEditor<ColorPicker>('color-picker'), give = async (colour: string, done: boolean) => {
+        picker.dispatchEvent(new CustomEvent('colour-change', { detail: { colour, done } }));
+        await s.settled();
+      };
+      expect([picker.of, picker.given, picker.small, s.editor()!.shadowRoot!.querySelector('gradient-stops')]).toEqual(['map', '#000000', true, null]);
+      expect(s.focused()!.textContent).toBe('Back');
+      await give('#102030', false);
+      await give('#405060', false);
+      expect([picker.given, s.types()]).toEqual(['#405060', ['stack']]);
+      await give('#405060', true);
+      expect([colours(s)[0], s.types(), s.app._state.strokeColor]).toEqual(['#405060 0', ['stack', 'props'], stroke]);
+      // Escape goes back first, then closes.
+      expect(await s.key('Escape')).toBe(true);
+      expect(s.focused()!.getAttribute('aria-label')).toBe('Colour of the stop, #405060');
+      await s.key('Escape');
+      expect(s.editor()).toBeNull();
+    });
+
+    it('take a colour from the drawing, for which the box makes room, or none where that is called off', async () => {
+      const s = await mounted(['gradient-map']), pick = async () => {
+        s.inEditor('color-picker').dispatchEvent(new CustomEvent('pick-from-drawing'));
+        await s.settled();
+      };
+      await s.click(button(s, 'Colour of the stop, #000000'));
+      await pick();
+      expect([s.app.canvas.isPicking, s.editor()!.hasAttribute('picking')]).toEqual([true, true]);
+      s.app.canvas.callOffPick();
+      await s.settled();
+      expect([s.editor()!.hasAttribute('picking'), colours(s)[0]]).toEqual([false, '#000000 0']);
+      await pick();
+      vi.spyOn(s.app.canvas as any, '_sampleColor').mockReturnValue('#336699');
+      s.app.canvas._pick._take({ pixel: { x: 3, y: 3 } });
+      await s.settled();
+      expect([s.editor()!.hasAttribute('picking'), colours(s)[0], s.types()]).toEqual([false, '#336699 0', ['stack', 'props']]);
+      expect(s.app.canvas._selectionTool.message).toBe('Stop: #336699');
+    });
+  });
+
+  it('of a filter say what it works on and change that, and work it in for good', async () => {
+    const s = await mounted(), layers = () => s.app._state.layers.map((l: Layer) => `${l.clipped ? '+' : ''}${l.name}`).join(' ');
+    const button = (label: string) => [...s.editor()!.shadowRoot!.querySelectorAll('button')].find(b => b.textContent!.trim() === label)!;
+    const look = () => ['This layer', 'All below', 'Apply to layer'].map(label => button(label)).map(b => b.getAttribute('aria-pressed') ?? b.getAttribute('aria-disabled')).join(' ');
+    const says = () => s.inEditor('.scope span').textContent;
+    s.app._buildContextValue().addLayer('Figure');
+    await s.settled();
+    s.app._addAdjustment('noise');
+    await s.settled();
+    expect([layers(), look(), says()]).toEqual(['Layer 1 Figure +Noise', 'true false false', 'Works on \u201cFigure\u201d']);
+    await s.click(button('This layer'));
+    expect(s.types()).toEqual(['add-layer', 'stack']);
+    await s.click(button('All below'));
+    expect([layers(), look(), says()]).toEqual(['Layer 1 Figure Noise', 'false true true', 'Works on everything below']);
+    // What can't be used says why.
+    await s.click(button('Apply to layer'));
+    expect([s.inEditor('[role=alert]').textContent, s.types().length]).toEqual(['It works on several layers. Choose \u201cThis layer\u201d first, or merge them', 3]);
+    await s.click(button('This layer'));
+    expect([layers(), s.editor()!.shadowRoot!.querySelector('[role=alert]')]).toEqual(['Layer 1 Figure +Noise', null]);
+    await s.click(button('Apply to layer'));
+    expect([layers(), s.active().name, s.editor()]).toEqual(['Layer 1 Figure', 'Figure', null]);
+    // An adjustment has none of that.
+    s.app._addAdjustment('levels');
+    await s.settled();
+    expect(button('This layer')).toBeUndefined();
   });
 
   it('show another adjustment from the start, and not what was held of the last', async () => {

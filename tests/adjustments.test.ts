@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ADJUSTMENTS, CHANNELS, adjustmentLabel, compileAdjustment, curveOf, curveThrough, sameAdjustment, whyWithoutEffect,
-  type Adjustment, type Curve, type CurvePoint, type Tone,
+  ADJUSTMENTS, CHANNELS, MAX_MAP_STOPS, adjustmentLabel, compileAdjustment, curveOf, curveThrough, isFilter, sameAdjustment, whyWithoutEffect,
+  type Adjustment, type Curve, type CurvePoint, type GradientMap, type Tone,
 } from '../src/engine/adjustments.ts';
+import { makeAdjustment, makeLayer } from './helpers.ts';
 
 // Each kind against its formula as docs/plans/2026-12-24-layer-stack-plan.md
-// §3.2 has it, written here a second time, plainly and in floating point.
+// §3.2 has it, or docs/plans/2026-12-27-smudge-liquify-gradients-filters-plan.md
+// §5.2, written here a second time, plainly and in floating point.
 
 type Rgb = [number, number, number];
 const c = (v: number) => Math.min(1, Math.max(0, v));
@@ -13,7 +15,7 @@ const c = (v: number) => Math.min(1, Math.max(0, v));
 /** What an adjustment makes of some colours, in one go. */
 function made(type: string, settings: Adjustment['settings'], colours: readonly Rgb[]): Rgb[] {
   const bytes = Uint8ClampedArray.from(colours.flatMap((colour, i) => [...colour, i % 256]));
-  compileAdjustment({ type, settings })!(bytes);
+  compileAdjustment({ type, settings })!(bytes, { x: 0, y: 0, w: colours.length, scale: 1 });
   expect(colours.every((_, i) => bytes[i * 4 + 3] === i % 256), 'alpha').toBe(true);
   return colours.map((_, i) => [bytes[i * 4], bytes[i * 4 + 1], bytes[i * 4 + 2]]);
 }
@@ -40,21 +42,33 @@ function expectFormula(type: string, settings: Adjustment['settings'], formula: 
 const each = (f: (v: number) => number) => (rgb: Rgb): Rgb => rgb.map(f) as Rgb;
 
 describe('every kind', () => {
-  it('starts with settings that change nothing, but for Invert', () => {
-    for (const [type, { neutral, label }] of ADJUSTMENTS) {
-      if (type === 'invert') continue;
-      expect(made(type, neutral, COLOURS), label).toEqual(COLOURS);
-      expect(made(type, neutral, GREYS), label).toEqual(GREYS);
+  it('has settings that change nothing and starts with those, but for some that have none and Noise, which shows at once', () => {
+    const [none, others]: string[][] = [[], []];
+    for (const [type, { neutral, start, label }] of ADJUSTMENTS) {
+      if (neutral) {
+        expect(made(type, neutral, COLOURS), label).toEqual(COLOURS);
+        expect(made(type, neutral, GREYS), label).toEqual(GREYS);
+      }
+      if (neutral && sameAdjustment({ type, settings: start }, { type, settings: neutral })) continue;
+      (neutral ? others : none).push(type);
+      expect(made(type, start, COLOURS), label).not.toEqual(COLOURS);
     }
+    expect([none, others]).toEqual([['invert', 'posterize', 'threshold', 'gradient-map'], ['noise']]);
+  });
+
+  it('is an adjustment, but for Noise, a filter', () => {
+    expect([...ADJUSTMENTS].filter(([, { isFilter }]) => isFilter).map(([type]) => type)).toEqual(['noise']);
+    const clipped = makeAdjustment('n', { type: 'noise', settings: {} }, { clipped: true });
+    expect([clipped, makeAdjustment('i', { type: 'invert', settings: {} }), makeAdjustment('x', { type: 'mist', settings: {} }), makeLayer(4, 4)].map(isFilter)).toEqual([true, false, false, false]);
   });
 
   it('goes by sound settings, whatever was stored', () => {
-    const stray: unknown[] = [null, undefined, 7, 'x', [], {}, { brightness: 'x', contrast: NaN, hue: Infinity, red: 3, rgb: [], shadows: 'no', tint: null }];
-    for (const [type, { neutral, normalize }] of ADJUSTMENTS) {
+    const stray: unknown[] = [null, undefined, 7, 'x', [], {}, { brightness: 'x', contrast: NaN, hue: Infinity, red: 3, rgb: [], shadows: 'no', tint: null, levels: '9', level: NaN, stops: [{ at: 0 }], reverse: 1, amount: [], colour: 'red' }];
+    for (const [type, { start, neutral, normalize }] of ADJUSTMENTS) {
       // Where nothing is stored of the order it is the one there was before it could be told.
-      const unset = type === 'hue-saturation' ? { ...neutral, lightnessFirst: false } : neutral;
+      const unset = type === 'hue-saturation' ? { ...start, lightnessFirst: false } : start;
       for (const stored of stray) expect(normalize(stored)).toEqual(unset);
-      expect(normalize(JSON.parse(JSON.stringify(neutral)))).toEqual(neutral);
+      for (const settings of [start, neutral ?? start]) expect(normalize(JSON.parse(JSON.stringify(settings)))).toEqual(settings);
     }
     const sound = (type: string, stored: unknown) => ADJUSTMENTS.get(type)!.normalize(stored);
     expect(sound('brightness-contrast', { brightness: 1e9, contrast: -100.4 })).toEqual({ brightness: 100, contrast: -100 });
@@ -68,16 +82,25 @@ describe('every kind', () => {
     expect(sound('color-balance', { midtones: [10, '3', -900, 8], keepBrightness: false })).toEqual({
       shadows: [0, 0, 0], midtones: [10, 0, -100], highlights: [0, 0, 0], keepBrightness: false,
     });
+    expect([0, 1, 7.4, 900].map(levels => sound('posterize', { levels }))).toEqual([2, 2, 7, 255].map(levels => ({ levels })));
+    expect([0, 127.6, 256].map(level => sound('threshold', { level }))).toEqual([1, 128, 255].map(level => ({ level })));
+    expect([-4, 33.3, 101].map(amount => sound('noise', { amount, colour: true }))).toEqual([0, 33, 100].map(amount => ({ amount, colour: true })));
+    // Stops in their order, each with a colour of its own and all of it, as brightness has neither the drawing's two nor nothing in its place.
+    expect(sound('gradient-map', { reverse: true, stops: [
+      { at: 1, colour: '#ABCDEF', alpha: 0.2 }, { at: 0.5, colour: 'stroke', alpha: 1 }, { at: 0.123456789, colour: '#010203' }, { at: 0, colour: 'blue', alpha: 1 },
+    ] })).toEqual({ reverse: true, stops: [{ at: 0.12346, colour: '#010203', alpha: 1 }, { at: 1, colour: '#abcdef', alpha: 1 }] });
+    const many = sound('gradient-map', { stops: Array.from({ length: 400 }, () => ({ at: 0.5, colour: '#000000', alpha: 1 })) }) as GradientMap;
+    expect(many.stops).toHaveLength(MAX_MAP_STOPS);
   });
 
   it('says what it is, and whether another is the same', () => {
     expect([...ADJUSTMENTS.values()].map(({ label }) => label)).toEqual([
-      'Brightness and contrast', 'Levels', 'Curves', 'Hue and saturation', 'Colour balance', 'Invert',
+      'Brightness and contrast', 'Levels', 'Curves', 'Hue and saturation', 'Colour balance', 'Invert', 'Posterise', 'Threshold', 'Gradient map', 'Noise',
     ]);
     expect(adjustmentLabel({ type: 'curves', settings: {} })).toBe('Curves');
     expect(adjustmentLabel({ type: 'toString', settings: {} })).toBe('Unknown adjustment');
     expect(compileAdjustment({ type: 'vibrance', settings: {} })).toBeNull();
-    expect(sameAdjustment({ type: 'curves', settings: {} }, { type: 'curves', settings: ADJUSTMENTS.get('curves')!.neutral })).toBe(true);
+    expect(sameAdjustment({ type: 'curves', settings: {} }, { type: 'curves', settings: ADJUSTMENTS.get('curves')!.start })).toBe(true);
     expect(sameAdjustment({ type: 'curves', settings: {} }, { type: 'levels', settings: {} })).toBe(false);
     expect(sameAdjustment({ type: 'invert', settings: {} }, { type: 'invert', settings: { x: 1 } })).toBe(true);
     expect(sameAdjustment({ type: 'vibrance', settings: {} }, { type: 'vibrance', settings: {} })).toBe(false);
@@ -88,6 +111,9 @@ describe('every kind', () => {
     expect(adjustmentLabel(vibrance)).toBe('Vibrance, from Photoshop');
     expect(whyWithoutEffect(vibrance)).toContain('Ketchup has no such adjustment');
     expect(compileAdjustment(vibrance)).toBeNull();
+    // One that an older build kept, or that can't be shown: there is such an adjustment by now.
+    expect(adjustmentLabel({ type: 'psd:post', settings: {} })).toBe('Posterise, from Photoshop');
+    expect(whyWithoutEffect({ type: 'psd:post', settings: {} })).toContain('couldn’t be read');
     for (const type of ['psd:levl', 'psd:', 'vibA', 'mist']) {
       expect(adjustmentLabel({ type, settings: {} })).toBe('Unknown adjustment');
       expect(whyWithoutEffect({ type, settings: {} })).toContain('newer Ketchup');
@@ -177,7 +203,7 @@ describe('curves', () => {
     expect(curveOf([[200, 10], [3, 4], [200, 20], [-5, 300], ['x', 3], [7], null])).toEqual([[0, 255], [3, 4], [200, 20]]);
     expect(curveOf([[9, 9]])).toEqual([[0, 0], [255, 255]]);
     expect(curveOf(Array.from({ length: 40 }, (_, i) => [i, i]))).toHaveLength(16);
-    for (const channel of CHANNELS) expect(ADJUSTMENTS.get('curves')!.neutral[channel]).toEqual([[0, 0], [255, 255]]);
+    for (const channel of CHANNELS) expect(ADJUSTMENTS.get('curves')!.start[channel]).toEqual([[0, 0], [255, 255]]);
   });
 });
 
@@ -219,7 +245,7 @@ describe('hue and saturation', () => {
   });
 
   it('are of the new order as they start, which counts for nothing until there is lightness', () => {
-    const type = 'hue-saturation', { neutral } = ADJUSTMENTS.get(type)!, same = (a: object, b: object) => sameAdjustment({ type, settings: { ...a } }, { type, settings: { ...b } });
+    const type = 'hue-saturation', neutral = ADJUSTMENTS.get(type)!.neutral!, same = (a: object, b: object) => sameAdjustment({ type, settings: { ...a } }, { type, settings: { ...b } });
     expect(neutral).toMatchObject({ lightnessFirst: true });
     expect(same({}, neutral)).toBe(true);
     expect(same({ saturation: 20, tint: { lightness: 9 } }, { ...neutral, saturation: 20, tint: { lightness: 9 } })).toBe(true);
@@ -271,4 +297,114 @@ describe('colour balance', () => {
 
 it('Invert turns every value over', () => {
   expectFormula('invert', {}, each(v => 1 - v));
+});
+
+/** By the weights of the blend modes, to a whole number, half of one up. */
+const brightnessOf = ([r, g, b]: Rgb) => Math.floor((30 * r + 59 * g + 11 * b) / 100 + 0.5);
+
+describe('posterise', () => {
+  it.each([2, 3, 4, 7, 100, 254, 255])('leaves %i values of each channel, as many levels to each and evenly from black to white', levels => {
+    const some = made('posterize', { levels }, GREYS).map(([r]) => r), values = [...new Set(some)];
+    expect(values).toEqual(Array.from({ length: levels }, (_, i) => Math.round(i * 255 / (levels - 1))));
+    const counts = values.map(value => some.filter(other => other === value).length);
+    expect(Math.max(...counts) - Math.min(...counts)).toBeLessThanOrEqual(1);
+    // Each channel by itself.
+    expect(made('posterize', { levels }, COLOURS)).toEqual(COLOURS.map(colour => colour.map(v => some[v])));
+  });
+});
+
+describe('threshold', () => {
+  it.each([1, 2, 128, 255])('makes white of what is at least as bright as %i, and black of the rest', level => {
+    expect(made('threshold', { level }, GREYS).map(([r]) => r)).toEqual(GREYS.map(([v]) => (v >= level ? 255 : 0)));
+    expect(made('threshold', { level }, COLOURS)).toEqual(COLOURS.map(colour => Array(3).fill(brightnessOf(colour) >= level ? 255 : 0)));
+  });
+});
+
+describe('gradient map', () => {
+  const stops = [{ at: 0.2, colour: '#102030', alpha: 1 }, { at: 0.5, colour: '#ff0000', alpha: 1 }, { at: 0.5, colour: '#00ff00', alpha: 1 }, { at: 1, colour: '#0080fe', alpha: 1 }];
+  const wanted = (v: number): Rgb => {
+    if (v < 0.2) return [16, 32, 48];
+    if (v < 0.5) return [16, 32, 48].map((from, i) => from + ([255, 0, 0][i] - from) * (v - 0.2) / 0.3) as Rgb;
+    return [0, 255, 0].map((from, i) => from + ([0, 128, 254][i] - from) * (v - 0.5) / 0.5) as Rgb;
+  };
+
+  it('gives each brightness its colour between the stops, that of the second where two are in one place', () => {
+    const near = (settings: object, colours: readonly Rgb[], by: (v: number) => Rgb) => made('gradient-map', { ...settings }, colours).forEach((rgb, i) => {
+      const colour = by(brightnessOf(colours[i]) / 255);
+      rgb.forEach((v, k) => expect(Math.abs(v - colour[k]), `${colours[i]} became ${rgb}, not ${colour}`).toBeLessThanOrEqual(0.5 + 1e-3));
+    });
+    near({ stops }, GREYS, wanted);
+    near({ stops }, COLOURS.slice(0, 3000), wanted);
+    near({ stops, reverse: true }, GREYS, v => (v === 0.5 ? wanted(0.499999) : wanted(1 - v)));
+  });
+
+  it('makes greys of everything as it starts, and negatives of those reversed', () => {
+    expect(made('gradient-map', {}, GREYS)).toEqual(GREYS);
+    expect(made('gradient-map', { reverse: true }, GREYS)).toEqual(GREYS.map(([v]) => [255 - v, 255 - v, 255 - v]));
+    expect(made('gradient-map', {}, COLOURS)).toEqual(COLOURS.map(colour => Array(3).fill(brightnessOf(colour))));
+  });
+});
+
+describe('noise', () => {
+  /** What it makes of mid-grey, opaque. */
+  const grain = (settings: object, at: { x: number; y: number; w: number; h: number; scale?: number }) => {
+    const bytes = new Uint8ClampedArray(at.w * at.h * 4).fill(128);
+    compileAdjustment({ type: 'noise', settings: { ...settings } })!(bytes, { scale: 1, ...at });
+    return Array.from({ length: at.w * at.h }, (_, i): Rgb => [bytes[i * 4], bytes[i * 4 + 1], bytes[i * 4 + 2]]);
+  };
+
+  // What is drawn with it looks as it did for good: these may never change.
+  it('is the very same in every build', () => {
+    const row = (settings: object, x: number, y: number) => grain(settings, { x, y, w: 8, h: 1 });
+    expect({
+      grey: [row({ amount: 100 }, 0, 0), row({ amount: 100 }, 4090, 4000)].map(rgbs => rgbs.map(([r]) => r)),
+      colour: [row({ amount: 100, colour: true }, 0, 0), row({ amount: 30, colour: true }, 700, 123)],
+    }).toEqual({
+      grey: [[0, 106, 40, 121, 61, 152, 151, 144], [203, 177, 112, 98, 120, 90, 159, 198]],
+      colour: [
+        [[0, 97, 144], [106, 153, 204], [40, 142, 194], [121, 125, 116], [61, 150, 206], [152, 83, 40], [151, 199, 141], [144, 86, 195]],
+        [[121, 116, 136], [161, 131, 119], [146, 147, 122], [132, 158, 136], [123, 138, 133], [137, 147, 157], [99, 110, 117], [145, 100, 145]],
+      ],
+    });
+  });
+
+  it('is the same however a page is cut, and another at each pixel', () => {
+    const whole = grain({ amount: 50, colour: true }, { x: 0, y: 0, w: 64, h: 48 });
+    for (const part of [{ x: 5, y: 7, w: 20, h: 11 }, { x: 63, y: 0, w: 1, h: 48 }, { x: 0, y: 47, w: 64, h: 1 }]) {
+      expect(grain({ amount: 50, colour: true }, part)).toEqual(Array.from({ length: part.w * part.h }, (_, i) => (
+        whole[(part.y + Math.floor(i / part.w)) * 64 + part.x + i % part.w])));
+    }
+  });
+
+  it('is as strong as it is set, evenly spread, without a pattern, and as strong in every channel', () => {
+    const side = 256, amount = 40, of = (settings: object, scale = 1) => grain(settings, { x: 900, y: 3000, w: side, h: side, scale });
+    const meanOf = (values: readonly number[]) => values.reduce((sum, v) => sum + v, 0) / values.length;
+    const spread = (values: readonly number[]) => Math.sqrt(meanOf(values.map(v => (v - 128) ** 2)));
+    const rgbs = of({ amount, colour: true }), channels = [0, 1, 2].map(k => rgbs.map(rgb => rgb[k] - 128));
+    // A triangle from -s to s spreads by s/√6.
+    for (const channel of channels) {
+      expect(Math.abs(meanOf(channel))).toBeLessThan(0.5);
+      expect(spread(channel.map(v => v + 128))).toBeCloseTo(1.28 * amount / Math.sqrt(6), 0);
+    }
+    const together = (a: readonly number[], b: readonly number[]) => meanOf(a.map((v, i) => v * b[i])) / meanOf(a.map(v => v * v));
+    for (const [i, k] of [[0, 1], [0, 2], [1, 2]]) expect(Math.abs(together(channels[i], channels[k]))).toBeLessThan(0.02);
+    for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [-1, 1], [2, 0], [0, 2], [7, 0], [0, 16]]) {
+      const pairs = channels[0].flatMap((v, i) => {
+        const x = i % side + dx, y = Math.floor(i / side) + dy;
+        return x >= 0 && x < side && y < side ? [[v, channels[0][y * side + x]]] : [];
+      });
+      expect(Math.abs(together(pairs.map(([v]) => v), pairs.map(([, v]) => v))), `${dx}, ${dy}`).toBeLessThan(0.02);
+    }
+    const grey = of({ amount });
+    expect(grey.every(([r, g, b]) => r === g && g === b)).toBe(true);
+    // Of the mean of so many pixels there is as much less: that of 4 has half.
+    expect(spread(of({ amount }, 0.5).map(([r]) => r))).toBeCloseTo(spread(grey.map(([r]) => r)) / 2, 0);
+  });
+
+  it('counts as the same without any, whatever colour that would have', () => {
+    const same = (a: object, b: object) => sameAdjustment({ type: 'noise', settings: { ...a } }, { type: 'noise', settings: { ...b } });
+    expect(same({ amount: 0, colour: true }, { amount: 0 })).toBe(true);
+    expect(same({ amount: 1, colour: true }, { amount: 1 })).toBe(false);
+    expect(same({}, { amount: 12, colour: false })).toBe(true);
+  });
 });

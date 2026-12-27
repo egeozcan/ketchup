@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { LayerCommand } from '../src/components/layer-commands.ts';
-import { ADJUSTMENTS } from '../src/engine/adjustments.ts';
+import { ADJUSTMENTS, isFilter } from '../src/engine/adjustments.ts';
 import { GRADIENT_KINDS } from '../src/engine/gradient.ts';
-import { isShown, itemOf, stackTree } from '../src/engine/layer-tree.ts';
+import { baseOf, isShown, itemOf, stackTree } from '../src/engine/layer-tree.ts';
 import { newLayerMask } from '../src/engine/layer-mask.ts';
 import { Mask } from '../src/engine/mask.ts';
 import { ellipsePoints, rasterise } from '../src/engine/mask-ops.ts';
@@ -42,7 +42,7 @@ afterEach(() => {
 
 const MODES: BlendMode[] = ['normal', 'multiply', 'screen', 'overlay', 'difference', 'luminosity'];
 const COMMANDS: LayerCommand[] = [
-  'add', 'duplicate', 'delete', 'group', 'ungroup', 'clip', 'merge', 'merge-visible', 'flatten',
+  'add', 'duplicate', 'delete', 'group', 'ungroup', 'clip', 'merge', 'merge-visible', 'flatten', 'apply-filter',
   'add-mask', 'add-hiding-mask', 'switch-mask', 'toggle-mask', 'show-mask', 'invert-mask', 'link-mask', 'apply-mask', 'delete-mask',
 ];
 
@@ -91,7 +91,7 @@ async function recorded(s: Session) {
 
 it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
   switchRecording(true);
-  const s = await stackEditor('paper a+b g[c+d h[e]] adj f', { active: 'c', tool: 'pencil', change: {
+  const s = await stackEditor('paper a+noise1+b g[c+d+noise2 h[e]]+noise3 adj f', { active: 'c', tool: 'pencil', change: {
     paper: { name: 'Paper' }, b: { blendMode: 'multiply' }, h: { blendMode: 'normal', opacity: 0.6 },
     c: { mask: { ...newLayerMask(W, H, null, true), mask: rasterise(W, H, ellipsePoints({ x: 10, y: 5, w: 70, h: 60 }), true) } } as Partial<Layer>,
   } });
@@ -105,7 +105,14 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
   const longs = new Rng(seed + 200), problems: unknown[] = [];
   let waited = 0;
   const layers = () => s.app._state.layers as Layer[], any = () => pick(layers()).id, size = () => [s.app._state.documentWidth, s.app._state.documentHeight];
-  const some = () => [...new Set(Array.from({ length: 1 + int(3) }, any))];
+  /** Those that a step was for, and whether it was one that puts back what was. */
+  const chosen = new Set<string>();
+  let goesBack = false;
+  const some = () => {
+    const ids = [...new Set(Array.from({ length: 1 + int(3) }, any))];
+    for (const id of ids) chosen.add(id);
+    return ids;
+  };
   const place = (): [number, number] => [int(size()[0]), int(size()[1])];
   const drag = (tool: ToolType, by = 30) => {
     s.tool(tool);
@@ -183,10 +190,19 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
     lock: () => { const { id, alphaLocked } = pick(layers().filter(isPixelLayer)); s.ctx().setLayerAlphaLocked(id, !alphaLocked); },
     name: () => s.ctx().renameLayer(any(), `Name ${int(100)}`),
     adjustment: () => s.ctx().addAdjustment(pick([...ADJUSTMENTS.keys()])),
+    filter: () => s.ctx().addAdjustment(pick([...ADJUSTMENTS.keys()].filter(type => ADJUSTMENTS.get(type)!.isFilter))),
+    scope: () => {
+      const filters = layers().filter(isFilter);
+      if (!filters.length) return;
+      const { id } = pick(filters);
+      chosen.add(id);
+      s.ctx().setActiveLayer(id);
+      s.ctx().layerCommand(pick(['clip', 'clip', 'apply-filter']));
+    },
     adjust: () => {
       const adjustments = layers().filter(layer => layer.kind === 'adjustment');
       if (!adjustments.length) return;
-      const { id } = pick(adjustments), set = () => ({ brightness: int(200) - 100, hue: int(360) - 180, rgb: [[0, int(100)], [255, 255 - int(100)]] });
+      const { id } = pick(adjustments), set = () => ({ brightness: int(200) - 100, hue: int(360) - 180, rgb: [[0, int(100)], [255, 255 - int(100)]], levels: 2 + int(9), level: 1 + int(255), amount: int(60), reverse: int(2) > 0 });
       s.ctx().setAdjustment(id, set(), false);
       s.ctx().setAdjustment(id, set(), true);
     },
@@ -223,17 +239,21 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
       s.canvas.commitCrop();
     },
     clear: () => s.ctx().clearCanvas(int(4) === 0),
-    undo: () => { for (let i = int(4); i >= 0; i--) s.canvas.undo(); },
-    redo: () => { for (let i = int(3); i >= 0; i--) s.canvas.redo(); },
+    undo: () => { goesBack = true; for (let i = int(4); i >= 0; i--) s.canvas.undo(); },
+    redo: () => { goesBack = true; for (let i = int(3); i >= 0; i--) s.canvas.redo(); },
   };
-  const often = [...Object.keys(does), 'make', 'make', 'order', 'order', 'stroke', 'stroke', 'stroke', 'smudge', 'smudge', 'liquify', 'liquify', 'gradient', 'gradient', 'choose', 'chooseMask', 'move', 'transform', 'adjust', 'opacity'];
+  const often = [...Object.keys(does), 'make', 'make', 'order', 'order', 'stroke', 'stroke', 'stroke', 'smudge', 'smudge', 'liquify', 'liquify', 'gradient', 'gradient', 'choose', 'chooseMask', 'move', 'transform', 'adjust', 'opacity', 'filter', 'filter', 'scope'];
   const done: string[] = [], unseen: string[] = [];
-  let sameAgain = 0;
+  /** What each filter is for that is for one layer alone. */
+  const forOne = () => new Map(layers().filter(isFilter).flatMap(({ id }) => (baseOf(layers(), id) ? [[id, baseOf(layers(), id)!.id]] : [])));
+  let sameAgain = 0, held = 0;
   s.app._state = { ...s.app._state, useFill: true };
 
-  for (let i = 1; i <= 60; i++) {
-    const what = pick(often);
+  for (let i = 1; i <= 72; i++) {
+    const what = pick(often), filters = forOne();
     done.push(what);
+    chosen.clear();
+    goesBack = false;
     try {
       // (A change of size brings the document into view, later than here.)
       Object.assign(s.c, { _zoom: 1, _panX: 0, _panY: 0 });
@@ -247,6 +267,12 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
       s.c._composite(false);
       for (const { id } of layers()) expect(itemOf(layers(), id), id).not.toBeNull();
       expect(apart(picture(s), madeAnew(s))).toBe(0);
+      // Whatever is done to others, a filter stays with its layer or goes with that.
+      if (!goesBack) for (const [id, of] of filters) {
+        if (chosen.has(id)) continue;
+        expect([id, forOne().get(id)]).toEqual([id, itemOf(layers(), of) && itemOf(layers(), id) && of]);
+        held++;
+      }
       if (isTime()) await recorded(s);
       const tape = recorderOf(s)._waits || isPartWay(s) ? null : await taped(s), was = thereAndBack(s);
       // Redo gives the recording back what Undo took off it.
@@ -300,6 +326,7 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
   expect(s.canvas.getHistory().length).toBeGreaterThan(20);
   expect(new Set(unseen).size).toBeGreaterThan(2);
   expect(sameAgain).toBeGreaterThan(20);
+  expect(held).toBeGreaterThan(5);
   expect(waited).toBeGreaterThanOrEqual(5);
   s.canvas.disconnectedCallback();
 }, 60_000);

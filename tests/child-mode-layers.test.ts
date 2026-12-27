@@ -129,6 +129,12 @@ describe('a press with a painting tool', () => {
       ['mask', () => ctx().layerCommand('invert-mask', [group])],
       ['stack', () => ctx().layerCommand('ungroup', [group])],
       ['stack', () => ctx().addAdjustment('invert')],
+      ['stack', () => ctx().addAdjustment('threshold')],
+      // A filter: for the layer it is added on, then for all below, and worked into the one it is on again.
+      ['stack', () => { ctx().setActiveLayer('c'); ctx().addAdjustment('noise'); }],
+      ['props', () => ctx().layerCommand('clip')],
+      ['props', () => ctx().layerCommand('clip')],
+      ['stack', () => ctx().layerCommand('apply-filter')],
     ];
     for (const [type, change] of changes) {
       const at = s.canvas.getHistoryIndex();

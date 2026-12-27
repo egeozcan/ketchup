@@ -22,7 +22,8 @@ export interface SmallLayers {
  * more of each layer (384 MB for all of them on an iPad).
  */
 const sourceOf = ({ images, width, height }: SmallLayers): StackSource => ({
-  width, height,
+  // (They are single pixels of the page's, not averages, so nothing on them is weaker.)
+  width, height, scale: 1,
   pixels({ id, canvas }, rect) {
     const image = images.get(id), { x, y, w, h } = rect;
     if (!image) return { image: canvas, x, y };

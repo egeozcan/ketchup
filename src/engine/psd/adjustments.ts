@@ -1,14 +1,17 @@
 // Photoshop's adjustments as those that Ketchup has. Most work on the very
 // numbers of the file, so where its colours are converted, theirs have to be.
 
+import { hexOf } from '../../utils/colour.js';
+import { tidy, type GradientStop } from '../../utils/gradients.js';
 import {
-  MAX_CURVE_POINTS, PSD_ONLY, PSD_TYPE, adjustmentLabel, compileAdjustment, curveThrough,
+  MAX_CURVE_POINTS, MAX_MAP_STOPS, PSD_ONLY, PSD_TYPE, adjustmentLabel, brightnessOf, compileAdjustment, curveThrough,
   type Adjustment, type Channel, type Curve, type CurvePoint, type Curves, type Hsl, type Levels, type LevelsRange,
 } from '../adjustments.js';
+import { colourOf16, type Rgb } from '../adobe/colours.js';
 import { getBool, getNumber, getString, readDescriptorBody, type DescObject } from '../adobe/descriptor.js';
 import { AdobeParseError } from '../adobe/errors.js';
 import { ByteReader } from '../adobe/reader.js';
-import type { FileColours } from './colour.js';
+import { levelOf, type FileColours } from './colour.js';
 import { PSD_LIMITS } from './limits.js';
 import type { NoteKind } from './notes.js';
 import type { PsdRecord } from './read.js';
@@ -17,7 +20,7 @@ type Blocks = PsdRecord['blocks'];
 type Say = (kind: NoteKind, detail?: string) => void;
 
 /** In the order in which they are looked for. */
-const KINDS: readonly string[] = ['CgEd', 'brit', 'levl', 'curv', 'expA', 'hue2', 'hue ', 'blnc', 'nvrt', ...PSD_ONLY.keys()];
+const KINDS: readonly string[] = ['CgEd', 'brit', 'levl', 'curv', 'expA', 'hue2', 'hue ', 'blnc', 'nvrt', 'post', 'thrs', 'grdm', ...PSD_ONLY.keys()];
 
 /** The key of the block that makes a layer an adjustment, if it is one. */
 export function adjustmentKey(blocks: Blocks): string | undefined {
@@ -31,21 +34,24 @@ export function adjustmentKey(blocks: Blocks): string | undefined {
  * that can't be kept. Throws an AdobeParseError if it is damaged.
  */
 export function readAdjustment(key: string, blocks: Blocks, colours: FileColours, say: Say): Adjustment | null {
-  const block = blocks.get(key), { space, curves, isLinear } = colours;
-  const only = PSD_ONLY.get(key);
-  if (only !== undefined) {
+  const block = blocks.get(key), { space, curves, isLinear } = colours, reader = READERS[key];
+  if (reader && !block) throw new AdobeParseError('The settings of an adjustment are too large.');
+  const read = reader?.(new ByteReader(block!), blocks, colours, say) ?? null;
+  if (!read) {
     // Of a file for print its numbers are for inks, which one of ours hasn't.
     const isKept = !!block && block.length <= PSD_LIMITS.maxKeptBlockBytes && space !== 'print';
-    say(isKept ? 'noSuch' : 'noSuchKept', only);
+    say(isKept ? 'noSuch' : 'noSuchKept', reader ? 'Gradient map of noise' : PSD_ONLY.get(key));
     return isKept ? { type: PSD_TYPE + key, settings: { block: inBase64(block) } } : null;
   }
-  if (!block) throw new AdobeParseError('The settings of an adjustment are too large.');
-  const read = READERS[key](new ByteReader(block), blocks, colours, say), label = labelOf(key, read);
+  const label = labelOf(key, read);
+  if (!isLinear && colours.most > 255 && (read.type === 'posterize' || read.type === 'threshold')) say('steps');
   if (space === 'print') say('nearFor', `${label}\nprint colours`);
   else if (isLinear) say('nearFor', `${label}\n32 bits`);
   else if (curves && space === 'grey') {
-    say('asCurves');
-    return throughProfile(read, colours);
+    const converted = throughProfile(read, colours);
+    if (converted.type === 'curves') say('asCurves');
+    else if (converted.type !== read.type) say('asMap');
+    return converted;
   } else if (curves) say('nearFor', `${label}\n${curves.name || 'another colour profile'}`);
   return read;
 }
@@ -61,7 +67,10 @@ function inBase64(bytes: Uint8Array): string {
 
 // ── One by one ────────────────────────────────────────────
 
-const READERS: Readonly<Record<string, (r: ByteReader, blocks: Blocks, colours: FileColours, say: Say) => Adjustment>> = {
+/** What a block says; null for what Ketchup hasn't after all. */
+type Reader = (r: ByteReader, blocks: Blocks, colours: FileColours, say: Say) => Adjustment | null;
+
+const READERS: Readonly<Partial<Record<string, Reader>>> = {
   levl: (r, blocks, { space }) => {
     const settings = readLevels(r, space === 'grey'), ours = ownBrightness(blocks.get('CgEd'));
     return ours && isSameLevels(brightnessAsLevels(ours.brightness, ours.contrast), settings)
@@ -91,6 +100,9 @@ const READERS: Readonly<Record<string, (r: ByteReader, blocks: Blocks, colours: 
     say('balance');
     return { type: 'color-balance', settings: { shadows, midtones, highlights, keepBrightness: r.u8() !== 0 } };
   },
+  post: r => ({ type: 'posterize', settings: { levels: within(r.u16(), 2, 255) } }),
+  thrs: r => ({ type: 'threshold', settings: { level: within(r.u16(), 1, 255) } }),
+  grdm: readGradientMap,
 };
 
 const within = (v: number, min: number, max: number) => (v > min ? Math.min(v, max) : min);
@@ -172,6 +184,54 @@ function readHue(r: ByteReader, _blocks: Blocks, _colours: FileColours, say: Say
     type: 'hue-saturation',
     settings: { ...all, colorize, tint: { hue: around > 180 ? around - 360 : around, ...tint }, lightnessFirst: true },
   };
+}
+
+// ── Gradient maps ─────────────────────────────────────────
+
+/** In which places are written, and how smooth one is. */
+const WHOLE = 4096;
+
+function readGradientMap(r: ByteReader, _blocks: Blocks, colours: FileColours, say: Say): Adjustment | null {
+  const { curves, isLinear, space } = colours;
+  r.skip(2);
+  const reverse = r.u8() !== 0;
+  r.skip(1);
+  // Newer ones say here how their colours mix. Older ones go on with the length of a name, which begins with a zero.
+  const mixes = r.peekFourCC().startsWith('\0') ? 'Gcls' : r.fourCC();
+  r.skip(r.u32() * 2);
+  const count = r.u16();
+  r.need(count * 20);
+  const given = Array.from({ length: count }, () => {
+    const at = within(r.u32() / WHOLE, 0, 1), middle = within(r.u32() / 100, 0, 1), rgb = stopColour(r.u16(), [r.u16(), r.u16(), r.u16(), r.u16()], colours);
+    r.skip(2);
+    return { at, middle, rgb };
+  }).sort((a, b) => a.at - b.at);
+  if (!given.length) throw new AdobeParseError('A gradient has no colours.');
+  r.skip(r.u16() * 10 + 2);
+  const smoothness = r.u16();
+  r.skip(2);
+  // One of noise is made by the way, of numbers that Photoshop draws.
+  if (r.u16() !== 0) return null;
+  const isOwn = !curves && !isLinear && space !== 'print';
+  if (isOwn && mixes !== 'Gcls') say('near', 'Gradient map');
+  else if (isOwn && smoothness) say('smooth');
+  const stops = given.flatMap(({ at, middle, rgb }, i) => {
+    const before = given[i - 1];
+    // Half of the way from the colour before it is done there, wherever that is.
+    const half = before && middle !== 0.5 ? [stopOf(before.at + (at - before.at) * middle, before.rgb.map((v, c) => (v + rgb[c]) / 2))] : [];
+    return [...half, stopOf(at, rgb)];
+  });
+  return { type: 'gradient-map', settings: { stops: stops.length > 1 ? stops : [...stops, ...stops], reverse } };
+}
+
+const stopOf = (at: number, rgb: readonly number[]): GradientStop => ({ at: tidy(at), colour: hexOf(...rgb.map(v => Math.round(v)) as Rgb), alpha: 1 });
+
+/** The colour of a stop, 0 to 255: as the app has it, but in a file of greys with a profile, whose adjustments are converted as a whole, by the file's own numbers. */
+function stopColour(space: number, numbers: readonly number[], colours: FileColours): Rgb {
+  const { rgb, isOwn } = colourOf16(space, numbers) ?? { rgb: [0, 0, 0], isOwn: true };
+  if (colours.space !== 'grey') return isOwn ? colours.colour(rgb) : rgb.map(levelOf) as Rgb;
+  const grey = brightnessOf(...rgb.map(v => v * 255) as Rgb) / 255;
+  return colours.curves ? Array(3).fill(levelOf(grey)) as Rgb : colours.colour([grey]);
 }
 
 // ── Brightness and contrast ───────────────────────────────
@@ -256,26 +316,43 @@ function between(xs: ArrayLike<number>, ys: ArrayLike<number>, x: number): numbe
 
 // ── Curves for what has none ──────────────────────────────
 
-/** A curve that does what a table of 256 levels does, as nearly as one of 16 points can: from both ends on, each next is set where it is furthest off. */
-export function fitted(table: Float64Array): Curve {
+/** A curve that does what a table of 256 levels does, as nearly as one of 16 points can. */
+export const fitted = (table: Float64Array): Curve => fittedBy(table, MAX_CURVE_POINTS, curveThrough);
+
+/** Points that have a table's levels between them: from both ends on, each next is set where it is furthest off, until none is by more than one. */
+function fittedBy(table: Float64Array, points: number, between: (curve: Curve) => (x: number) => number): Curve {
   const at = (x: number): CurvePoint => [x, Math.round(table[x])], inputs = [0, 255];
   let best: Curve = STRAIGHT, least = Infinity;
   for (;;) {
-    const curve = inputs.map(at), through = curveThrough(curve), off = Array.from(table, (v, x) => Math.abs(through(x) - v)), most = Math.max(...off);
+    const curve = inputs.map(at), through = between(curve), off = Array.from(table, (v, x) => Math.abs(through(x) - v)), most = Math.max(...off);
     if (most < least) [best, least] = [curve, most];
-    if (inputs.length === MAX_CURVE_POINTS || most <= 1) return best;
+    if (inputs.length === points || most <= 1) return best;
     for (const x of inputs) off[x] = 0;
     inputs.push(off.indexOf(Math.max(...off)));
     inputs.sort((a, b) => a - b);
   }
 }
 
-/** For greys that were converted from a profile: back to the file's own number, there what the adjustment does, and forth again. */
+/**
+ * For greys that were converted from a profile: back to the file's own number,
+ * there what the adjustment does, and forth again. What has steps can't be a
+ * curve: it is a threshold still, or a gradient map.
+ */
 function throughProfile(adjustment: Adjustment, colours: FileColours): Adjustment {
   const greys = new Uint8ClampedArray(256 * 4), levels = Float64Array.from({ length: 256 }, (_, v) => v);
   for (let v = 0; v < 256; v++) greys.fill(v, v * 4, v * 4 + 4);
-  compileAdjustment(adjustment)?.(greys);
-  const forth = Float64Array.from(levels, v => colours.exact(v / 255) * 255), changed = Float64Array.from(levels, v => greys[v * 4]);
-  const table = Float64Array.from(levels, v => between(levels, forth, between(levels, changed, between(forth, levels, v))));
-  return { type: 'curves', settings: { ...NO_CURVES, rgb: fitted(table) } };
+  compileAdjustment(adjustment)?.(greys, { x: 0, y: 0, w: 256, scale: 1 });
+  const forth = Float64Array.from(levels, v => colours.exact(v / 255) * 255), back = Float64Array.from(levels, v => between(forth, levels, v));
+  const changed = Float64Array.from(levels, v => greys[v * 4]);
+  if (!STEPPED.has(adjustment.type)) {
+    return { type: 'curves', settings: { ...NO_CURVES, rgb: fitted(Float64Array.from(levels, v => between(levels, forth, between(levels, changed, back[v])))) } };
+  }
+  const table = Float64Array.from(levels, v => forth[changed[Math.round(back[v])]]), first = table.findIndex(v => v > 127);
+  if (adjustment.type === 'threshold') return { type: 'threshold', settings: { level: first < 0 ? 255 : Math.max(1, first) } };
+  const lined = fittedBy(table, MAX_MAP_STOPS, curve => {
+    const xs = curve.map(([x]) => x), ys = curve.map(([, y]) => y);
+    return x => between(xs, ys, x);
+  });
+  return { type: 'gradient-map', settings: { stops: lined.map(([x, y]) => stopOf(x / 255, [y, y, y])), reverse: false } };
 }
+const STEPPED = new Set(['posterize', 'threshold', 'gradient-map']);

@@ -68,7 +68,7 @@ interface LayerBase {
   opacity: number;
   /** The group it is in; absent at the top level. */
   parent?: string;
-  /** Shows only where the layer below it, or the one that is clipped to in turn, has pixels (`baseOf`). */
+  /** Shows only where the layer below it, or the one that is clipped to in turn, has pixels; a filter is for the one directly below it alone (`baseOf`). */
   clipped?: boolean;
   mask?: LayerMask;
 }

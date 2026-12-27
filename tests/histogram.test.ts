@@ -15,6 +15,13 @@ describe('a histogram', () => {
     expect(made.rgb[200]).toBe(0);
   });
 
+  it('counts brightness by the weights that Threshold and Gradient map go by', () => {
+    const made = histogramOf(new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 51, 9, 9, 9, 255]));
+    expect([made.brightness[77], made.brightness[150], made.brightness[9]]).toEqual([1, 1, 1]);
+    expect(made.brightness[28]).toBeCloseTo(0.2);
+    expect(made.brightness.reduce((sum, v) => sum + v)).toBeCloseTo(3.2);
+  });
+
   it('is drawn as high as the box, by the square root', () => {
     const path = histogramPath(counts({ 60: 400, 90: 100 }));
     expect([height(path, 60), height(path, 90), height(path, 91)]).toEqual([100, 50, 0]);

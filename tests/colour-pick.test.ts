@@ -44,6 +44,25 @@ async function editor(tool: ToolType = 'pencil') {
 }
 
 describe('the next press on the canvas', () => {
+  it('gives a colour that is for neither to whoever asked, once, or nothing where it is called off', async () => {
+    const s = await editor(), told: (string | null)[] = [], ask = () => s.ctx().pickFromDrawing('map', (colour: string | null) => told.push(colour));
+    ask();
+    s.send('Down', 20, 20);
+    s.send('Up', 20, 20);
+    expect([told, s.colours(), s.says()[0]]).toEqual([['#c80a14'], ['#000000', '#ff0000'], 'Stop: #c80a14']);
+    ask();
+    s.canvas.callOffPick();
+    expect(told).toEqual(['#c80a14', null]);
+    // Another that asks takes its place, and where none can be picked it is over at once.
+    ask();
+    s.pick('fill');
+    expect(told).toEqual(['#c80a14', null, null]);
+    s.canvas.callOffPick();
+    s.app._state = { ...s.app._state, childMode: true };
+    ask();
+    expect(told).toHaveLength(4);
+  });
+
   it.each([['stroke', 0], ['fill', 1]] as const)('gives the %s the colour that lies where it is let go of, and changes nothing else', async (of, i) => {
     const s = await editor(), before = s.rest();
     s.pick(of);

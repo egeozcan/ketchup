@@ -1,3 +1,7 @@
+import type { Layer, LayerSnapshot } from '../types.js';
+import { rgbOf } from '../utils/colour.js';
+import { normalizeStops, stopsAlong, type GradientStop } from '../utils/gradients.js';
+
 /**
  * What an adjustment layer does to the colours below it. The settings are
  * replaced, never written to: what is worked out from them is kept by them.
@@ -10,13 +14,19 @@ export interface Adjustment {
 }
 
 export type Settings = Adjustment['settings'];
+/** Which pixels some bytes are: of rows of `w`, the first at (x, y) of a picture that is the page at `scale`. */
+export interface PixelsAt { x: number; y: number; w: number; scale: number }
 /** Changes the colours of straight RGBA in place, and leaves its alpha alone. */
-type Run = (rgba: Uint8ClampedArray) => void;
+export type Run = (rgba: Uint8ClampedArray, at: PixelsAt) => void;
 
 export interface AdjustmentKind {
   label: string;
-  /** The settings that change nothing, with which a new one starts and to which one is reset. (Invert has none, and always does the same.) */
-  neutral: Settings;
+  /** Listed as a filter, not as an adjustment, and when added for the active layer alone: clipped, it is for the one directly below it (`StackDraft`). */
+  isFilter: boolean;
+  /** What a new one has, and one that is reset. */
+  start: Settings;
+  /** The settings that change nothing; null where a kind has none, as Invert. */
+  neutral: Settings | null;
   /** Settings to go by, whatever was stored: only these are given to the other two. */
   normalize(stored: unknown): Settings;
   /** The same settings for all that do the same, where there are others that do. */
@@ -59,6 +69,17 @@ export type Tone = typeof TONES[number];
 /** From cyan to red, magenta to green and yellow to blue, for each tone. */
 export type ColorBalance = Readonly<Record<Tone, readonly [red: number, green: number, blue: number]>> & Readonly<{ keepBrightness: boolean }>;
 
+/** How many values are left of each channel's. */
+export type Posterize = Readonly<{ levels: number }>;
+/** From which brightness on all is white, 1 to 255. */
+export type Threshold = Readonly<{ level: number }>;
+/** The colours that take the place of brightness, black's first or with `reverse` last. Each stop has one of its own, and all of it. */
+export type GradientMap = Readonly<{ stops: readonly GradientStop[]; reverse: boolean }>;
+/** So many stops can one have that comes from elsewhere. (People can add them up to `MAX_STOPS`.) */
+export const MAX_MAP_STOPS = 256;
+/** In percent, the same for all channels or for each its own. */
+export type Noise = Readonly<{ amount: number; colour: boolean }>;
+
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 const partOf = (value: unknown, key: string): unknown => (isObject(value) ? value[key] : undefined);
 
@@ -98,6 +119,15 @@ const toneOf = (stored: unknown): [number, number, number] => {
   const [red, green, blue] = Array.isArray(stored) ? stored : [];
   return [percent(red), percent(green), percent(blue)];
 };
+
+const BLACK_TO_WHITE: readonly GradientStop[] = [{ at: 0, colour: '#000000', alpha: 1 }, { at: 1, colour: '#ffffff', alpha: 1 }];
+
+function gradientMapOf(stored: unknown): GradientMap {
+  const given = partOf(stored, 'stops');
+  // The drawing's own two colours are nothing to it, as those change.
+  const own = Array.isArray(given) ? given.filter(stop => !['stroke', 'fill'].includes(partOf(stop, 'colour') as string)) : null;
+  return { stops: normalizeStops(own, MAX_MAP_STOPS)?.map(stop => ({ ...stop, alpha: 1 })) ?? BLACK_TO_WHITE, reverse: partOf(stored, 'reverse') === true };
+}
 
 // ── What they do ──────────────────────────────────────────
 
@@ -254,14 +284,80 @@ function colorBalance({ shadows, midtones, highlights, keepBrightness }: ColorBa
   };
 }
 
+/** By the weights that the blend modes go by, 0 to 255 (and in whole numbers, so that a grey has just its own). */
+export const brightnessOf = (r: number, g: number, b: number): number => (30 * r + 59 * g + 11 * b + 50) / 100 | 0;
+
+/** Gives each pixel the colour that `colourOf` has for its brightness. */
+function byBrightness(colourOf: (brightness: number) => readonly number[]): Run {
+  const made = Uint8ClampedArray.from(Array.from({ length: 256 }, (_, v) => colourOf(v)).flat());
+  return rgba => {
+    for (let i = 0; i < rgba.length; i += 4) {
+      const at = 3 * brightnessOf(rgba[i], rgba[i + 1], rgba[i + 2]);
+      rgba[i] = made[at];
+      rgba[i + 1] = made[at + 1];
+      rgba[i + 2] = made[at + 2];
+    }
+  };
+}
+
+/** The colour that some stops have at a place, 0 to 1; where two are in one place, that of the second. */
+function colourBetween(stops: readonly GradientStop[], place: number): readonly number[] {
+  const next = stops.findIndex(({ at }) => at > place);
+  if (next <= 0) return rgbOf(stops.at(next)!.colour);
+  const { at, colour } = stops[next - 1], to = rgbOf(stops[next].colour), share = (place - at) / (stops[next].at - at);
+  return rgbOf(colour).map((value, i) => value + (to[i] - value) * share);
+}
+
+/** 32 bits out of 32, each of which hangs on all (MurmurHash3's last step). */
+function mixed(bits: number): number {
+  let h = bits ^ bits >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h = Math.imul(h ^ h >>> 13, 0xc2b2ae35);
+  return h ^ h >>> 16;
+}
+
+/** A number for those bits between -1 and 1, those near 0 the most likely. */
+const spreadOf = (bits: number): number => ((bits >>> 16) + (bits & 0xffff)) / 65535 - 1;
+
+/**
+ * Grain that hangs on a pixel's place on the page alone, so that every picture
+ * and export has the same. (No two pixels of a page begin with the same bits.)
+ * In a reduced picture, whose pixels are several of the page's, there is as
+ * much of it as their mean has. How it comes out may never change.
+ */
+function noise({ amount, colour }: Noise): Run {
+  return (rgba, { x, y, w, scale }) => {
+    const strength = 1.28 * amount * scale;
+    if (strength === 0) return;
+    for (let i = 0, row = y; i < rgba.length; row++) {
+      let bits = Math.imul(row, 0x165667b1) + Math.imul(x, 0x27d4eb2f);
+      for (const end = i + 4 * w; i < end; i += 4, bits += 0x27d4eb2f) {
+        const by = strength * spreadOf(mixed(bits));
+        rgba[i] += by;
+        rgba[i + 1] += colour ? strength * spreadOf(mixed(bits + 0x9e3779b9)) : by;
+        rgba[i + 2] += colour ? strength * spreadOf(mixed(bits + 0x3c6ef372)) : by;
+      }
+    }
+  };
+}
+
 // ── The kinds ─────────────────────────────────────────────
 
-/** A kind that looks at no pixel but the one it changes. `start` is what a new one has other than settings that say nothing. */
+interface Extras<S> {
+  isFilter?: boolean;
+  /** What a new one has other than what comes of no settings at all. */
+  start?: Partial<S>;
+  /** What changes nothing, where a new one does something; null where all do. */
+  neutral?: S | null;
+  seen?: (settings: S) => S;
+}
+
+/** A kind that looks at no pixel but the one it changes. */
 const kind = <S extends Settings>(
-  label: string, normalize: (stored: unknown) => S, compile: (settings: S) => Run, { start, seen }: { start?: Partial<S>; seen?: (settings: S) => S } = {},
+  label: string, normalize: (stored: unknown) => S, compile: (settings: S) => Run, { isFilter = false, start, neutral, seen }: Extras<S> = {},
 ): AdjustmentKind => ({
-  label, neutral: normalize(start), normalize, reach: () => 0, compile: settings => compile(settings as S),
-  ...(seen ? { seen: settings => seen(settings as S) } : {}),
+  label, isFilter, start: normalize(start), neutral: neutral === undefined ? normalize(start) : neutral,
+  normalize, reach: () => 0, compile: settings => compile(settings as S), ...(seen ? { seen: settings => seen(settings as S) } : {}),
 });
 
 /** The kinds there are, by `Adjustment.type`, in the order they are offered. (A map, so no stored name finds what an object inherits.) */
@@ -294,7 +390,20 @@ export const ADJUSTMENTS = new Map<string, AdjustmentKind>([
     shadows: toneOf(partOf(stored, 'shadows')), midtones: toneOf(partOf(stored, 'midtones')), highlights: toneOf(partOf(stored, 'highlights')),
     keepBrightness: partOf(stored, 'keepBrightness') !== false,
   }), colorBalance)],
-  ['invert', kind('Invert', () => ({}), () => byTables(v => 1 - v))],
+  ['invert', kind('Invert', () => ({}), () => byTables(v => 1 - v), { neutral: null })],
+  ['posterize', kind('Posterise', (stored): Posterize => ({ levels: number(partOf(stored, 'levels'), 2, 255, 4) }),
+    ({ levels }) => byTables(v => Math.round(Math.floor(Math.round(v * 255) * levels / 256) * 255 / (levels - 1)) / 255), { neutral: null })],
+  ['threshold', kind('Threshold', (stored): Threshold => ({ level: number(partOf(stored, 'level'), 1, 255, 128) }),
+    ({ level }) => byBrightness(v => (v >= level ? [255, 255, 255] : [0, 0, 0])), { neutral: null })],
+  ['gradient-map', kind('Gradient map', gradientMapOf, settings => {
+    const stops = stopsAlong(settings);
+    return byBrightness(v => colourBetween(stops, v / 255));
+  }, { neutral: null })],
+  ['noise', kind('Noise', (stored): Noise => ({ amount: number(partOf(stored, 'amount'), 0, 100, 12), colour: partOf(stored, 'colour') === true }), noise, {
+    isFilter: true, neutral: { amount: 0, colour: false },
+    // Of none it doesn't show what colour it has.
+    seen: settings => (settings.amount ? settings : { amount: 0, colour: false }),
+  })],
 ]);
 
 /**
@@ -318,9 +427,15 @@ export function adjustmentLabel({ type }: Adjustment): string {
 }
 
 /** Why one of a kind that isn't among `ADJUSTMENTS` changes nothing. */
-export const whyWithoutEffect = ({ type }: Adjustment): string => (psdOnly(type)
-  ? 'Ketchup has no such adjustment. It is kept, but changes nothing here.'
-  : 'It was made by a newer Ketchup. It is kept, but changes nothing here.');
+export function whyWithoutEffect({ type }: Adjustment): string {
+  const foreign = psdOnly(type);
+  const why = !foreign ? 'It was made by a newer Ketchup.'
+    : [...ADJUSTMENTS.values()].some(({ label }) => label === foreign) ? 'It couldn\u2019t be read as the PSD was opened.' : 'Ketchup has no such adjustment.';
+  return `${why} It is kept, but changes nothing here.`;
+}
+
+/** Whether a layer is a filter. Clipped, it is for the one layer or group directly below it alone, where any other adjustment works on a base with all that is clipped to it. */
+export const isFilter = (layer: Layer | LayerSnapshot): boolean => layer.kind === 'adjustment' && ADJUSTMENTS.get(layer.adjustment.type)?.isFilter === true;
 
 /** Whether two adjustments of a known kind do the same. */
 export function sameAdjustment(a: Adjustment, b: Adjustment): boolean {

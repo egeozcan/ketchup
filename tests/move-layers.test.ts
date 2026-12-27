@@ -29,7 +29,9 @@ const holds = (layer: PixelLayer) => layer.id;
 
 describe('what goes along', () => {
   const going = (text: string, id: string, change: Record<string, Partial<Layer>> = {}) => {
-    const all = stackOf(text, id => (id.startsWith('adj') ? makeAdjustment(id, { type: 'negative', settings: {} }) : makeLayer(W, H, { id })))
+    const all = stackOf(text, id => (
+      id.startsWith('adj') ? makeAdjustment(id, { type: 'negative', settings: {} })
+        : id.startsWith('fx') ? makeAdjustment(id, { type: 'noise', settings: {} }) : makeLayer(W, H, { id })))
       .map(layer => ({ ...layer, ...change[layer.id] }) as Layer);
     const { layers, masks } = goingWith(all, id);
     return [layers.map(l => l.id).join(' '), masks.map(l => l.id).join(' ')];
@@ -40,6 +42,13 @@ describe('what goes along', () => {
     expect(going('a b+c', 'b')).toEqual(['b', '']);
     expect(going('a b+c', 'b', { b: { mask: whole }, c: { mask: whole } })).toEqual(['b', 'b']);
     expect(going('a b', 'b', { b: { mask: { ...whole, linked: false } } })).toEqual(['b', '']);
+  });
+
+  it('is the masks of the filters that are for it alone, too, but not of those that are for more', () => {
+    const change = Object.fromEntries(['b', 'fx1', 'fx2', 'fx3', 'fx4', 'fx5', 'adj'].map(id => [id, { mask: id === 'fx2' ? { ...whole, linked: false } : whole }]));
+    expect(going('a b+fx1+fx2+adj+fx3+c+fx4 fx5', 'b', change)).toEqual(['b', 'b fx1 fx3']);
+    expect(going('a g[b+fx1 fx2]+fx3 c+fx4', 'g', change)).toEqual(['b', 'b fx1 fx3']);
+    expect(going('a g[b+fx1]+fx3', 'fx3', change)).toEqual(['', 'fx3']);
   });
 
   it('is all there is in a group, hidden or closed too, each with its own', () => {
