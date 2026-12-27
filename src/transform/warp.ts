@@ -1,4 +1,5 @@
 import type { Point } from '../types.js';
+import { contextOf } from '../utils/canvas-helpers.js';
 import { canWarpOnGpu, releaseGpuSource, warpPerspectiveGpu } from './perspective-gl.js';
 import { boundsOf, warpPerspective } from './transform-math.js';
 import type { TransformRect } from './transform-types.js';
@@ -156,7 +157,7 @@ export class Warp {
       canvas.width = sw;
       canvas.height = sh;
     }
-    const ctx = canvas.getContext('2d')!;
+    const ctx = contextOf(canvas);
     const region = { x: sx, y: sy, w: sw, h: sh };
     if (!warpPerspectiveGpu(this.image, scaled, region, ctx)) {
       const start = performance.now();

@@ -1322,7 +1322,7 @@ export class DrawingCanvas extends LitElement {
     if (!limit || !edited || !isShown(this.ctx.state.layers, edited.layer.id)) return;
     ctx.save();
     ctx.globalAlpha = CUT_OFF_ALPHA * (edited.mask ? 1 : edited.layer.opacity);
-    tm.renderTransformed(ctx);
+    this._ifRoom(() => tm.renderTransformed(ctx));
     ctx.restore();
     limit.erase(ctx);
   };
@@ -2179,11 +2179,11 @@ export class DrawingCanvas extends LitElement {
 
       if (transform) {
         if (!mergeTransform) {
-          this._drawFloatInView(displayCtx, transform);
+          this._ifRoom(() => this._drawFloatInView(displayCtx, transform));
         } else if (!this._floatLimit) {
           // The merged copy stops at the document edge; still show the float
           // beyond it while it is being positioned, as on a normal layer.
-          this._drawFloatOffPage(displayCtx, transform);
+          this._ifRoom(() => this._drawFloatOffPage(displayCtx, transform));
         }
       }
       displayCtx.globalAlpha = 1.0;
@@ -4631,9 +4631,12 @@ export class DrawingCanvas extends LitElement {
     sctx.beginPath();
     sctx.rect(0, 0, lw, lh);
     sctx.clip();
-    sctx.drawImage(layer.canvas, 0, 0);
-    this._drawFloatInView(sctx, tm);
-    sctx.restore();
+    try {
+      sctx.drawImage(layer.canvas, 0, 0);
+      this._drawFloatInView(sctx, tm);
+    } finally {
+      sctx.restore();
+    }
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(scratch, rx, ry, rw, rh, rx, ry, rw, rh);

@@ -44,7 +44,7 @@ const SIZE = { width: 230, height: 210 };
 type Points = readonly (readonly [number, number])[];
 const DRAG: Points = [[20, 20], [30, 30], [42, 33], [55, 45]];
 
-interface Way { tool: ToolType; opacity?: number; selected?: boolean; stamp?: boolean }
+interface Way { tool: ToolType; opacity?: number; selected?: boolean; warped?: boolean }
 const WAYS: Record<string, Way> = {
   'a stroke': { tool: 'pencil' },
   'a stroke in a selection': { tool: 'pencil', selected: true },
@@ -52,6 +52,8 @@ const WAYS: Record<string, Way> = {
   'the eraser': { tool: 'eraser' },
   'a rectangle in a selection': { tool: 'rectangle', selected: true },
   'lifted pixels on a layer at a half': { tool: 'select', opacity: 0.5, selected: true },
+  'a warp': { tool: 'select', selected: true, warped: true },
+  'a warp on a layer at a half': { tool: 'select', opacity: 0.5, selected: true, warped: true },
 };
 
 async function editor(mode: string, angle: number) {
@@ -80,7 +82,7 @@ async function editor(mode: string, angle: number) {
 }
 
 describe('a canvas refused as a frame is drawn', () => {
-  for (const [name, { tool, opacity = 1, selected }] of Object.entries(WAYS)) {
+  for (const [name, { tool, opacity = 1, selected, warped }] of Object.entries(WAYS)) {
     it.each([['normal', 0], ['normal', 90], ['normal', 17], ['multiply', 0]] as const)(`leaves the next as it would be: ${name}, in %s at %i°`, async (mode, angle) => {
       const s = await editor(mode, angle);
       s.context().setLayerOpacity('l2', opacity, true);
@@ -95,6 +97,11 @@ describe('a canvas refused as a frame is drawn', () => {
         const seen = new WeakSet<HTMLCanvasElement>([s.c.mainCanvas, s.c.previewCanvas, ...s.app._state.layers.map((l: { canvas: HTMLCanvasElement }) => l.canvas)]);
         s.send('Down', DRAG[0]);
         s.send('Move', DRAG[1]);
+        if (warped) {
+          const float = s.c._transformManager;
+          float._perspectiveActive = true;
+          float._perspectiveCorners.se = { x: 14, y: 9 };
+        }
         let failed = false;
         const refused = refusing(nth, seen, () => {
           try {
