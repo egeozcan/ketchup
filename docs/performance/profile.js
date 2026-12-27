@@ -132,6 +132,8 @@ async (page) => {
         }
         default: throw new Error('Unknown action ' + name);
       }
+      // (What takes long waits for a sign to be painted first. Here it is done at once, as in builds of before that.)
+      a._longWork?.runWaiting();
       const sync = performance.now() - start;
       if (pending) value = await pending;
       const wall = performance.now() - start;
@@ -712,7 +714,7 @@ async (page) => {
         const app = document.querySelector('drawing-app'), c = app.canvas;
         const layers = app._state.layers;
         layers[0].canvas.getContext('2d').clearRect(50, 30, 900, 900);
-        c.ctx.setLayerBlendMode(layers[2].id, 'multiply');
+        // (Layers in Normal alone, or they would be drawn from the picture of their stack.)
         c.ctx.setLayerOpacity(layers[1].id, 0.61);
         await app.updateComplete;
         const hash = async () => {
@@ -843,7 +845,8 @@ async (page) => {
           await fixture(size, size);
           const result = await tab.evaluate(async size => {
             const c = document.querySelector('drawing-app').canvas;
-            c.selectAllCanvas();
+            c.selectAll();
+            c.enterTransformMode();
             const tm = c._transformManager;
             const modifiers = { ctrl: true, alt: false, shift: false };
             tm.onPointerDown({ x: 0, y: 0 }, modifiers);
@@ -858,7 +861,7 @@ async (page) => {
             tm.onPointerUp(point);
             c.composite();
             const resting = performance.now();
-            if (tm._refinement) {
+            if (tm._warp._refinement) {
               await new Promise(resolve => c.previewCanvas.addEventListener('warp-ready', resolve, { once: true }));
             }
             return { draft: draft - start, cached: cached - draft, resting: resting - cached,
@@ -938,26 +941,27 @@ async (page) => {
         layer.fillRect(0, 0, 768, 180);
         layer.fillStyle = 'rgba(187, 30, 92, .47)';
         layer.fillRect(110, 55, 620, 640);
-        c.selectAllCanvas();
+        c.selectAll();
+        c.enterTransformMode();
         const tm = c._transformManager;
         const mods = { ctrl: true, alt: false, shift: false };
         tm.onPointerDown({ x: 0, y: 0 }, mods);
         tm.onPointerMove({ x: 57, y: 38 }, mods);
         tm.onPointerUp({ x: 57, y: 38 });
         c.composite();
-        const old = tm._refinement;
+        const old = tm._warp._refinement;
         if (!old) throw new Error('No pending CPU preview');
         tm.x += 15;
-        if (old.canvas.width !== 0) throw new Error('Old preview survived corner change');
         c.composite();
+        if (old.canvas.width !== 0) throw new Error('Old preview survived corner change');
         await new Promise(r => c.previewCanvas.addEventListener('warp-ready', r, { once: true }));
-        const refined = tm._warpCache;
+        const refined = tm._warp._full;
         if (!refined || refined.scale !== 1) throw new Error('Missing full preview');
         const expected = document.createElement('canvas');
         expected.width = expected.height = 768;
         const ctx = expected.getContext('2d');
         ctx.drawImage(refined.canvas, refined.x, refined.y);
-        tm._warpCache = null;
+        tm._warp._full = null;
         const committed = document.createElement('canvas');
         committed.width = committed.height = 768;
         tm.commit(committed);
@@ -1230,6 +1234,8 @@ async (page) => {
         const clock = run => {
           const start = performance.now();
           run();
+          // (As in `action`, what waits is done at once.)
+          c.longWork?.runWaiting();
           return performance.now() - start;
         };
         const advance = jobs._advance;
@@ -1458,6 +1464,8 @@ async (page) => {
         const clock = run => {
           const start = performance.now();
           run();
+          // (As in `action`, what waits is done at once.)
+          c.longWork?.runWaiting();
           return performance.now() - start;
         };
         const frame = () => new Promise(requestAnimationFrame);
@@ -1467,6 +1475,7 @@ async (page) => {
           // Drawing is only recorded until a pixel is asked for, and not of the display itself, which would then leave the GPU.
           shown: run => clock(() => {
             run?.();
+            c.longWork?.runWaiting();
             c._composite(false);
             probe.drawImage(main, 0, 0, 1, 1, 0, 0, 1, 1);
             probe.getImageData(0, 0, 1, 1);

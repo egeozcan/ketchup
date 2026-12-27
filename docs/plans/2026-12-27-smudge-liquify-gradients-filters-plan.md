@@ -452,7 +452,7 @@ What the random sessions found, all of it but the first two in the live build to
 
 **Not to be touched**: what the browser does with taps after a fling; sizes under 0.5 s once at an opening; a faint rest after subtracting a soft selection; a PSD's colour balance noted although it matches; what plan *Smaller gaps* §7 gives reasons for.
 
-**README**: sections *Smudging*, *Liquify*, *Gradients* and *Filters* of three to six lines each, the glow and the vignette as recipes, and a list of contents at its top, as it is past two screens. **CLAUDE.md**: the four designs in the places they belong to, `WorkTiles`, `OpenWork` and `FilterCells` with their rules, and that whatever costs time in a filter has to be in `stackCost`. A last full run of `docs/performance/profile.js` against `6d90dad` goes into `docs/performance/`.
+**README**: sections *Smudging*, *Liquify*, *Gradients* and *Filters* of three to six lines each, the glow and the vignette as recipes, and a list of contents at its top, as it is past two screens. **CLAUDE.md**: the four designs in the places they belong to, `WorkTiles`, `OpenWork` and `FilterCells` with their rules, and that whatever costs time in a filter has to be in `stackCost`. A last full run of `docs/performance/profile.js` against `6d90dad` is in `docs/performance/2026-12-27.md`: what there was is as fast as it was, but for the start, which takes some 15 ms longer. (Some groups of the profiler had stopped working long before and were mended for it.)
 
 **Tests**: a random session over all tools and commands with saves, reloads and undo at any point (`stack-session` with everything of packages 1 to 5), and one for two tabs.
 
