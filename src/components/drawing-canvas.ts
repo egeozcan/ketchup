@@ -344,6 +344,11 @@ export class DrawingCanvas extends LitElement {
       pointer-events: none;
     }
 
+    /* A shape under way is on the canvas above theirs, but lies below them as it will on its layer. */
+    :host(.shaping) #guides {
+      z-index: 1;
+    }
+
     /* A bitmap pixel for each CSS pixel, so that the dashes are that wide on any screen. */
     #ants {
       position: absolute;
@@ -2679,6 +2684,7 @@ export class DrawingCanvas extends LitElement {
     const ctx = this.previewCanvas?.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, this._vw, this._vh);
+    this.classList.remove('shaping');
     this._cursorDrawn = false;
     this._freeLimitedView();
     this._drawOverlays(ctx);
@@ -5473,7 +5479,7 @@ export class DrawingCanvas extends LitElement {
       this._clearPreview();
     } else if (this._guidesKey || this._overlayKey || this._symmetryOverlay.visible || activeTool === 'fill' || this._cursorDrawn) {
       // (Fill has its rings to clear even when no guides show, and the ring of the brush is there until another tool comes.)
-      // The guides come and go with the shape tools too, under the shape being drawn.
+      // The guides come and go with the shape tools too, over the shape being drawn.
       if (this._drawing && this._shapeTo && isShapeTool(activeTool)) this._renderShapePreview(activeTool, this._shapeTo);
       else this._clearPreview();
       // Text that was put away is back just as the handles of the selection go.
@@ -5519,8 +5525,9 @@ export class DrawingCanvas extends LitElement {
     if (shape.quad) this._planeName.show(this._guidedFigure!.planeAt(to));
     const limit = this._strokeLimit;
     const previewCtx = this.previewCanvas.getContext('2d')!;
-    if (limit) previewCtx.clearRect(0, 0, this._vw, this._vh);
-    else this._clearPreview();
+    previewCtx.clearRect(0, 0, this._vw, this._vh);
+    this._cursorDrawn = false;
+    this.classList.add('shaping');
     // Preview on overlay with pan transform
     previewCtx.save();
     applyView(previewCtx, this._view);
@@ -5533,8 +5540,8 @@ export class DrawingCanvas extends LitElement {
       draw(previewCtx);
     }
     previewCtx.restore();
-    // What limits the shape would have taken the guides under it off too.
-    if (limit) this._drawOverlays(previewCtx);
+    // Symmetry's lines lie over it, as they will once it is let go of. (What limits it would have taken those under it off too.)
+    this._drawOverlays(previewCtx);
     if (inPicture) this._showLive();
   }
 

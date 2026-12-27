@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import { drawGuideLines, GuideOverlay } from '../src/components/guide-overlay.ts';
 import { GUIDE_KINDS, firstPlacement, type Guide, type GuideKind, type GuideLine } from '../src/engine/guides.ts';
 import { clearTipMasks, registerTipMask } from '../src/engine/tip-images.ts';
@@ -262,6 +263,34 @@ describe('on the app\u2019s canvas', () => {
     s.send('Up', 80, 45);
     expect(s.steps()).toBeGreaterThan(1);
     expect(s.drawings()).toBe(1);
+  });
+
+  it('lie over a shape while it is dragged out as they do once it is let go of, and so do symmetry\u2019s', async () => {
+    const s = await editor(), order: string[] = [], over = () => s.canvas.classList.contains('shaping');
+    s.context().setSymmetry({ mode: 'four' });
+    s.tool('rectangle');
+    const lines = vi.spyOn(s.c._symmetryOverlay, 'draw').mockImplementation(() => { order.push('lines'); }), draw = s.c._drawShape.bind(s.c);
+    s.c._drawShape = (...args: unknown[]) => { order.push('shape'); draw(...args); };
+    for (const end of ['Up', 'Cancel'] as const) for (const selected of [false, true]) {
+      s.select(10, 10, 60, 60);
+      if (!selected) s.canvas.setSelection(null);
+      s.send('Down', 20, 20);
+      expect(over()).toBe(false);
+      order.length = 0;
+      s.send('Move', 70, 50);
+      expect([end, selected, over(), order]).toEqual([end, selected, true, ['shape', 'lines']]);
+      // The guides' own canvas goes above that of the shape only for so long, as that has the handles too.
+      s.send(end, 70, 50);
+      expect([end, selected, over(), order.at(-1)]).toEqual([end, selected, false, 'lines']);
+      wait(600);
+    }
+    lines.mockRestore();
+    s.tool('pencil');
+    s.send('Down', 20, 20);
+    s.send('Move', 70, 50);
+    expect(over()).toBe(false);
+    s.send('Up', 70, 50);
+    expect(String((s.canvas.constructor as typeof DrawingCanvas).styles)).toMatch(/:host\(\.shaping\) #guides \{\s*z-index: 1;/);
   });
 
   it('go for Alt, which samples, for a float and a crop, for a child, and with "Show lines", and come back', async () => {
