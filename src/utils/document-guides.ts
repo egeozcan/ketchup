@@ -11,7 +11,7 @@ import { transformPoint, transformedSize, untransformPoint, type DocumentTransfo
 
 type Placed = GuideSettings['placed'];
 
-/** Where the lines were on both sides of a change of the page, kept on its history entry. */
+/** Where the lines were on both sides of a change of the page, kept on its history entry; once that is undone or done again, where they were just before and after. */
 export interface GuideChange { before: Placed; after: Placed }
 
 export const guideChange = (before: GuideSettings, after: GuideSettings): GuideChange => ({ before: before.placed, after: after.placed });

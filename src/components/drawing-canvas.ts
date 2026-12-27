@@ -4467,10 +4467,11 @@ export class DrawingCanvas extends LitElement {
       case 'props':
         tell({ action: 'stack', layers: layers.map(layer => (layer.id === entry.layerId ? withProps(layer, entry[side]) : layer)) });
         break;
-      case 'crop':
+      case 'crop': {
         // Measured on the document as it was.
         this._symmetryOverlay.cancel(true);
         this._guidePoints.finish();
+        const from = this.ctx.state;
         tell({
           action: 'crop-restore',
           layers: made,
@@ -4479,7 +4480,14 @@ export class DrawingCanvas extends LitElement {
           keepView: entry.keepView === true,
           change: entry.change, symmetry: entry.symmetry, guides: entry.guides, undone,
         });
+        // The way back brings what was changed since as well, though it may not
+        // have fitted here: a spacing has its limits, a centre stays on the page.
+        const [before, after] = undone ? [this.ctx.state, from] : [from, this.ctx.state];
+        if (from.guides) entry.guides = guideChange(before.guides, after.guides);
+        // (In Child Mode the symmetry is that mode's own, and what the entry says is of the one put away.)
+        if (from.symmetry && !from.childMode) entry.symmetry = symmetryChange(before.symmetry, after.symmetry);
         break;
+      }
       case 'merge':
         tell({
           action: 'stack-replace',

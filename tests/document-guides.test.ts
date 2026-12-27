@@ -6,7 +6,7 @@ import { guideChange, restoreGuides, transformGuides } from '../src/utils/docume
 import { transformPoint, transformedSize, type DocumentTransform } from '../src/utils/document-transform.ts';
 import { installStreams, makeAppCanvasStub, makeLayer, makeState } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
-import { inHand, selectionEditor } from './selection-editor.ts';
+import { H as H_SMALL, inHand, selectionEditor, W as W_SMALL } from './selection-editor.ts';
 
 // Guides go where the drawing goes: with crops, resizes, turns and flips of the page.
 
@@ -186,6 +186,48 @@ describe('the app\u2019s page', () => {
     expect(guides()).toMatchObject({ on: true, kind: 'grid', placed: { grid: { points: [{ x: 120, y: 0 }] } } });
     context().setGuides({ kind: 'two' });
     expect(guides().placed.two).toEqual(firstPlacement('two', 120, 160));
+  });
+});
+
+describe('what was changed after a change of the page', () => {
+  beforeEach(() => {
+    installStreams();
+    installPixelCanvas();
+  });
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it('is there again to the number once that is done again, also where it didn\u2019t fit the page before', async () => {
+    const s = await selectionEditor({ tool: 'pencil' }), context = () => s.app._buildContextValue();
+    expect(s.app._transformDocument({ type: 'scale', width: 480, height: 360, smooth: true })).toBeNull();
+    context().setGuides({ on: true, kind: 'grid', placed: { grid: { points: [{ x: 1 / 3, y: 7 }], angle: 0, spacing: 10 } } });
+    context().setSymmetry({ mode: 'four', angle: 12, centre: { x: 470.3, y: 20 } });
+    const lines = () => { const { guides, symmetry } = s.app._state; return { guides, symmetry }; }, there = lines();
+    s.canvas.undo();
+    // 2.5 is too narrow for a grid.
+    expect(lines().guides.placed.grid.spacing).toBe(4);
+    s.canvas.redo();
+    expect(lines()).toEqual(there);
+    // As often as anybody likes.
+    s.canvas.undo();
+    const here = lines();
+    s.canvas.redo();
+    s.canvas.undo();
+    expect(lines()).toEqual(here);
+    // But what is changed before that follows the drawing.
+    context().setGuides({ placed: { grid: { points: [{ x: 1 / 12, y: 7 / 4 }], angle: 0, spacing: 6 } } });
+    s.canvas.redo();
+    expect(lines().guides.placed.grid.spacing).toBe(24);
+    expect(lines().symmetry).toEqual(there.symmetry);
+  });
+
+  it('is a centre beside the smaller page, too', async () => {
+    const s = await selectionEditor({ tool: 'pencil' }), context = () => s.app._buildContextValue();
+    expect(s.app._transformDocument({ type: 'canvas', width: 300, height: 200, x: 0, y: 0, fill: 'transparent' })).toBeNull();
+    context().setSymmetry({ mode: 'four', centre: { x: 290, y: 150 } });
+    s.canvas.undo();
+    expect(s.app._state.symmetry.centre).toEqual({ x: W_SMALL, y: H_SMALL });
+    s.canvas.redo();
+    expect(s.app._state.symmetry.centre).toEqual({ x: 290, y: 150 });
   });
 });
 
