@@ -2,6 +2,7 @@
 // drawings, and an editor's hold on them.
 
 import { StorageQuotaError } from '../storage/errors.js';
+import { Patience } from '../storage/timely-store.js';
 import type { Palette, PaletteColour, PaletteStore } from '../storage/types.js';
 import { parseHex } from './colour.js';
 import { freeName } from './free-name.js';
@@ -112,6 +113,10 @@ export class PaletteShelf {
   private _list: readonly Palette[] | null = null;
   private _reading: Promise<void> | null = null;
   private _storing: Promise<unknown> = Promise.resolve();
+  /** As storage had them last, as far as that is known. */
+  private _stored: readonly Palette[] = [];
+  /** It can be a host's. */
+  private _patience = new Patience('palettes');
   /** Counts the changes made here. */
   private _changes = 0;
 
@@ -134,16 +139,16 @@ export class PaletteShelf {
 
   /** Those in storage, as they are now. Fails where they can't be read. */
   stored(): Promise<Palette[]> {
-    return this._inTurn(async () => (await (await this._store).list()).map(normalizePalette).filter(palette => palette !== null));
+    return this._inTurn(async store => (await store.list()).map(normalizePalette).filter(palette => palette !== null));
   }
 
-  private async _read(): Promise<Palette[]> {
+  private async _read(): Promise<readonly Palette[]> {
     try {
-      return await this.stored();
+      this._stored = await this.stored();
     } catch (err) {
       console.error('Could not read the palettes:', err);
-      return [];
     }
+    return this._stored;
   }
 
   private _set(list: readonly Palette[], isNews: boolean) {
@@ -195,7 +200,8 @@ export class PaletteShelf {
     this._changes++;
     this._set(list, isNews);
     try {
-      await this._inTurn(async () => store(await this._store));
+      await this._inTurn(store);
+      this._stored = list;
       return null;
     } catch (err) {
       console.error('Could not store the palettes:', err);
@@ -204,8 +210,11 @@ export class PaletteShelf {
     }
   }
 
-  private _inTurn<T>(run: () => Promise<T>): Promise<T> {
-    const turn = this._storing.then(run);
+  private _inTurn<T>(run: (store: PaletteStore) => Promise<T>): Promise<T> {
+    const turn = this._storing.then(async () => {
+      const store = await this._store;
+      return this._patience.ask(() => run(store));
+    });
     this._storing = turn.catch(() => {});
     return turn;
   }

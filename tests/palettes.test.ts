@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 import { StorageError, StorageQuotaError } from '../src/storage/errors.ts';
+import { Patience } from '../src/storage/timely-store.ts';
 import { LocalPaletteStore, MAX_CHARACTERS, PALETTE_KEY } from '../src/storage/local-palettes.ts';
 import { MemoryPaletteStore } from '../src/storage/memory/index.ts';
 import type { Palette, PaletteStore } from '../src/storage/types.ts';
@@ -164,6 +165,22 @@ describe('an editor\'s palettes', () => {
     expect((await store.list()).map(({ name }) => name)).toEqual(['A2', 'B']);
     expect(await shelf.delete('id-B')).toBeNull();
     expect([names(), (await store.list()).length]).toEqual([['A2'], 1]);
+  });
+
+  it('don\'t wait for ever for a store that doesn\'t answer, and are what they were where it can\'t be asked what it has', async () => {
+    const { store, shelf, names } = await shelfOf(a), { seconds } = Patience, silent = () => new Promise<never>(() => {});
+    onTestFinished(() => { Patience.seconds = seconds; });
+    Patience.seconds = 0.05;
+    await shelf.load();
+    vi.spyOn(store, 'put').mockImplementation(silent);
+    vi.spyOn(store, 'list').mockImplementation(silent);
+    const changes = [shelf.put([b]), shelf.put([{ ...a, name: 'A2' }])];
+    expect(names()).toEqual(['A2', 'B']);
+    expect(await Promise.all(changes)).toEqual([PALETTES_NOT_STORED, PALETTES_NOT_STORED]);
+    expect(names()).toEqual(['A']);
+    const other = new PaletteShelf(Promise.resolve(store), () => {});
+    await other.load();
+    expect(other.list).toEqual([]);
   });
 
   it('are what is stored again where a change can\'t be, which is said', async () => {

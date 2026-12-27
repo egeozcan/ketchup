@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { openKetchupFile, readKetchupFile } from '../src/files/ketchup-file.ts';
-import { TimelyStore } from '../src/storage/timely-store.ts';
+import { Patience } from '../src/storage/timely-store.ts';
 import type { StorageBackend } from '../src/storage/types.ts';
 import { addProject, type ProjectContents } from '../src/utils/project-contents.ts';
 import { installFakeEncoder } from './fake-encoder.ts';
@@ -261,9 +261,9 @@ describe('a store of recordings that never answers', () => {
   beforeEach(() => {
     installFakeEncoder();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { patience } = TimelyStore;
-    TimelyStore.patience = 0.1;
-    return () => { TimelyStore.patience = patience; };
+    const { seconds } = Patience;
+    Patience.seconds = 0.1;
+    return () => { Patience.seconds = seconds; };
   });
 
   /** An editor with two strokes, whose store doesn't answer these any more from the document's opening or only from the second stroke's end on. */
