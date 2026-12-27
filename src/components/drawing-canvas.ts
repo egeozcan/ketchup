@@ -4245,6 +4245,8 @@ export class DrawingCanvas extends LitElement {
     const { way, size, strength } = this.ctx.state.liquify;
     const begun = this._orPutBack(() => {
       this._workOn();
+      // (Of a slider that another finger holds, say, whose step this one would take the place of.)
+      if (!(this._openWork instanceof LiquifyWork)) this.recordOpenStep();
       // Whatever it is on is what is edited: another layer would have ended it.
       const open = this._openWork, work = open instanceof LiquifyWork ? open : new LiquifyWork({
         width: this._docWidth, height: this._docHeight, read: (...rect) => this._target()!.ctx.getImageData(...rect),
@@ -4458,6 +4460,8 @@ export class DrawingCanvas extends LitElement {
 
   /** Nothing is laid yet, but it is open from here on. */
   private _openGradient(target: Target): GradientWork {
+    // (As with Liquify, a slider's.)
+    if (!this._gradient) this.recordOpenStep();
     const work = this._gradient ?? new GradientWork({
       width: this._docWidth, height: this._docHeight, read: (...rect) => this._target()!.ctx.getImageData(...rect),
       selection: this._limit?.mask ?? null, alphaLocked: target.alphaLocked, isMask: target.mask !== null,

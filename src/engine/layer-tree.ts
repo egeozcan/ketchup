@@ -308,7 +308,11 @@ function inputOf(items: readonly StackItem[], filter: StackItem): Omit<FilterInp
   if (base) {
     // That layer by itself, with the filters before it. Whatever is set for it comes after.
     const clipped = base.clipped.slice(0, base.clipped.indexOf(filter));
-    const layer = { ...base.layer, visible: true, opacity: 1, blendMode: 'normal' } as Layer;
+    // (Kept with the array, while the layer gets other masks and canvases in place: it has whatever that has.)
+    const { layer: own } = base, layer = Object.defineProperties({ ...own, visible: true, opacity: 1, blendMode: 'normal' }, {
+      mask: { get: () => own.mask, enumerable: true },
+      ...(isPixelLayer(own) ? { canvas: { get: () => own.canvas, enumerable: true } } : {}),
+    }) as Layer;
     return { items: [{ ...base, layer, clipped, base: null }], onBase: false, key: `on ${keyOf([base, ...clipped])}` };
   }
   const before: StackItem[] = [];

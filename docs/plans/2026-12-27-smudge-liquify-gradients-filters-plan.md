@@ -442,8 +442,10 @@ What the walk itself found, settled with it:
 - In the phone's sheets what a tool is about comes first, and *Symmetry* and the guides last; the smaller tools of a group have their names under them; a crop's *Apply* and *Cancel* are there only while there is a crop; *More* has its commands in pairs.
 - The navigator laid a red veil over a drawing that was all in view, which looked like a fault. The frame alone says the same.
 
-What the random sessions found, all of it in the live build too:
+What the random sessions found, all of it but the first two in the live build too:
 
+- A Pixelate or a wide Blur on a layer whose mask or pixels had been replaced in place (by paint on the mask, a move) went on from the old ones with the next stroke, so that hidden parts came back.
+- A drag with Liquify or Gradient that was begun while another finger held a slider took the place of that slider's step in history.
 - At a start, and in place of a drawing that was deleted in another tab, the editor showed a blank page while the drawing was still being read, and what was drawn there was gone when it came. Now nothing can be drawn until it is there. The dark cover comes in only after a quarter of a second, so that a quick start, or a change of project, no longer flashes.
 - A drawing that was asked for by another tab just as it finished loading could be edited in both. And an editor that was taken out of its page between the click on another project and its opening kept that project from all other tabs.
 - What was drawn on a drawing just after it had opened, while a save of the one before (or of the same one, before it was loaded anew) was still going on, was not stored before the next change.

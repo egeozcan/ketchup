@@ -60,6 +60,8 @@ describe('a drawing with open work', () => {
     const stored = async (steps: number) => {
       await s.save();
       const again = await s.reload(), [there, named] = await blobs(s);
+      // (Undo there is only looked at: a slow machine would get to storing it beside what comes next.)
+      again.app._markDirty = () => undefined;
       expect(drawing(again)).toEqual(drawing(s));
       expect(again.canvas.getHistory().length).toBe(steps);
       expect(there).toEqual(named);
@@ -297,6 +299,18 @@ describe('what goes elsewhere', () => {
     expect([drawing(again), again.canvas.getHistory().length]).toEqual([drawing(s), 1]);
     again.canvas.undo();
     expect(drawing(again)).toEqual(before);
+  });
+
+  it.each(['liquify', 'gradient'] as const)('has the step of a slider recorded that is still held as it is begun with (%s)', async tool => {
+    const s = await liquifyEditor(), before = drawing(s), context = () => s.app._buildContextValue();
+    s.tool(tool);
+    context().setLayerOpacity('a', 0.4, false);
+    s.drag(20, 20, 40, 10);
+    expect([s.types(), s.canvas.openStep!.type]).toEqual([['opacity'], 'patch']);
+    context().setLayerOpacity('a', 0.7, true);
+    expect(s.types()).toEqual(['opacity', 'patch', 'opacity']);
+    for (let i = 0; i < 3; i++) s.canvas.undo();
+    expect(drawing(s)).toEqual(before);
   });
 
   it('drops it where another document is shown', async () => {

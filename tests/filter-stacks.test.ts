@@ -362,6 +362,21 @@ describe('what a far filter sees, kept', () => {
     }
   });
 
+  it('is what the layer it is for has now, which gets another mask or canvas in its place in the same array', () => {
+    [W, H] = [60, 40];
+    const { canvas } = painted('other'), base = painted('b', { mask: coverage() }), layers: Layer[] = [full('a'), base, filter('cells', 'pixelate', { size: 11 }, { clipped: true })];
+    const first = picture(layers, [page()]);
+    // As painting on the mask does, and a move, whose canvas is the one of another layer then.
+    base.mask = { ...base.mask!, mask: Mask.rect(W, H, { x: 5, y: 5, w: 30, h: 20 }) };
+    const masked = picture(layers, [page()]);
+    expect(differing(masked, first)).toBeGreaterThan(0);
+    expect(differing(masked, picture([...layers], [page()]))).toBe(0);
+    base.canvas = canvas;
+    const moved = picture(layers, [page()]);
+    expect(differing(moved, masked)).toBeGreaterThan(0);
+    expect(differing(moved, picture([...layers], [page()]))).toBe(0);
+  });
+
   it('is made only where it is stale, in patches of at most 256² each, and once', () => {
     [W, H] = [1100, 700];
     const layers = [full('a'), blur('f', 100)], items = stackTree(layers), cells = new FilterCells({ width: W, height: H }), rect = { x: 500, y: 300, w: 60, h: 40 };

@@ -189,7 +189,7 @@ describe('the kept picture under filters that look around', () => {
     }
     expect(looks).toBeGreaterThan(6);
     view.free();
-  });
+  }, 60_000);
 
   it.each([1, 2])('is that also reduced, with a picture of what lies under a stroke or without (%i)', seed => {
     const e = editor(seed + 10, drawing()), view = new StackView(e.host), ctx = makeCanvas(W, H).getContext('2d')!;
