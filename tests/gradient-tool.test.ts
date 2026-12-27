@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { GRADIENT_KINDS, layGradient } from '../src/engine/gradient.ts';
+import { newLayerMask } from '../src/engine/layer-mask.ts';
 import { gradientOf } from '../src/tools/gradient-tool.ts';
 import { DEFAULT_GRADIENT, GRADIENTS } from '../src/utils/gradients.ts';
 import { FocusOrigin, isForFocused } from '../src/utils/focus-origin.ts';
@@ -403,6 +404,42 @@ describe('the controls of a gradient', () => {
     s.hear();
     s.cancel();
     expect(drawing(s)).toEqual(before);
+  });
+
+  // `b`, whose mask it is on, is another object once it leaves its group or has lost its base.
+  it.each([
+    ['is moved out of a group', 'a g[b]', s => s.ctx().moveLayers(['b'], { parent: null, above: 'a' })], ['loses its base', 'c a+b', s => s.ctx().layerCommand('delete', ['a'])],
+  ] as [string, string, (s: GradientEditor) => void][])('that are held as the layer with the mask it is on %s have it changed there', async (_, text, change) => {
+    const s = await gradientEditor(text, { active: 'b', change: { b: { mask: newLayerMask(W, H, null, false) } } }), before = drawing(s);
+    s.set({ editMask: true });
+    s.lay();
+    const laid = s.maskOf('b');
+    s.ctx().holdGradient(true);
+    s.ctx().setGradient({ reverse: true });
+    s.hear();
+    // The canvas hears of another state only as the app is drawn again.
+    s.c._ctx.value = { ...s.c._ctx.value };
+    change(s);
+    s.c._ctx.value = undefined;
+    const turned = s.maskOf('b');
+    expect([differ(turned, laid) > 0, s.types()]).toEqual([true, ['patch', 'stack']]);
+    while (s.done()) s.canvas.undo();
+    expect(drawing(s)).toEqual(before);
+    for (let i = 0; i < 2; i++) s.canvas.redo();
+    expect(differ(s.maskOf('b'), turned)).toBe(0);
+  });
+
+  it('that are held as it is called off leave nothing of it in the picture of a stack', async () => {
+    const s = await gradientEditor('a b', { change: { b: { blendMode: 'multiply' } } });
+    s.lay();
+    s.ctx().holdGradient(true);
+    s.ctx().setGradient({ opacity: 0.4 });
+    s.hear();
+    s.shown();
+    s.key('Escape');
+    const kept = s.shown(), given = picture(s);
+    s.c._stackView.free();
+    expect([off(kept, s.shown()), off(given, picture(s))]).toEqual([[0, 0], [0, 0]]);
   });
 });
 

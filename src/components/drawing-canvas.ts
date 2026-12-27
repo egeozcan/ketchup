@@ -4396,7 +4396,6 @@ export class DrawingCanvas extends LitElement {
   public cancelOpenWork() {
     this.longWork?.runWaiting();
     const work = this._openWork, wasDragged = this._bending !== null || this._gradientDrag !== null;
-    if (this._gradient && !wasDragged) this._gradient.held = null;
     if (wasDragged) this._callOffStroke();
     else if (work && this._openStep) {
       if (!this._changeOpen(work, () => work.cancel())) return;
@@ -4408,6 +4407,8 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _bringBack(work: OpenWork) {
+    // (Of a slider that is still held by a key.)
+    this.recordOpenStep();
     if (this.ctx.state.activeTool !== work.tool) this.ctx.setTool(work.tool);
     this._openWork = work;
     this._openMask = this._edited()?.mask ?? null;

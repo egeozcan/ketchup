@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MAX_OPEN_BYTES, MAX_OPEN_STEPS, OpenSteps } from '../src/components/open-work.ts';
 import { collectBlobRefsFromEntry } from '../src/storage/project-service.ts';
+import type { DrawingContextValue } from '../src/contexts/drawing-context.ts';
+import { newLayerMask } from '../src/engine/layer-mask.ts';
 import { stateBlobRefs, type BlobRef } from '../src/storage/types.ts';
-import { storedEditor } from './editor.ts';
+import type { Layer } from '../src/types.ts';
+import { covers, storedEditor } from './editor.ts';
 import { makeLayer } from './helpers.ts';
 import { installLiquify, liquifyEditor, machine, paint, withLiquify, type LiquifyEditor, type Point } from './liquify-editor.ts';
 import { inHand } from './selection-editor.ts';
-import { drawing, stackEditor } from './stack-editor.ts';
+import { drawing, H, stackEditor, W } from './stack-editor.ts';
 
 // What a tool leaves open, by the one of Liquify: how it is stored, and how it
 // ends.
@@ -311,6 +314,48 @@ describe('what goes elsewhere', () => {
     expect(s.types()).toEqual(['opacity', 'patch', 'opacity']);
     for (let i = 0; i < 3; i++) s.canvas.undo();
     expect(drawing(s)).toEqual(before);
+  });
+
+  it.each(['liquify', 'gradient'] as const)('has the step of a slider recorded that a key holds as it is brought back, and stays open as that is let go of (%s)', async tool => {
+    const s = await liquifyEditor(), before = drawing(s), context = () => s.app._buildContextValue();
+    s.tool(tool);
+    s.drag(20, 20, 40, 10);
+    const laid = drawing(s).layers;
+    s.key('Escape');
+    context().setLayerOpacity('b', 0.4, false);
+    s.chip().press('Bring back');
+    expect([s.types(), s.canvas.openStep!.type]).toEqual([['opacity'], 'patch']);
+    // It says what it is by now once more.
+    context().setLayerOpacity('b', 0.4, true);
+    expect([s.types(), s.c.hasOpenWork, drawing(s).layers[0]]).toEqual([['opacity'], true, laid[0]]);
+    s.keep();
+    for (let i = 0; i < 2; i++) s.canvas.undo();
+    expect(drawing(s)).toEqual(before);
+  });
+
+  it.each([
+    ['eye', (ctx, id) => ctx.setLayerVisibility(id, false)], ['blend mode', (ctx, id) => ctx.setLayerBlendMode(id, 'screen')], ['name', (ctx, id) => ctx.renameLayer(id, 'Other')],
+    ['opacity', (ctx, id) => ctx.setLayerOpacity(id, 0.5, false)], ['settings', (ctx, id) => ctx.setAdjustment(id, { amount: 90, colour: false }, false)],
+  ] as [string, (ctx: DrawingContextValue, id: string) => void][])('has what is held of a gradient on a mask stay there as the layer has another %s', async (_, change) => {
+    for (const isFirst of [true, false]) {
+      const s = await liquifyEditor('a noise', { active: 'noise', change: { noise: { mask: newLayerMask(W, H, null, false) } } }), before = drawing(s);
+      const mask = () => covers(s.app._state.layers.find((l: Layer) => l.id === 'noise').mask.mask), whole = mask();
+      s.tool('gradient');
+      if (!isFirst) s.drag(20, 20, 60, 40);
+      s.press([[60, 40], [30, 50]]);
+      // The canvas hears of another state only as the app is drawn again.
+      s.c._ctx.value = { ...s.c._ctx.value };
+      change(s.app._buildContextValue(), 'noise');
+      s.c._ctx.value = undefined;
+      const laid = mask();
+      expect(laid).not.toBe(whole);
+      s.send('Up', 30, 50);
+      const steps = s.done();
+      while (s.done()) s.canvas.undo();
+      expect(drawing(s)).toEqual(before);
+      while (s.done() < steps) s.canvas.redo();
+      expect(mask()).toBe(laid);
+    }
   });
 
   it('drops it where another document is shown', async () => {

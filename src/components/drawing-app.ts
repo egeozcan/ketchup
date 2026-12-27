@@ -4437,11 +4437,14 @@ export class DrawingApp extends LitElement {
   }
 
   /**
-   * Commits a pasted or dropped image's float before the layer list changes
-   * around it. Cancelling it removes its layer and that layer's history, and
-   * the indices of other reorders and deletions would then be off by one.
+   * Has what is held put on its layer before the layer list changes around it,
+   * or it would go on one that is replaced by then, and commits a pasted or
+   * dropped image's float. Cancelling that removes its layer and that layer's
+   * history, and the indices of other reorders and deletions would then be off
+   * by one.
    */
-  private _acceptPastedImage() {
+  private _settleForStack() {
+    this.canvas?.finishStroke();
     if (this.canvas?.hasExternalFloat) this.canvas.commitTransform();
   }
 
@@ -4615,20 +4618,30 @@ export class DrawingApp extends LitElement {
 
   /**
    * The step under way of a slider that is held: while it is, every change is
-   * seen but none recorded, and the canvas keeps the step it will be. One of
-   * another slider, with another finger, is recorded first.
+   * seen but none recorded, and the canvas keeps the step it will be.
    */
   private _heldStep<T extends 'opacity' | 'props'>(type: T, layerId: string) {
     const open = this.canvas?.openStep;
-    if (open?.type === type && open.layerId === layerId) return open as Extract<HistoryEntry, { type: T }>;
-    if (open) this.canvas.recordOpenStep();
-    return null;
+    return open?.type === type && open.layerId === layerId ? open as Extract<HistoryEntry, { type: T }> : null;
+  }
+
+  /** Sets one thing of a layer, as a step of its own. */
+  private _setOfLayer(id: string, to: Partial<Layer>, entry: HistoryEntry) {
+    // What a tool or slider still holds goes on the layers there are now, and these are copies of them.
+    this.canvas?.recordOpenStep();
+    this._state = { ...this._state, layers: this._state.layers.map(l => (l.id === id ? { ...l, ...to } as Layer : l)) };
+    this.canvas?.pushLayerOperation(entry);
+    this._markDirty();
   }
 
   private _setOpacity(id: string, opacity: number, done: boolean) {
     const layer = this._state.layers.find(l => l.id === id);
     if (!layer || !this._imageEditable) return;
-    const before = this._heldStep('opacity', id)?.before ?? layer.opacity, after = Math.max(0, Math.min(1, Number.isFinite(opacity) ? opacity : 1));
+    const held = this._heldStep('opacity', id), before = held?.before ?? layer.opacity, after = Math.max(0, Math.min(1, Number.isFinite(opacity) ? opacity : 1));
+    if (!held) {
+      if (after === before) return;
+      this.canvas?.recordOpenStep();
+    }
     if (after !== layer.opacity) {
       this._state = { ...this._state, layers: this._state.layers.map(l => (l === layer ? { ...layer, opacity: after } : l)) };
       this._markDirty();
@@ -4640,8 +4653,13 @@ export class DrawingApp extends LitElement {
   private _setAdjustment(id: string, settings: Adjustment['settings'], done: boolean) {
     const layer = this._state.layers.find(l => l.id === id);
     if (layer?.kind !== 'adjustment' || !this._imageEditable || this._state.childMode) return;
-    const before = this._heldStep('props', id)?.before.adjustment ?? layer.adjustment;
-    const set = { ...before, settings }, after = sameAdjustment(before, set) ? before : set;
+    const held = this._heldStep('props', id), before = held?.before.adjustment ?? layer.adjustment;
+    // One that says the same stays the very one, or as it is let go of everything would be made again.
+    const set = { ...before, settings }, after = [before, layer.adjustment].find(one => sameAdjustment(one, set)) ?? set;
+    if (!held) {
+      if (after === before) return;
+      this.canvas?.recordOpenStep();
+    }
     if (after !== layer.adjustment) {
       this._state = { ...this._state, layers: this._state.layers.map(l => (l === layer ? { ...layer, adjustment: after } : l)) };
       this._markDirty();
@@ -4710,7 +4728,7 @@ export class DrawingApp extends LitElement {
         this._maskCommand(command, ids[0]);
         return;
       case 'delete': {
-        this._acceptPastedImage();
+        this._settleForStack();
         const { layers, activeLayerId } = this._state;
         // Work on a layer that stays goes on, but not on a group, of whose layers one may go.
         if (this.canvas?.transformsGroup || ids.some(id => id === activeLayerId || descendants(layers, id).some(layer => layer.id === activeLayerId))) this.canvas?.finishWork();
@@ -4864,7 +4882,7 @@ export class DrawingApp extends LitElement {
       moveLayers: (ids: readonly string[], place: Place) => {
         // A row may still be dragged when the project can't be changed any more.
         if (!this._imageEditable || this._state.childMode) return false;
-        this._acceptPastedImage();
+        this._settleForStack();
         // What goes along with a group was settled as its transform began.
         if (this.canvas?.transformsGroup) this.canvas.finishWork();
         return this._changeStack(({ layers, activeLayerId }) => moveLayers(layers, activeLayerId, ids, place));
@@ -4895,44 +4913,21 @@ export class DrawingApp extends LitElement {
       },
       setLayerVisibility: (id: string, visible: boolean) => {
         const layer = this._state.layers.find(l => l.id === id);
-        if (!layer || layer.visible === visible) return;
-        const before = layer.visible;
-        const newLayers = this._state.layers.map(l => l.id === id ? { ...l, visible } : l);
-        this._state = { ...this._state, layers: newLayers };
-        this.canvas?.pushLayerOperation({ type: 'visibility', layerId: id, before, after: visible });
-        this._markDirty();
+        if (layer && layer.visible !== visible) this._setOfLayer(id, { visible }, { type: 'visibility', layerId: id, before: layer.visible, after: visible });
       },
       setLayerOpacity: (id: string, opacity: number, done: boolean) => this._setOpacity(id, opacity, done),
       renameLayer: (id: string, name: string) => {
         const layer = this._state.layers.find(l => l.id === id);
-        if (!layer || layer.name === name) return;
-        const before = layer.name;
-        const newLayers = this._state.layers.map(l => l.id === id ? { ...l, name } : l);
-        this._state = { ...this._state, layers: newLayers };
-        this.canvas?.pushLayerOperation({ type: 'rename', layerId: id, before, after: name });
-        this._markDirty();
+        if (layer && layer.name !== name) this._setOfLayer(id, { name }, { type: 'rename', layerId: id, before: layer.name, after: name });
       },
       setLayerBlendMode: (id: string, mode: GroupBlendMode) => {
         const layer = this._state.layers.find(l => l.id === id);
         if (!layer || layer.blendMode === mode || (mode === 'pass-through' && layer.kind !== 'group')) return;
-        const before = layer.blendMode;
-        const newLayers = this._state.layers.map(l =>
-          l.id === id ? { ...l, blendMode: mode } as Layer : l
-        );
-        this._state = { ...this._state, layers: newLayers };
-        this.canvas?.pushLayerOperation({ type: 'blend-mode', layerId: id, before, after: mode });
-        this._markDirty();
+        this._setOfLayer(id, { blendMode: mode } as Partial<Layer>, { type: 'blend-mode', layerId: id, before: layer.blendMode, after: mode });
       },
       setLayerAlphaLocked: (id: string, locked: boolean) => {
-        const layer = this._pixelLayer(id);
-        if (!layer || (layer.alphaLocked === true) === locked) return;
-        const before = layer.alphaLocked === true;
-        const newLayers = this._state.layers.map(l =>
-          l.id === id ? { ...l, alphaLocked: locked } : l
-        );
-        this._state = { ...this._state, layers: newLayers };
-        this.canvas?.pushLayerOperation({ type: 'alpha-lock', layerId: id, before, after: locked });
-        this._markDirty();
+        const layer = this._pixelLayer(id), before = layer?.alphaLocked === true;
+        if (layer && before !== locked) this._setOfLayer(id, { alphaLocked: locked }, { type: 'alpha-lock', layerId: id, before, after: locked });
       },
       toggleLayersPanel: () => {
         this._state = { ...this._state, layersPanelOpen: !this._state.layersPanelOpen };
