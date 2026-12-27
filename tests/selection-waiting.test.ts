@@ -3,6 +3,8 @@ import { installStreams, makeLayer } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { H, W, selectionEditor } from './selection-editor.ts';
 import { TimedMessageChannel } from './timed-message-channel.ts';
+import { render } from 'lit';
+import { SelectionJobs } from '../src/components/selection-jobs.ts';
 import { uprightView } from '../src/utils/view.ts';
 
 // What happens while a selection is still being worked out, in the real app
@@ -290,6 +292,28 @@ describe('text typed before its box is there', () => {
     // Another box is empty.
     s.click(60, 25);
     expect(s.box()).toMatchObject({ open: true, text: '' });
+    s.leave();
+  });
+
+  it('shows its end on the chip meanwhile, as there is no box yet', async () => {
+    vi.spyOn(SelectionJobs.prototype, 'busy', 'get').mockImplementation(function (this: SelectionJobs) { return this.running; });
+    const s = await waiting(), into = document.createElement('div'), asked = vi.spyOn(s.canvas, 'requestUpdate');
+    const chip = () => {
+      expect(s.c._chipShown).toBe(true);
+      render(s.c._renderChip(), into);
+      return into.querySelector('.text')!.textContent!.trim();
+    };
+    s.up();
+    expect(chip()).toBe('Working\u2026');
+    asked.mockClear();
+    s.type('One\ntwo');
+    expect([chip(), asked.mock.calls.length]).toEqual(['Working\u2026 One two', 1]);
+    // (A character of two units is one.)
+    s.type('One\ntwo three four five \u{1F345} six');
+    expect(chip()).toBe('Working\u2026 \u2026hree four five \u{1F345} six');
+    await s.finish();
+    expect(s.box()).toMatchObject({ open: true, text: 'One\ntwo three four five \u{1F345} six' });
+    expect(chip()).not.toContain('Working');
     s.leave();
   });
 

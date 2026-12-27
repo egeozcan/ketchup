@@ -427,13 +427,20 @@ Go through it as somebody who opens it for the first time, on each of the five s
 
 | To settle | How |
 |---|---|
-| The stamp tool's bar takes three rows at 1024 to 1280 px | one row: the stamp in use as a button with its picture, which opens a panel with the recent ones and *Choose image…*, then the size |
-| No sign of work: beginning a group's transform, the Move tool's release, Fill and Delete of a selection, a group's transform ended by another command | through `_soon`, by the pixels they take |
+| The stamp tool's bar takes three rows at 1024 to 1280 px | one row: the stamp in use as a button with its picture, which opens a panel with the recent ones and *Choose image…*, then the size. On the phone the images stand in the sheet. A press without an image says that there has to be one |
+| No sign of work: beginning a group's transform, the Move tool's release, Fill and Delete of a selection, a group's transform ended by another command | through `_soon`, by the pixels they take. Copy, Cut and Duplicate have none: a browser lets something be copied only within the press. Nor have the arrow keys, a drag that lifts pixels, and a drop in the layers panel, which show what they do as they do it |
 | Eyedropper on *this layer* where that is see-through says nothing | "No colour there on this layer", and the same while a colour is picked for the picker, which then goes on waiting |
 | Text typed ahead while a selection is worked out can't be seen | the chip shows its last 20 characters after "Working…" |
-| The view's badge is covered by an adjustment's sheet on the phone | it stands above the sheet, by `--covered` |
+| The view's badge is covered by an adjustment's sheet on the phone | it stands above the sheet, by `--covered-below`, as `--covered` is what a box beside the drawing takes; so do the buttons of open work |
 | A drawing's own recording can lose frames unsaid while it is shortened over quota | delete the oldest record whole in that case, further ones only if the browser still refuses, and say so; as for others', which nothing said either while it was the upkeep that deleted them |
 | The viewer's sheet grows by a line on the phone | room for two lines is there from the start, and what has become of the file takes the place of its size |
+
+What the walk itself found, settled with it:
+
+- *Move* and *Crop* had a colour and a size in bar and sheet that did nothing with them, and `[` and `]` changed a size that nothing showed. Now there is a colour only where paint goes by it (`takesPaint`), a size only where there is one (`hasSize`), and the brackets do nothing without.
+- **A phone on its side** got the desktop's layout from 768 px on, with a rail that showed five of its tools and a bar of three rows, so that at 844×390 a third of the drawing was in view. By touch with a side of at most 500 px it is the phone's layout now, as upright.
+- In the phone's sheets what a tool is about comes first, and *Symmetry* and the guides last; the smaller tools of a group have their names under them; a crop's *Apply* and *Cancel* are there only while there is a crop; *More* has its commands in pairs.
+- The navigator laid a red veil over a drawing that was all in view, which looked like a fault. The frame alone says the same.
 
 **Not to be touched**: what the browser does with taps after a fling; sizes under 0.5 s once at an opening; a faint rest after subtracting a soft selection; a PSD's colour balance noted although it matches; what plan *Smaller gaps* §7 gives reasons for.
 

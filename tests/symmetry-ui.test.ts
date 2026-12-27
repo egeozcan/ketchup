@@ -108,11 +108,11 @@ describe('symmetry settings', () => {
 });
 
 describe('symmetry on the phone and in Child Mode', () => {
-  it('puts the tiles in the tool sheet, above the brush size', async () => {
+  it('puts the tiles in the tool sheet, below the brush size', async () => {
     const { root } = await mount(ToolSettings, 'pencil', {}, { isMobile: true });
     expect(root.querySelectorAll('.symmetry-tile[data-mode]')).toHaveLength(5);
     const size = root.querySelector('input[aria-label="Brush size"]')!;
-    expect(tile(root, 'off').compareDocumentPosition(size) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(tile(root, 'off').compareDocumentPosition(size) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
   });
 
   it('shows the drawing with its lines beside the sliders, which cover the canvas', async () => {

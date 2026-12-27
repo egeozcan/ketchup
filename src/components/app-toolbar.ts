@@ -300,11 +300,20 @@ export class AppToolbar extends LitElement {
     }
 
     .popover .sub-tools {
-      display: flex;
-      flex-wrap: wrap;
+      display: grid;
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(0, 1fr);
       gap: 4px;
       padding-bottom: 8px;
       border-bottom: 1px solid #444;
+    }
+
+    .popover .sub-tools button {
+      flex-direction: column;
+      gap: 2px;
+      width: auto;
+      min-height: 48px;
+      font-size: 0.6875rem;
     }
 
     .popover-divider {
@@ -321,7 +330,8 @@ export class AppToolbar extends LitElement {
     }
 
     .popover .image-commands,
-    .popover .project-commands {
+    .popover .project-commands,
+    .popover .pair {
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 2px;
@@ -329,7 +339,6 @@ export class AppToolbar extends LitElement {
 
     .popover .image-commands button.menu-btn,
     .popover .project-commands button.menu-btn {
-      min-height: 44px;
       white-space: nowrap;
     }
 
@@ -413,6 +422,7 @@ export class AppToolbar extends LitElement {
       gap: 8px;
       width: 100%;
       height: auto;
+      min-height: 44px;
       padding: 10px;
       font-size: 0.85rem;
       text-align: left;
@@ -1064,21 +1074,21 @@ export class AppToolbar extends LitElement {
         </div>
         <div class="popover-divider"></div>
         ` : ''}
-        <button class="menu-btn" @click=${() => { this.ctx.saveCanvas(); this._closePopover(); }}>${actionIcons.save} ${this._saveLabel}</button>
-        <button class="menu-btn" @click=${() => { this.ctx.clearCanvas(); this._closePopover(); }}>${actionIcons.clear} ${this._clearLabel}</button>
-        <div class="popover-divider"></div>
-        <button class="menu-btn" @click=${this._toggleFullscreen}>
-          ${this._isFullscreen
-            ? html`<svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 2v3H2M14 5h-3V2M11 14v-3h3M2 11h3v3"/></svg>`
-            : html`<svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>`
-          }
-          ${this._isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-        </button>
-        <div class="popover-divider"></div>
-        <button class="menu-btn" @click=${() => { this.ctx.setChildMode(true); this._closePopover(); }}>
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
-          Child Mode
-        </button>
+        <div class="pair">
+          <button class="menu-btn" @click=${() => { this.ctx.saveCanvas(); this._closePopover(); }}>${actionIcons.save} ${this._saveLabel}</button>
+          <button class="menu-btn" @click=${() => { this.ctx.clearCanvas(); this._closePopover(); }}>${actionIcons.clear} ${this._clearLabel}</button>
+          <button class="menu-btn" @click=${this._toggleFullscreen}>
+            ${this._isFullscreen
+              ? html`<svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 2v3H2M14 5h-3V2M11 14v-3h3M2 11h3v3"/></svg>`
+              : html`<svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>`
+            }
+            ${this._isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+          </button>
+          <button class="menu-btn" @click=${() => { this.ctx.setChildMode(true); this._closePopover(); }}>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+            Child Mode
+          </button>
+        </div>
       `;
     }
 
@@ -1092,28 +1102,31 @@ export class AppToolbar extends LitElement {
             <button
               class=${activeTool === tool ? 'active' : ''}
               title=${toolLabels[tool]}
+              aria-pressed=${activeTool === tool ? 'true' : 'false'}
               @click=${() => { this.ctx.setTool(tool); this._lastToolPerGroup.set(this._popoverGroup!, tool); }}
-            >${this._toolIcon(tool)}</button>
+            >${this._toolIcon(tool)}<span>${toolLabels[tool]}</span></button>
           `)}
         </div>
       ` : ''}
-      ${activeTool === 'crop' ? html`
-        <button
-          class="menu-btn"
-          @keydown=${this._stopCropActionKeydown}
-          @click=${() => this._dispatchCropShortcut('Enter')}
-        >
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
-          Apply crop
-        </button>
-        <button
-          class="menu-btn"
-          @keydown=${this._stopCropActionKeydown}
-          @click=${() => this._dispatchCropShortcut('Escape')}
-        >
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
-          Cancel crop
-        </button>
+      ${activeTool === 'crop' && this.ctx.cropping ? html`
+        <div class="pair">
+          <button
+            class="menu-btn"
+            @keydown=${this._stopCropActionKeydown}
+            @click=${() => this._dispatchCropShortcut('Enter')}
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+            Apply crop
+          </button>
+          <button
+            class="menu-btn"
+            @keydown=${this._stopCropActionKeydown}
+            @click=${() => this._dispatchCropShortcut('Escape')}
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            Cancel crop
+          </button>
+        </div>
         <div class="popover-divider"></div>
       ` : ''}
       <tool-settings @close-popover=${this._closePopover}></tool-settings>

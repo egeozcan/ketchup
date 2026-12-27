@@ -46,7 +46,7 @@ import {
   type StackChange, type StackEntry,
 } from '../utils/layer-ops.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
-import { freshTools, toolSettingsRecord, toolSize, toolsFromRecord } from '../utils/tool-settings-record.js';
+import { freshTools, hasSize, toolSettingsRecord, toolSize, toolsFromRecord } from '../utils/tool-settings-record.js';
 import { ago, sortableDay } from '../utils/dates.js';
 import { downloadFile } from '../utils/download.js';
 import { EXPORT_FORMATS, exportFileBaseName, formatFileSize } from '../utils/export-image.js';
@@ -109,7 +109,7 @@ import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
 import { IMMEDIATE_TRANSFORMS, imageCommandForKey, type ImageCommand } from './image-commands.js';
 import { filtersLost, LAYER_COMMANDS, layerCommandDone, layerCommandForKey, layerCommandRefusal, type LayerCommand, type MaskCommand } from './layer-commands.js';
 import { editedMask, transformLayerMask } from '../engine/layer-mask.js';
-import { SELECTION_COMMANDS, nudgeForKey, selectionCommandForKey, type SelectionCommand } from './selection-commands.js';
+import { SELECTION_COMMANDS, TRANSFORMING, nudgeForKey, selectionCommandForKey, type SelectionCommand } from './selection-commands.js';
 import { viewCommandForKey, type ViewCommand } from './view-commands.js';
 import { keepsFloat } from '../transform/transform-types.js';
 import {
@@ -200,6 +200,8 @@ interface KeptDocument {
 
 const MOBILE_ENTER_WIDTH = 768;
 const MOBILE_EXIT_WIDTH = 800;
+/** In CSS pixels: the largest phones have some 480, the smallest tablets 600. */
+const PHONE_SIDE = 500;
 
 const MAX_DOCUMENT_DIMENSION = MAX_DOCUMENT_SIDE;
 
@@ -208,7 +210,6 @@ const LOOKS: ReadonlySet<keyof DrawingContextValue> = new Set([
   'undo', 'drawSmall', 'getTransformValues', 'histogramBelow', 'showWithout', 'loadPalettes', 'loadUserTips', 'endShading', 'viewCommand', 'turnView',
 ] as const);
 
-const TRANSFORMING = 'Transforming\u2026';
 
 function checkDocumentSize(width: number, height: number) {
   if (!(width > 0 && height > 0 && width <= MAX_DOCUMENT_DIMENSION && height <= MAX_DOCUMENT_DIMENSION)) {
@@ -231,11 +232,19 @@ const NO_ROOM_FOR_PROJECT = 'There is no room for a new project. Delete projects
 const isSaveKey = (e: KeyboardEvent): boolean => (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && letterOf(e) === 'S';
 
 /**
- * The compact layout is chosen by width alone, with hysteresis around the
- * breakpoint. Wide touch devices such as iPads get the desktop layout.
+ * The compact layout is chosen by width, with hysteresis around the
+ * breakpoint, and on a phone always: held sideways it can be wider than that,
+ * but is so low that the rail would show two tools. iPads get the desktop
+ * layout.
  */
-export function shouldUseMobileLayout(width: number, currentlyMobile: boolean): boolean {
-  return currentlyMobile ? width <= MOBILE_EXIT_WIDTH : width < MOBILE_ENTER_WIDTH;
+export function shouldUseMobileLayout(width: number, currentlyMobile: boolean, isPhone = false): boolean {
+  return isPhone || (currentlyMobile ? width <= MOBILE_EXIT_WIDTH : width < MOBILE_ENTER_WIDTH);
+}
+
+/** Whether this is a phone: by finger, and by the shorter side of its screen, which neither turning it nor its keyboard changes. */
+function isPhone(): boolean {
+  const side = Math.min(screen.width, screen.height);
+  return side > 0 && side <= PHONE_SIDE && window.matchMedia?.('(pointer: coarse)').matches === true;
 }
 
 type CropRecord = Extract<ProjectHistoryRecord['entry'], { type: 'crop' }>;
@@ -3755,8 +3764,8 @@ export class DrawingApp extends LitElement {
     } else if (!ctrl && !e.altKey && (key === '[' || key === ']')) {
       e.preventDefault();
       const { activeTool } = this._state, current = toolSize(this._state);
-      // (It has none, and it would be the brush's that changed, unseen.)
-      if (activeTool === 'gradient') return;
+      // (Without one it would be the brush's that changed, unseen.)
+      if (!hasSize(activeTool)) return;
       const size = key === ']' ? Math.max(current + 1, Math.round(current * 1.1)) : Math.min(current - 1, Math.round(current / 1.1));
       if (activeTool === 'stamp') this._updateStampSize(size);
       else if (activeTool === 'smudge') this._updateSmudge({ size });
@@ -3768,8 +3777,8 @@ export class DrawingApp extends LitElement {
         this._updateSmudge({ softness: Math.round(this._state.smudge.softness / 10 + (e.key === '}' ? -1 : 1)) * 10 });
         return;
       }
-      // (These have none, and it would change the brush unseen.)
-      if (this._state.activeTool === 'liquify' || this._state.activeTool === 'gradient') return;
+      // (All others have none, and it would change the brush unseen.)
+      if (this._state.activeTool !== 'pencil' && this._state.activeTool !== 'eraser') return;
       const current = this._state.brush.hardness;
       if (e.key === '}') {
         this._updateBrush({ hardness: Math.round(Math.min(1, current + 0.1) * 10) / 10 });
@@ -3861,6 +3870,11 @@ export class DrawingApp extends LitElement {
     if (!this._selectionEditable) return;
     // Child Mode shows no selection, so nothing there changes it.
     if (this._state.childMode && ['all', 'layer-pixels', 'deselect', 'reselect', 'invert', 'fill'].includes(command)) return;
+    const { onLayer, says = TRANSFORMING } = SELECTION_COMMANDS[command];
+    void this._soon(says, () => this._doSelectionCommand(command, onLayer), command === 'paste' ? 0 : this.canvas.pixelsFor?.(command) ?? 0);
+  }
+
+  private _doSelectionCommand(command: SelectionCommand, onLayer?: true) {
     // What a change of the edge has done to it shows until something else is
     // done, but for having it the other way round. (On from now, not from
     // when that is done: the panel may be closed by then.)
@@ -3880,7 +3894,7 @@ export class DrawingApp extends LitElement {
       this._state = { ...this._state, activeTool: 'select' };
       this._markDirty('setting');
     }
-    this._whenSettled(() => this._runSelectionCommand(command), { onLayer: SELECTION_COMMANDS[command].onLayer });
+    this._whenSettled(() => this._runSelectionCommand(command), { onLayer });
   }
 
   private _runSelectionCommand(command: Exclude<SelectionCommand, 'paste'>) {
@@ -4530,6 +4544,12 @@ export class DrawingApp extends LitElement {
     return box ? box.offsetTop + box.offsetHeight : 0;
   };
 
+  /** How much of the canvas the phone's sheet with them takes, from below, beside the toolbar, which it lies over as well. */
+  @state() private _sheetCovers = 0;
+  private _onEditorResized = () => {
+    this._sheetCovers = Math.max(0, (this._adjustmentEditor?.offsetHeight ?? 0) - (this._toolbar?.offsetHeight ?? 0));
+  };
+
   /** A crop is being set up on the canvas. */
   @state() private _cropping = false;
 
@@ -4797,7 +4817,7 @@ export class DrawingApp extends LitElement {
       selectionCommand: (command: SelectionCommand) => this._selectionCommand(command),
       endShading: () => this.canvas?.shadeSelection?.(false),
       selectLayerPixels: (layerId: string, how: SelectMode) => {
-        if (this._selectionEditable) this._whenSettled(() => this.canvas.selectLayerPixels(layerId, how));
+        if (this._selectionEditable) this._soonDone(TRANSFORMING, () => this._whenSettled(() => this.canvas.selectLayerPixels(layerId, how)));
       },
       imageEditable: this._imageEditable,
       saveCanvas: () => this._requestSave(),
@@ -4829,7 +4849,7 @@ export class DrawingApp extends LitElement {
         if (id !== this._state.activeLayerId) this._soonDone(TRANSFORMING, () => this._editMask(id, false));
       },
       editMask: (id: string, onMask: boolean) => this._soonDone(TRANSFORMING, () => this._editMask(id, onMask)),
-      addAdjustment: (type: string, byKey?: boolean) => this._addAdjustment(type, byKey),
+      addAdjustment: (type: string, byKey?: boolean) => this._soonDone(TRANSFORMING, () => this._addAdjustment(type, byKey)),
       setAdjustment: (id: string, settings: Adjustment['settings'], done: boolean) => this._setAdjustment(id, settings, done),
       adjusting: this._adjusted,
       editAdjustment: (id: string | null, byKey?: boolean) => this._editAdjustment(id, byKey),
@@ -4837,7 +4857,7 @@ export class DrawingApp extends LitElement {
       histogramBelow: (id: string) => this.canvas?.histogramBelow(id) ?? null,
       setMaskColor: (maskColor: string) => { this._state = { ...this._state, maskColor }; },
       selectMask: (layerId: string, how: SelectMode) => {
-        if (this._selectionEditable) this._whenSettled(() => this.canvas.selectMask(layerId, how));
+        if (this._selectionEditable) this._soonDone(TRANSFORMING, () => this._whenSettled(() => this.canvas.selectMask(layerId, how)));
       },
       setLayerVisibility: (id: string, visible: boolean) => {
         const layer = this._state.layers.find(l => l.id === id);
@@ -5140,6 +5160,7 @@ export class DrawingApp extends LitElement {
       selectionBusy: this._selectionBusy,
       canReselect: !this._selection && lastSelection?.width === this._state.documentWidth && lastSelection.height === this._state.documentHeight,
       transformActive: this.canvas?.isTransformActive() ?? false,
+      cropping: this._cropping,
       getTransformValues: () => this.canvas?.getTransformValues() ?? null,
       setTransformValue: (key: string, value: number | boolean) => this.canvas?.setTransformValue(key, value),
       setChildMode: (on: boolean) => {
@@ -5764,6 +5785,10 @@ export class DrawingApp extends LitElement {
     if (!dialog || !project || dialog.open) return;
     const isLive = isOpen && this._hasContent;
     if (!isLive && this._storageClosed) return;
+    this._soonDone(TRANSFORMING, () => this._showSaveCopy(dialog, project, isLive));
+  }
+
+  private _showSaveCopy(dialog: SaveFileDialog, project: StorageProjectMeta, isLive: boolean) {
     if (isLive) this._finishForFile();
     this._noteWait(dialog);
     dialog.show({
@@ -5806,9 +5831,12 @@ export class DrawingApp extends LitElement {
 
   /** Offers all projects and what else is the person's own in one file: each project as it was stored last, once the open one is stored. */
   private _backUpAll() {
-    const dialog = this._saveFileDialog, open = this._currentProject, isLive = this._hasContent;
-    if (!dialog || !this._backend || dialog.open) return;
-    const { _backend: backend, _library: library } = this;
+    const dialog = this._saveFileDialog;
+    if (dialog && this._backend && !dialog.open) this._soonDone(TRANSFORMING, () => this._showBackUp(dialog, this._backend!));
+  }
+
+  private _showBackUp(dialog: SaveFileDialog, backend: StorageBackend) {
+    const { _currentProject: open, _hasContent: isLive, _library: library } = this;
     if (isLive) this._finishForFile();
     this._noteWait(dialog);
     dialog.show({
@@ -6996,7 +7024,7 @@ export class DrawingApp extends LitElement {
     this._layoutWidth = width;
     // Child mode keeps the compact layout at any width: a phone turned on its
     // side would otherwise show a child the whole app (projects, delete).
-    const useMobileLayout = this._state.childMode || shouldUseMobileLayout(width, this._isMobile);
+    const useMobileLayout = this._state.childMode || shouldUseMobileLayout(width, this._isMobile, isPhone());
     if (useMobileLayout === this._isMobile) return;
 
     this._isMobile = useMobileLayout;
@@ -7619,6 +7647,7 @@ export class DrawingApp extends LitElement {
           <drawing-canvas
             .covered=${adjusted && !isSheet ? AdjustmentEditor.COVERS : 0}
             .coveredTo=${this._coveredTo}
+            .coveredBelow=${adjusted && isSheet ? this._sheetCovers : 0}
             .newTrace=${this._newTrace}
             .setsGradient=${this._gradientHeld}
             .longWork=${this._longWork}
@@ -7641,7 +7670,7 @@ export class DrawingApp extends LitElement {
             @viewport-change=${this._onViewportChange}
           ></drawing-canvas>
           ${adjusted ? html`
-            <adjustment-editor .layerId=${adjusted} ?sheet=${isSheet} ?inert=${this._replacing}></adjustment-editor>` : ''}
+            <adjustment-editor .layerId=${adjusted} ?sheet=${isSheet} ?inert=${this._replacing} @resized=${this._onEditorResized}></adjustment-editor>` : ''}
           <busy-sign .says=${this._doing}></busy-sign>
         </div>
         ${!this._isMobile ? html`

@@ -42,8 +42,8 @@ import { inOneStep } from '../utils/held-key.js';
 import { moveInMenu } from '../utils/menu-keys.js';
 import { openPalette } from '../utils/palettes.js';
 import { roomBelow, visiblePart } from '../utils/room-below.js';
-import { toolSize } from '../utils/tool-settings-record.js';
-import { hasColour } from './color-picker.js';
+import { hasSize, toolSize } from '../utils/tool-settings-record.js';
+import { hasColour, takesPaint } from './color-picker.js';
 import type { ColourUse } from './colour-pick.js';
 import './colour-swatches.js';
 import './gradient-panel.js';
@@ -64,6 +64,8 @@ const PICKER_BESIDE = 560;
 const HEADING_HEIGHT = 52;
 
 const renameIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
+
+const uploadIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>`;
 
 /** Icon for the desktop "Brush settings" panel trigger. */
 const slidersIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`;
@@ -93,7 +95,7 @@ const GRADIENT_KIND_LABELS: Record<GradientKind, { label: string; title: string 
 
 const reverseIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 4l4 4-4 4M21 8H4M7 20l-4-4 4-4M3 16h17"/></svg>`;
 
-type SettingsPanel = 'color' | 'gradient' | 'brush' | 'smudge' | 'symmetry' | 'selection';
+type SettingsPanel = 'color' | 'gradient' | 'brush' | 'smudge' | 'stamp' | 'symmetry' | 'selection';
 
 type BrushPage = 'stroke' | 'tip' | 'stylus' | 'shape' | 'scatter' | 'color' | 'texture' | 'ink';
 
@@ -195,31 +197,28 @@ export class ToolSettings extends LitElement {
       accent-color: #5b8cf7;
     }
 
-    .stamp-btn {
+    /* The one in use, or where it will be. */
+    .stamp-chip {
       display: flex;
       align-items: center;
       justify-content: center;
-      width: 36px;
-      height: 36px;
-      background: #5b8cf7;
-      color: white;
-      border: none;
-      border-radius: 6px;
-      cursor: pointer;
-      padding: 6px;
-      flex-shrink: 0;
+      width: 1.5rem;
+      height: 1.5rem;
     }
 
-    .stamp-btn svg {
-      width: 15px;
-      height: 15px;
+    .stamp-chip img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      border-radius: 0.125rem;
+      background: repeating-conic-gradient(#b5b5b5 0 25%, #fff 0 50%) 0 0 / 8px 8px;
     }
 
-    .stamp-btn:hover {
-      background: #4a7be6;
+    .choose-image {
+      align-self: flex-start;
     }
 
-    .stamp-btn:disabled,
+    .choose-image:disabled,
     .stamp-thumb:disabled,
     .stamp-delete:disabled {
       opacity: 0.55;
@@ -232,17 +231,30 @@ export class ToolSettings extends LitElement {
       background: #555;
     }
 
-    .stamp-row {
+    .stamps {
       display: flex;
+      flex-wrap: wrap;
       gap: 0.25rem;
+    }
+
+    /* Five beside each other, or three with room for a finger on what removes them. */
+    .stamp-panel {
+      width: max-content;
+    }
+
+    .stamp-panel .stamps {
+      max-width: 15rem;
+    }
+
+    /* The sheet has other things below them. */
+    :host([mobile]) .stamps {
+      flex-wrap: nowrap;
+      width: 100%;
       overflow-x: auto;
-      overflow-y: hidden;
-      padding: 0.125rem 0;
-      align-items: center;
       scrollbar-width: none;
     }
 
-    .stamp-row::-webkit-scrollbar {
+    .stamps::-webkit-scrollbar {
       display: none;
     }
 
@@ -313,9 +325,8 @@ export class ToolSettings extends LitElement {
     }
 
     @media (hover: none), (pointer: coarse) {
-      .stamp-btn {
-        width: 2.75rem;
-        height: 2.75rem;
+      .stamp-panel .stamps {
+        max-width: 18rem;
       }
 
       .stamp-thumb-wrap {
@@ -337,23 +348,19 @@ export class ToolSettings extends LitElement {
       background: #e55;
     }
 
-    .stamp-line {
-      flex-basis: 100%;
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      margin-left: -0.5rem;
-    }
-
-    .stamp-help {
-      flex-basis: 100%;
+    .stamp-message {
+      max-width: 18rem;
+      margin: 0;
       color: #aaa;
       font-size: 0.75rem;
-      margin-left: -0.5rem;
     }
 
-    .stamp-help.error {
+    .stamp-message.error {
       color: #ff8a8a;
+    }
+
+    .stamp-message:empty {
+      display: none;
     }
 
     .project-section {
@@ -572,7 +579,7 @@ export class ToolSettings extends LitElement {
       100% { transform: rotate(360deg); }
     }
 
-    .font-select {
+    .list-select {
       background: #444;
       color: #ddd;
       border: 1px solid #555;
@@ -1449,11 +1456,19 @@ export class ToolSettings extends LitElement {
       flex-direction: column;
       align-items: flex-start;
       padding: 0;
+      row-gap: 0.5rem;
       min-height: 0;
       background: transparent;
       touch-action: manipulation;
-      /* The saving indicator goes beside the popover's tools: there is no room for it beside the settings. */
+      /* The saving indicator goes into the sheet's corner. */
       position: static;
+    }
+
+    :host([mobile]) .saving-indicator {
+      top: 0.1875rem;
+      right: 0.1875rem;
+      width: 0.875rem;
+      height: 0.875rem;
     }
 
     :host([mobile]) .section {
@@ -1491,8 +1506,12 @@ export class ToolSettings extends LitElement {
       width: 0;
     }
 
-    :host([mobile]) .stamp-size-input {
+    :host([mobile]) :is(.stamp-size-input, .choose-image, .font-toggle, .list-select, .font-size-input) {
       min-height: 2.75rem;
+    }
+
+    :host([mobile]) .font-toggle {
+      width: 2.75rem;
     }
 
     :host([mobile]) .colour-button {
@@ -1717,7 +1736,7 @@ export class ToolSettings extends LitElement {
     this.ctx.setUseFill((e.target as HTMLInputElement).checked);
   }
 
-  private _uploadStamp() {
+  private _uploadStamp = () => {
     const projectId = this._ctx.value?.currentProject?.id;
     if (!projectId) return;
     const input = document.createElement('input');
@@ -1773,14 +1792,27 @@ export class ToolSettings extends LitElement {
           ? `${added} ${added === 1 ? 'stamp' : 'stamps'} added${skipped ? `; ${skipped} skipped (10 MB / 4096 px limit).` : '.'}`
           : 'No stamps were added. Use a valid image up to 10 MB and 4096 px per side.';
         this._stampMessageError = added === 0;
+        if (added && !skipped) {
+          this._stampMessage = '';
+          this._leaveStamps();
+        }
       } catch (error) {
         this._stampMessage = error instanceof Error ? error.message : 'Could not add the stamp.';
         this._stampMessageError = true;
       } finally {
         this._stampBusy = false;
+        // Without any to choose from there was no panel to say it in.
+        if (this._stampMessage && this._openPanel !== 'stamp' && this._panelAvailable('stamp')) this._togglePanel('stamp');
       }
     };
     input.click();
+  };
+
+  /** One was chosen: the panel, if it is that, has done its part, and the keyboard goes on on the drawing. */
+  private _leaveStamps() {
+    if (this._openPanel !== 'stamp') return;
+    this._closePanel();
+    focusEditor(this);
   }
 
   private async _selectStamp(entry: StampEntry, showStatus = true) {
@@ -1810,7 +1842,10 @@ export class ToolSettings extends LitElement {
       if (this._lastProjectId !== capturedProjectId ||
           this._ctx.value?.currentProject?.id !== capturedProjectId) return;
       this.ctx.setStampImage(img, entry.id);
-      if (showStatus) this._stampMessage = 'Stamp selected. Click the canvas to place it.';
+      if (showStatus) {
+        this._stampMessage = '';
+        this._leaveStamps();
+      }
     } catch (error) {
       this._stampMessage = error instanceof Error ? error.message : 'Could not load the stamp.';
       this._stampMessageError = true;
@@ -2196,7 +2231,7 @@ export class ToolSettings extends LitElement {
     if (panel === 'symmetry') return usesSymmetry(tool);
     if (panel === 'selection') return tool === 'select' && !ctx.transformActive;
     if (panel === 'brush') return tool === 'pencil' || tool === 'eraser';
-    if (panel === 'smudge' || panel === 'gradient') return tool === panel;
+    if (panel === 'smudge' || panel === 'gradient' || panel === 'stamp') return tool === panel;
     return hasColour(ctx.state);
   }
 
@@ -2307,6 +2342,8 @@ export class ToolSettings extends LitElement {
   private _closePanel() {
     if (this._openPanel === null) return;
     if (this._openPanel === 'selection') this._ctx.value?.endShading?.();
+    // It has been read.
+    if (this._openPanel === 'stamp' && !this._stampBusy) this._stampMessage = '';
     this._openPanel = this._panelBack = null;
     this._colourOf = 'stroke';
     this._openedAtFill = false;
@@ -3040,7 +3077,7 @@ export class ToolSettings extends LitElement {
       ${activeTool !== 'eraser' ? html`
       <div class="section">
         <label title="How the stroke combines with the layer. Behind paints only under what is already there; Clear erases. On a layer with its transparency locked, Behind and Clear do nothing.">Mode</label>
-        <select class="font-select" aria-label="Brush mode" .value=${brush.blendMode}
+        <select class="list-select" aria-label="Brush mode" .value=${brush.blendMode}
           @change=${(e: Event) => this.ctx.setBrush({ blendMode: (e.target as HTMLSelectElement).value as BrushBlendMode })}>
           ${(Object.keys(BRUSH_BLEND_MODE_LABELS) as BrushBlendMode[]).map(m => html`<option value=${m} ?selected=${brush.blendMode === m}>${BRUSH_BLEND_MODE_LABELS[m]}</option>`)}
         </select>
@@ -3124,7 +3161,7 @@ export class ToolSettings extends LitElement {
       </div>
       <div class="section">
         <label>Orient</label>
-        <select class="font-select" aria-label="Tip orientation" .value=${brush.tip.orientation}
+        <select class="list-select" aria-label="Tip orientation" .value=${brush.tip.orientation}
           @change=${(e: Event) => this.ctx.setBrushTip({ orientation: (e.target as HTMLSelectElement).value as OrientationMode })}>
           <option value="fixed">Fixed</option>
           <option value="direction">Direction</option>
@@ -3177,7 +3214,7 @@ export class ToolSettings extends LitElement {
       ${(brush.pressureSize || brush.pressureOpacity) ? html`
       <div class="section">
         <label title="Maps pressure-sensitive pen or stylus input; mouse input uses full pressure.">Stylus Curve</label>
-        <select class="font-select" aria-label="Stylus curve" .value=${brush.pressureCurve}
+        <select class="list-select" aria-label="Stylus curve" .value=${brush.pressureCurve}
           @change=${(e: Event) => this.ctx.setBrush({ pressureCurve: (e.target as HTMLSelectElement).value as PressureCurveName })}>
           <option value="linear">Linear</option>
           <option value="light">Light</option>
@@ -3234,7 +3271,7 @@ export class ToolSettings extends LitElement {
       texture: () => html`
       <div class="section">
         <label title="The paper grain that holes the paint. It stays fixed on the canvas, so a second pass over a spot shows the same grain.">Pattern</label>
-        <select class="font-select" aria-label="Texture pattern" .value=${brush.texture.pattern}
+        <select class="list-select" aria-label="Texture pattern" .value=${brush.texture.pattern}
           @change=${(e: Event) => this.ctx.setBrushTexture({ pattern: (e.target as HTMLSelectElement).value })}>
           <option value="none" ?selected=${brush.texture.pattern === 'none'}>None</option>
           ${texturePatternList().map(p => html`<option value=${p.id} ?selected=${brush.texture.pattern === p.id}>${p.label}</option>`)}
@@ -3244,7 +3281,7 @@ export class ToolSettings extends LitElement {
       ${textureSlider('Depth', 'depth', 'How strongly the grain holes the paint.', 0, 100)}
       <div class="section">
         <label title="Multiply thins the paint by the grain. Subtract takes the grain off the paint, so thin strokes break up first. Height only lets paint into the pits once the stroke is heavy.">Mode</label>
-        <select class="font-select" aria-label="Texture mode" .value=${brush.texture.mode}
+        <select class="list-select" aria-label="Texture mode" .value=${brush.texture.mode}
           @change=${(e: Event) => this.ctx.setBrushTexture({ mode: (e.target as HTMLSelectElement).value as TextureMode })}>
           ${(Object.keys(TEXTURE_MODE_LABELS) as TextureMode[]).map(m => html`<option value=${m} ?selected=${brush.texture.mode === m}>${TEXTURE_MODE_LABELS[m]}</option>`)}
         </select>
@@ -3389,6 +3426,58 @@ export class ToolSettings extends LitElement {
       </div>`;
   }
 
+  /** The bar's button for the stamp in use, with a panel to choose another; straight to a file where there is none yet. */
+  private _renderStampButton() {
+    const { activeStampId, stampImage } = this.ctx.state, picture = activeStampId && this._thumbUrls.get(activeStampId);
+    const isOpen = this._openPanel === 'stamp', choose = !isOpen && !this._recentStamps.length && !this._stampMessage;
+    return html`
+      <div class="section panel-wrap" data-panel="stamp" @focusout=${this._onPanelFocusOut}>
+        <button class="panel-trigger stamp-trigger ${isOpen ? 'open' : ''}" title=${choose ? 'Choose an image to stamp with' : 'Choose a stamp'}
+          aria-label=${choose ? 'Choose image' : stampImage ? 'Stamp in use, choose another' : 'Choose a stamp'}
+          aria-haspopup=${choose ? nothing : 'dialog'} aria-controls=${choose ? nothing : 'stamp-panel'} aria-expanded=${choose ? nothing : String(isOpen)}
+          ?disabled=${this._stampBusy && !isOpen} @click=${choose ? this._uploadStamp : () => this._togglePanel('stamp')}>
+          <span class="stamp-chip">${picture && stampImage ? html`<img src=${picture} alt="" />` : uploadIcon}</span>
+          ${choose ? 'Choose image\u2026' : html`${stampImage ? nothing : 'Choose a stamp'}<span class="chevron">&#9660;</span>`}
+        </button>
+        ${isOpen ? html`
+          <div id="stamp-panel" class="settings-panel stamp-panel" role="dialog" tabindex="-1" aria-label="Stamps">${this._renderStamps()}</div>` : nothing}
+      </div>
+      <div class="separator"></div>`;
+  }
+
+  /** The recent ones, a button for others, and what became of the last. */
+  private _renderStamps() {
+    const { activeStampId } = this.ctx.state;
+    return html`
+      ${this._recentStamps.length ? html`
+        <div class="stamps" role="group" aria-label="Recent stamps">
+          ${this._recentStamps.map((s, index) => html`
+            <div class="stamp-thumb-wrap">
+              <button class="stamp-thumb ${activeStampId === s.id ? 'active' : ''}"
+                aria-label=${`Select recent stamp ${index + 1}`} aria-pressed=${activeStampId === s.id ? 'true' : 'false'} title=${`Select recent stamp ${index + 1}`}
+                ?disabled=${this._stampBusy} @click=${() => this._selectStamp(s)}
+              ><img src=${this._thumbUrls.get(s.id) ?? ''} alt="" loading="lazy" decoding="async" /></button>
+              <button class="stamp-delete" aria-label=${`Delete recent stamp ${index + 1}`} title=${`Delete recent stamp ${index + 1}`}
+                ?disabled=${this._stampBusy} @click=${(e: Event) => this._deleteStamp(s, e)}>&times;</button>
+            </div>`)}
+        </div>` : nothing}
+      <button class="panel-trigger choose-image" title="Choose one or more images to stamp with" ?disabled=${this._stampBusy} @click=${this._uploadStamp}
+      >${uploadIcon}<span>Choose image\u2026</span></button>
+      <p class="stamp-message ${this._stampMessageError ? 'error' : ''}" role="status" aria-live="polite">${this._stampMessage}</p>`;
+  }
+
+  /** What to do on the drawing, for the tools that have little to set: the last on the bar, where there is room, and in the phone's sheet. */
+  private _renderHint() {
+    const { isMobile, state, selection } = this.ctx, { activeTool } = state, click = isMobile ? 'Tap' : 'Click';
+    let hint = '';
+    if (activeTool === 'move') hint = `Drag to move ${selection ? 'what is selected' : state.editMask ? 'the mask' : 'the layer'}`;
+    else if (activeTool === 'crop') hint = 'Drag a frame around what is to stay';
+    else if (activeTool === 'text') hint = `${click} where the text is to begin`;
+    else if (activeTool === 'eyedropper') hint = `${click} a colour in the drawing to take it`;
+    else if (activeTool === 'stamp' && state.stampImage) hint = `${click} the drawing to place the stamp`;
+    return hint ? html`<div class="select-hint" role="status"><span>${hint}</span></div>` : nothing;
+  }
+
   /** Between the tools that share a button of the rail. (On a phone each has its own in the sheet, and shapes have their picker.) */
   private _renderFamily(tool: ToolType) {
     const family = familyOf(tool);
@@ -3496,7 +3585,7 @@ export class ToolSettings extends LitElement {
     if (!this._ctx.value) return html``;
 
     const state = this.ctx.state;
-    const { useFill, activeTool, stampImage, stampSize, brush, smudge, liquify } = state;
+    const { useFill, activeTool, stampSize, brush, smudge, liquify } = state;
     const userPresets = this.ctx.userPresets ?? [];
     const knownPreset = BRUSH_PRESETS.find(p => p.id === state.activePreset)
       ?? userPresets.find(p => p.id === state.activePreset);
@@ -3555,15 +3644,14 @@ export class ToolSettings extends LitElement {
         <div class="separator"></div>
       ` : nothing}
 
-      ${activeTool === 'liquify' ? this._renderLiquifyWays() : activeTool === 'gradient' ? this._renderGradientKinds() : nothing}
+      ${activeTool === 'liquify' ? this._renderLiquifyWays() : activeTool === 'gradient' ? this._renderGradientKinds()
+        : activeTool !== 'stamp' ? nothing : isMobile ? this._renderStamps() : this._renderStampButton()}
 
-      ${!['eraser', 'stamp', 'liquify'].includes(activeTool) && (activeTool !== 'smudge' || smudge.finger) ? html`
+      ${takesPaint(state) ? html`
       ${onMask ? this._renderMaskPaint() : this._renderColour()}
 
       <div class="separator"></div>
       ` : nothing}
-
-      ${isMobile && usesSymmetry(activeTool) ? this._renderSymmetry() : nothing}
 
       ${activeTool === 'fill' ? html`
       <div class="section">
@@ -3579,7 +3667,7 @@ export class ToolSettings extends LitElement {
         />
         <span class="size-value">${state.fillTolerance}</span>
       </div>
-      ` : activeTool === 'gradient' ? this._renderGradient() : html`
+      ` : activeTool === 'gradient' ? this._renderGradient() : hasSize(activeTool) ? html`
       <div class="section">
         <label>${activeTool === 'stamp' ? 'Stamp size' : 'Size'}</label>
         <input
@@ -3607,7 +3695,7 @@ export class ToolSettings extends LitElement {
             `
           : html`<span class="size-value">${size}</span>`}
       </div>
-      `}
+      ` : nothing}
 
       ${(activeTool === 'pencil' || activeTool === 'eraser') ? html`
         <div class="separator"></div>
@@ -3673,17 +3761,17 @@ export class ToolSettings extends LitElement {
           `
         : ''}
 
-      ${!isMobile && usesSymmetry(activeTool) ? this._renderSymmetry() : nothing}
+      ${usesSymmetry(activeTool) ? this._renderSymmetry() : nothing}
 
       ${activeTool === 'crop'
         ? html`
-            <div class="separator"></div>
             <div class="section">
               <label>Ratio</label>
               <select
                 .value=${this.ctx.state.cropAspectRatio}
                 @change=${(e: Event) => this.ctx.setCropAspectRatio((e.target as HTMLSelectElement).value)}
-                style="background:#444;color:#ddd;border:1px solid #555;border-radius:0.25rem;padding:0.25rem 0.375rem;font-size:0.8125rem;cursor:pointer;"
+                class="list-select"
+                aria-label="Ratio"
               >
                 ${CROP_RATIOS.map(ratio => html`<option value=${ratio} ?selected=${this.ctx.state.cropAspectRatio === ratio}>${ratio === 'free' ? 'Free' : ratio}</option>`)}
               </select>
@@ -3693,11 +3781,10 @@ export class ToolSettings extends LitElement {
 
       ${activeTool === 'text'
         ? html`
-            <div class="separator"></div>
             <div class="section">
               <label>Font</label>
               <select
-                class="font-select"
+                class="list-select"
                 aria-label="Font"
                 .value=${this.ctx.state.fontFamily}
                 @change=${(e: Event) => this.ctx.setFontFamily((e.target as HTMLSelectElement).value)}
@@ -3710,90 +3797,30 @@ export class ToolSettings extends LitElement {
               <input
                 class="font-size-input"
                 type="number"
+                aria-label="Font size"
                 min=${MIN_FONT_SIZE}
                 max=${MAX_FONT_SIZE}
                 .value=${String(this.ctx.state.fontSize)}
                 @change=${(e: Event) => this.ctx.setFontSize(Number((e.target as HTMLInputElement).value))}
                 @keydown=${leaveByEnter}
               />
-            </div>
-            <div class="section">
               <button
                 class="font-toggle ${this.ctx.state.fontBold ? 'active' : ''}"
                 title="Bold"
+                aria-pressed=${this.ctx.state.fontBold ? 'true' : 'false'}
                 @click=${() => this.ctx.setFontBold(!this.ctx.state.fontBold)}
               ><strong>B</strong></button>
               <button
                 class="font-toggle ${this.ctx.state.fontItalic ? 'active' : ''}"
                 title="Italic"
+                aria-pressed=${this.ctx.state.fontItalic ? 'true' : 'false'}
                 @click=${() => this.ctx.setFontItalic(!this.ctx.state.fontItalic)}
               ><em>I</em></button>
             </div>
           `
         : ''}
 
-      ${activeTool === 'stamp'
-        ? html`
-            <div class="stamp-line">
-              <button
-                class="stamp-btn"
-                @click=${this._uploadStamp}
-                title="Upload one or more stamp images"
-                aria-label="Upload one or more stamp images"
-                ?disabled=${this._stampBusy}
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                  <polyline points="17 8 12 3 7 8"/>
-                  <line x1="12" y1="3" x2="12" y2="15"/>
-                </svg>
-              </button>
-              ${this._recentStamps.length > 0
-            ? html`
-                    <div class="stamp-row">
-                      ${this._recentStamps.map(
-              (s, index) => html`
-                          <div class="stamp-thumb-wrap">
-                            <button
-                              class="stamp-thumb ${state.activeStampId === s.id ? 'active' : ''}"
-                              aria-label=${`Select recent stamp ${index + 1}`}
-                              aria-pressed=${state.activeStampId === s.id ? 'true' : 'false'}
-                              title=${`Select recent stamp ${index + 1}`}
-                              @click=${() => this._selectStamp(s)}
-                              ?disabled=${this._stampBusy}
-                            >
-                              <img
-                                src=${this._thumbUrls.get(s.id) ?? ''}
-                                alt=""
-                                loading="lazy"
-                                decoding="async"
-                              />
-                            </button>
-                            <button
-                              class="stamp-delete"
-                              aria-label=${`Delete recent stamp ${index + 1}`}
-                              title=${`Delete recent stamp ${index + 1}`}
-                              @click=${(e: Event) => this._deleteStamp(s, e)}
-                              ?disabled=${this._stampBusy}
-                            >&times;</button>
-                          </div>
-                        `,
-            )}
-                    </div>
-                  `
-            : ''}
-            </div>
-            <div
-              class="stamp-help ${this._stampMessageError ? 'error' : ''}"
-              role="status"
-              aria-live="polite"
-            >
-              ${this._stampMessage || (stampImage
-                ? 'Click the canvas to place the selected stamp. Enter accepts; Escape cancels.'
-                : 'Choose a recent stamp or upload an image, then click the canvas.')}
-            </div>
-          `
-        : ''}
+      ${this._renderHint()}
 
       ${this.ctx.saving
         ? html`

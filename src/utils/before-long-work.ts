@@ -14,6 +14,9 @@ const SIGN_FROM = 8_000_000;
 /** What `pixels` that are only copied, or put back, count as: that takes a third of the time. */
 export const copied = (pixels: number) => pixels / 3;
 
+/** What `pixels` of layers that are only shifted by whole pixels count as, each layer in one draw. */
+export const shifted = (pixels: number) => pixels / 10;
+
 /** For an answer that comes late: of what was dropped nothing is said. */
 export function unlessDropped(err: unknown) {
   if (!(err instanceof DOMException && err.name === 'AbortError')) throw err;

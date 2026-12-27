@@ -11,10 +11,11 @@ import { CROP_RATIOS } from '../tools/crop.js';
 import { DEFAULT_FILL_TOLERANCE, normalizeFillTolerance } from '../tools/fill.js';
 import { DEFAULT_LIQUIFY, normalizeLiquify } from '../tools/liquify-settings.js';
 import { DEFAULT_SELECT_OPTIONS, normalizeSelectOptions } from '../tools/selection-options.js';
+import { isShapeTool } from '../tools/shapes.js';
 import { DEFAULT_SMUDGE, normalizeSmudge } from '../tools/smudge-settings.js';
 import { DEFAULT_STAMP_SIZE, normalizeStampSize } from '../tools/stamp-size.js';
 import { FONT_FAMILIES, MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
-import { TOOLS, type DrawingState } from '../types.js';
+import { TOOLS, type DrawingState, type ToolType } from '../types.js';
 import { DEFAULT_GRADIENT, normalizeGradient } from './gradients.js';
 
 /** The part of the drawing's state that is about its tools and is stored. */
@@ -22,6 +23,11 @@ export type ToolState = Pick<DrawingState,
   | 'activeTool' | 'strokeColor' | 'fillColor' | 'useFill' | 'brush' | 'activePreset' | 'isPresetModified' | 'stampSize' | 'smudge' | 'liquify' | 'gradient'
   | 'fillTolerance' | 'selectOptions' | 'cropAspectRatio' | 'fontFamily' | 'fontSize' | 'fontBold' | 'fontItalic'
   | 'eyedropperSampleAll' | 'stabilizer' | 'symmetry' | 'guides' | 'childMode'>;
+
+/** Whether there is a size to set with a tool: how wide it draws, or what it reaches. (That of text is the font's.) */
+export function hasSize(tool: ToolType): boolean {
+  return tool === 'pencil' || tool === 'eraser' || tool === 'smudge' || tool === 'liquify' || tool === 'stamp' || isShapeTool(tool);
+}
 
 /** Whose size the keys, the ring at the pointer and the bar mean: that of the tool in use. */
 export function toolSize({ activeTool, brush, smudge, liquify, stampSize }: Pick<DrawingState, 'activeTool' | 'brush' | 'smudge' | 'liquify' | 'stampSize'>): number {

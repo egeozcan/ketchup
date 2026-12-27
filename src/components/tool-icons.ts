@@ -409,7 +409,7 @@ export const toolLabels: Record<ToolType, string> = {
   gradient: 'Gradient',
   stamp: 'Stamp',
   text: 'Text',
-  hand: 'Hand (Pan)',
+  hand: 'Hand',
   crop: 'Crop',
   eyedropper: 'Eyedropper',
 };

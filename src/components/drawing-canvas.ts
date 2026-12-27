@@ -26,7 +26,7 @@ import { GuideOverlay } from './guide-overlay.js';
 import { GuidePoints } from './guide-points.js';
 import { GuidedFigure, GuidedStroke, PlaneName, followsGuides } from './guide-following.js';
 import { SymmetryOverlay, usesSymmetry, type SymmetryView } from './symmetry-overlay.js';
-import { WORKING, nudgeForKey, type EdgeCommand } from './selection-commands.js';
+import { TRANSFORMING, WORKING, nudgeForKey, type EdgeCommand, type SelectionCommand } from './selection-commands.js';
 import { SelectionController, type SelectionPixels } from './selection-controller.js';
 import { SelectionAnts } from './selection-ants.js';
 import { HoldToSnap, Regularity } from './hold-to-snap.js';
@@ -37,7 +37,7 @@ import { toolLabels } from './tool-icons.js';
 import type { BrushDescriptor, GroupBlendMode } from '../engine/types.js';
 import { tintAlphaMask, type AnyCanvas, type Ctx2D } from '../engine/canvas-pool.js';
 import { createThrottledScheduler } from '../utils/raf-throttle.js';
-import { copied, type LongWork } from '../utils/before-long-work.js';
+import { copied, shifted, type LongWork } from '../utils/before-long-work.js';
 import { normalizePointerPressure, penOnPage } from '../utils/pointer-pressure.js';
 import { getDefaultDescriptor } from '../engine/brush-presets.js';
 import { toolSize } from '../utils/tool-settings-record.js';
@@ -51,7 +51,7 @@ import { FilterCells } from '../engine/filter-cells.js';
 import { flatLayers, insideOf, isShown, itemOf, layersBelow, lookOf, numberOf, paintPlace } from '../engine/layer-tree.js';
 import { pixelsBroughtBack, remakeLayers, restoreStack, withProps } from '../utils/layer-ops.js';
 import { goingWith, movedLive, movedMasks, oneStep, prepareMove, shiftLayers } from '../utils/move-layers.js';
-import { contentBox } from '../utils/content-box.js';
+import { contentBox, knowsContentBox } from '../utils/content-box.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
 import type { LiveContent, LivePart } from '../engine/stack-source.js';
 import type { PsdDrawing } from '../engine/psd/index.js';
@@ -217,6 +217,8 @@ const NO_PIXELS_TO_MOVE = 'Choose one layer to move its pixels';
 const NO_PIXELS_TO_PAINT = 'Choose a layer to paint on';
 /** The name of a layer that something pasted comes on. */
 const PASTED = 'Pasted Image';
+/** So many characters of text that is typed ahead are shown. */
+const TYPED_SHOWN = 20;
 const EMPTY_AREA = 'The selected area of this layer is empty';
 /** How much of a stamp shows at the pointer. */
 const STAMP_CURSOR_ALPHA = 0.55;
@@ -431,6 +433,12 @@ export class DrawingCanvas extends LitElement {
       max-width: calc(100% - 4.5rem);
     }
 
+    /* What is typed for a box that opens after it. */
+    .selection-chip .typed {
+      color: #fff;
+      overflow-wrap: anywhere;
+    }
+
     .selection-chip .swatch {
       flex: none;
       width: 1.125rem;
@@ -549,7 +557,7 @@ export class DrawingCanvas extends LitElement {
 
     view-badge.bottom {
       top: auto;
-      bottom: 12px;
+      bottom: calc(12px + var(--covered-below, 0px));
     }
 
     /* (It says the angle meanwhile, so it doesn't fade.) */
@@ -571,7 +579,7 @@ export class DrawingCanvas extends LitElement {
     .crop-actions {
       position: absolute;
       left: calc(50% - var(--covered, 0px) / 2);
-      bottom: 16px;
+      bottom: calc(16px + var(--covered-below, 0px));
       transform: translateX(-50%);
       display: flex;
       gap: 0.5rem;
@@ -641,6 +649,8 @@ export class DrawingCanvas extends LitElement {
   @property({ attribute: false }) covered = 0;
   /** How far down that reaches, just now. */
   @property({ attribute: false }) coveredTo: () => number = () => 0;
+  /** How far that reaches over the view from below, where it is a sheet. */
+  @property({ attribute: false }) coveredBelow = 0;
 
   private get ctx(): DrawingContextValue {
     return this._ctx.value!;
@@ -1128,6 +1138,12 @@ export class DrawingCanvas extends LitElement {
   /** Whether what is typed is for a text box that is still to open. */
   get isTypingAhead(): boolean { return this._typingFor !== null; }
 
+  /** The end of what was typed for it, which the chip shows, as there is no box to see it in yet. */
+  private get _typedAhead(): string {
+    const typed = this._typingFor ? [...this._textAreaEl!.value.replace(/\s+/g, ' ')] : [];
+    return typed.length > TYPED_SHOWN ? `\u2026${typed.slice(-TYPED_SHOWN).join('')}` : typed.join('');
+  }
+
   /** Puts text still being typed onto its layer (before an export, say). */
   commitPendingText() {
     if (this._textEditing) this._commitText();
@@ -1508,7 +1524,7 @@ export class DrawingCanvas extends LitElement {
 
   /** Commits it because somebody said so, by ✓, Enter or a press beside it, rather than on the way to something else. */
   public acceptTransform(options?: { deselect: boolean }) {
-    this._soon('Transforming\u2026', () => this.commitTransform(options), this.unfinishedPixels);
+    this._soon(TRANSFORMING, () => this.commitTransform(options), this.unfinishedPixels);
   }
 
   /** How many pixels are gone through as what is being transformed is put down, as `finishWork` does. */
@@ -1518,10 +1534,35 @@ export class DrawingCanvas extends LitElement {
     return region ? region.w * region.h : 0;
   }
 
+  /** How many pixels a selection command goes through, with those that it finishes on its way, by `LongWork`'s measure. */
+  public pixelsFor(command: SelectionCommand): number {
+    const selection = this._shownSelection, page = this._docWidth * this._docHeight;
+    const area = (box: PixelRect | null | undefined) => (box ? box.w * box.h : 0), selected = area(selection?.bounds);
+    switch (command) {
+      // A browser lets something be copied only within the press itself, so none of these can wait for a sign.
+      case 'copy':
+      case 'cut':
+      case 'duplicate':
+        return 0;
+      case 'delete':
+        return this._transformManager ? area(this._float?.getSourceRect()) : selected;
+      case 'fill':
+        return this.unfinishedPixels + selected;
+      case 'transform': {
+        if (this._transformManager) return 0;
+        if (selection && !selection.everything) return selected;
+        const group = this._groupToTake();
+        return group ? copied(goingWith(this.ctx.state.layers, group.id).layers.filter(layer => !knowsContentBox(layer.canvas, this._holds(layer))).length * page) : page;
+      }
+      default:
+        return this.unfinishedPixels;
+    }
+  }
+
   /** `LongWork.soon`, where there is one. */
-  private _soon(label: string, work: () => void, size: number) {
-    if (this.longWork) void this.longWork.soon(label, work, size);
-    else work();
+  private _soon(label: string, work: () => void, size: number): void | Promise<void> {
+    if (this.longWork) return this.longWork.soon(label, work, size);
+    work();
   }
 
   /** Commits the transform, or calls it off if there is no memory for that: what is done next wants it ended. */
@@ -3030,6 +3071,7 @@ export class DrawingCanvas extends LitElement {
 
   override willUpdate(changed: Map<string, unknown>) {
     if (changed.has('covered')) this.style.setProperty('--covered', `${this.covered}px`);
+    if (changed.has('coveredBelow')) this.style.setProperty('--covered-below', `${this.coveredBelow}px`);
     const layers = this._ctx.value?.state.layers ?? null;
     if (layers && layers !== this._lastLayers) {
       this._lastLayers = layers;
@@ -3123,7 +3165,7 @@ export class DrawingCanvas extends LitElement {
    * its place at the top, or without `down` at the bottom (`last`), along that side
    * as far as that takes, or stays there where there is no room. Returns where it is.
    */
-  private _placeAlong(el: HTMLElement, x: number, down: boolean, grips: readonly PixelRect[], last = this._vh - CHIP_MARGIN - el.offsetHeight): PixelRect {
+  private _placeAlong(el: HTMLElement, x: number, down: boolean, grips: readonly PixelRect[], last = this._vh - this.coveredBelow - CHIP_MARGIN - el.offsetHeight): PixelRect {
     const { offsetWidth: w, offsetHeight: h } = el, home = down ? CHIP_MARGIN : last;
     const beside = grips.filter(at => at.x < x + w && at.x + at.w > x);
     let y = home;
@@ -5972,7 +6014,7 @@ export class DrawingCanvas extends LitElement {
     const { of, missed } = this._pick;
     if (!of) return null;
     const asks = `${this._selectionTool.touchHandles ? 'Tap' : 'Click'} the colour for the ${this._pickFor(of)}`;
-    return missed ? `No colour there${this._samplesPicture ? '' : ' on this layer'}. ${asks}` : asks;
+    return missed ? `${this._noColour}. ${asks}` : asks;
   }
 
   /** The next press on the canvas gives the stroke or the fill its colour, or `ended` one, whatever is under way. */
@@ -6074,10 +6116,17 @@ export class DrawingCanvas extends LitElement {
     return !edited || (eyedropperSampleAll && !(maskAlone && edited.mask));
   }
 
-  /** Paints on with a colour picked from the drawing. */
+  /** What there is to say where there is no colour to pick. */
+  private get _noColour(): string { return `No colour there${this._samplesPicture ? '' : ' on this layer'}`; }
+
+  /** Paints on with a colour picked from the drawing, or says that there is none, once in a drag. */
   private _pickColor(p: Point) {
-    const color = this._sampleColor(p.x, p.y);
-    if (!color) return;
+    const color = this._sampleColor(p.x, p.y), nothing = this._noColour, isSaid = this._selectionTool.message === nothing;
+    if (!color) {
+      if (!isSaid) this._selectionTool.say(nothing);
+      return;
+    }
+    if (isSaid) this._selectionTool.hush();
     if (this._edited()?.mask) this.ctx.setMaskColor(color);
     else this.ctx.setStrokeColor(color);
   }
@@ -6804,6 +6853,8 @@ export class DrawingCanvas extends LitElement {
           p.y,
           this.ctx.state.stampSize,
         );
+      } else {
+        this._selectionTool.say('Choose an image to stamp with first');
       }
       return;
     }
@@ -6969,6 +7020,7 @@ export class DrawingCanvas extends LitElement {
     this._typingFor.typed = this._typed();
     this._typingFor = null;
     this._emptyTextField();
+    this.requestUpdate();
   }
 
   /** What is in the text field. */
@@ -7242,6 +7294,8 @@ export class DrawingCanvas extends LitElement {
     }
 
     if (activeTool === 'move' && this._move) {
+      // (Let go of, it only waits to be put down.)
+      if (!tracked) return;
       const p = this._getDocPoint(e);
       let dx = p.x - this._move.start.x;
       let dy = p.y - this._move.start.y;
@@ -7506,7 +7560,7 @@ export class DrawingCanvas extends LitElement {
     // Same for a move drag. A click without one (or a drag back to the start)
     // changes nothing and records nothing.
     if (this._move) {
-      this._endMove(activeTool !== 'move');
+      this._soon('Moving\u2026', () => this._endMove(activeTool !== 'move'), this._movedPixels);
       return;
     }
 
@@ -7549,6 +7603,13 @@ export class DrawingCanvas extends LitElement {
     else target.ctx.clearRect(0, 0, page.w, page.h);
     target.ctx.drawImage(move.from!, move.by.x, move.by.y);
     move.shown = move.by;
+  }
+
+  /** How many pixels are gone through as that is let go of. */
+  private get _movedPixels(): number {
+    const { by, from } = this._move!, { layers, activeLayerId } = this.ctx.state, page = this._docWidth * this._docHeight;
+    if (!by.x && !by.y) return 0;
+    return from ? page : shifted(goingWith(layers, activeLayerId).layers.length * page);
   }
 
   /**
@@ -8264,7 +8325,7 @@ export class DrawingCanvas extends LitElement {
     }
     this._selectionTool.finish();
     // Commit any active transform first
-    if (this._transformManager) this._endTransform();
+    if (this._transformManager) await this._soon(TRANSFORMING, () => this._endTransform(), this.unfinishedPixels);
 
     let w = img.naturalWidth;
     let h = img.naturalHeight;
@@ -8458,7 +8519,7 @@ export class DrawingCanvas extends LitElement {
 
   /** Makes the copied pixels a float where they were copied from. The selection ends when that is committed. */
   public pasteSelection() {
-    this.whenSettled(() => this._pasteCopied(), { onLayer: true });
+    this._soon(TRANSFORMING, () => this.whenSettled(() => this._pasteCopied(), { onLayer: true }), this.unfinishedPixels);
   }
 
   private _pasteCopied() {
@@ -9042,7 +9103,7 @@ export class DrawingCanvas extends LitElement {
         this._startTextCursorBlink();
         this._renderTextPreview();
         this._dispatchPendingTextChange();
-      }
+      } else if (this._typingFor) this.requestUpdate();
     });
     ta.addEventListener('keydown', (e) => this._onTextKeydown(e));
     ta.addEventListener('selectionchange', () => {
@@ -9515,7 +9576,7 @@ export class DrawingCanvas extends LitElement {
     const held = this._heldText ?? this._planeName.text, { offer, swatch, corners, moving, jobs: { busy } } = this._selectionTool, message = held ?? this._selectionTool.message;
     const unplaced = message || corners || moving || busy ? null : this._unplaced;
     const mask = message || corners || moving || busy || unplaced ? null : this._maskChip;
-    const text = busy ? WORKING
+    const text = busy ? html`${WORKING}${this._typedAhead ? html` <bdi class="typed">${this._typedAhead}</bdi>` : nothing}`
       : message ?? (corners ? 'Polygon' : moving ? 'Drag to move the outline' : unplaced ? UNPLACED[unplaced] : mask?.text ?? 'Selection');
     const button = (label: string, title: string, onClick: (e: Event) => void, close = false, disabled = false) => html`
       <button type="button" title=${title || nothing} ?disabled=${disabled} @mousedown=${this._keepFocus} @click=${onClick}>

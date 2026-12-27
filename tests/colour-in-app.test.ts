@@ -10,7 +10,7 @@ import { installWholeApp } from './whole-app.ts';
 installWholeApp();
 
 describe('O', () => {
-  it.each(['pencil', 'rectangle', 'line', 'fill', 'text', 'move', 'crop', 'eyedropper'] as ToolType[])('opens the panel with %s, with the keyboard at the ring, and closes it, whereupon that is the drawing\'s again', async activeTool => {
+  it.each(['pencil', 'rectangle', 'line', 'fill', 'gradient', 'text', 'eyedropper'] as ToolType[])('opens the panel with %s, with the keyboard at the ring, and closes it, whereupon that is the drawing\'s again', async activeTool => {
     const s = await open();
     await s.tool(activeTool);
     s.app.focus();
@@ -47,7 +47,7 @@ describe('O', () => {
 
   it('isn\'t taken where the bar has no colour, in a dialog\'s field or Child Mode', async () => {
     const s = await open();
-    for (const activeTool of ['eraser', 'stamp', 'select', 'hand'] as ToolType[]) {
+    for (const activeTool of ['eraser', 'stamp', 'liquify', 'select', 'move', 'crop', 'hand'] as ToolType[]) {
       await s.tool(activeTool);
       s.app.focus();
       expect([activeTool, (await s.key('o')).defaultPrevented, s.picker()]).toEqual([activeTool, false, null]);
@@ -117,14 +117,9 @@ describe('the keys of a swatch', () => {
     await s.tool('text');
     s.canvas._openText({ text: 'hello', position: { x: 5, y: 5 }, caret: [5, 5] });
   };
-  const floating = async (s: Awaited<ReturnType<typeof open>>) => {
-    await selected(s);
-    s.canvas._liftSelection();
-    s.context().setTool('move');
-    await s.drawn();
-  };
 
-  it.each([['something is selected', selected], ['text is typed', typing], ['pixels float', floating]])('are its own where Tab brought the focus, while %s', async (_, prepare) => {
+  // (While pixels float the tool is one that has no colour.)
+  it.each([['something is selected', selected], ['text is typed', typing]])('are its own where Tab brought the focus, while %s', async (_, prepare) => {
     const s = await reached('by key', prepare), before = s.state();
     expect(s.focused()).toBe(s.swatch);
     for (const [name, more] of KEYS) {
@@ -135,17 +130,11 @@ describe('the keys of a swatch', () => {
     expect(s.app._state.strokeColor).toBe('#000000');
   });
 
-  it('after a press on it are for what is selected, the float or the text', async () => {
+  it('after a press on it are for what is selected or the text', async () => {
     const a = await reached('by press', selected), painted = a.looks();
     expect(a.app._state.strokeColor).toBe('#ff0000');
     await a.key('Delete');
     expect(a.looks()).not.toBe(painted);
-    const b = await reached('by press', floating);
-    expect(b.canvas.isTransformActive()).toBe(true);
-    await b.key('ArrowRight');
-    expect(b.canvas.getTransformValues().x).toBe(1);
-    await b.key('Enter');
-    expect(b.canvas.isTransformActive()).toBe(false);
     const c = await reached('by press', typing);
     await c.key('Enter');
     // Where the key lands then.

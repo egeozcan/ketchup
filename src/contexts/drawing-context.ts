@@ -251,6 +251,8 @@ export interface DrawingContextValue {
   canReselect: boolean;
   /** True when the TransformManager is active */
   transformActive: boolean;
+  /** Whether a crop is being set up. Left out where nothing says. */
+  cropping?: boolean;
   /** Get current transform values for numeric panel, or null if not in transform mode */
   getTransformValues: () => TransformValues | null;
   /** Set a transform value from the numeric panel */

@@ -10,6 +10,7 @@ import { maskOfStrength, transformedMask } from '../engine/mask-transform.js';
 import { drawInTiles } from '../engine/stack-renderer.js';
 import type { LiveContent, LivePart } from '../engine/stack-source.js';
 import type { Layer, LayerMask, PatchStep, PixelLayer } from '../types.js';
+import { shifted } from '../utils/before-long-work.js';
 import { allocateLayerCanvas } from '../utils/document-transform.js';
 import { changedPixelPatch, intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
 import { goingWith, oneStep, prepareMove, type Going, type Prepared } from '../utils/move-layers.js';
@@ -164,7 +165,7 @@ export class Together {
     const { _box: float } = this;
     if (!float.hasChanged()) return 0;
     // By whole pixels each layer is only drawn once.
-    if (float.wholePixelMove()) return this._boxes.size * page.w * page.h / 10;
+    if (float.wholePixelMove()) return shifted(this._boxes.size * page.w * page.h);
     const matrix = float.documentMatrix(), masks = [...this._masks.values()].map(({ box }) => box).filter(box => box !== null);
     return [...this._boxes.values(), ...masks].reduce((n, box) => {
       const lands = intersectRect(boundsUnder(matrix, box), page), { w, h } = lands ? unionRect(box, lands) : box;

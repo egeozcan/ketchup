@@ -85,7 +85,7 @@ describe('Mobile tool settings access', () => {
 
   it('exposes crop apply and cancel actions through the existing shortcuts', async () => {
     const toolbar = await renderMobileToolbar({
-      state: makeState({ activeTool: 'crop', layersPanelOpen: false }),
+      state: makeState({ activeTool: 'crop', layersPanelOpen: false }), cropping: true,
     });
     const shortcutKeys: string[] = [];
     toolbar.parentElement!.addEventListener('keydown', (event) => {
@@ -132,4 +132,26 @@ describe('Mobile tool settings access', () => {
     expect(shortcutKeys).toEqual(['Enter', 'Escape']);
     expect(toolbar.shadowRoot!.querySelector('#mobile-tool-popover')).toBeNull();
   });
+
+  it('has a crop\u2019s buttons only while one is set up, or Cancel would end the selection', async () => {
+    const toolbar = await renderMobileToolbar({ state: makeState({ activeTool: 'crop', layersPanelOpen: false }) });
+    const { buttons } = sheetOf(toolbar);
+    buttons().find(button => button.textContent?.trim() === 'Tool settings')!.click();
+    await toolbar.updateComplete;
+    expect(buttons().map(button => button.textContent!.trim())).not.toContain('Cancel crop');
+    expect(buttons().map(button => button.textContent!.trim())).not.toContain('Apply crop');
+  });
+
+  it('names the tools of a sheet, and says which of them is in use', async () => {
+    const toolbar = await renderMobileToolbar({ state: makeState({ activeTool: 'smudge', layersPanelOpen: false }) }), { buttons, root } = sheetOf(toolbar);
+    buttons().find(button => button.textContent?.trim() === 'Tool settings')!.click();
+    await toolbar.updateComplete;
+    expect([...root.querySelectorAll('.sub-tools button')].map(button => [button.textContent!.trim(), button.getAttribute('aria-pressed')]))
+      .toEqual([['Pencil', 'false'], ['Eraser', 'false'], ['Smudge', 'true'], ['Liquify', 'false']]);
+  });
 });
+
+function sheetOf(toolbar: AppToolbar) {
+  const root = toolbar.shadowRoot!;
+  return { root, buttons: () => [...root.querySelectorAll<HTMLButtonElement>('button')] };
+}

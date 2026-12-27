@@ -195,6 +195,21 @@ describe('the next press on the canvas', () => {
     expect(tried).toBe(8);
   });
 
+  it.each<ToolType>(['eyedropper', 'pencil'])('is said to have none by the eyedropper as well, with Alt too (%s), once in a drag and until there is one', async tool => {
+    const s = await editor(tool), alt = tool === 'pencil' ? { altKey: true } : {}, say = vi.spyOn(s.c._selectionTool, 'say');
+    s.ctx().setEyedropperSampleAll(false);
+    s.send('Down', 50, 60, alt);
+    expect([s.message(), s.status(), s.colours()[0]]).toEqual(['No colour there on this layer', 'No colour there on this layer', '#000000']);
+    s.send('Move', 50, 70, alt);
+    expect(say).toHaveBeenCalledTimes(1);
+    s.send('Move', 20, 20, alt);
+    expect([s.message(), s.colours()[0]]).toEqual([null, '#c80a14']);
+    s.send('Up', 20, 20, alt);
+    s.ctx().setEyedropperSampleAll(true);
+    s.click(-5, 60, alt);
+    expect([s.message(), s.colours()[0]]).toEqual(['No colour there', '#c80a14']);
+  });
+
   it('takes from this layer alone what the eyedropper would, too', async () => {
     const s = await editor();
     s.pick();

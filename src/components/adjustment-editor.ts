@@ -402,7 +402,13 @@ export class AdjustmentEditor extends LitElement {
     this._root.addEventListener('composited', this._onComposited);
     document.addEventListener('pointerdown', this._onDocPointerDown, true);
     document.addEventListener('click', this._onDocClick, true);
+    if (typeof ResizeObserver === 'undefined') return;
+    // Heard by drawing-app: what stands at the lower edge of the canvas keeps clear of a sheet.
+    this._sizeObserver = new ResizeObserver(() => this.dispatchEvent(new Event('resized')));
+    this._sizeObserver.observe(this);
   }
+
+  private _sizeObserver: ResizeObserver | null = null;
 
   override disconnectedCallback() {
     super.disconnectedCallback();
@@ -413,6 +419,8 @@ export class AdjustmentEditor extends LitElement {
     this._root?.removeEventListener('composited', this._onComposited);
     document.removeEventListener('pointerdown', this._onDocPointerDown, true);
     document.removeEventListener('click', this._onDocClick, true);
+    this._sizeObserver?.disconnect();
+    this._sizeObserver = null;
   }
 
   private _onKeyDown = (e: KeyboardEvent) => {

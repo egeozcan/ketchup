@@ -26,11 +26,16 @@ const RING = 26;
 const REACH_OUT = 14;
 const REACH_IN = 4;
 
+/** Whether something is painted, or picked, with this tool: a colour, or on a mask its grey. */
+export function takesPaint({ activeTool, smudge }: DrawingState): boolean {
+  return !['select', 'move', 'crop', 'hand', 'eraser', 'stamp', 'liquify'].includes(activeTool)
+    // Smudging has none of its own, but for the paint a finger begins with.
+    && (activeTool !== 'smudge' || smudge.finger);
+}
+
 /** Whether the bar, or the phone's sheet, has a colour to choose with this tool. */
 export function hasColour(state: DrawingState): boolean {
-  return !['select', 'eraser', 'stamp', 'hand', 'liquify'].includes(state.activeTool) && editedMask(state) === null
-    // Smudging has none of its own, but for the paint a finger begins with.
-    && (state.activeTool !== 'smudge' || state.smudge.finger);
+  return takesPaint(state) && editedMask(state) === null;
 }
 
 /** Another colour for a use that the app keeps none for; `done` once nothing is held any more that brought it. */
