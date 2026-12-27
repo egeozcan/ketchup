@@ -3133,11 +3133,10 @@ export class DrawingApp extends LitElement {
       if (!(node instanceof HTMLElement)) continue;
       if (node.isContentEditable) return true;
       if (node instanceof HTMLTextAreaElement) return true;
-      if (node instanceof HTMLInputElement) {
-        return !DrawingApp.NON_TEXT_INPUT_TYPES.has(node.type);
-      }
+      if (node instanceof HTMLInputElement && !DrawingApp.NON_TEXT_INPUT_TYPES.has(node.type)) return true;
       // Modal dialogs (e.g. resize-dialog) should swallow shortcuts so
-      // tool switches and undo/redo don't fire while the dialog is open.
+      // tool switches and undo/redo don't fire while the dialog is open, with
+      // the focus on a tick box in it too.
       if (node instanceof HTMLDialogElement && node.open) return true;
     }
     return false;

@@ -181,10 +181,13 @@ describe('Space', () => {
     const s = await open({ backend: true }), field = s.controls('navigator').shadowRoot!.querySelector<HTMLInputElement>('.angle')!;
     s.press(field);
     expect(s.space()).toEqual([false, true]);
-    const dialog = s.app.shadowRoot.appendChild(document.createElement('dialog')), button = dialog.appendChild(document.createElement('button'));
+    const dialog = s.app.shadowRoot.appendChild(document.createElement('dialog'));
     dialog.showModal();
-    s.press(button);
-    expect(s.space()).toEqual([false, true]);
+    dialog.innerHTML = '<button></button><input type="checkbox"><input type="range"><select></select>';
+    for (const control of dialog.children) {
+      s.press(control);
+      expect([control.localName, ...s.space()]).toEqual([control.localName, false, true]);
+    }
     dialog.remove();
     s.press(s.canvas);
     s.app.focus();
