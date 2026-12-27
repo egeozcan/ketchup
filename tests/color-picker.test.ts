@@ -42,7 +42,11 @@ async function open({ stroke = '#000000', fill = '#ff0000', of = 'stroke' as Col
     pickFromDrawing: vi.fn(),
   } as unknown as DrawingContextValue;
   const provider = new ContextProvider(host, { context: drawingContext, initialValue: context });
-  const update = (change: Partial<DrawingContextValue>) => { context = { ...context, ...change }; provider.setValue(context); };
+  // As the app does, it hands on what it has been told only once it is drawn anew itself: a picker that asks to be so by itself may come first.
+  const update = (change: Partial<DrawingContextValue>) => {
+    context = { ...context, ...change };
+    void Promise.resolve().then(() => provider.setValue(context));
+  };
   const picker = new ColorPicker();
   picker.of = of;
   picker.both = both;
@@ -54,7 +58,7 @@ async function open({ stroke = '#000000', fill = '#ff0000', of = 'stroke' as Col
   origin?.unlisten();
   origin = new FocusOrigin(host, () => false, () => {});
   origin.listen();
-  const root = picker.shadowRoot!, drawn = async () => { await picker.updateComplete; await picker.updateComplete; };
+  const root = picker.shadowRoot!, drawn = async () => { for (let i = 0; i < 3; i++) await picker.updateComplete; };
   await drawn();
   const find = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
   const named = <T extends HTMLElement = HTMLInputElement>(label: string, type = '') => [...root.querySelectorAll<T>(`[aria-label="${label}"]${type}`)].at(-1)!;
@@ -174,6 +178,33 @@ describe('the wheel', () => {
     p.update({ state: { ...p.context().state, strokeColor: '#00ff00' } });
     await p.drawn();
     expect(p.hsv()).toEqual({ h: 120, s: 1, v: 1 });
+  });
+
+  it.each([['#000000', [60, 203.9]], ['#ffffff', [60, 60]]] as [string, [number, number]][])('keeps the hue of the ring as the marker is dragged out of its corner, from %s, and what the ring is turned to of a colour that is nearly none', async (stroke, corner) => {
+    const p = await open({ stroke }), [x, y] = corner, h = ringAt(200, 37, 264);
+    const press = async (...way: [number, number][]) => {
+      // Each move is drawn before the next comes.
+      for (const [i, [x, y]] of way.entries()) {
+        p.at(i ? 'pointermove' : 'pointerdown', LEFT + x, TOP + y);
+        await p.drawn();
+      }
+      await p.release();
+    };
+    await press([200, 37]);
+    expect([p.colour(), p.hsv().h]).toEqual([stroke, h]);
+    const seen: number[] = [];
+    for (const n of [0, 1, 2, 5, 40, 143]) {
+      p.at(n ? 'pointermove' : 'pointerdown', LEFT + x + n, TOP + y - (y > 100 ? n : 0));
+      await p.drawn();
+      seen.push(p.hsv().h);
+    }
+    await p.release();
+    expect([p.colour(), ...seen]).toEqual([hexOf(...rgbOfHsv({ h, s: 1, v: 1 })), ...seen.map(() => h)]);
+    // Of so few steps that its bytes say little of the hue.
+    p.update({ state: { ...p.context().state, strokeColor: '#1a1a1c' } });
+    await p.drawn();
+    await press([200, 37]);
+    expect(p.hsv().h).toBe(h);
   });
 
   it.each([['#000000', 'Black'], ['#ffffff', 'White'], ['#777777', 'Grey']])('says of %s, as the ring is turned, that %s has no hue, and keeps the one chosen for the square', async (hex, name) => {

@@ -483,6 +483,8 @@ export class ColorPicker extends LitElement {
 
   private _ctx = new ContextConsumer(this, { context: drawingContext, subscribe: true });
   private _chosen: Record<ColourUse, Chosen | null> = { stroke: null, fill: null };
+  /** What the app had said they are as this was last drawn. */
+  private _told: Record<ColourUse, string | null> = { stroke: null, fill: null };
   /** The colours there were as this was opened. */
   private _before: Record<ColourUse, string> | null = null;
   /** The press on the ring or the square that is under way. */
@@ -527,6 +529,9 @@ export class ColorPicker extends LitElement {
     this._before ??= now;
     for (const of of ['stroke', 'fill'] as const) {
       const hex = now[of], known = this._chosen[of];
+      // The app says what was chosen here only after this may have been drawn anew: the colour before that is no choice of anybody's.
+      if (hex === this._told[of]) continue;
+      this._told[of] = hex;
       // Set by something else than this.
       if (known?.hex !== hex) this._chosen[of] = { hex, hsv: hsvOfRgb(rgbOf(hex), known?.hsv) };
     }
