@@ -442,6 +442,12 @@ What the walk itself found, settled with it:
 - In the phone's sheets what a tool is about comes first, and *Symmetry* and the guides last; the smaller tools of a group have their names under them; a crop's *Apply* and *Cancel* are there only while there is a crop; *More* has its commands in pairs.
 - The navigator laid a red veil over a drawing that was all in view, which looked like a fault. The frame alone says the same.
 
+What the random sessions found, all of it in the live build too:
+
+- At a start, and in place of a drawing that was deleted in another tab, the editor showed a blank page while the drawing was still being read, and what was drawn there was gone when it came. Now nothing can be drawn until it is there. The dark cover comes in only after a quarter of a second, so that a quick start, or a change of project, no longer flashes.
+- A drawing that was asked for by another tab just as it finished loading could be edited in both. And an editor that was taken out of its page between the click on another project and its opening kept that project from all other tabs.
+- What was drawn on a drawing just after it had opened, while a save of the one before (or of the same one, before it was loaded anew) was still going on, was not stored before the next change.
+
 **Not to be touched**: what the browser does with taps after a fling; sizes under 0.5 s once at an opening; a faint rest after subtracting a soft selection; a PSD's colour balance noted although it matches; what plan *Smaller gaps* §7 gives reasons for.
 
 **README**: sections *Smudging*, *Liquify*, *Gradients* and *Filters* of three to six lines each, the glow and the vignette as recipes, and a list of contents at its top, as it is past two screens. **CLAUDE.md**: the four designs in the places they belong to, `WorkTiles`, `OpenWork` and `FilterCells` with their rules, and that whatever costs time in a filter has to be in `stackCost`. A last full run of `docs/performance/profile.js` against `6d90dad` goes into `docs/performance/`.

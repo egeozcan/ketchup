@@ -1142,6 +1142,40 @@ describe('one tab edits a project at a time', () => {
     expect((editing as any)._projectLock).toBeNull();
   });
 
+  it.each([[true, 'goes over'], [false, 'stays, as nobody waits for it any more']])('a project asked for while it is still being loaded (wanted: %s) isn\u2019t editable before it is known that it %s', async wanted => {
+    fakeLocks();
+    const { app } = makeApp(), a = app as any;
+    let isIn!: () => void, isWanted!: () => void;
+    a._projectWanted = async () => { await new Promise<void>(resolve => { isWanted = resolve; }); return wanted; };
+    const entering = a._enterProject(meta('p'), () => new Promise<void>(resolve => { isIn = resolve; }));
+    await settle();
+    const over = a._handOver('p');
+    await settle();
+    // It is in while the other tab is still being looked for.
+    isIn();
+    await entering;
+    expect([a._projectLock.id, a._readOnly]).toEqual(['p', true]);
+    const { request } = navigator.locks as any, another = wanted ? request('ketchup-project:p', {}, () => new Promise(() => {})) : null;
+    void another;
+    isWanted();
+    await over;
+    expect([a._projectLock?.id, a._readOnly]).toEqual(wanted ? [undefined, true] : ['p', false]);
+  });
+
+  it('a project that stays while it is still being loaded is editable once it is in', async () => {
+    fakeLocks();
+    const { app } = makeApp(), a = app as any;
+    let isIn!: () => void;
+    a._projectWanted = async () => false;
+    const entering = a._enterProject(meta('p'), () => new Promise<void>(resolve => { isIn = resolve; }));
+    await settle();
+    await a._handOver('p');
+    expect([a._projectLock.id, a._readOnly]).toEqual(['p', true]);
+    isIn();
+    await entering;
+    expect([a._projectLock.id, a._readOnly]).toEqual(['p', false]);
+  });
+
   it('re-asks a holder that keeps seeing no request only a few times', async () => {
     vi.stubGlobal('BroadcastChannel', FakeChannel);
     fakeLocks();

@@ -396,6 +396,15 @@ export class DrawingApp extends LitElement {
       overflow-wrap: anywhere;
     }
 
+    /* Most openings are done before this shows, which would be a flash of dark. */
+    .read-only.opening {
+      animation: come-in 0.15s 0.25s backwards;
+    }
+
+    @keyframes come-in {
+      from { opacity: 0; }
+    }
+
     /* Round all that takes a file, while one is dragged over it. */
     .drop-frame {
       position: absolute;
@@ -1440,6 +1449,10 @@ export class DrawingApp extends LitElement {
         return;
       }
       this._currentProject = meta;
+      // Opened unasked (at a start, or in place of a deleted one): what shows
+      // meanwhile, a blank page at first, isn't there to be drawn on. Somebody
+      // who doesn't want to wait can choose another.
+      if (!this._switching && !this._replacing) this._shutWhileOpening();
       // One tab edits a project at a time: in another's, it's only shown.
       if (!(await this._lockProject(meta.id))) this._readOnly = true;
       // A tab that had it (and didn't answer in time to hand it over) may
@@ -1490,7 +1503,7 @@ export class DrawingApp extends LitElement {
       // Editable once its own content is in, if still ours (another tab may
       // have asked for it meanwhile).
       this._noCanvas = noCanvas;
-      this._readOnly = noCanvas || !this._ownsProject(current.id);
+      this._readOnly = noCanvas || !this._ownsProject(current.id) || (this._lockHandedOver !== null && this._lockHandedOver === this._projectLock);
     } finally {
       signal?.removeEventListener('abort', cancel);
       this._projectLoads--;
@@ -1502,6 +1515,10 @@ export class DrawingApp extends LitElement {
       if (this._projectLoads === 0 && this._dirty && !this._saveTimer && !this._savePromise) this._scheduleSave();
       this._syncRecorder();
       if (!superseded()) this._blankPage = null;
+      // Taken out of the page meanwhile, or even before this began: then what
+      // it did there was for the project before, and nothing would let go of
+      // this one, nor store what was drawn on it while an earlier load ended.
+      if (this._detached && this._projectLoads === 0) this._storeAndLeave();
     }
     if (superseded()) return;
     // Another document is open, however it was reached (the host API, or the
@@ -1667,6 +1684,8 @@ export class DrawingApp extends LitElement {
   private _keptAsks = new Set<string>();
   /** Saving to hand the project to the tab that asked for it. */
   @state() private _handingOver = false;
+  /** The lock that goes over so: what is still loading under it isn't editable as it comes in. */
+  private _lockHandedOver: DrawingApp['_projectLock'] = null;
   /** The tab editing the project couldn't save, so it kept the project. */
   @state() private _keptElsewhere = false;
   /** "Use here" got no answer from the tab editing the project; taking it is the user's call. */
@@ -1692,7 +1711,7 @@ export class DrawingApp extends LitElement {
   private _noticeButton: { of: string; label: string; press: () => void; stays?: boolean } | null = null;
   /** Saving that work as a new project. */
   @state() private _keeping = false;
-  /** Waiting to load a project another tab is still saving. */
+  /** Waiting for a project that opens unasked, or that another tab is still saving. */
   @state() private _opening = false;
   /**
    * From the click on another project (or a new one) until its load ends: the
@@ -1899,6 +1918,13 @@ export class DrawingApp extends LitElement {
     this._projectLock = null;
   }
 
+  /** Until `_enterProject` ends. */
+  private _shutWhileOpening() {
+    this.canvas?.cancelGesture();
+    this._readOnly = true;
+    this._opening = true;
+  }
+
   /** Waits for a save of project `id` that another tab still has under way, shown and not editable meanwhile. */
   private async _saveSettled(id: string, signal: AbortSignal) {
     const locks = this._locks;
@@ -1906,8 +1932,7 @@ export class DrawingApp extends LitElement {
     const name = `ketchup-save:${id}`;
     if (await locks.request(name, { ifAvailable: true }, lock => !!lock)) return;
     if (signal.aborted) return;
-    this._readOnly = true;
-    this._opening = true;
+    this._shutWhileOpening();
     // Which is long enough for something else to be done.
     this._resolveUsable();
     // Ended early by opening another project.
@@ -2077,14 +2102,14 @@ export class DrawingApp extends LitElement {
     // dropped image's resize question stays, inert, unless it ends read-only.)
     this._confirmDialog?.dismiss();
     try {
-      const held = this._projectLock;
+      const held = this._lockHandedOver = this._projectLock;
       this._readOnly = true;
       if (this._selectionSettled) await this._selectionSettled;
       this.canvas?.finishWork({ keepCrop: true });
       await this._storeBeforeLeaving();
       if (!held || this._projectLock !== held) return;
       if (this._dirty && this._saveFailed) {
-        this._readOnly = this._noCanvas;
+        this._readOnly = this._noCanvas || this._projectLoads > 0;
         for (const kept of this._handOverAsks) this._keptAsks.add(kept);
         // Only the latest few can still be asking.
         for (const old of this._keptAsks) if (this._keptAsks.size > 32) this._keptAsks.delete(old);
@@ -2096,7 +2121,7 @@ export class DrawingApp extends LitElement {
       // one whose request just hadn't shown up yet asks again).
       if (!(await this._projectWanted(id))) {
         if (this._projectLock === held) {
-          this._readOnly = this._noCanvas;
+          this._readOnly = this._noCanvas || this._projectLoads > 0;
           this._tabs?.postMessage({ type: 'stayed', id, asks: this._handOverAsks });
         }
         return;
@@ -2123,6 +2148,7 @@ export class DrawingApp extends LitElement {
       }
     } finally {
       this._handingOver = false;
+      this._lockHandedOver = null;
       // Another tab asked while the project was being taken back.
       const again = this._handOverAgain;
       const againAsks = this._handOverAgainAsks;
@@ -2631,7 +2657,9 @@ export class DrawingApp extends LitElement {
         this._wakeSaveSleep?.();
       }
       if (this._dirty) this._saveRequested = true;
-      return this._savePromise;
+      await this._savePromise;
+      if (flushing && this._isSaveOwed) await this._flushPendingSaveAndWait();
+      return;
     }
     if (!this._currentProject || !this._dirty || this._projectLoads > 0) return;
     const savingId = this._currentProject.id;
@@ -3202,7 +3230,13 @@ export class DrawingApp extends LitElement {
     } finally {
       this._flushingSave = false;
       this._savePromise = null;
+      if (this._isSaveOwed && !this._saveTimer) this._scheduleSave();
     }
+  }
+
+  /** A save that was asked for while another was under way, which didn't do it: that was for the project before, or for this one as it was before it was loaded anew. */
+  private get _isSaveOwed(): boolean {
+    return this._saveRequested && this._dirty && !this._saveFailed && !this._saveRetryTimer;
   }
 
   private _isTextEntryTarget(e: KeyboardEvent): boolean {
@@ -5630,7 +5664,8 @@ export class DrawingApp extends LitElement {
     const id = this._currentProject?.id;
     const isOurs = this._projectLoads === 0 && !this._stranded && id !== undefined && this._canSaveProject(id);
     if (this._recorder && (!isOurs || this._recorder.projectId !== id)) this._endRecorder();
-    if (!isOurs) return;
+    // (Out of the page there is nothing to come, and nobody to end one.)
+    if (!isOurs || (this._detached && !this._recorder)) return;
     this._recorder ??= this._beginRecorder(id);
     if (!this._recorder) return;
     this._recorder.records = this._recordsNew;
@@ -7215,6 +7250,8 @@ export class DrawingApp extends LitElement {
   }
 
   private async _bootstrapProjects() {
+    // (What this ends in is an opening.)
+    this._shutWhileOpening();
     this._projectList = await this._backend!.projects.list();
     // A reloaded tab reopens its own project (another tab may be editing
     // the one saved last); a new tab opens the one saved last.
@@ -7297,17 +7334,7 @@ export class DrawingApp extends LitElement {
       if (this._projectLoads === 0) this._openingMark?.end();
     }, 0);
     if (this._dirty || this._savePromise || this._recorder?.hasWork) {
-      // Capture the backend ref and ownership flag now — if the element
-      // reconnects before the save settles, _initStorage() will assign a
-      // new backend and the finally callback must dispose the OLD one.
-      const backendToDispose = this._ownsBackend ? this._backend : undefined;
-      const savePromise = this._dirty
-        ? this._flushWhileDetached()
-        : this._savePromise ?? Promise.resolve();
-      savePromise.finally(() => this._storeRecording()).finally(() => {
-        this._leaveProject();
-        this._closeBackend(backendToDispose);
-      });
+      this._storeAndLeave();
     } else {
       if (this._saveTimer) {
         clearTimeout(this._saveTimer);
@@ -7321,6 +7348,21 @@ export class DrawingApp extends LitElement {
         setTimeout(() => this._closeBackend(backend), 0);
       }
     }
+  }
+
+  /** Stores what there is, then lets go of the project and closes storage, if the editor is still out of the document. */
+  private _storeAndLeave() {
+    // Capture the backend ref and ownership flag now — if the element
+    // reconnects before the save settles, _initStorage() will assign a
+    // new backend and the finally callback must dispose the OLD one.
+    const backendToDispose = this._ownsBackend ? this._backend : undefined;
+    const savePromise = this._dirty
+      ? this._flushWhileDetached()
+      : this._savePromise ?? Promise.resolve();
+    savePromise.finally(() => this._storeRecording()).finally(() => {
+      this._leaveProject();
+      this._closeBackend(backendToDispose);
+    });
   }
 
   /**
@@ -7558,7 +7600,7 @@ export class DrawingApp extends LitElement {
       ${!this._isMobile ? html`<tool-settings ?inert=${this._stranded || this._updateRequired || (this._switching && !this._opening)}></tool-settings>` : ''}
       <div class="main-area">
         ${this._readOnly || this._switching ? html`
-          <div class="read-only" role="alert">
+          <div class="read-only ${!this._updateRequired && (this._opening || this._switching) ? 'opening' : ''}" role="alert">
             ${this._updateRequired ? html`
               ${this._storageClosed ? html`
                 <p>Ketchup was updated in another window. Reload this one to keep editing.</p>
