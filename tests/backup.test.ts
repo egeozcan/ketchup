@@ -10,6 +10,7 @@ import { StorageClosedError, StorageQuotaError } from '../src/storage/errors.ts'
 import { MemoryBackend, MemoryPaletteStore } from '../src/storage/memory/index.ts';
 import type { Palette, ProjectMeta, StorageBackend } from '../src/storage/types.ts';
 import { addProject, HeldBlobs, noBrushes, storedContents, withoutUnnamed, type ProjectContents, type StoredBrushes } from '../src/utils/project-contents.ts';
+import { GRADIENTS, GRADIENTS_KEY, GradientShelf, MAX_GRADIENTS, TOO_MANY_GRADIENTS, type GradientPreset } from '../src/utils/gradients.ts';
 import { MAX_PALETTES, PaletteShelf, TOO_MANY_PALETTES } from '../src/utils/palettes.ts';
 import { contentsOf, everything, expectSame, ownBrush, PATTERN_ID, pixels, storeMask, TIP_ID } from './contents.ts';
 import { installStreams, readBlob } from './helpers.ts';
@@ -413,6 +414,19 @@ describe('what goes into a backup', () => {
   });
 });
 
+/** What stands in a file beside its blobs. */
+const manifestOf = async (file: Blob) => {
+  const bytes = new Uint8Array(await readBlob(file));
+  return JSON.parse(new TextDecoder().decode(bytes.subarray(HEAD, HEAD + new DataView(bytes.buffer).getUint32(12))));
+};
+/** The file with something else there. */
+async function withManifest(file: Blob, change: object): Promise<Blob> {
+  const text = new TextEncoder().encode(JSON.stringify({ ...await manifestOf(file), ...change })), head = new Uint8Array(await readBlob(file)).slice(0, HEAD), view = new DataView(head.buffer);
+  view.setUint32(12, text.length);
+  view.setUint32(16, crc32(text));
+  return new Blob([head, text]);
+}
+
 describe('palettes', () => {
   const palette = (name: string, hexes: string[], id = `id of ${name}`): Palette => ({ id, name, colours: hexes.map((hex, i) => (i ? { hex } : { hex, name: 'First' })), changed: 5 });
   const SUNSET = palette('Sunset', ['#ff0000', '#ff8800']), SEA = palette('Sea', ['#0000ff']), EMPTY = palette('Empty', []);
@@ -430,11 +444,6 @@ describe('palettes', () => {
         restoreBackup(backup, { projects: [], brushes: false, palettes: true, ...choice }, { backend: made.backend, library: made.library, palettes: shelf }, options)),
     };
   }
-  /** What stands in a file beside its blobs. */
-  const manifestOf = async (file: Blob) => {
-    const bytes = new Uint8Array(await readBlob(file));
-    return JSON.parse(new TextDecoder().decode(bytes.subarray(HEAD, HEAD + new DataView(bytes.buffer).getUint32(12))));
-  };
 
   it('go into a backup and come out of it as they were, and once they are there nothing is added again', async () => {
     const from = await having(SUNSET, SEA, EMPTY), made = await from.backUp([await small('Cat')]);
@@ -483,18 +492,87 @@ describe('palettes', () => {
   });
 
   it('of a file are only those that are any, each once', async () => {
-    const { file } = await (await having(SEA)).backUp(), bytes = new Uint8Array(await readBlob(file)), manifest = await manifestOf(file);
-    manifest.palettes = [null, { ...SEA, colours: 7 }, SEA, { ...SEA, name: 'Later' }, { ...SUNSET, colours: ['#fff', { hex: 'x' }], more: 1 }];
-    const text = new TextEncoder().encode(JSON.stringify(manifest)), head = bytes.slice(0, HEAD), view = new DataView(head.buffer);
-    view.setUint32(12, text.length);
-    view.setUint32(16, crc32(text));
-    expect((await opened(new Blob([head, text]))).palettes).toEqual([{ ...SEA, name: 'Later' }, { ...SUNSET, colours: [{ hex: '#ffffff' }] }]);
+    const palettes = [null, { ...SEA, colours: 7 }, SEA, { ...SEA, name: 'Later' }, { ...SUNSET, colours: ['#fff', { hex: 'x' }], more: 1 }];
+    expect((await opened(await withManifest((await (await having(SEA)).backUp()).file, { palettes }))).palettes).toEqual([{ ...SEA, name: 'Later' }, { ...SUNSET, colours: [{ hex: '#ffffff' }] }]);
   });
 
   it('are told of with the brushes, in words', () => {
-    const none = { wanted: 0, projects: [], failed: [], brushesLeftOut: [], ended: null, isCancelled: false };
+    const none = { wanted: 0, projects: [], failed: [], brushesLeftOut: [], gradients: null, ended: null, isCancelled: false };
     expect([[1, null], [null, 1], [0, 2], [2, 0], [null, null], [null, 'too many']].map(([brushes, palettes]) => summaryOf({ ...none, brushes, palettes } as Restored))).toEqual([
       '1 brush added to yours', '1 palette added to yours', 'No brushes and 2 palettes added to yours', '2 brushes and no palettes added to yours', 'Nothing was restored', 'Nothing was restored']);
+    expect([[1, 1, 1], [null, 0, 2], [null, null, 'too many']].map(([brushes, palettes, gradients]) => summaryOf({ ...none, brushes, palettes, gradients } as Restored))).toEqual([
+      '1 brush, 1 palette and 1 gradient added to yours', 'No palettes and 2 gradients added to yours', 'Nothing was restored']);
+  });
+});
+
+describe('gradients', () => {
+  const gradient = (name: string, first: string, id = `id of ${name}`): GradientPreset => ({ id, name, stops: [{ at: 0, colour: first, alpha: 1 }, { at: 0.75, colour: 'fill', alpha: 0.5 }] });
+  const DAWN = gradient('Dawn', '#ff0000'), DUSK = gradient('Dusk', '#0000ff');
+  async function having(...gradients: GradientPreset[]) {
+    const made = { ...await browser(), isFull: false };
+    let stored = JSON.stringify(gradients);
+    const shelf = new GradientShelf(() => true, () => {}), within = <T>(run: () => T) => {
+      vi.spyOn(Storage.prototype, 'getItem').mockImplementation(key => (key === GRADIENTS_KEY ? stored : null));
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation((_, json) => {
+        if (made.isFull) throw new Error('full');
+        stored = json;
+      });
+      return run();
+    };
+    return {
+      ...made, list: () => JSON.parse(stored) as GradientPreset[], damage: () => { stored = '{'; }, fill: () => { made.isFull = true; },
+      backUp: async (projects: ProjectContents[] = []) => {
+        for (const project of projects) await addProject(made.backend, project);
+        const list = await made.list();
+        return within(() => makeBackup({ projects: list, library: made.library, gradients: shelf, read: project => storedContents(made.backend, project.id) }));
+      },
+      restore: (backup: KetchupBackup, choice: Partial<RestoreChoice> = {}) => (
+        within(() => restoreBackup(backup, { projects: [], brushes: false, gradients: true, ...choice }, { backend: made.backend, library: made.library, gradients: shelf }))),
+    };
+  }
+
+  it('go into a backup and come out of it as they were, and once they are there nothing is added again', async () => {
+    const made = await (await having(DAWN, DUSK)).backUp([await small('Cat')]), backup = await opened(made.file), to = await having();
+    expect([made.projects, made.gradients, made.lacksGradients, backup.gradients, backup.unknown]).toEqual([1, 2, false, [DAWN, DUSK], []]);
+    const result = await to.restore(backup);
+    expect([result.gradients, summaryOf(result), to.list()]).toEqual([2, '2 gradients added to yours', [DAWN, DUSK]]);
+    expect([(await to.restore(backup)).gradients, to.list()]).toEqual([0, [DAWN, DUSK]]);
+  });
+
+  it('are named in the file for older builds, which can do without them; without any the file is as it was', async () => {
+    const cat = await small('Cat'), [none, some] = [await (await having()).backUp([cat]), await (await having(DAWN)).backUp([cat])].map(({ file }) => file);
+    const { needs: _needs, saved: _saved, ...plain } = await manifestOf(none), { gradients, needs, saved: _savedToo, ...rest } = await manifestOf(some);
+    expect([_needs, 'gradients' in plain]).toEqual([[], false]);
+    expect([gradients, needs, rest]).toEqual([[DAWN], [{ feature: 'gradients', says: 'your gradients', essential: false }], plain]);
+    const only = await (await having(DAWN)).backUp();
+    expect([only.projects, only.brushes, only.palettes, only.gradients]).toEqual([0, 0, 0, 1]);
+  });
+
+  it('that are other ones here come in beside them, and none that is here under another name or is one of ours', async () => {
+    const backup = await opened(await withManifest((await (await having(DAWN, DUSK)).backUp()).file, { gradients: [DAWN, DUSK, null, { ...GRADIENTS[3], id: 'x', name: 'Mine' }, { ...DUSK, id: 7 }] }));
+    const changed = gradient('Dawn', '#00ff00'), renamed = { ...DUSK, name: 'Night' }, to = await having(changed, renamed);
+    expect([(await to.restore(backup)).gradients, to.list().length]).toEqual([1, 3]);
+    const [first, second, third] = to.list();
+    expect([first, second, third]).toEqual([changed, renamed, { ...DAWN, id: third.id, name: 'Dawn 2' }]);
+    expect(third.id).not.toBe(DAWN.id);
+  });
+
+  it('that make too many aren\'t added, nor any that there is no room for, which is said, and the projects are', async () => {
+    const backup = await opened((await (await having(DAWN, DUSK)).backUp([await small('Cat')])).file);
+    const full = await having(...Array.from({ length: MAX_GRADIENTS - 1 }, (_, i) => gradient(`${i}`, `#0000${10 + i % 90}`))), result = await full.restore(backup, { projects: backup.projects });
+    expect([result.gradients, summaryOf(result), full.list().length, await full.names()]).toEqual([TOO_MANY_GRADIENTS, '1 project restored', MAX_GRADIENTS - 1, ['Cat']]);
+    const to = await having();
+    to.fill();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect([(await to.restore(backup, { projects: backup.projects })).gradients, to.list(), await to.names()]).toEqual(["They couldn't be stored in this browser.", [], ['Cat']]);
+  });
+
+  it('that can\'t be read don\'t keep the rest from being backed up', async () => {
+    const from = await having(DAWN);
+    from.damage();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const made = await from.backUp([await small('Cat')]);
+    expect([made.projects, made.gradients, made.lacksGradients]).toEqual([1, 0, true]);
   });
 });
 

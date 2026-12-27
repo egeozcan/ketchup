@@ -51,13 +51,14 @@ describe('the families of tools', () => {
     expect([toolForShortcut('z'), toolForShortcut('Z', true)]).toEqual(['smudge', 'liquify']);
     expect(familyTitle(['smudge'])).toBe('Smudge (Z)');
     expect(familyTitle(familyOf('smudge'))).toBe('Smudge (Z), Liquify (Shift+Z)');
+    expect(familyTitle(familyOf('gradient'))).toBe('Fill (G), Gradient (Shift+G)');
   });
 
   it('have one button in the rail each, which has the tool used last and names them all', async () => {
     const { root, set, ctx } = await show(new AppToolbar(), { activeTool: 'pencil' });
-    const buttons = () => [...root.querySelectorAll<HTMLButtonElement>('.tools button')], shared = () => root.querySelector<HTMLButtonElement>('.tools .family')!;
+    const buttons = () => [...root.querySelectorAll<HTMLButtonElement>('.tools button')], shared = (i = 0) => root.querySelectorAll<HTMLButtonElement>('.tools .family')[i];
     expect(buttons()).toHaveLength(TOOL_GROUPS.flat().length);
-    expect(root.querySelectorAll('.tools .family')).toHaveLength(1);
+    expect(root.querySelectorAll('.tools .family')).toHaveLength(2);
     expect([shared().title, shared().getAttribute('aria-label'), shared().getAttribute('aria-pressed')]).toEqual(['Smudge (Z), Liquify (Shift+Z)', 'Smudge, Liquify', 'false']);
     expect(shared().previousElementSibling!.getAttribute('aria-label')).toBe('Eraser');
     shared().click();
@@ -69,6 +70,12 @@ describe('the families of tools', () => {
     await set({ activeTool: 'pencil' });
     shared().click();
     expect(ctx.setTool).toHaveBeenLastCalledWith('liquify');
+    expect([shared(1).title, buttons()[buttons().indexOf(shared(1)) + 1].getAttribute('aria-label')]).toEqual(['Fill (G), Gradient (Shift+G)', 'Stamp']);
+    await set({ activeTool: 'gradient' });
+    await set({ activeTool: 'pencil' });
+    shared(1).click();
+    expect(ctx.setTool).toHaveBeenLastCalledWith('gradient');
+    expect(shared().innerHTML).not.toBe(icon);
   });
 
   it('are chosen between in the bar, by pointer and arrow keys', async () => {

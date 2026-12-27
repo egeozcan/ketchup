@@ -9,6 +9,7 @@ import type { SymmetrySettings } from './engine/symmetry.js';
 import type { SelectMode, SelectOptions } from './tools/selection-options.js';
 import type { LiquifySettings } from './tools/liquify-settings.js';
 import type { SmudgeSettings } from './tools/smudge-settings.js';
+import type { GradientSettings } from './utils/gradients.js';
 
 export const SHAPE_TOOLS = [
   'rectangle',
@@ -34,6 +35,7 @@ export const TOOLS = [
   'smudge',
   'liquify',
   'fill',
+  'gradient',
   'stamp',
   'text',
   'hand',
@@ -147,6 +149,9 @@ export interface DrawingState {
   stampSize: number;
   smudge: SmudgeSettings;
   liquify: LiquifySettings;
+  gradient: GradientSettings;
+  /** Which of its stops is being set, by its number; for the session, not stored. */
+  gradientStop: number;
   /** How far a pixel may be from the tapped one, 0 to 255 in each channel, for the fill tool to take it. */
   fillTolerance: number;
   /** What the select tool selects with, and how. */

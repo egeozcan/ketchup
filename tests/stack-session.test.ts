@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { LayerCommand } from '../src/components/layer-commands.ts';
 import { ADJUSTMENTS } from '../src/engine/adjustments.ts';
+import { GRADIENT_KINDS } from '../src/engine/gradient.ts';
 import { isShown, itemOf, stackTree } from '../src/engine/layer-tree.ts';
 import { newLayerMask } from '../src/engine/layer-mask.ts';
 import { Mask } from '../src/engine/mask.ts';
@@ -11,6 +12,7 @@ import { renderStack } from '../src/engine/stack-renderer.ts';
 import { liveSource } from '../src/engine/stack-source.ts';
 import type { BlendMode } from '../src/engine/types.ts';
 import { isPixelLayer, type Layer, type ToolType } from '../src/types.ts';
+import { GRADIENTS } from '../src/utils/gradients.ts';
 import { isUnseenStep } from '../src/utils/unseen-step.ts';
 import { installStreams, makeCanvas } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
@@ -144,6 +146,19 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
       }
       if (!int(3)) does[pick(['command', 'make', 'undo', 'select', 'stroke'])]();
     },
+    gradient: () => {
+      const set = () => s.ctx().setGradient({ kind: pick(GRADIENT_KINDS), stops: pick(GRADIENTS).stops, opacity: pick([0.5, 1]), reverse: int(2) > 0 });
+      set();
+      drag('gradient', 90);
+      for (let i = int(4); i > 0; i--) {
+        [set, () => drag('gradient', 90), () => s.ctx().setStrokeColor(pick(['#c02040', '#20a0c0'])), () => s.canvas.undo(), () => s.canvas.redo(), () => {
+          s.c.cancelOpenWork();
+          if (int(3) && s.message() === 'Gradient called off') s.chip().press('Bring back');
+        }][int(6)]();
+        s.c._syncGradient();
+      }
+      if (!int(3)) does[pick(['command', 'make', 'undo', 'select', 'stroke'])]();
+    },
     shape: () => drag(pick(['rectangle', 'rectangle', 'circle', 'line'])),
     fill: () => { s.tool('fill'); s.click(...place()); s.canvas.finishPendingFill(); },
     select: () => s.canvas.setSelection(int(4) ? Mask.rect(...size() as [number, number], { x: int(60), y: int(60), w: 5 + int(30), h: 5 + int(30) }) : null),
@@ -211,7 +226,7 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
     undo: () => { for (let i = int(4); i >= 0; i--) s.canvas.undo(); },
     redo: () => { for (let i = int(3); i >= 0; i--) s.canvas.redo(); },
   };
-  const often = [...Object.keys(does), 'make', 'make', 'order', 'order', 'stroke', 'stroke', 'stroke', 'smudge', 'smudge', 'liquify', 'liquify', 'choose', 'chooseMask', 'move', 'transform', 'adjust', 'opacity'];
+  const often = [...Object.keys(does), 'make', 'make', 'order', 'order', 'stroke', 'stroke', 'stroke', 'smudge', 'smudge', 'liquify', 'liquify', 'gradient', 'gradient', 'choose', 'chooseMask', 'move', 'transform', 'adjust', 'opacity'];
   const done: string[] = [], unseen: string[] = [];
   let sameAgain = 0;
   s.app._state = { ...s.app._state, useFill: true };

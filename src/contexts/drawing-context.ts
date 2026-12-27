@@ -18,6 +18,7 @@ import type { LiquifySettings } from '../tools/liquify-settings.js';
 import type { SmudgeSettings } from '../tools/smudge-settings.js';
 import type { ColourSettings } from '../utils/colour-settings.js';
 import type { GestureSettings } from '../utils/gesture-settings.js';
+import type { GradientPreset, GradientSettings, GradientStop } from '../utils/gradients.js';
 import type { PixelRect } from '../utils/image-diff.js';
 import type { View } from '../utils/view.js';
 import type { BrushDescriptor, GroupBlendMode, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from '../engine/types.js';
@@ -64,7 +65,7 @@ export interface DrawingContextValue {
   importPalettes: (file: File) => Promise<string>;
   /** Hands the browser a file of one to download; resolves to why that couldn't be, or null. */
   exportPalette: (palette: Palette, format: 'gpl' | 'ase') => Promise<string | null>;
-  /** Has the next press on the canvas give the stroke or the fill its colour. Whoever asks closes the panel over the canvas first. */
+  /** Has the next press on the canvas give the stroke, the fill or the gradient's stop its colour. Whoever asks closes the panel over the canvas first. */
   pickFromDrawing: (of: ColourUse) => void;
   setUseFill: (useFill: boolean) => void;
   setBrushSize: (size: number) => void;
@@ -74,6 +75,16 @@ export interface DrawingContextValue {
   setSmudge: (change: Partial<SmudgeSettings>) => void;
   /** The same of the Liquify tool's, which leaves open what has been bent so far. */
   setLiquify: (change: Partial<LiquifySettings>) => void;
+  /** The same of the Gradient tool's, of which one that is open is made anew by it; `stop` is the one that is being set from then on. */
+  setGradient: (change: Partial<GradientSettings>, stop?: number) => void;
+  /** Whether a control is held that sets the gradient, or a colour of it: until it is let go of, the one that is open is only shown so. */
+  holdGradient: (isHeld: boolean) => void;
+  /** The person's own gradients, whatever the drawing. */
+  gradients: readonly GradientPreset[];
+  /** Keeps a gradient as one of them, or as the one it `was` before that was removed; gives why that couldn't be, for people, or null. */
+  saveGradient: (stops: readonly GradientStop[], was?: GradientPreset) => string | null;
+  /** The same of removing one. */
+  removeGradient: (id: string) => string | null;
   /** Changes some of the select tool's settings. */
   setSelectOptions: (options: Partial<SelectOptions>) => void;
   setSelectMode: (mode: SelectMode) => void;

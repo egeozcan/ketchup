@@ -239,7 +239,9 @@ class PixelContext {
     if (this._rects.length > 1) this._parts = [...this._parts, this._rects];
     const [a, b, c, d] = this._clip;
     const [e, f, g, h] = this._rects.length > 1 ? [0, 1, 2, 3].map(i => Math[i < 2 ? 'min' : 'max'](...this._rects.map(r => r[i]))) : this._path;
-    this._clip = [Math.max(a, e), Math.max(b, f), Math.min(c, g), Math.min(d, h)];
+    // (Of whole pixels: `_lay` goes from one to the next.)
+    const whole = drawsMatrices ? [Math.floor(e), Math.floor(f), Math.ceil(g), Math.ceil(h)] : [e, f, g, h];
+    this._clip = [Math.max(a, whole[0]), Math.max(b, whole[1]), Math.min(c, whole[2]), Math.min(d, whole[3])];
   }
   save() {
     this._stack.push({

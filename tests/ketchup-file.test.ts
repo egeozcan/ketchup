@@ -8,10 +8,11 @@ import { KETCHUP_TYPE, readKetchupFile, writeKetchupFile } from '../src/files/ke
 import { stateBlobRefs, type BlobRef, type ProjectStateRecord } from '../src/storage/types.ts';
 import * as canvasHelpers from '../src/utils/canvas-helpers.ts';
 import { imageDataToBlob } from '../src/utils/canvas-helpers.ts';
+import { DEFAULT_GRADIENT } from '../src/utils/gradients.ts';
 import * as historySize from '../src/utils/history-size.ts';
 import { HeldBlobs, mapBlobRefs, newProjectState, type ProjectContents } from '../src/utils/project-contents.ts';
 import { deserializeLayers } from '../src/utils/storage-serialization.ts';
-import { contentsOf, everything, expectSame, GUIDES, H, image, ownBrush, PATTERN_ID, pixels, storeMask, TIP_ID, W } from './contents.ts';
+import { contentsOf, everything, expectSame, GRADIENT, GUIDES, H, image, ownBrush, PATTERN_ID, pixels, storeMask, TIP_ID, W } from './contents.ts';
 import { HEAD, put, takeApart, type Json } from './file-parts.ts';
 import { installStreams, readBlob } from './helpers.ts';
 import { installPictures, crc32, png } from './pictures.ts';
@@ -374,6 +375,20 @@ describe('guides in a file', () => {
     // From anywhere: whatever isn't one is as if it had never been placed.
     expect((await needs({ on: true, kind: 'five', lines: 'x', placed: { one: { points: [{ x: 1e300, y: null }] }, grid: { points: [{ x: 1, y: 2 }], angle: 500, spacing: 1e9 }, __proto__: 5 } }))[1])
       .toMatchObject({ on: true, kind: 'one', lines: true, follow: true, placed: { one: firstPlacement('one', W, H), grid: { points: [{ x: 1, y: 2 }], spacing: 1024 } } });
+  });
+});
+
+describe('the gradient in a file', () => {
+  it('is the one that was in use, or the usual one, and nothing that an older build has to be told of', async () => {
+    const contents = await everything(), tools = contents.state.toolSettings;
+    const comesBack = async (gradient: unknown) => {
+      const file = await writeKetchupFile({ ...contents, state: { ...contents.state, toolSettings: { ...tools, gradient } } });
+      expect((await takeApart(file)).manifest.needs).toEqual([]);
+      return (await open(file)).contents.state.toolSettings.gradient;
+    };
+    expect([tools.gradient, await comesBack(GRADIENT)]).toEqual([GRADIENT, GRADIENT]);
+    expect(await comesBack(undefined)).toEqual(DEFAULT_GRADIENT);
+    expect(await comesBack({ ...GRADIENT, kind: 'spiral', stops: [{ at: 0.5, colour: 'url(x)' }], opacity: 1e9 })).toEqual({ ...DEFAULT_GRADIENT, reverse: true });
   });
 });
 

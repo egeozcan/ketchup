@@ -1842,6 +1842,50 @@ async (page) => {
       sample('save/one', await action('save'));
       await tab.evaluate(() => document.querySelector('drawing-app').canvas.acceptOpenWork());
       sample('save/done', await action('save'));
+    } else if (group === 'gradient') {
+      // Drawn over a page of 4096², alone and as the fifth of ten layers: while it is held, let go of, taken back and laid anew, and kept.
+      for (const layers of [1, 10]) {
+        await fixture(4096, 4096, layers);
+        await tab.evaluate(() => { const c = document.querySelector('drawing-app').canvas; c.ctx.setActiveLayer(c.ctx.state.layers[Math.min(4, c.ctx.state.layers.length - 1)].id); });
+        for (const kind of ['linear', 'radial', 'reflected', 'angle']) for (let i = 0; i < 3; i++) {
+          const result = await tab.evaluate(async kind => {
+            const a = document.querySelector('drawing-app'), c = a.canvas, canvas = c.mainCanvas, box = canvas.getBoundingClientRect(), before = c.getHistoryIndex();
+            c.ctx.setTool('gradient');
+            c.ctx.setGradient({ kind });
+            const frame = () => new Promise(r => requestAnimationFrame(r));
+            for (let i = 0; i < 5; i++) await frame();
+            canvas.setPointerCapture = canvas.releasePointerCapture = () => {};
+            const send = (type, i) => canvas.dispatchEvent(new PointerEvent(type, {
+              bubbles: true, composed: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1,
+              clientX: box.x + box.width / 2 - 160 + i * 6, clientY: box.y + box.height / 2 - 80 + i * 3,
+            }));
+            /** Until what goes on behind the sign is done and seen. */
+            const timed = async run => {
+              const start = performance.now();
+              run();
+              do await frame(); while (a._longWork.waiting);
+              return performance.now() - start;
+            };
+            send('pointerdown', 0);
+            const gaps = [];
+            let last = await frame();
+            for (let i = 1; i <= 40; i++) {
+              send('pointermove', i);
+              const now = await frame();
+              gaps.push(now - last);
+              last = now;
+            }
+            const up = await timed(() => send('pointerup', 40));
+            if (c.openStep?.type !== 'patch') throw new Error('Nothing was laid');
+            const undo = await timed(() => c.undo()), redo = await timed(() => c.redo()), done = await timed(() => c.acceptOpenWork());
+            if (c.getHistoryIndex() !== before + 1) throw new Error('Nothing was kept');
+            await timed(() => c.undo());
+            gaps.sort((x, y) => x - y);
+            return { frame: gaps[20], longestFrame: gaps.at(-1), up, undo, redo, done };
+          }, kind);
+          if (i) sample(kind + '/' + layers, result);
+        }
+      }
     } else if (group === 'pool') {
       for (const [w, h] of [[4096, 256], [256, 4096], [256, 256]]) {
         await fixture(w, h);

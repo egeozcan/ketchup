@@ -15,10 +15,11 @@ import { DEFAULT_SMUDGE, normalizeSmudge } from '../tools/smudge-settings.js';
 import { DEFAULT_STAMP_SIZE, normalizeStampSize } from '../tools/stamp-size.js';
 import { FONT_FAMILIES, MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
 import { TOOLS, type DrawingState } from '../types.js';
+import { DEFAULT_GRADIENT, normalizeGradient } from './gradients.js';
 
 /** The part of the drawing's state that is about its tools and is stored. */
 export type ToolState = Pick<DrawingState,
-  | 'activeTool' | 'strokeColor' | 'fillColor' | 'useFill' | 'brush' | 'activePreset' | 'isPresetModified' | 'stampSize' | 'smudge' | 'liquify'
+  | 'activeTool' | 'strokeColor' | 'fillColor' | 'useFill' | 'brush' | 'activePreset' | 'isPresetModified' | 'stampSize' | 'smudge' | 'liquify' | 'gradient'
   | 'fillTolerance' | 'selectOptions' | 'cropAspectRatio' | 'fontFamily' | 'fontSize' | 'fontBold' | 'fontItalic'
   | 'eyedropperSampleAll' | 'stabilizer' | 'symmetry' | 'guides' | 'childMode'>;
 
@@ -40,6 +41,7 @@ export function freshTools(): ToolState {
     stampSize: DEFAULT_STAMP_SIZE,
     smudge: { ...DEFAULT_SMUDGE },
     liquify: { ...DEFAULT_LIQUIFY },
+    gradient: DEFAULT_GRADIENT,
     fillTolerance: DEFAULT_FILL_TOLERANCE,
     selectOptions: { ...DEFAULT_SELECT_OPTIONS },
     cropAspectRatio: 'free',
@@ -67,6 +69,7 @@ export function toolSettingsRecord(tools: ToolState): ToolSettings & { brushSize
     stampSize: tools.stampSize,
     smudge: { ...tools.smudge },
     liquify: { ...tools.liquify },
+    gradient: structuredClone(tools.gradient),
     fillTolerance: tools.fillTolerance,
     selectOptions: { ...tools.selectOptions },
     ...brush,
@@ -115,6 +118,7 @@ export function toolsFromRecord(given: unknown, width: number, height: number): 
     stampSize: normalizeStampSize(s.stampSize),
     smudge: normalizeSmudge(s.smudge),
     liquify: normalizeLiquify(s.liquify),
+    gradient: normalizeGradient(s.gradient),
     fillTolerance: normalizeFillTolerance(s.fillTolerance),
     selectOptions: normalizeSelectOptions(s.selectOptions),
     cropAspectRatio: one(s.cropAspectRatio, CROP_RATIOS, fresh.cropAspectRatio),

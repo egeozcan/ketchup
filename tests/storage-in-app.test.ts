@@ -197,7 +197,7 @@ it('tells people in Safari of its seven days, with a backup beside it', async ()
 describe('the dialog', () => {
   it('says how things stand, asks, and says what came of it', async () => {
     const s = await start(await backendOf()), { text: said, button, dialog } = await storageDialog(s);
-    expect(said()).toBe('Storage The browser may delete your drawings if space runs low. Ask it to keep them 240 MB used of about 10 GB. Last backup: never A backup is the sure way: one file with all your projects, brushes and palettes, to keep wherever you like. Back up all projects\u2026 Close');
+    expect(said()).toBe('Storage The browser may delete your drawings if space runs low. Ask it to keep them 240 MB used of about 10 GB. Last backup: never A backup is the sure way: one file with all your projects, brushes, palettes and gradients, to keep wherever you like. Back up all projects\u2026 Close');
     const ask = async () => {
       button('Ask it to keep them').click();
       await vi.waitFor(() => expect(dialog._asking).toBe(false));

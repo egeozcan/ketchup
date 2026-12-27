@@ -54,6 +54,8 @@ const WAYS: Record<string, Way> = {
   'smudging in a selection on a layer at a half': { tool: 'smudge', opacity: 0.5, selected: true },
   liquify: { tool: 'liquify' },
   'liquify in a selection on a layer at a half': { tool: 'liquify', opacity: 0.5, selected: true },
+  'a gradient': { tool: 'gradient' },
+  'a gradient in a selection on a layer at a half': { tool: 'gradient', opacity: 0.5, selected: true },
   'a rectangle in a selection': { tool: 'rectangle', selected: true },
   'lifted pixels on a layer at a half': { tool: 'select', opacity: 0.5, selected: true },
   'a warp': { tool: 'select', selected: true, warped: true },

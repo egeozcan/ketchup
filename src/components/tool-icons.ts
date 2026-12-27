@@ -117,6 +117,14 @@ export const toolIcons: Record<ToolType, ReturnType<typeof svg>> = {
       <path d="M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4Z"/>
     </svg>`,
 
+  // Gradient — a line between two places, and what lies along it going from full to nothing
+  gradient: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="4" width="18" height="16" rx="2"/>
+      <path d="M4 5h5v14H4z" fill="currentColor" stroke="none"/>
+      <path d="M12 7v10M15 7v10M18 7v10" stroke-dasharray="1 3.5"/>
+    </svg>`,
+
   // Stamp — rubber stamp
   stamp: svg`
     <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -365,6 +373,7 @@ export const toolShortcuts: Record<ToolType, string> = {
   heart: 'J',
   arrow: 'Q',
   fill: 'G',
+  gradient: 'Shift+G',
   stamp: 'S',
   text: 'X',
   crop: 'R',
@@ -397,6 +406,7 @@ export const toolLabels: Record<ToolType, string> = {
   heart: 'Heart',
   arrow: 'Arrow',
   fill: 'Fill',
+  gradient: 'Gradient',
   stamp: 'Stamp',
   text: 'Text',
   hand: 'Hand (Pan)',
@@ -407,6 +417,8 @@ export const toolLabels: Record<ToolType, string> = {
 /** Tools available in child mode — single source of truth. */
 export const CHILD_TOOLS: readonly ToolType[] = ['pencil', 'eraser', 'rectangle', 'circle', 'triangle', 'fill'] as const;
 export const CHILD_TOOL_SET: ReadonlySet<string> = new Set(CHILD_TOOLS);
+/** Tools it hasn't by any way: where Select, say, comes with a float, these aren't chosen by a key or a file either. */
+export const NEVER_IN_CHILD_MODE: ReadonlySet<ToolType> = new Set(['smudge', 'liquify', 'gradient']);
 
 /**
  * The tools in the order of the rail and of the phone's bar, group by group,
@@ -418,7 +430,7 @@ export const TOOL_GROUPS: ToolType[][][] = [
   [['select'], ['move'], ['crop'], ['hand']],
   [['pencil'], ['eraser'], ['smudge', 'liquify']],
   [[...SHAPE_TOOLS]],
-  [['fill'], ['stamp'], ['text'], ['eyedropper']],
+  [['fill', 'gradient'], ['stamp'], ['text'], ['eyedropper']],
 ];
 
 /** All that a tool shares its button with, itself too. */

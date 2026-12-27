@@ -122,6 +122,21 @@ describe('a frame at an angle drawn in parts is the whole one', () => {
           go();
           s.frame(`bent, ${what}`);
         }
+        s.tool('gradient');
+        s.drag('a gradient', [30, 20], [50, 30], [80, 70]);
+        s.drag('its end', [80, 70], [70, 60], [20, 55]);
+        for (const [what, go] of [
+          ['a slider that is held', () => { s.app._buildContextValue().holdGradient(true); s.context().setGradient({ opacity: 0.4 }); }],
+          ['the slider let go of', () => s.app._buildContextValue().holdGradient(false)],
+          ['of another kind', () => s.context().setGradient({ kind: 'radial' })],
+          ['undone', () => s.canvas.undo()], ['redone', () => s.canvas.redo()], ['called off', () => s.canvas.cancelOpenWork()],
+          ['brought back', () => s.chip().press('Bring back')], ['kept', () => s.canvas.acceptOpenWork()], ['undone as one step', () => s.canvas.undo()],
+        ] as [string, () => void][]) {
+          go();
+          s.c.setsGradient = s.app._gradientHeld;
+          s.c._syncGradient();
+          s.frame(`a gradient, ${what}`);
+        }
         s.tool('rectangle');
         s.drag('a rectangle', [60, 20], [80, 35], [85, 50]);
         s.context().setGuides({ on: true, kind: 'isometric' });
@@ -132,6 +147,11 @@ describe('a frame at an angle drawn in parts is the whole one', () => {
         s.select(20, 20, 40, 30);
         s.tool('pencil');
         s.drag('a stroke within the selection', [10, 40], [30, 42], [70, 30]);
+        s.tool('gradient');
+        s.drag('a gradient within the selection', [10, 40], [30, 42], [70, 30]);
+        s.canvas.acceptOpenWork();
+        s.canvas.undo();
+        s.frame('a gradient within the selection undone');
         s.tool('select');
         s.drag('a float', [30, 30], [36, 33], [45, 41]);
         s.canvas.setTransformValue('rotation', 90);

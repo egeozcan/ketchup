@@ -63,7 +63,7 @@ import {
   serializeHistoryEntry, deserializeHistoryEntry, serializeMask, deserializeMask,
   isCorruptRecord, withWholePage, MalformedRecordError, type LayersOptions, type LoadedMasks, type SavedLayerMask, type SerializedPixelLayer,
 } from '../utils/storage-serialization.js';
-import { selectionShapeForShortcut, toolForShortcut, CHILD_TOOL_SET } from './tool-icons.js';
+import { selectionShapeForShortcut, toolForShortcut, CHILD_TOOL_SET, NEVER_IN_CHILD_MODE } from './tool-icons.js';
 import type { CropRect } from '../tools/crop.js';
 import { normalizeStampSize } from '../tools/stamp-size.js';
 import { MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
@@ -71,6 +71,7 @@ import { normalizeStabilizer } from '../engine/stabilizer.js';
 import { normalizeFillTolerance } from '../tools/fill.js';
 import { normalizeSelectOptions, type SelectMode, type SelectOptions, type SelectionShape } from '../tools/selection-options.js';
 import { normalizeLiquify, type LiquifySettings } from '../tools/liquify-settings.js';
+import { GRADIENTS_KEY, GradientShelf, missingGradients, normalizeGradient, type GradientPreset, type GradientSettings, type GradientStop } from '../utils/gradients.js';
 import { normalizeSmudge, type SmudgeSettings } from '../tools/smudge-settings.js';
 import { normalizeGuides, type GuideSettings } from '../engine/guides.js';
 import { NO_SYMMETRY, normalizeSymmetry, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
@@ -895,6 +896,7 @@ export class DrawingApp extends LitElement {
       stampImage: null,
       activeStampId: null,
       selectMode: 'new',
+      gradientStop: 0,
       layers: [layer],
       activeLayerId: layer.id,
       ...NO_MASK_EDITED,
@@ -1219,6 +1221,16 @@ export class DrawingApp extends LitElement {
     this._state = { ...this._state, liquify: normalizeLiquify(change, this._state.liquify) };
     this._markDirty('setting');
   }
+
+  /** Changes some of the gradient's settings; `stop` is the chosen one of its stops from then on. */
+  private _updateGradient(change: Partial<GradientSettings>, stop = this._state.gradientStop) {
+    const gradient = normalizeGradient(change, this._state.gradient);
+    this._state = { ...this._state, gradient, gradientStop: Math.max(0, Math.min(gradient.stops.length - 1, stop)) };
+    this._markDirty('setting');
+  }
+
+  /** A control is held that sets the gradient, or a colour of it. */
+  @state() private _gradientHeld = false;
 
   private _updateStampSize(size: number) {
     const stampSize = normalizeStampSize(size, this._state.stampSize);
@@ -3256,6 +3268,13 @@ export class DrawingApp extends LitElement {
     if (!this.embedded && (e.key === null || e.key === COLOUR_SETTINGS_KEY)) this._colours = loadColourSettings();
   };
 
+  /** The person's gradients. (Whether this is embedded is known only once it is in a page.) */
+  private _gradients = new GradientShelf(() => this.isConnected && !this.embedded, () => this.requestUpdate());
+
+  private _onGradientsStored = (e: StorageEvent) => {
+    if (e.key === null || e.key === GRADIENTS_KEY) this._gradients.reread();
+  };
+
   private _givePaletteStore!: (store: PaletteStore) => void;
   /** The person's palettes. They are read as the colours are first opened, embedded with the first document. */
   private _palettes = new PaletteShelf(new Promise(resolve => { this._givePaletteStore = resolve; }), isNews => {
@@ -3638,8 +3657,10 @@ export class DrawingApp extends LitElement {
     if ((e.key === 'Escape' || (e.key === 'Enter' && !presses)) && this.canvas?.hasOpenWork) {
       e.preventDefault();
       if (e.repeat) return;
-      if (e.key === 'Enter') this.canvas.acceptOpenWork();
-      else this.canvas.cancelOpenWork();
+      if (e.key === 'Enter') {
+        if (this._state.activeTool === 'gradient') this._keptByEnter = e.timeStamp;
+        this.canvas.acceptOpenWork();
+      } else this.canvas.cancelOpenWork();
       return;
     }
     // Transform mode shortcuts
@@ -3689,6 +3710,9 @@ export class DrawingApp extends LitElement {
     } else if (e.key === 'Enter' && this._state.activeTool === 'crop' && this.canvas?.hasCropRect) {
       e.preventDefault();
       this.canvas.commitCrop();
+    } else if (e.key === 'Enter' && this._state.activeTool === 'gradient' && !presses && !ctrl && !e.altKey && !e.shiftKey && !usesKeys) {
+      e.preventDefault();
+      if (!e.repeat && e.timeStamp - this._keptByEnter > 1000) this._whenSettled(() => this.canvas.layGradient(), { onLayer: true });
     } else if (e.key === 'Escape') {
       // Used here, it isn't also a host dialog's close request.
       if (this._state.activeTool === 'crop' && this.canvas?.hasCropRect) {
@@ -3724,6 +3748,8 @@ export class DrawingApp extends LitElement {
     } else if (!ctrl && !e.altKey && (key === '[' || key === ']')) {
       e.preventDefault();
       const { activeTool } = this._state, current = toolSize(this._state);
+      // (It has none, and it would be the brush's that changed, unseen.)
+      if (activeTool === 'gradient') return;
       const size = key === ']' ? Math.max(current + 1, Math.round(current * 1.1)) : Math.min(current - 1, Math.round(current / 1.1));
       if (activeTool === 'stamp') this._updateStampSize(size);
       else if (activeTool === 'smudge') this._updateSmudge({ size });
@@ -3735,8 +3761,8 @@ export class DrawingApp extends LitElement {
         this._updateSmudge({ softness: Math.round(this._state.smudge.softness / 10 + (e.key === '}' ? -1 : 1)) * 10 });
         return;
       }
-      // (Which has none, and it would change the brush unseen.)
-      if (this._state.activeTool === 'liquify') return;
+      // (These have none, and it would change the brush unseen.)
+      if (this._state.activeTool === 'liquify' || this._state.activeTool === 'gradient') return;
       const current = this._state.brush.hardness;
       if (e.key === '}') {
         this._updateBrush({ hardness: Math.round(Math.min(1, current + 0.1) * 10) / 10 });
@@ -3770,13 +3796,16 @@ export class DrawingApp extends LitElement {
     } else if (!ctrl && !e.altKey && key.length === 1) {
       const shape = e.shiftKey ? undefined : selectionShapeForShortcut(key);
       const tool = shape ? 'select' : toolForShortcut(key, e.shiftKey);
-      // Child Mode has no select tool: with nothing selected, or shown to be, there is nothing it could do. Nor has it those that work on what is there.
-      if (!tool || ((tool === 'select' || tool === 'smudge' || tool === 'liquify') && this._state.childMode)) return;
+      // Child Mode has no select tool: with nothing selected, or shown to be, there is nothing it could do. Nor has it those that work on what is there, or lay a gradient.
+      if (!tool || ((tool === 'select' || NEVER_IN_CHILD_MODE.has(tool)) && this._state.childMode)) return;
       if (shape || tool !== this._state.activeTool) e.preventDefault();
       if (tool !== this._state.activeTool) this._setTool(tool, shape);
       else if (shape) this._setSelectOptions({ shape });
     }
   };
+
+  /** When Enter kept a gradient last: pressed twice it is not to lay another. */
+  private _keptByEnter = -Infinity;
 
   private _setTool(tool: ToolType, shape?: SelectionShape) {
     const use = () => {
@@ -3979,6 +4008,7 @@ export class DrawingApp extends LitElement {
       stampImage: null,
       activeStampId: null,
       selectMode: this._state.selectMode,
+      gradientStop: 0,
       layers: [layer],
       activeLayerId: layer.id,
       ...NO_MASK_EDITED,
@@ -4229,6 +4259,7 @@ export class DrawingApp extends LitElement {
       stampImage: null,
       activeStampId: null,
       selectMode: this._state.selectMode,
+      gradientStop: 0,
       layers,
       activeLayerId: validActiveId,
       ...NO_MASK_EDITED,
@@ -4697,6 +4728,11 @@ export class DrawingApp extends LitElement {
       },
       setSmudge: (change: Partial<SmudgeSettings>) => this._updateSmudge(change),
       setLiquify: (change: Partial<LiquifySettings>) => this._updateLiquify(change),
+      setGradient: (change: Partial<GradientSettings>, stop?: number) => this._updateGradient(change, stop),
+      holdGradient: (isHeld: boolean) => { this._gradientHeld = isHeld && this._state.activeTool === 'gradient'; },
+      gradients: this._gradients.list,
+      saveGradient: (stops: readonly GradientStop[], was?: GradientPreset) => this._gradients.save(stops, was),
+      removeGradient: (id: string) => this._gradients.remove(id),
       setFillTolerance: (tolerance: number) => {
         this._state = { ...this._state, fillTolerance: normalizeFillTolerance(tolerance, this._state.fillTolerance) };
         this._markDirty('setting');
@@ -5146,10 +5182,11 @@ export class DrawingApp extends LitElement {
     this._syncTipImage();
     // In Child Mode the select tool is only there for a float (Ctrl/Cmd+T or a
     // paste), and nobody could tell why the canvas did nothing after that.
-    // Those that smudge or bend it hasn't at all, whatever a file says.
-    if (this._state.childMode && ((this._state.activeTool === 'select' && this.canvas && !this.canvas.isTransformActive()) || ['smudge', 'liquify'].includes(this._state.activeTool))) {
+    // Others it hasn't at all, whatever a file says.
+    if (this._state.childMode && ((this._state.activeTool === 'select' && this.canvas && !this.canvas.isTransformActive()) || NEVER_IN_CHILD_MODE.has(this._state.activeTool))) {
       this._state = { ...this._state, activeTool: 'pencil' };
     }
+    if (this._state.activeTool !== 'gradient') this._gradientHeld = false;
     if (this._erasesNothing) this._state = { ...this._state, activeTool: 'pencil' };
     this._structured ||= this._state.layers.some(layer => layer.kind || layer.parent !== undefined || layer.clipped || layer.mask);
     // On a phone it doesn't come back by itself with the next one.
@@ -5735,7 +5772,7 @@ export class DrawingApp extends LitElement {
     if (!this._saveError && this._ownsProject(id)) await this._flushPendingSaveAndWait();
   }
 
-  /** Offers all projects and the brush library in one file: each project as it was stored last, once the open one is stored. */
+  /** Offers all projects and what else is the person's own in one file: each project as it was stored last, once the open one is stored. */
   private _backUpAll() {
     const dialog = this._saveFileDialog, open = this._currentProject, isLive = this._hasContent;
     if (!dialog || !this._backend || dialog.open) return;
@@ -5751,7 +5788,7 @@ export class DrawingApp extends LitElement {
         let lacksStamps: boolean | undefined;
         const choice = { timeLapse, keepsSwitch: true };
         const backup = await makeBackup({
-          projects: await backend.projects.list(), library, palettes: this._palettes,
+          projects: await backend.projects.list(), library, palettes: this._palettes, gradients: this._gradients,
           read: async ({ id }) => {
             if (!isLive || id !== open?.id || id !== this._currentProject?.id || !this._hasUnsavedWork()) {
               return this._holdingSaveLock(id, () => storedContents(backend, id, null, choice));
@@ -6101,9 +6138,10 @@ export class DrawingApp extends LitElement {
     const choice = await dialog.choose({
       backup, free, here: new Map(projects.map(({ id, updatedAt }) => [id, updatedAt])), lacksBrushes: library?.lacksAnyOf(backup.brushes) ?? false,
       lacksPalettes: missingPalettes(backup.palettes, this._palettes.list!).length > 0,
+      lacksGradients: missingGradients(backup.gradients, this._gradients.list).length > 0,
     });
     if (!choice) return;
-    const result = await this._trackBrushOp(restoreBackup(backup, choice, { backend: backend!, library, palettes: this._palettes }, {
+    const result = await this._trackBrushOp(restoreBackup(backup, choice, { backend: backend!, library, palettes: this._palettes, gradients: this._gradients }, {
       signal, onStep: (step, share) => dialog.progress(step, share), makeRoom: this._askForRoom(dialog),
     }));
     if (result.projects.length) {
@@ -6112,7 +6150,7 @@ export class DrawingApp extends LitElement {
       // With what they brought all recordings may take too much.
       this._keeper.lookAnew();
     }
-    const isNothing = result.isCancelled && !result.projects.length && !result.brushes && !result.palettes;
+    const isNothing = result.isCancelled && !result.projects.length && !result.brushes && !result.palettes && !result.gradients;
     if (isNothing) dialog.dismiss();
     // Closed in the middle (storage is, for one), it can't say what there is now.
     else if (!dialog.restored(result, id => this._buildContextValue().switchProject(id))) this._notice = `${summaryOf(result)}.`;
@@ -7000,8 +7038,10 @@ export class DrawingApp extends LitElement {
     window.addEventListener('storage', this._onGestureSettings);
     window.addEventListener('storage', this._onColourSettings);
     window.addEventListener('storage', this._onPalettesStored);
+    window.addEventListener('storage', this._onGradientsStored);
     window.addEventListener('storage', this._onKeepingNoted);
     void this._palettes.reread();
+    this._gradients.reread();
     // (Where nothing can be stored they are what they were as it was moved in the page.)
     if (!this.embedded) {
       const colours = loadColourSettings(), gestures = loadGestures();
@@ -7176,6 +7216,7 @@ export class DrawingApp extends LitElement {
     window.removeEventListener('storage', this._onGestureSettings);
     window.removeEventListener('storage', this._onColourSettings);
     window.removeEventListener('storage', this._onPalettesStored);
+    window.removeEventListener('storage', this._onGradientsStored);
     window.removeEventListener('storage', this._onKeepingNoted);
     clearTimeout(this._keepingTimer);
     for (const type of ['pointerdown', 'click']) this.removeEventListener(type, this._onPressWhilePicking, true);
@@ -7547,6 +7588,7 @@ export class DrawingApp extends LitElement {
             .covered=${adjusted && !isSheet ? AdjustmentEditor.COVERS : 0}
             .coveredTo=${this._coveredTo}
             .newTrace=${this._newTrace}
+            .setsGradient=${this._gradientHeld}
             .longWork=${this._longWork}
             ?inert=${this._readOnly || this._switching || this._replacing}
             @pointerdown=${this._onCanvasPress}

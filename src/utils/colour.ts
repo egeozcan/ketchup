@@ -16,6 +16,12 @@ export const hexOf = (...rgb: Rgb): string => `#${rgb.map(n => n.toString(16).pa
 /** `hex`: # and six digits. */
 export const rgbOf = (hex: string): Rgb => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16)) as unknown as Rgb;
 
+/** The grey that is as bright as this one is dark: what the eraser paints on a mask, say. */
+export function oppositeGrey(grey: string): string {
+  const opposite = 255 - parseInt(grey.slice(1, 3), 16);
+  return hexOf(opposite, opposite, opposite);
+}
+
 /** What was typed as a colour, # and six digits, with three of them each doubled; null where it is none. */
 export function parseHex(text: string): string | null {
   const digits = /^\s*#?((?:[\da-f]{3}){1,2})\s*$/i.exec(text)?.[1].toLowerCase();

@@ -37,7 +37,7 @@ To paint, or to move only what is selected, choose a layer: a group has no pixel
 A mask hides parts of a layer, or of a whole group, without deleting anything: paint on it to hide, and paint again to bring back.
 
 - **Make one** with the mask button below the layers list or Shift+M. It shows everything at first, or with something selected only that. With Alt (or *Add mask that hides* in ⋯) it is the other way round.
-- **Paint on it.** The mask's picture beside the layer's own has a ring while it is the one being edited, and the canvas says so. In place of the colours there are *Hide*, *Show* and a slider for anything between. The eraser does the opposite, so `B` hides and `E` brings back. Everything else works on a mask too: shapes, fill, text, stamps, smudging, selections, symmetry.
+- **Paint on it.** The mask's picture beside the layer's own has a ring while it is the one being edited, and the canvas says so. In place of the colours there are *Hide*, *Show* and a slider for anything between. The eraser does the opposite, so `B` hides and `E` brings back. Everything else works on a mask too: shapes, fill, gradients, text, stamps, smudging, selections, symmetry.
 - **Go back to the layer** with *Edit layer* on the canvas, a press on its picture, or Shift+M, which switches between the two. A group has no pixels, so with a group chosen paint always goes to its mask.
 - **The buttons under the layer**, which ⋯ has by name, turn its mask off and on, show it alone in black and white, invert it, link it to the layer, select what it shows (also Ctrl/Cmd+click on its picture), apply it, which deletes what it hides, or delete it.
 
@@ -119,6 +119,16 @@ It keeps to a selection, to a layer whose padlock is closed and to the guides, i
 
 It keeps to a selection and to a layer whose padlock is closed, is mirrored by symmetry, and works on masks.
 
+## Gradients
+
+**Gradient** (`Shift+G`, on a phone beside the fill) lets one colour go over into another: drag from where it begins to where it ends. It starts as your stroke colour that fades out, laid over what is there, which makes a sky on a white page or the shadow in a selected shape.
+
+- *Linear* goes along your drag, *Radial* outwards from its start, *Reflected* to both sides, and *Angle* once round. Shift keeps the line to steps of 15°.
+- **It stays open until *Done*** (Enter): drag an end, the line or a dot on it, or change its kind, colours or opacity, and it is drawn anew. A new drag beside it replaces it. *Cancel* (Escape) takes it away; if that was a slip, *Bring back* has it again for 15 seconds. Another tool or command keeps it. Enter with none open lays one from top to bottom.
+- **The strip in the bar** opens its colours. Press on the strip to add a stop, drag one to move it, drag it off or press Delete to remove it, and give it a position, an opacity and a colour: *Stroke* or *Fill*, which go by the drawing's two, or one of its own. Below are gradients to choose from. *Save* adds yours, for every drawing; a right-click on one, or a long press, removes it.
+
+It keeps to a selection and to a layer whose padlock is closed. On a mask one drag fades the whole layer out.
+
 ## Symmetry drawing
 
 With the brush, the eraser, Smudge, Liquify, a shape or the fill, open **Guides** in the top bar (on a phone, *Symmetry* in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show symmetry lines* hides the lines while the mirroring carries on. They are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
@@ -158,7 +168,7 @@ All of this is also in the **Selection** panel in the bar (on a phone, below the
 
 A big change of a large image can take a second or two. You can go on meanwhile, and Escape or *Cancel* on the canvas calls it off.
 
-While something is selected, the brush, the eraser, Smudge, Liquify, fills, shapes, text, stamps and "Clear" change only what is inside, and soft edges in proportion. What will be cut off shows faintly while you draw a shape, type or place a stamp. Alt+Backspace fills the area with the colour. Text typed where nothing is selected isn't lost: it waits until you deselect or discard it, and with another tool in use *Edit text* on the canvas brings it back.
+While something is selected, the brush, the eraser, Smudge, Liquify, fills, gradients, shapes, text, stamps and "Clear" change only what is inside, and soft edges in proportion. What will be cut off shows faintly while you draw a shape, type or place a stamp. Alt+Backspace fills the area with the colour. Text typed where nothing is selected isn't lost: it waits until you deselect or discard it, and with another tool in use *Edit text* on the canvas brings it back.
 
 The fill tool's *Tolerance* says how different a colour may be and still be filled.
 
@@ -180,7 +190,7 @@ Projects are stored in the browser, on the device they are made on. To take one 
 
 Photoshop files (`.psd` and `.psb`) open the same way, with their layers: names, groups, clipping, opacity, blend modes, masks and the adjustments that Ketchup has. If nothing that shows is lost, the project is simply there. Otherwise you see first what will be different, with the picture that is saved in the file beside what it looks like in Ketchup: effects such as drop shadows are missing, and text, shapes and smart objects become pixels. You can open such a file **with its layers** or **as one picture**, exactly as it was saved. **What differs** in the message after opening shows the comparison again. The way back is PSD in the export dialog (below). A file that is larger than Ketchup or your device can hold is offered at half the size or less. Files in Lab or multichannel colour can't be opened; those for print can, with colours that are near.
 
-**Back up all projects…** in the same menu makes one file of every project, as last saved, and all your brushes and palettes, for a new device or for safe keeping: browsers can lose what they store. Opening that file shows what is in it. Tick the projects you want back and press **Restore**; those that aren't in your list are ticked already, and so are your brushes and palettes if some are missing. Nothing you have is replaced: a project that is still here comes back beside it as a copy, and one whose name another project has gets a number after it. Time-lapses are in a backup unless you untick them. Where there isn't room for both, a drawing comes back without its own, which is said beside its name. A project that can't be read, when backing up or restoring, is named and doesn't keep the others from it.
+**Back up all projects…** in the same menu makes one file of every project, as last saved, and all your brushes, palettes and gradients, for a new device or for safe keeping: browsers can lose what they store. Opening that file shows what is in it. Tick the projects you want back and press **Restore**; those that aren't in your list are ticked already, and so are your brushes and palettes if some are missing. Nothing you have is replaced: a project that is still here comes back beside it as a copy, and one whose name another project has gets a number after it. Time-lapses are in a backup unless you untick them. Where there isn't room for both, a drawing comes back without its own, which is said beside its name. A project that can't be read, when backing up or restoring, is named and doesn't keep the others from it.
 
 **Storage…**, also there, says whether the browser keeps your drawings or may delete them when space runs low, what they take, and when you last made a backup. Chrome and other browsers built like it are asked to keep them without a word, once you have drawn something; others may put a question to you, so there Ketchup asks you first, once, on another day than your first. Safari deletes what a site stores after seven days without a visit, unless Ketchup is on your Home Screen or in your Dock. There it starts empty: back up in Safari first and open the backup in the installed app.
 

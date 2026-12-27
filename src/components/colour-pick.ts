@@ -8,8 +8,8 @@ import { toDocument, toView } from '../utils/view.js';
 import { LOUPE_HEIGHT, LOUPE_SIZE, loupeBeside } from './loupe.js';
 import type { SymmetryView } from './symmetry-overlay.js';
 
-/** What a colour is for: lines, fills with one tap and text, or what shapes enclose and a brush varies towards. */
-export type ColourUse = 'stroke' | 'fill';
+/** What a colour is for: lines, fills with one tap and text, what shapes enclose and a brush varies towards, or the chosen stop of the gradient. */
+export type ColourUse = 'stroke' | 'fill' | 'stop';
 
 export interface ColourPickHost {
   view(): SymmetryView;

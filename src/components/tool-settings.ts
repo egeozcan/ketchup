@@ -18,6 +18,7 @@ import type { BrushTipMeta } from '../storage/types.js';
 import { StampStrokeEngine, tiltStretch } from '../engine/stamp-stroke.js';
 import { getStampThumbnailUrl, removeStampThumbnail } from '../utils/stamp-thumbnail-cache.js';
 import { MAX_STAMP_SIZE, MIN_STAMP_SIZE } from '../tools/stamp-size.js';
+import { GRADIENT_KINDS, type GradientKind } from '../engine/gradient.js';
 import { LIQUIFY_WAYS, type LiquifyWay } from '../engine/liquify.js';
 import { MAX_LIQUIFY_SIZE, MIN_LIQUIFY_SIZE } from '../tools/liquify-settings.js';
 import { MAX_SMUDGE_SIZE, MIN_SMUDGE_SIZE } from '../tools/smudge-settings.js';
@@ -36,6 +37,8 @@ import { pictureSize } from '../files/sniff.js';
 import { MAX_NAME_LENGTH } from '../utils/project-contents.js';
 import { focusEditor, keyIsForEditorOf, leaveByEnter } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
+import { MIN_OPACITY, cssOf, gradientPaint, nameOfStops, stopsAlong, uses } from '../utils/gradients.js';
+import { inOneStep } from '../utils/held-key.js';
 import { moveInMenu } from '../utils/menu-keys.js';
 import { openPalette } from '../utils/palettes.js';
 import { roomBelow, visiblePart } from '../utils/room-below.js';
@@ -43,6 +46,7 @@ import { toolSize } from '../utils/tool-settings-record.js';
 import { hasColour } from './color-picker.js';
 import type { ColourUse } from './colour-pick.js';
 import './colour-swatches.js';
+import './gradient-panel.js';
 import './image-menu.js';
 import './view-controls.js';
 
@@ -56,6 +60,8 @@ const SHEET_SWATCHES = 18;
 const PICKER_HEIGHT = 598;
 const PICKER_HEIGHT_TOUCH = 743;
 const PICKER_BESIDE = 560;
+/** What a heading above it takes in a panel. */
+const HEADING_HEIGHT = 52;
 
 const renameIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
 
@@ -78,7 +84,16 @@ const LIQUIFY_WAY_LABELS: Record<LiquifyWay, { label: string; title: string }> =
   restore: { label: 'Restore', title: 'Rub over what is bent to straighten it again' },
 };
 
-type SettingsPanel = 'color' | 'brush' | 'smudge' | 'symmetry' | 'selection';
+const GRADIENT_KIND_LABELS: Record<GradientKind, { label: string; title: string }> = {
+  linear: { label: 'Linear', title: 'from one side to the other' },
+  radial: { label: 'Radial', title: 'from the middle outwards' },
+  reflected: { label: 'Reflected', title: 'the same to both sides' },
+  angle: { label: 'Angle', title: 'once round' },
+};
+
+const reverseIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 4l4 4-4 4M21 8H4M7 20l-4-4 4-4M3 16h17"/></svg>`;
+
+type SettingsPanel = 'color' | 'gradient' | 'brush' | 'smudge' | 'symmetry' | 'selection';
 
 type BrushPage = 'stroke' | 'tip' | 'stylus' | 'shape' | 'scatter' | 'color' | 'texture' | 'ink';
 
@@ -94,8 +109,9 @@ const BRUSH_PAGES: { id: BrushPage; label: string }[] = [
   { id: 'ink', label: 'Ink' },
 ];
 
-/** Whether shapes are filled, or the brush varies towards the second colour, so that there are two to choose. */
-function hasTwoColours({ activeTool, useFill, brush }: DrawingState): boolean {
+/** Whether shapes are filled, the brush varies towards the second colour, or a stop of the gradient has it, so that there are two to choose. */
+function hasTwoColours({ activeTool, useFill, brush, gradient }: DrawingState): boolean {
+  if (activeTool === 'gradient') return uses(gradient.stops, 'fill');
   return enclosesArea(activeTool) ? useFill : activeTool === 'pencil' && brush.color.fgBg > 0;
 }
 
@@ -1126,6 +1142,51 @@ export class ToolSettings extends LitElement {
       width: 20rem;
     }
 
+    /* Each kind as it is, from the first colour to nothing: lines would hardly tell them apart. */
+    .kind {
+      flex: none;
+      box-sizing: border-box;
+      width: 22px;
+      height: 22px;
+      border: 1px solid currentColor;
+      border-radius: 4px;
+      background: linear-gradient(90deg, currentColor, transparent);
+      forced-color-adjust: none;
+    }
+
+    [data-kind='radial'] .kind {
+      background: radial-gradient(circle, currentColor, transparent 72%);
+    }
+
+    [data-kind='reflected'] .kind {
+      background: linear-gradient(90deg, transparent, currentColor, transparent);
+    }
+
+    [data-kind='angle'] .kind {
+      background: conic-gradient(currentColor, transparent);
+    }
+
+    .gradient-chip {
+      width: 5rem;
+      height: 1.125rem;
+      border-radius: 0.1875rem;
+      box-shadow: 0 0 0 1px #777;
+      background: repeating-conic-gradient(#b5b5b5 0 25%, #fff 0 50%) 0 0 / 12px 12px;
+      overflow: hidden;
+      forced-color-adjust: none;
+    }
+
+    .gradient-chip > span {
+      display: block;
+      height: 100%;
+    }
+
+    .reverse.active {
+      background: #5b8cf7;
+      border-color: #5b8cf7;
+      color: #fff;
+    }
+
     .family {
       gap: 0;
     }
@@ -1273,6 +1334,17 @@ export class ToolSettings extends LitElement {
       }
     }
 
+    /* A gradient on a mask has more than others beside that paint. */
+    @media (max-width: 1560px) {
+      :host(:not([mobile])) .mask-paint ~ .panel-wrap .gradient-chip {
+        width: 3rem;
+      }
+
+      :host(:not([mobile])) .mask-paint ~ .panel-wrap :is(.gradient-trigger .chevron, .reverse span) {
+        display: none;
+      }
+    }
+
     /* What there is to select with, or the numbers of a transform, need more room than other tools' settings. */
     @media (max-width: 1460px) {
       :host(:not([mobile])) :is(.tight, .close) .project-name-btn {
@@ -1305,6 +1377,10 @@ export class ToolSettings extends LitElement {
       .mask-paint ~ .panel-wrap .symmetry-trigger-label {
         display: none;
       }
+
+      .family .panel-trigger span {
+        display: none;
+      }
     }
 
     /* So do Liquify's six ways, where the bar is at its narrowest. */
@@ -1317,12 +1393,6 @@ export class ToolSettings extends LitElement {
     /* It takes the place of one small button. */
     :host(:not([mobile])) .mask-paint > input[type="range"] {
       width: 4rem;
-    }
-
-    @media (max-width: 1210px) {
-      .family .panel-trigger span {
-        display: none;
-      }
     }
 
     @media (max-width: 1160px) {
@@ -1367,6 +1437,10 @@ export class ToolSettings extends LitElement {
 
       :host(:not([mobile])) .mask-ends button {
         padding: 0.25rem 0.375rem;
+      }
+
+      :host(:not([mobile])) .gradient-kinds:has(~ .mask-paint) .select-btn {
+        width: 1.75rem;
       }
     }
 
@@ -1490,14 +1564,14 @@ export class ToolSettings extends LitElement {
   @state() private _colourOf: ColourUse = 'stroke';
   /** It was opened for the fill, so both can be chosen there whatever the tool does with them. */
   private _openedAtFill = false;
-  /** The phone's sheet shows the page with the picker. */
-  @state() private _colourPage = false;
+  /** The page that the phone's sheet shows in place of the tool's settings: the picker, or the gradient's stops. (Those have the picker as a page of their own, here and in the panel: `_colourOf`.) */
+  @state() private _page: 'colour' | 'gradient' | null = null;
   /** The tool as it was opened. */
   private _colourTool: ToolType | null = null;
   /** What gets the focus as Escape closes the panel: the editor after a key, or a button that isn't the panel's own. Null for that one. */
   private _panelBack: 'editor' | HTMLElement | null = null;
   /** How far down the sheet was before that page, and whose button opened it. */
-  private _sheetBefore: { scrollTop: number; opener: ColourUse } | null = null;
+  private _sheetBefore: { scrollTop: number; opener: ColourUse | 'gradient' } | null = null;
   /** What gets the focus once a panel that had it, and what opened it, are gone from the bar. */
   private _refocusAfterClose: 'editor' | 'bar' | null = null;
   private _previewCache = new Map<string, string>();
@@ -1550,7 +1624,7 @@ export class ToolSettings extends LitElement {
       const { isMobile, colours, palettes, loadPalettes } = this._ctx.value;
       if (isMobile && colours?.palette && palettes === null) loadPalettes();
     }
-    this.toggleAttribute('page', this._colourPage);
+    this.toggleAttribute('page', this._page !== null);
     const projectId = this._ctx.value?.currentProject?.id ?? null;
     if (projectId && projectId !== this._lastProjectId) {
       this._lastProjectId = projectId;
@@ -1620,9 +1694,8 @@ export class ToolSettings extends LitElement {
 
   /** The picker goes where the tool has no colour, and to the stroke's where another one has no fill. */
   private _followTool(state: DrawingState) {
-    if (this._colourTool === null || !(this._colourPage || this._openPanel === 'color')) return;
-    if (this._colourPage && (!this.ctx.isMobile || !hasColour(state))) this._leaveColourPage(false);
-    if (state.activeTool === this._colourTool) return;
+    if (this._page && !(this.ctx.isMobile && (this._page === 'colour' ? hasColour(state) : state.activeTool === 'gradient'))) this._leavePage(false);
+    if (this._colourTool === null || !(this._page === 'colour' || this._openPanel === 'color') || state.activeTool === this._colourTool) return;
     this._colourTool = state.activeTool;
     this._openedAtFill = false;
     if (!hasTwoColours(state)) this._colourOf = 'stroke';
@@ -2106,7 +2179,7 @@ export class ToolSettings extends LitElement {
     } else {
       // A panel has an edge around the picker, and stays clear of what would cut it off.
       const panel = picker.parentElement!, { left, right, bottom } = visiblePart(panel);
-      below = bottom - panel.getBoundingClientRect().top;
+      below = bottom - panel.getBoundingClientRect().top - (this._colourOf === 'stop' ? HEADING_HEIGHT : 0);
       beside = right - left - 48;
     }
     picker.toggleAttribute('wide', beside >= PICKER_BESIDE && below < (window.matchMedia?.('(pointer: coarse)').matches ? PICKER_HEIGHT_TOUCH : PICKER_HEIGHT));
@@ -2123,7 +2196,7 @@ export class ToolSettings extends LitElement {
     if (panel === 'symmetry') return usesSymmetry(tool);
     if (panel === 'selection') return tool === 'select' && !ctx.transformActive;
     if (panel === 'brush') return tool === 'pencil' || tool === 'eraser';
-    if (panel === 'smudge') return tool === 'smudge';
+    if (panel === 'smudge' || panel === 'gradient') return tool === panel;
     return hasColour(ctx.state);
   }
 
@@ -2140,14 +2213,12 @@ export class ToolSettings extends LitElement {
   }
 
   /** Whether the phone's sheet shows the page with the picker. */
-  get showsColourPage(): boolean { return this._colourPage; }
+  get showsColourPage(): boolean { return this._page === 'colour'; }
 
   /** Opens the picker for a colour: the bar's panel, or a page of the phone's sheet. `back` has the focus as Escape closes the panel, and `toRing` brings that to the ring now. */
   openColour(of: ColourUse, { back = null, toRing = false }: { back?: ToolSettings['_panelBack']; toRing?: boolean } = {}) {
-    if (this.ctx.isMobile) {
-      if (!this._colourPage) this._sheetBefore = { scrollTop: this.parentElement?.scrollTop ?? 0, opener: of };
-      this._colourPage = true;
-    } else if (this._openPanel !== 'color') {
+    if (this.ctx.isMobile) this._showPage('colour', of);
+    else if (this._openPanel !== 'color') {
       this._closePanel();
       this._togglePanel('color');
     }
@@ -2155,18 +2226,51 @@ export class ToolSettings extends LitElement {
     this._openedAtFill = of === 'fill';
     this._colourTool = this.ctx.state.activeTool;
     this._panelBack = back;
-    void this.updateComplete.then(() => {
-      const page = this._colourPage ? this.shadowRoot!.querySelector<HTMLElement>('.page-heading button') : null;
-      if (page && this.parentElement) this.parentElement.scrollTop = 0;
+    void this._pageShown().then(page => {
       if (toRing) this.shadowRoot!.querySelector('color-picker')?.focusRing();
       // What was pressed has gone.
       else page?.focus({ preventScroll: true });
     });
   }
 
-  /** Back to the tool's settings, as they were left. */
-  private _leaveColourPage(toOpener = true) {
-    this._colourPage = false;
+  private _showPage(page: 'colour' | 'gradient', opener: ColourUse | 'gradient') {
+    if (!this._page) this._sheetBefore = { scrollTop: this.parentElement?.scrollTop ?? 0, opener };
+    this._page = page;
+  }
+
+  /** Once a page is there, from its top on: gives its *Back*, if there is one. */
+  private async _pageShown(): Promise<HTMLElement | null> {
+    await this.updateComplete;
+    const back = this.shadowRoot!.querySelector<HTMLElement>('.page-heading button');
+    if (back && this._page && this.parentElement) this.parentElement.scrollTop = 0;
+    return back;
+  }
+
+  /** The gradient's stops and those to choose from: the bar's panel, or a page of the phone's sheet. */
+  private _onGradientButton = () => {
+    if (!this.ctx.isMobile) this._togglePanel('gradient');
+    else {
+      this._showPage('gradient', 'gradient');
+      void this._pageShown().then(back => back?.focus({ preventScroll: true }));
+    }
+  };
+
+  /** The picker for the chosen stop, in the place of the stops. */
+  private _onStopColour = () => {
+    this._colourOf = 'stop';
+    void this._pageShown().then(back => back?.focus({ preventScroll: true }));
+  };
+
+  /** Back to the gradient's stops, or else to the tool's settings, as they were left. */
+  private _leavePage(toOpener = true) {
+    if (this._colourOf === 'stop') {
+      this._colourOf = 'stroke';
+      if (toOpener) {
+        void this.updateComplete.then(() => this.shadowRoot!.querySelector('gradient-panel')?.focusColour());
+        return;
+      }
+    }
+    this._page = null;
     const before = this._sheetBefore;
     this._sheetBefore = null;
     if (toOpener && before) void this.updateComplete.then(() => {
@@ -2270,7 +2374,7 @@ export class ToolSettings extends LitElement {
 
   private _renderPicker() {
     return html`
-      <color-picker of=${this._colourOf} ?both=${this._openedAtFill || hasTwoColours(this.ctx.state)}
+      <color-picker of=${this._colourOf} ?both=${this._colourOf !== 'stop' && (this._openedAtFill || hasTwoColours(this.ctx.state))}
         @of-change=${(e: CustomEvent<ColourUse>) => { this._colourOf = e.detail; }} @pick-from-drawing=${this._onPickFromDrawing}></color-picker>`;
   }
 
@@ -2318,24 +2422,86 @@ export class ToolSettings extends LitElement {
     else this.openColour('stroke');
   };
 
-  /** The page of the phone's sheet that has the picker, in place of the tool's settings. */
-  private _renderColourPage() {
+  /** The page of the phone's sheet, in place of the tool's settings. */
+  private _renderPage() {
+    if (this._page === 'gradient') return this._renderStops();
+    return html`${this._renderHeading('Colour')}${this._renderPicker()}`;
+  }
+
+  private _renderHeading(title: string) {
     return html`
       <div class="page-heading">
-        <button @click=${() => this._leaveColourPage()}>
+        <button @click=${() => this._leavePage()}>
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
           Back
         </button>
-        <span>Colour</span>
+        <span>${title}</span>
+      </div>`;
+  }
+
+  /** The stops, or the picker for one of them. */
+  private _renderStops() {
+    if (this._colourOf === 'stop') return html`${this._renderHeading('Colour of the stop')}${this._renderPicker()}`;
+    return html`
+      ${this.ctx.isMobile ? this._renderHeading('Gradient') : nothing}
+      <gradient-panel @open-colour=${this._onStopColour}></gradient-panel>`;
+  }
+
+  private _renderGradientKinds() {
+    const { kind } = this.ctx.state.gradient;
+    return html`
+      <div class="select-group gradient-kinds" role="group" aria-label="Kind of gradient">
+        ${GRADIENT_KINDS.map(one => {
+          const { label, title } = GRADIENT_KIND_LABELS[one];
+          return html`
+            <button class="select-btn ${one === kind ? 'active' : ''}" data-kind=${one} title=${`${label}: ${title}`}
+              aria-label=${label} aria-pressed=${one === kind ? 'true' : 'false'} @click=${() => this.ctx.setGradient({ kind: one })}
+            ><i class="kind" aria-hidden="true"></i><span>${label}</span></button>`;
+        })}
       </div>
-      ${this._renderPicker()}
-    `;
+      <div class="separator"></div>`;
+  }
+
+  /** The gradient as a strip, which opens its stops, and what is said of all of it. */
+  private _renderGradient() {
+    const { state, isMobile } = this.ctx, { gradient } = state, { reverse } = gradient, stops = stopsAlong(gradient);
+    const isOpen = this._openPanel === 'gradient', opacity = Math.round(gradient.opacity * 100);
+    const slide = inOneStep(({ valueAsNumber }, done) => {
+      this.ctx.holdGradient(!done);
+      this.ctx.setGradient({ opacity: valueAsNumber / 100 });
+    });
+    return html`
+      <div class="section panel-wrap" data-panel="gradient" @focusout=${this._onPanelFocusOut}>
+        ${isMobile ? html`<label>Stops</label>` : nothing}
+        <button class="panel-trigger gradient-trigger ${isOpen ? 'open' : ''}" data-opens="gradient" title="Stops and gradients to choose from"
+          aria-label=${`Gradient, ${nameOfStops(stops)}`} aria-haspopup="dialog" aria-controls=${isMobile ? nothing : 'gradient-panel'}
+          aria-expanded=${isMobile ? nothing : String(isOpen)} @click=${this._onGradientButton}>
+          <span class="gradient-chip"><span style="background:${cssOf(stops, gradientPaint(state))}"></span></span>
+          <span class="chevron">&#9660;</span>
+        </button>
+        ${isOpen ? html`
+          <div id="gradient-panel" class="settings-panel color-panel" role="dialog" tabindex="-1" aria-label="Gradient"
+            @keydown=${(e: KeyboardEvent) => this.shadowRoot!.querySelector('color-picker')?.takeUndo(e)}>${this._renderStops()}</div>` : nothing}
+        <button class="panel-trigger reverse ${reverse ? 'active' : ''}" title="Reverse: the other way round" aria-label="Reverse" aria-pressed=${String(reverse)}
+          @click=${() => this.ctx.setGradient({ reverse: !reverse })}>${reverseIcon}<span>Reverse</span></button>
+      </div>
+      <div class="separator"></div>
+      <div class="section">
+        <label>Opacity</label>
+        <input type="range" min=${MIN_OPACITY * 100} max="100" aria-label="Opacity of the gradient" .value=${String(opacity)}
+          @input=${slide} @change=${slide} @keydown=${slide} @keyup=${slide} @blur=${slide} />
+        <span class="size-value">${opacity}%</span>
+      </div>`;
   }
 
   /** What a mask is painted with, in place of the colours: a grey, as how much it lets show. */
   private _renderMaskPaint() {
     const shows = parseInt(this.ctx.state.maskColor.slice(1, 3), 16);
     const set = (level: number) => this.ctx.setMaskColor(`#${level.toString(16).padStart(2, '0').repeat(3)}`);
+    const slide = inOneStep(({ valueAsNumber }, done) => {
+      this.ctx.holdGradient?.(!done);
+      set(Math.round(valueAsNumber * 2.55));
+    });
     const button = (label: string, level: number, title: string) => html`
       <button class=${shows === level ? 'active' : ''} aria-pressed=${String(shows === level)} title=${title} @click=${() => set(level)}>${label}</button>`;
     return html`
@@ -2347,7 +2513,7 @@ export class ToolSettings extends LitElement {
         <input type="range" min="0" max="100" aria-label="How much of the layer shows where you paint"
           title=${`Shows ${Math.round(shows / 2.55)}% of the layer where you paint`}
           .value=${String(Math.round(shows / 2.55))}
-          @input=${(e: Event) => set(Math.round(Number((e.target as HTMLInputElement).value) * 2.55))} />
+          @input=${slide} @change=${slide} @keydown=${slide} @keyup=${slide} @blur=${slide} />
         <span class="size-value">${Math.round(shows / 2.55)}%</span>
       </div>`;
   }
@@ -3256,12 +3422,18 @@ export class ToolSettings extends LitElement {
     `;
   }
 
+  /** How much of the project's name goes, in narrower windows, for a tool whose settings need the room. */
+  private get _roomForName(): 'tight' | 'close' | '' {
+    const { state } = this.ctx, { activeTool } = state;
+    return activeTool === 'select' ? 'tight' : activeTool === 'liquify' || (activeTool === 'gradient' && editedMask(state)) ? 'close' : '';
+  }
+
   /** The first of the bar with every tool: the project's menu, but not embedded, and the image's. */
   private _renderDocumentMenus() {
     const name = this.ctx.currentProject?.name ?? 'Untitled';
     return html`
       ${this.ctx.embedded ? nothing : html`
-        <div class="section project-section ${({ select: 'tight', liquify: 'close' } as Partial<Record<ToolType, string>>)[this.ctx.state.activeTool] ?? ''}">
+        <div class="section project-section ${this._roomForName}">
           <div class="project-dropdown-wrap">
             <button class="project-name-btn" aria-label=${`Project ${name}`} aria-expanded=${this._projectDropdownOpen} title=${name}
               @click=${this._toggleProjectDropdown} @keydown=${this._onProjectButtonKeydown}>
@@ -3333,7 +3505,7 @@ export class ToolSettings extends LitElement {
     const presetModified = state.isPresetModified || (!knownPreset && state.activePreset !== 'round');
     if (this._brushDropdownOpen) this.ctx.loadUserTips?.(['', ...this._openGroups]);
 
-    if (this._colourPage) return this._renderColourPage();
+    if (this._page) return this._renderPage();
 
     // Select tool: a float's values, or what to select with
     if (activeTool === 'select') {
@@ -3383,7 +3555,7 @@ export class ToolSettings extends LitElement {
         <div class="separator"></div>
       ` : nothing}
 
-      ${activeTool === 'liquify' ? this._renderLiquifyWays() : nothing}
+      ${activeTool === 'liquify' ? this._renderLiquifyWays() : activeTool === 'gradient' ? this._renderGradientKinds() : nothing}
 
       ${!['eraser', 'stamp', 'liquify'].includes(activeTool) && (activeTool !== 'smudge' || smudge.finger) ? html`
       ${onMask ? this._renderMaskPaint() : this._renderColour()}
@@ -3407,7 +3579,7 @@ export class ToolSettings extends LitElement {
         />
         <span class="size-value">${state.fillTolerance}</span>
       </div>
-      ` : html`
+      ` : activeTool === 'gradient' ? this._renderGradient() : html`
       <div class="section">
         <label>${activeTool === 'stamp' ? 'Stamp size' : 'Size'}</label>
         <input

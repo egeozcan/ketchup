@@ -34,6 +34,8 @@ export interface ToolSettings {
   smudge?: unknown;
   /** Likewise a LiquifySettings, read through normalizeLiquify. */
   liquify?: unknown;
+  /** Likewise a GradientSettings, read through normalizeGradient. */
+  gradient?: unknown;
   fillTolerance?: number;
   /** A SelectOptions, read through normalizeSelectOptions; absent in settings stored before the select tool had shapes: the defaults. */
   selectOptions?: unknown;
