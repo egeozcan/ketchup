@@ -1405,9 +1405,10 @@ async (page) => {
         await a.updateComplete;
         return { wall };
       }, selected);
-    } else if (group === 'stack' || group === 'stack-stored') {
+    } else if (group === 'stack' || group === 'stack-stored' || group === 'filters') {
       // Ten layers of 4096 x 4096, by themselves and with masks, clipping,
       // groups and a curve. Builds of before those give the plain ones only.
+      // For "filters" the plain ones, with one adjustment or filter at a time.
       const drawing = async mixed => {
         await fixture(4096, 4096, 10);
         const [has, needs] = await tab.evaluate(async mixed => {
@@ -1504,7 +1505,70 @@ async (page) => {
           await nextFrame();
         }
       };
-      for (const mixed of [false, true]) {
+      // Over all ten, or for one of them alone; and what older builds have, to compare with.
+      if (group === 'filters') for (const [type, isForOne] of [['curves'], ['posterize'], ['threshold'], ['gradient-map'], ['noise'], ['noise', true]]) {
+        const name = type + (isForOne ? '-for-one' : '');
+        await install();
+        await drawing(false);
+        const isThere = await tab.evaluate(async ([type, isForOne]) => {
+          const a = document.querySelector('drawing-app'), c = a.canvas, { layers } = a._state;
+          c.ctx.setActiveLayer(layers[isForOne ? 2 : 9].id);
+          try {
+            c.ctx.addAdjustment(type);
+          } catch {
+            return false; // by a build that hasn't got it
+          }
+          await a.updateComplete;
+          const added = a._state.layers.find(({ kind }) => kind === 'adjustment');
+          if (!added) return false;
+          if (added.clipped && !isForOne) c.ctx.layerCommand('clip', [added.id]);
+          await a.updateComplete;
+          if (!!a._state.layers.find(({ id }) => id === added.id).clipped !== !!isForOne) throw new Error('For another layer than meant');
+          // (New curves change nothing.)
+          if (type === 'curves') c.ctx.setAdjustment(added.id, { ...added.adjustment.settings, rgb: [[0, 0], [96, 140], [255, 255]] }, true);
+          c.ctx.setActiveLayer(layers[2].id);
+          await a.updateComplete;
+          await window.stackBench.settled();
+          const [all, without] = [undefined, new Set([added.id])].map(leaveOut => (
+            c.renderFlattened(null, leaveOut, 256).getContext('2d').getImageData(0, 0, 256, 256).data));
+          if (all.every((v, i) => v === without[i])) throw new Error('It changes nothing');
+          return true;
+        }, [type, isForOne]);
+        if (!isThere) continue;
+        await repeat(name + '/stroke', async () => {
+          const c = document.querySelector('drawing-app').canvas, { shown, send, median, settled } = window.stackBench;
+          c.ctx.setTool('pencil');
+          c.ctx.setBrushSize(120);
+          await c.updateComplete;
+          shown();
+          await settled();
+          const stroke = [], down = shown(() => send('pointerdown', 1000, 1000));
+          for (let i = 1; i < 24; i++) stroke.push(shown(() => send('pointermove', 1000 + i * 80, 1000 + i * 60)));
+          const up = shown(() => send('pointerup', 2840, 2380));
+          if (c.getHistory().at(-1)?.type !== 'patch') throw new Error('Nothing was painted');
+          return { down, stroke: median(stroke), up, undo: shown(() => c.undo()) };
+        });
+        await repeat(name + '/slider', async () => {
+          const a = document.querySelector('drawing-app'), c = a.canvas, { shown, hold, median, settled } = window.stackBench, { id, adjustment } = a._state.layers.find(({ kind }) => kind === 'adjustment');
+          hold(true);
+          const steps = [];
+          for (let i = 0; i < 16; i++) {
+            c.ctx.setAdjustment(id, { ...adjustment.settings, rgb: [[0, 0], [96, 100 + i * 4], [255, 255]], levels: 3 + i, level: 60 + i, amount: 10 + i, reverse: i % 2 > 0 }, false);
+            await a.updateComplete;
+            steps.push(shown());
+          }
+          hold(false);
+          return { first: steps[0], step: median(steps), scale: c._stackView._showsReduced ? c._stackView._reduced.scale : 1, ...await settled() };
+        });
+        // In one go: how long slices take is mostly a matter of how many frames they are spread over, whatever the kind.
+        await repeat(name + '/whole', async () => {
+          const c = document.querySelector('drawing-app').canvas, { clock, shown } = window.stackBench;
+          c._stackView.free();
+          const wall = clock(() => c.renderFlattened(null).getContext('2d').getImageData(0, 0, 1, 1));
+          shown(); // which has the picture made again
+          return { wall };
+        });
+      } else for (const mixed of [false, true]) {
         const kind = mixed ? 'mixed' : 'plain';
         await install();
         if (!await drawing(mixed)) continue;
