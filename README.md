@@ -58,11 +58,15 @@ Opacity makes it weaker, and Curves in *Luminosity* change light and dark but no
 
 ### Filters
 
-*Noise*, under *Filters* in the same menu, gives the look of grain or paper. It is a layer as well, with a mask, opacity and a box of its own, but when added it works on the active layer or group alone, and stays with that wherever it goes.
+Under *Filters* in the same menu are *Blur*, *Sharpen*, *Noise* (the look of grain or paper) and *Pixelate*. They are layers as well, with a mask, opacity and a box of their own, so nothing is lost and you can go on painting below them. But when added, a filter works on the active layer or group alone, and stays with that wherever it goes.
 
 - **This layer** and **All below** in its box say what it works on, and switch between the two. Dragged in the list, it works on the layer it is dropped above.
+- **Keep the outline**, for Blur and Pixelate, changes the colours of a shape but not its edge. It is on from the start for a layer whose transparent pixels are locked.
 - **Apply to layer** works it into the pixels for good. The picture stays as it is; if that can't be, the button says why. To change only a part of a layer: select it, add the filter, apply it.
 - Its mask goes along when its layer is moved or transformed, unless you unlink it.
+- **A glow** is a Blur whose mode is *Screen*, on bright lines on a layer of their own. **A vignette**, a picture that gets darker towards its corners, is *Curves* or *Brightness and contrast* with a radial gradient on its mask.
+
+Paint under a wide Blur can end up too faint to see, which the canvas tells you. *Resize image* makes a filter's radius or size larger or smaller along with the drawing.
 
 ## Turning the view
 

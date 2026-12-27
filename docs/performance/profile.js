@@ -1506,11 +1506,15 @@ async (page) => {
         }
       };
       // Over all ten, or for one of them alone; and what older builds have, to compare with.
-      if (group === 'filters') for (const [type, isForOne] of [['curves'], ['posterize'], ['threshold'], ['gradient-map'], ['noise'], ['noise', true]]) {
-        const name = type + (isForOne ? '-for-one' : '');
+      // Those that look around with what they are set to, as near ones and far ones are made in different ways.
+      if (group === 'filters') for (const [type, isForOne, set] of [
+        ['curves'], ['posterize'], ['threshold'], ['gradient-map'], ['noise'], ['noise', true], ['sharpen'], ['pixelate'],
+        ['blur', false, { radius: 2 }], ['blur', false, { radius: 30 }], ['blur', false, { radius: 100 }], ['blur', true, { radius: 2 }], ['blur', true, { radius: 30 }],
+      ]) {
+        const name = type + (set ? '-' + Object.values(set).join('-') : '') + (isForOne ? '-for-one' : '');
         await install();
         await drawing(false);
-        const isThere = await tab.evaluate(async ([type, isForOne]) => {
+        const isThere = await tab.evaluate(async ([type, isForOne, set]) => {
           const a = document.querySelector('drawing-app'), c = a.canvas, { layers } = a._state;
           c.ctx.setActiveLayer(layers[isForOne ? 2 : 9].id);
           try {
@@ -1525,7 +1529,7 @@ async (page) => {
           await a.updateComplete;
           if (!!a._state.layers.find(({ id }) => id === added.id).clipped !== !!isForOne) throw new Error('For another layer than meant');
           // (New curves change nothing.)
-          if (type === 'curves') c.ctx.setAdjustment(added.id, { ...added.adjustment.settings, rgb: [[0, 0], [96, 140], [255, 255]] }, true);
+          if (set || type === 'curves') c.ctx.setAdjustment(added.id, { ...added.adjustment.settings, ...(set ?? { rgb: [[0, 0], [96, 140], [255, 255]] }) }, true);
           c.ctx.setActiveLayer(layers[2].id);
           await a.updateComplete;
           await window.stackBench.settled();
@@ -1533,7 +1537,7 @@ async (page) => {
             c.renderFlattened(null, leaveOut, 256).getContext('2d').getImageData(0, 0, 256, 256).data));
           if (all.every((v, i) => v === without[i])) throw new Error('It changes nothing');
           return true;
-        }, [type, isForOne]);
+        }, [type, isForOne, set]);
         if (!isThere) continue;
         await repeat(name + '/stroke', async () => {
           const c = document.querySelector('drawing-app').canvas, { shown, send, median, settled } = window.stackBench;
@@ -1548,18 +1552,21 @@ async (page) => {
           if (c.getHistory().at(-1)?.type !== 'patch') throw new Error('Nothing was painted');
           return { down, stroke: median(stroke), up, undo: shown(() => c.undo()) };
         });
-        await repeat(name + '/slider', async () => {
+        await repeat(name + '/slider', async radius => {
           const a = document.querySelector('drawing-app'), c = a.canvas, { shown, hold, median, settled } = window.stackBench, { id, adjustment } = a._state.layers.find(({ kind }) => kind === 'adjustment');
           hold(true);
           const steps = [];
           for (let i = 0; i < 16; i++) {
-            c.ctx.setAdjustment(id, { ...adjustment.settings, rgb: [[0, 0], [96, 100 + i * 4], [255, 255]], levels: 3 + i, level: 60 + i, amount: 10 + i, reverse: i % 2 > 0 }, false);
+            c.ctx.setAdjustment(id, {
+              ...adjustment.settings, rgb: [[0, 0], [96, 100 + i * 4], [255, 255]], levels: 3 + i, level: 60 + i, amount: 10 + i, reverse: i % 2 > 0,
+              radius: radius * (1 - i / 32), size: 8 + i,
+            }, false);
             await a.updateComplete;
             steps.push(shown());
           }
           hold(false);
           return { first: steps[0], step: median(steps), scale: c._stackView._showsReduced ? c._stackView._reduced.scale : 1, ...await settled() };
-        });
+        }, set?.radius ?? 5);
         // In one go: how long slices take is mostly a matter of how many frames they are spread over, whatever the kind.
         await repeat(name + '/whole', async () => {
           const c = document.querySelector('drawing-app').canvas, { clock, shown } = window.stackBench;
