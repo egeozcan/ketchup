@@ -7085,6 +7085,8 @@ export class DrawingCanvas extends LitElement {
    */
   private _applyCrop() {
     this.finishPendingFill();
+    // Enter in the middle of a drag lets go of the frame, which is on whole pixels only then.
+    if (this._cropDragging || this._cropHandle !== null) this._handleCropPointerUp();
     if (!this._cropRect) return;
     // Within the document (it may have changed size under the rectangle).
     const x = Math.max(0, this._cropRect.x), y = Math.max(0, this._cropRect.y);

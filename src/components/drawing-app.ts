@@ -61,7 +61,7 @@ import { OpeningMark, forgetOpening, openingIsMarked, openingWasTold, tellOfOpen
 import {
   serializeLayerFromImageData, serializeLayerMask, serializeLayerMeta, deserializeLayers, serializeImages,
   serializeHistoryEntry, deserializeHistoryEntry, serializeMask, deserializeMask,
-  isCorruptRecord, MalformedRecordError, type LayersOptions, type LoadedMasks, type SavedLayerMask, type SerializedPixelLayer,
+  isCorruptRecord, withWholePage, MalformedRecordError, type LayersOptions, type LoadedMasks, type SavedLayerMask, type SerializedPixelLayer,
 } from '../utils/storage-serialization.js';
 import { selectionShapeForShortcut, toolForShortcut, CHILD_TOOL_SET } from './tool-icons.js';
 import type { CropRect } from '../tools/crop.js';
@@ -4017,7 +4017,7 @@ export class DrawingApp extends LitElement {
   private async _loadStored(projectId: string, options: LayersOptions = {}) {
     const { strict = false, signal } = options;
     this.canvas?.finishWork();
-    const record = await this._backend!.state.get(projectId);
+    const stored = await this._backend!.state.get(projectId), record = stored && withWholePage(stored);
     signal?.throwIfAborted();
     if (!record) {
       if (strict) throw new MalformedRecordError('Nothing of the project is stored');
