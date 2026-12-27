@@ -26,6 +26,7 @@ export const NO_MEMORY_FOR_COPY = "There isn't enough memory to make the file.";
 export const NOTHING_TO_BACK_UP = 'None of your projects can be read, so there is no backup of them.';
 export const NO_BACKUP = "The backup couldn't be made.";
 export const BRUSHES_UNREAD = "Your brushes can't be read now, so they aren't in the file.";
+export const PALETTES_UNREAD = "Your palettes can't be read now, so they aren't in the file.";
 export const STORAGE_FULL = 'Storage is full.';
 export const PROJECT_DAMAGED = 'It is damaged: none of its layers can be read.';
 export const IS_A_BACKUP = 'This is a backup of several projects, not a single one.';

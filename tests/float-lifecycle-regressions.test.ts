@@ -3,6 +3,7 @@ import { DrawingApp } from '../src/components/drawing-app.ts';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import { TransformManager } from '../src/transform/transform-manager.ts';
 import { attachCanvasElements, makeAppCanvasStub, makeCanvas, makeLayer, makeState } from './helpers.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 function setupCanvas() {
   const canvas = new DrawingCanvas();
@@ -15,7 +16,7 @@ function setupCanvas() {
 }
 
 function float() {
-  return new TransformManager(new ImageData(10, 10), { x: 20, y: 20, w: 10, h: 10 }, makeCanvas(100, 100), 1, { x: 0, y: 0 });
+  return new TransformManager(new ImageData(10, 10), { x: 20, y: 20, w: 10, h: 10 }, makeCanvas(100, 100), uprightView(1, 0, 0));
 }
 
 describe('a float meeting other operations', () => {
@@ -310,7 +311,7 @@ describe('touches, missed releases and context menus', () => {
 
   it('ends a gesture whose release was missed where it was last pressed, not where the mouse wandered', () => {
     const { canvas } = setupTool('select');
-    const tm = new TransformManager(new ImageData(40, 40), { x: 20, y: 20, w: 40, h: 40 }, makeCanvas(100, 100), 1, { x: 0, y: 0 });
+    const tm = new TransformManager(new ImageData(40, 40), { x: 20, y: 20, w: 40, h: 40 }, makeCanvas(100, 100), uprightView(1, 0, 0));
     (canvas as any)._transformManager = tm;
     const mouse = (buttons: number, clientX: number, clientY: number) =>
       ({ button: 0, buttons, pointerId: 1, clientX, clientY, pointerType: 'mouse', isPrimary: true, preventDefault() {} }) as unknown as PointerEvent;
@@ -322,7 +323,7 @@ describe('touches, missed releases and context menus', () => {
 
   it('takes a click on the ✗ as drawn as cancel, though a typed value it applies moves it', () => {
     const { canvas } = setupTool('select');
-    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(100, 100), 1, { x: 100, y: 100 });
+    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(100, 100), uprightView(1, 100, 100));
     (canvas as any)._transformManager = tm;
     (canvas as any)._panX = 100;
     (canvas as any)._panY = 100;
@@ -345,7 +346,7 @@ describe('touches, missed releases and context menus', () => {
 
   it('lets a press act normally after a typed value that changed nothing under it', () => {
     const { canvas } = setupTool('select');
-    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(100, 100), 1, { x: 100, y: 100 });
+    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(100, 100), uprightView(1, 100, 100));
     (canvas as any)._transformManager = tm;
     (canvas as any)._panX = 100;
     (canvas as any)._panY = 100;
@@ -370,7 +371,7 @@ describe('touches, missed releases and context menus', () => {
 
   it('takes a click on the ✓/✗ under the hand tool, and shows it pans everywhere else', () => {
     const { canvas } = setupTool('hand');
-    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(100, 100), 1, { x: 100, y: 100 });
+    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(100, 100), uprightView(1, 100, 100));
     (canvas as any)._transformManager = tm;
     (canvas as any)._panX = 100;
     (canvas as any)._panY = 100;
@@ -392,7 +393,7 @@ describe('touches, missed releases and context menus', () => {
 
   it('lets a pen or mouse hovering during a finger drag move nothing', () => {
     const { canvas } = setupTool('select');
-    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(400, 400), 1, { x: 100, y: 100 });
+    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(400, 400), uprightView(1, 100, 100));
     (canvas as any)._transformManager = tm;
     (canvas as any)._panX = 100;
     (canvas as any)._panY = 100;
@@ -405,7 +406,7 @@ describe('touches, missed releases and context menus', () => {
 
   it('gives a float the touch layout when a finger lands under the hand tool, and still pans', () => {
     const { canvas } = setupTool('hand');
-    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(400, 400), 1, { x: 100, y: 100 });
+    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(400, 400), uprightView(1, 100, 100));
     (canvas as any)._transformManager = tm;
     (canvas as any)._panX = 100;
     (canvas as any)._panY = 100;
@@ -416,7 +417,7 @@ describe('touches, missed releases and context menus', () => {
 
   it('only applies a value typed in the panel on a press off the float, so it shows before a commit', () => {
     const { canvas } = setupTool('select');
-    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(100, 100), 1, { x: 100, y: 100 });
+    const tm = new TransformManager(new ImageData(100, 80), { x: 0, y: 0, w: 100, h: 80 }, makeCanvas(100, 100), uprightView(1, 100, 100));
     (canvas as any)._transformManager = tm;
     (canvas as any)._panX = 100;
     (canvas as any)._panY = 100;
@@ -478,7 +479,7 @@ describe('touches, missed releases and context menus', () => {
     const { canvas } = setupTool('crop');
     (canvas as any)._cropRectValue = { x: 10, y: 10, w: 30, h: 30 };
     const draw = vi.spyOn(canvas as any, '_drawCropPreview');
-    canvas.setViewport(2, 40, 30);
+    canvas.setViewport(uprightView(2, 40, 30));
     expect(draw).toHaveBeenCalled();
   });
 

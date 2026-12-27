@@ -78,21 +78,24 @@ export class IndexedDBHistoryStore implements ProjectHistoryStore {
     await new Promise<void>((resolve, reject) => {
       const tx = openTx(db, HISTORY_STORE, 'readwrite');
       const store = tx.objectStore(HISTORY_STORE);
+      const add = () => {
+        for (const entry of entries) {
+          const { id: _id, ...rest } = entry;
+          store.add({ ...rest, projectId });
+        }
+      };
       if (removeIndices.length > 0) {
         const remove = new Set(removeIndices);
         const cursorReq = store.index('projectId').openCursor(IDBKeyRange.only(projectId));
         cursorReq.onsuccess = () => {
           const cursor = cursorReq.result;
-          if (!cursor) return;
+          // Not before, or it would come upon one that takes the place of another.
+          if (!cursor) return add();
           if (remove.has((cursor.value as ProjectHistoryRecord).index)) cursor.delete();
           cursor.continue();
         };
         cursorReq.onerror = () => reject(mapDOMException(cursorReq.error));
-      }
-      for (const entry of entries) {
-        const { id: _id, ...rest } = entry;
-        store.add({ ...rest, projectId });
-      }
+      } else add();
       tx.oncomplete = () => resolve();
       tx.onerror = e => reject(txRequestError(e, tx));
       // A quota failure at commit time aborts without an error event.

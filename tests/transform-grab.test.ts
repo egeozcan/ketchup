@@ -3,14 +3,15 @@ import { TransformManager } from '../src/transform/transform-manager.ts';
 import { clickSlop } from '../src/transform/transform-types.ts';
 import { makeCanvas } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 const NONE = { shift: false, ctrl: false, alt: false };
 
 /** A float of 20 × 10 at (40, 30), in a view at `zoom`. */
-function float(options: ConstructorParameters<typeof TransformManager>[5] = {}, zoom = 1) {
+function float(options: ConstructorParameters<typeof TransformManager>[4] = {}, zoom = 1) {
   const image = new ImageData(20, 10);
   image.data.fill(255);
-  return new TransformManager(image, { x: 40, y: 30, w: 20, h: 10 }, makeCanvas(400, 300), zoom, { x: 0, y: 0 }, options);
+  return new TransformManager(image, { x: 40, y: 30, w: 20, h: 10 }, makeCanvas(400, 300), uprightView(zoom, 0, 0), options);
 }
 const box = (tm: TransformManager) => [tm.x, tm.y, tm.width, tm.height, tm.rotation];
 

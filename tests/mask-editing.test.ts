@@ -724,6 +724,16 @@ describe('what is under way on a mask', () => {
   });
 });
 
+it('tells a screen reader whether it is a group\u2019s mask that is edited, or the group with it', async () => {
+  const s = await stackEditor('a g[b]', { active: 'g', tool: 'move', change: { g: { mask: shows() } } }), told: string[] = [];
+  for (const onMask of [true, false, true]) {
+    s.ctx().editMask('g', onMask);
+    s.c._syncMask();
+    told.push(s.status());
+  }
+  expect(told).toEqual(['Editing the mask of g', 'Editing g with its mask', 'Editing the mask of g']);
+});
+
 it('leaves nothing said that was about what was edited before', async () => {
   const s = await stackEditor('a g[b]', { active: 'g', tool: 'pencil', change: { g: { mask: shows() } } });
   s.select(0, 0, 10, 10);

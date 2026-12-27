@@ -7,6 +7,8 @@ import { copyDescriptor, getPresetById, MAX_BRUSH_SIZE, MIN_BRUSH_SIZE } from '.
 import { BrushLibrary, toBrushPreset } from '../engine/brush-library.js';
 import { AbrParseError } from '../engine/abr/errors.js';
 import type * as Psd from '../engine/psd/index.js';
+import type * as PaletteFromPicture from '../engine/palette-from-picture.js';
+import type { Samples } from '../engine/palette-from-picture.js';
 import type { TipMask } from '../engine/tip-mask.js';
 import type { Mask } from '../engine/mask.js';
 import { transformSelection } from '../engine/mask-ops.js';
@@ -19,7 +21,10 @@ import {
 import type { CommittedPixels, DrawingCanvas } from './drawing-canvas.js';
 import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
 import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, ProjectStateRecord, SerializedLayer, SerializedLayerMask, SerializedMask, TimeLapseStore } from '../storage/types.js';
+import type { Palette, PaletteStore } from '../storage/types.js';
 import { stateBlobRefs } from '../storage/types.js';
+import { PALETTE_KEY } from '../storage/local-palettes.js';
+import { MemoryPaletteStore } from '../storage/memory/index.js';
 import { roomFor, withRoom, type MakeRoom } from '../storage/room.js';
 import { timely } from '../storage/timely-store.js';
 import { createLayerCanvas, canvasToBlob, freeCanvas, hasPaper, imageDataToBlob, makeLayerCanvas } from '../utils/canvas-helpers.js';
@@ -31,7 +36,7 @@ import { makeBackup, restoreBackup, roomInStorage, summaryOf } from '../files/ba
 import { readKetchupFile, writeKetchupFile, type KetchupBackup } from '../files/ketchup-file.js';
 import { checkContents, describeParts, whatIsLost, withoutParts } from '../files/check-contents.js';
 import { BRUSH_NOT_ADDED, FileProblem, NOTHING_RECORDED, NOT_READ, NO_ROOM_FOR_TIME_LAPSE, TIME_LAPSE_NOT_DELETED, UNKNOWN_KIND, asFileProblem, brushUnread, noRoomFor, partsDamaged, quoted, timeLapsesCanGo, withoutFeatures } from '../files/file-problem.js';
-import { nameOfFile, readPictureFile, readProjectFile, type ReadProject } from '../files/open-file.js';
+import { decodePictureFile, nameOfFile, readPictureFile, readProjectFile, type ReadProject } from '../files/open-file.js';
 import { noticeOf, openPsd, openPsdUnasked, type PsdKind, type ReadPsd } from '../files/open-psd.js';
 import { fileKind, pictureSize, type FileKind } from '../files/sniff.js';
 import { NotLoaded, loadPart } from '../utils/load-part.js';
@@ -41,8 +46,9 @@ import {
 } from '../utils/layer-ops.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
 import { freshTools, toolSettingsRecord, toolsFromRecord } from '../utils/tool-settings-record.js';
-import { sortableDay } from '../utils/dates.js';
-import { EXPORT_FORMATS, formatFileSize } from '../utils/export-image.js';
+import { ago, sortableDay } from '../utils/dates.js';
+import { downloadFile } from '../utils/download.js';
+import { EXPORT_FORMATS, exportFileBaseName, formatFileSize } from '../utils/export-image.js';
 import { Slices, type SliceOptions } from '../utils/slices.js';
 import { freeName, freeProjectName } from '../utils/free-name.js';
 import { ADJUSTMENTS, sameAdjustment, type Adjustment } from '../engine/adjustments.js';
@@ -55,7 +61,7 @@ import { OpeningMark, forgetOpening, openingIsMarked, openingWasTold, tellOfOpen
 import {
   serializeLayerFromImageData, serializeLayerMask, serializeLayerMeta, deserializeLayers, serializeImages,
   serializeHistoryEntry, deserializeHistoryEntry, serializeMask, deserializeMask,
-  isCorruptRecord, MalformedRecordError, type LayersOptions, type LoadedMasks, type SavedLayerMask, type SerializedPixelLayer,
+  isCorruptRecord, withWholePage, MalformedRecordError, type LayersOptions, type LoadedMasks, type SavedLayerMask, type SerializedPixelLayer,
 } from '../utils/storage-serialization.js';
 import { selectionShapeForShortcut, toolForShortcut, CHILD_TOOL_SET } from './tool-icons.js';
 import type { CropRect } from '../tools/crop.js';
@@ -63,18 +69,29 @@ import { normalizeStampSize } from '../tools/stamp-size.js';
 import { MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
 import { normalizeStabilizer } from '../engine/stabilizer.js';
 import { normalizeFillTolerance } from '../tools/fill.js';
-import { normalizeSelectOptions, type SelectMode, type SelectOptions } from '../tools/selection-options.js';
+import { normalizeSelectOptions, type SelectMode, type SelectOptions, type SelectionShape } from '../tools/selection-options.js';
+import { normalizeGuides, type GuideSettings } from '../engine/guides.js';
 import { NO_SYMMETRY, normalizeSymmetry, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
+import { guideChange, restoreGuides, transformGuides } from '../utils/document-guides.js';
 import { restoreSymmetry, symmetryChange, transformSymmetry, turnedMode } from '../utils/document-symmetry.js';
 import { DoublePresses } from '../utils/double-press.js';
+import { viewOfRecord, viewRecord } from '../utils/stored-view.js';
+import { sameView, uprightView, zoomAbout, type View } from '../utils/view.js';
+import { guideNames } from './guides-panel.js';
 import { SYMMETRY_SHORTCUT, usesSymmetry } from './symmetry-overlay.js';
 import './app-toolbar.js';
 import './tool-settings.js';
 import { generateUUID } from '../utils/uuid.js';
 import { containsAcrossShadows, deepActiveElement, focusEditor } from '../utils/focus-editor.js';
+import { FocusOrigin, isForFocused } from '../utils/focus-origin.js';
+import { COLOUR_SETTINGS_KEY, loadColourSettings, NO_COLOUR_SETTINGS, storeColourSettings, withPainted, type ColourSettings } from '../utils/colour-settings.js';
+import { PaletteShelf, countColours, missingPalettes, newPalette } from '../utils/palettes.js';
+import { ALL_GESTURES, GESTURES_KEY, loadGestures, storeGestures, type GestureSettings } from '../utils/gesture-settings.js';
 import './drawing-canvas.js';
 import './layers-panel.js';
 import type { LayersPanel } from './layers-panel.js';
+import type { AppToolbar } from './app-toolbar.js';
+import type { ToolSettings } from './tool-settings.js';
 import { AdjustmentEditor } from './adjustment-editor.js';
 import './navigator-panel.js';
 import './confirm-dialog.js';
@@ -86,14 +103,17 @@ import { screenSize } from './document-presets.js';
 import type { ResizeImageDialog } from './resize-image-dialog.js';
 import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
 import { IMMEDIATE_TRANSFORMS, imageCommandForKey, type ImageCommand } from './image-commands.js';
-import { layerCommandDone, layerCommandForKey, layerCommandRefusal, type LayerCommand, type MaskCommand } from './layer-commands.js';
+import { LAYER_COMMANDS, layerCommandDone, layerCommandForKey, layerCommandRefusal, type LayerCommand, type MaskCommand } from './layer-commands.js';
 import { editedMask, transformLayerMask } from '../engine/layer-mask.js';
 import { SELECTION_COMMANDS, nudgeForKey, selectionCommandForKey, type SelectionCommand } from './selection-commands.js';
+import { viewCommandForKey, type ViewCommand } from './view-commands.js';
 import { keepsFloat } from '../transform/transform-types.js';
 import {
   MAX_DOCUMENT_SIDE, canAllocateCanvas, documentSizeError, transformLayers, transformedSize,
   type DocumentTransform,
 } from '../utils/document-transform.js';
+import { LongWork, copied, unlessDropped } from '../utils/before-long-work.js';
+import type { ColourUse } from './colour-pick.js';
 import type { ConfirmDialog, ConfirmOptions } from './confirm-dialog.js';
 import './export-dialog.js';
 import type { ExportDialog } from './export-dialog.js';
@@ -103,7 +123,10 @@ import './open-file-dialog.js';
 import type { OpenFileDialog } from './open-file-dialog.js';
 import type { EditorDialog } from './editor-dialog.js';
 import { FileDrops } from './file-drops.js';
+import './storage-dialog.js';
+import type { StorageDialog } from './storage-dialog.js';
 import './time-lapse-dialog.js';
+import './busy-sign.js';
 import type { FilmParts, TimeLapseDialog } from './time-lapse-dialog.js';
 import { TimeLapseRecorder, hasSteps } from '../time-lapse/recorder.js';
 import { heldSource } from '../time-lapse/record-blobs.js';
@@ -115,6 +138,7 @@ import { onBackground, type FilmSource } from '../time-lapse/film.js';
 import { newPicture, paste, recordingSize, type Picture } from '../time-lapse/picture-codec.js';
 import { Blocks } from '../time-lapse/blocks.js';
 import { Capture } from '../time-lapse/capture.js';
+import { ASKS_PERSON, KEEPING_KEY, askBrowser, browserFacts, describeKeeping, isKept, loadKeeping, noteKeeping, tellsPerson, whatToDo, type KeepingFacts } from '../utils/storage-keeping.js';
 import { letterOf, projectCommandForKey, projectCommands, type ProjectCommand } from './project-commands.js';
 
 /** A document state as the undo stack describes it; see `DrawingApp._savedDocument`. */
@@ -161,10 +185,12 @@ interface KeptDocument {
   exported: DocumentMark | null;
   /** Typed text that isn't in the drawing yet. */
   text: ReturnType<DrawingCanvas['unplacedText']>;
+  /** In Child Mode, what comes back as that ends. */
+  beforeChild: { layer: string | null; symmetry: { settings: SymmetrySettings; last: SymmetryMode | null } | null };
   /** The layout and view it was shown in. */
   isMobile: boolean;
   desktopLayersPanelOpen: boolean | null;
-  viewport: { zoom: number; panX: number; panY: number };
+  viewport: View;
   viewportSize: { width: number; height: number } | null;
 }
 
@@ -172,6 +198,13 @@ const MOBILE_ENTER_WIDTH = 768;
 const MOBILE_EXIT_WIDTH = 800;
 
 const MAX_DOCUMENT_DIMENSION = MAX_DOCUMENT_SIDE;
+
+/** What only looks at the drawing, or has nothing to do with it, and needn't wait for something long that is yet to be done to it. */
+const LOOKS: ReadonlySet<keyof DrawingContextValue> = new Set([
+  'drawSmall', 'getTransformValues', 'histogramBelow', 'showWithout', 'loadPalettes', 'loadUserTips', 'endShading', 'viewCommand', 'turnView',
+] as const);
+
+const TRANSFORMING = 'Transforming\u2026';
 
 function checkDocumentSize(width: number, height: number) {
   if (!(width > 0 && height > 0 && width <= MAX_DOCUMENT_DIMENSION && height <= MAX_DOCUMENT_DIMENSION)) {
@@ -201,9 +234,11 @@ export function shouldUseMobileLayout(width: number, currentlyMobile: boolean): 
   return currentlyMobile ? width <= MOBILE_EXIT_WIDTH : width < MOBILE_ENTER_WIDTH;
 }
 
+type CropRecord = Extract<ProjectHistoryRecord['entry'], { type: 'crop' }>;
+
 /** Keep the same record identity and blob references on save and on reload. */
-function savedHistoryRecord(record: ProjectHistoryRecord) {
-  return { index: record.index, entryKey: record.entryKey, blobRefs: historyRecordBlobRefs(record) };
+function savedHistoryRecord({ index, entryKey, entry, ...rest }: ProjectHistoryRecord) {
+  return { index, entryKey, blobRefs: historyRecordBlobRefs({ index, entry, ...rest }), crop: entry?.type === 'crop' ? entry : undefined };
 }
 
 /** The blobs a stored history record points at; for a malformed one, every `blobRef` found in it. */
@@ -412,13 +447,13 @@ export class DrawingApp extends LitElement {
       white-space: nowrap;
     }
 
-    /* That drawings are recorded: wide rather than high, since it stands over the drawing until it is answered; on a phone like the save banner. */
-    .telling {
+    /* One that wants an answer: wide rather than high, since it stands over the drawing until it has one; on a phone like the save banner. */
+    .asking {
       box-sizing: border-box;
       max-width: 42rem;
     }
 
-    .telling .notice-action {
+    .asking .notice-action {
       min-height: 32px;
       transition: opacity 0.15s;
     }
@@ -433,7 +468,7 @@ export class DrawingApp extends LitElement {
     }
 
     @media (pointer: coarse) {
-      .telling .notice-action {
+      .asking .notice-action {
         min-height: 44px;
         padding: 0 16px;
       }
@@ -520,14 +555,14 @@ export class DrawingApp extends LitElement {
       bottom: auto;
     }
 
-    :host([mobile]) :is(.save-banner, .telling) {
+    :host([mobile]) :is(.save-banner, .asking) {
       max-width: none;
       /* Its buttons below the text, where that would be squeezed beside them. */
       flex-wrap: wrap;
       justify-content: flex-end;
     }
 
-    :host([mobile]) :is(.save-banner, .telling) span {
+    :host([mobile]) :is(.save-banner, .asking) span {
       flex: 1 1 11rem;
     }
 
@@ -570,7 +605,7 @@ export class DrawingApp extends LitElement {
   @state() private _edgeTaken = 0;
   @state() private _saving = false;
   /** The view as last reported by the canvas; provided on its own context, so pan and zoom don't re-render the app. */
-  private _viewport: ViewportValue = { zoom: 1, panX: 0, panY: 0, viewportWidth: 800, viewportHeight: 600 };
+  private _viewport: ViewportValue = { ...uprightView(1, 0, 0), viewportWidth: 800, viewportHeight: 600 };
   private _viewportProvider!: ContextProvider<typeof viewportContext>;
   @state() private _currentProject: StorageProjectMeta | null = null;
   @state() private _projectList: StorageProjectMeta[] = [];
@@ -633,8 +668,6 @@ export class DrawingApp extends LitElement {
   private _autosave = true;
   @state() private _projectService?: ProjectService;
 
-  private _storageProvider?: ContextProvider<typeof storageBackendContext>;
-  private _serviceProvider?: ContextProvider<typeof projectServiceContext>;
   private _initPromise?: Promise<void>;
   private _resolveReady!: () => void;
   private _rejectReady!: (err: unknown) => void;
@@ -688,7 +721,6 @@ export class DrawingApp extends LitElement {
   /** Ends the save loop's pause between saves early (set only while it sleeps). */
   private _wakeSaveSleep: (() => void) | null = null;
   private _saveTimer: ReturnType<typeof setTimeout> | null = null;
-  private _saveInProgress = false;
   private _savePromise: Promise<void> | null = null;
   private _saveRequested = false;
   // A caller awaiting a flush waits for the entire loop, including writes
@@ -710,11 +742,12 @@ export class DrawingApp extends LitElement {
   /**
    * History entries already in storage for the current project, by entry
    * identity, with the record index each was stored under and the blobs it
-   * owns. A save writes only new entries and deletes only the ones that left
+   * owns, and what was stored of one whose lines may change (`_planHistorySave`).
+   * A save writes only new entries and deletes only the ones that left
    * the undo stack, instead of re-encoding the whole history each time the
    * oldest entry is evicted or redo entries are discarded.
    */
-  private _savedHistory = new Map<HistoryEntry, { index: number; entryKey?: string; blobRefs: BlobRef[] }>();
+  private _savedHistory = new Map<HistoryEntry, { index: number; entryKey?: string; blobRefs: BlobRef[]; crop?: CropRecord }>();
   /** Record index for the next stored history entry; only grows, so stored order is stack order. */
   private _nextHistoryRecordIndex = 0;
   /** Storage may hold history this session knows nothing about; the next save replaces all of it. */
@@ -764,6 +797,9 @@ export class DrawingApp extends LitElement {
   private _onLowWindow = () => { this._isLow = this._lowWindow!.matches; };
 
   @query('drawing-canvas') canvas!: DrawingCanvas;
+  /** The desktop's bar, and what has it in a sheet on the phone. */
+  @query('tool-settings') private _toolSettings!: ToolSettings | null;
+  @query('app-toolbar') private _toolbar!: AppToolbar | null;
   @query('layers-panel') private _layersPanel!: LayersPanel | null;
   @query('confirm-dialog') private _confirmDialog!: ConfirmDialog | null;
   @query('new-project-dialog') private _newProjectDialog!: NewProjectDialog | null;
@@ -773,6 +809,7 @@ export class DrawingApp extends LitElement {
   @query('save-file-dialog') private _saveFileDialog!: SaveFileDialog | null;
   @query('open-file-dialog') private _openFileDialog!: OpenFileDialog | null;
   @query('time-lapse-dialog') private _timeLapseDialog!: TimeLapseDialog | null;
+  @query('storage-dialog') private _storageDialog!: StorageDialog | null;
   @query('input[type=file]') private _filePicker!: HTMLInputElement | null;
 
   /** Asks the user in the editor's own dialog; false if it can't be shown (storage not ready). */
@@ -791,7 +828,7 @@ export class DrawingApp extends LitElement {
   }
 
   private get _forms(): (EditorDialog | null)[] {
-    return [this._newProjectDialog, this._resizeImageDialog, this._resizeCanvasDialog, this._saveFileDialog, this._openFileDialog, this._timeLapseDialog];
+    return [this._newProjectDialog, this._resizeImageDialog, this._resizeCanvasDialog, this._saveFileDialog, this._openFileDialog, this._timeLapseDialog, this._storageDialog];
   }
 
   /**
@@ -802,6 +839,7 @@ export class DrawingApp extends LitElement {
    * goes as storage closes.
    */
   private _dismissForms(isIn = false) {
+    this._longWork.runWaiting();
     const fileDialog = this._openFileDialog, isApart = this._openingFile !== null || (fileDialog?.hasBackup && !this._updateRequired);
     for (const form of this._forms) {
       if (!form || (isApart && form === fileDialog) || (isIn && this._waitedDuring.get(form) === this._enterGeneration)) continue;
@@ -817,6 +855,31 @@ export class DrawingApp extends LitElement {
     if (this._opening) this._waitedDuring.set(form, this._enterGeneration);
     else this._waitedDuring.delete(form);
   }
+
+  /** What is being done that takes long, as the sign over the canvas says. */
+  @state() private _doing: string | null = null;
+  /** Has that sign painted before it is done. */
+  private _longWork = new LongWork(label => { this._doing = label; });
+
+  /** `LongWork.soon` with what the app does itself: `label` null where a dialog is the sign. */
+  private _soon<T>(label: string | null, work: () => T, size: number): T | Promise<T> {
+    let isLate = false;
+    const answer = this._longWork.soon(label, () => {
+      const done = work();
+      // Whatever has it done ahead of its time goes on at once.
+      if (isLate) this._provider.setValue(this._buildContextValue());
+      return done;
+    }, size);
+    isLate = true;
+    return answer;
+  }
+
+  /** Does what finishes the work in progress on its way to something else, which of a group being turned takes long. */
+  private _soonDone(label: string, work: () => void, size = 0) {
+    void this._soon(label, work, size + (this.canvas?.unfinishedPixels ?? 0));
+  }
+
+  private get _pagePixels(): number { return this._state.documentWidth * this._state.documentHeight; }
 
   private _provider!: ContextProvider<typeof drawingContext>;
 
@@ -888,6 +951,8 @@ export class DrawingApp extends LitElement {
 
   /** Page going away (also fires where beforeunload doesn't, e.g. mobile): write at once. */
   private _onPageHide = () => {
+    // It takes seconds, which there may not be.
+    this._longWork.drop();
     if (!this._ownsProject(this._currentProject?.id ?? '')) return;
     this.canvas?.finishWork({ keepCrop: true });
     this.canvas?.flushViewportChange?.();
@@ -997,7 +1062,8 @@ export class DrawingApp extends LitElement {
     if (this._saveTimer) clearTimeout(this._saveTimer);
     this._saveTimer = setTimeout(() => {
       this._saveTimer = null;
-      if (deferrals < DrawingApp.MAX_SAVE_DEFERRALS && this._pixelEditInProgress()) {
+      // (Nor does it do without its sign what is just about to be done.)
+      if (deferrals < DrawingApp.MAX_SAVE_DEFERRALS && (this._pixelEditInProgress() || this._longWork.waiting)) {
         this._scheduleSave(deferrals + 1);
         return;
       }
@@ -1174,11 +1240,23 @@ export class DrawingApp extends LitElement {
       }
     }
     if (rewrite) {
-      return { rewrite, remove: [...saved], add: entries, firstIndex: 0 };
+      return { rewrite, remove: [...saved], replace: [], add: entries, firstIndex: 0 };
     }
     const live = new Set(entries);
+    // Undo and Redo of a change of the page leave on its entry where the lines
+    // of guides and symmetry were just before. Only that is stored anew, in
+    // the same place and under the same key: what stands by it, the marks of a
+    // time-lapse too, goes by those. A host's store may add before it deletes,
+    // as ours did, and would lose the step, so there it stays as it was.
+    const replace = !this._ownsBackend ? [] : entries.flatMap((entry): { entry: HistoryEntry; record: ProjectHistoryRecord }[] => {
+      const { index, entryKey, crop } = saved.get(entry) ?? {};
+      if (entry.type !== 'crop' || !crop || (entry.guides === crop.guides && entry.symmetry === crop.symmetry)) return [];
+      const lines = { ...(entry.symmetry ? { symmetry: entry.symmetry } : {}), ...(entry.guides ? { guides: entry.guides } : {}) };
+      return [{ entry, record: { projectId, index: index!, ...(entryKey ? { entryKey } : {}), entry: { ...crop, ...lines } } }];
+    });
     return {
       rewrite,
+      replace,
       remove: [...saved].filter(([entry]) => !live.has(entry)),
       add: entries.filter(entry => !saved.has(entry)),
       firstIndex: this._nextHistoryRecordIndex,
@@ -1194,6 +1272,7 @@ export class DrawingApp extends LitElement {
     this._trackedProjectId = projectId;
     if (plan.rewrite) this._savedHistory.clear();
     for (const [entry] of plan.remove) this._savedHistory.delete(entry);
+    for (const { entry, record } of plan.replace) this._savedHistory.set(entry, savedHistoryRecord(record));
     plan.add.forEach((entry, i) => this._savedHistory.set(entry, savedHistoryRecord(records[i])));
     this._nextHistoryRecordIndex = plan.firstIndex + plan.add.length;
     this._historyNeedsRewrite = false;
@@ -1264,6 +1343,7 @@ export class DrawingApp extends LitElement {
     meta: StorageProjectMeta, load: (signal: AbortSignal) => Promise<void>, stored = false,
     { signal, hasWayBack = false, retry }: { signal?: AbortSignal; hasWayBack?: boolean; retry?: () => void } = {},
   ) {
+    this._longWork.runWaiting();
     const generation = ++this._enterGeneration;
     // Before anything is let go of: a history that is emptied undoes nothing.
     this._endRecorder();
@@ -1358,8 +1438,8 @@ export class DrawingApp extends LitElement {
       signal?.removeEventListener('abort', cancel);
       this._projectLoads--;
       if (!superseded()) this._opening = false;
-      // It is on the screen some time after it is in.
-      if (isIn && mark && !superseded()) void Promise.resolve(this.canvas?.whenShown()).then(() => mark?.end());
+      // It is on the screen some time after it is in, unless the editor has left the page.
+      if (isIn && mark && !superseded() && this.isConnected) void Promise.resolve(this.canvas?.whenShown()).then(() => mark?.end());
       else mark?.end();
       // Saves wait for loads to end; one may have come due meanwhile.
       if (this._projectLoads === 0 && this._dirty && !this._saveTimer && !this._savePromise) this._scheduleSave();
@@ -1579,6 +1659,7 @@ export class DrawingApp extends LitElement {
   private async _beginSwitch(request: number, dropText = false): Promise<boolean> {
     // A file being read or opened was for another moment, unless this is for it.
     if (request !== this._openingFile && !this._openFileDialog?.hasBackup) this._openFileDialog?.dismiss();
+    this._longWork.runWaiting();
     this._switching = true;
     // What happened to the last project isn't news about the next.
     this._notice = '';
@@ -1599,10 +1680,10 @@ export class DrawingApp extends LitElement {
       this._endSwitch(request);
       return false;
     }
-    const text = this.canvas?.hasUnplacedText?.() ?? false;
-    if ((this._hasUnsavedWork() || text) && request === this._switchRequest) {
+    const text = this.canvas?.hasUnplacedText?.() ?? false, isInCopy = this._copyHasAll;
+    if (((this._hasUnsavedWork() && !isInCopy) || text) && request === this._switchRequest) {
       const discard = await this._confirm({
-        message: text && !this._hasUnsavedEdits()
+        message: text && (isInCopy || !this._hasUnsavedEdits())
           ? "The text you typed isn't in the drawing yet. Discard it?"
           : "Changes couldn't be saved \u2014 discard them?",
         confirmLabel: 'Discard',
@@ -1661,6 +1742,13 @@ export class DrawingApp extends LitElement {
   /** Edits in the drawing that storage doesn't have yet. */
   private _hasUnsavedEdits() {
     return (this._dirty && this._contentVersion !== this._storedContentVersion) || !!this.canvas?.fillPending;
+  }
+
+  /** What a file has that was downloaded or shared of the open project: leaving that loses nothing then, though storage hasn't got it. */
+  private _copied: { project: string; version: number } | null = null;
+
+  private get _copyHasAll(): boolean {
+    return this._copied?.project === this._currentProject?.id && this._copied?.version === this._contentVersion && !this.canvas?.fillPending;
   }
 
   /** Those, or text being typed. (Not text put away, which would keep an editor out of the page from letting go of its project.) */
@@ -1920,6 +2008,7 @@ export class DrawingApp extends LitElement {
    */
   private async _handOver(id: string, ask?: string) {
     this._tabs?.postMessage({ type: 'releasing', id, ask });
+    this._longWork.runWaiting();
     if (!this._handingOver) this._handOverAsks = [];
     if (typeof ask === 'string') this._handOverAsks.push(ask);
     if (this._handingOver) return;
@@ -2338,7 +2427,7 @@ export class DrawingApp extends LitElement {
     const recording = recorder?.isOpen ? { source: timeLapse ? recorder.source() : null, isOff: !!keepsSwitch && recorder.ownSwitch === false } : null;
     const { id, name, createdAt } = this._currentProject!, { brush, activePreset } = this._state;
     const layers = this.canvas.committedLayers(), state = this._stateRecord();
-    const { selection } = this.canvas.getHistoryAsCommitted(), mark = this._markDocument();
+    const { selection } = this.canvas.getHistoryAsCommitted(), mark = this._markDocument(), version = this._contentVersion;
     const left = layers.flatMap(({ layer, pixels }) => (
       isPixelLayer(layer) && pixels && !images.get(layer.id)?.pixels.isCurrent() ? [{ layer, pixels, rev: this._pixelRevision(layer.id) }] : []));
     const read = inOneGo ? left.map(({ pixels }) => pixels.read()) : [];
@@ -2361,7 +2450,7 @@ export class DrawingApp extends LitElement {
     }
     const thumbnail = await picture, { stamps, isWhole } = await this._stampsOf(id, held);
     return {
-      mark,
+      mark, version,
       lacksStamps: !isWhole,
       contents: withoutUnnamed({
         meta: { id, name, createdAt, updatedAt: Date.now() },
@@ -2450,18 +2539,15 @@ export class DrawingApp extends LitElement {
   /** What is recorded of the project beside its layers, what is selected and history. */
   private _stateRecord(): Omit<StoredState, 'layers' | 'selection'> {
     const { documentWidth, documentHeight, activeLayerId, layersPanelOpen } = this._state;
-    const { zoom, panX, panY } = this.canvas?.getViewport() ?? { zoom: 1, panX: 0, panY: 0 };
-    const size = this.canvas?.getViewportSize() ?? null;
     return {
       toolSettings: toolSettingsRecord(this._state),
       canvasWidth: documentWidth,
       canvasHeight: documentHeight,
       activeLayerId,
       ...(this._activeBeforeChild !== null ? { activeBeforeChild: this._activeBeforeChild } : {}),
+      ...(this._symmetryBeforeChild ? { symmetryBeforeChild: this._symmetryBeforeChild.settings } : {}),
       layersPanelOpen: this._desktopLayersPanelOpen ?? layersPanelOpen,
-      zoom, panX, panY,
-      viewportWidth: size?.width,
-      viewportHeight: size?.height,
+      ...viewRecord(this.canvas?.getViewport({ toKeep: true }) ?? uprightView(1, 0, 0), this.canvas?.getViewportSize() ?? null),
     };
   }
 
@@ -2477,6 +2563,7 @@ export class DrawingApp extends LitElement {
   }
 
   private async _save(flushing = false) {
+    this._longWork.runWaiting();
     if (flushing) this.canvas?.finishPendingFill?.();
     if (this._savePromise) {
       if (flushing) {
@@ -2505,7 +2592,6 @@ export class DrawingApp extends LitElement {
     /** Saves, and says whether to do so anew, as there wasn't the room for it but is some now. */
     const save = async (): Promise<boolean> => {
       let size = 0;
-      this._saveInProgress = true;
       this._saveFailed = false;
       if (this._backendReopen) {
         await this._backendReopen;
@@ -2907,12 +2993,13 @@ export class DrawingApp extends LitElement {
                 stateWritten = true;
                 if (clearExistingHistory) {
                   await backend.history.replaceAll(projectId, serializedEntries);
-                } else if (historyPlan.remove.length > 0 || serializedEntries.length > 0) {
+                } else if (historyPlan.remove.length > 0 || historyPlan.replace.length > 0 || serializedEntries.length > 0) {
+                  const replaced = historyPlan.replace.map(({ record }) => record);
                   // _planHistorySave only plans an incremental save when updateEntries exists.
                   await backend.history.updateEntries!(
                     projectId,
-                    historyPlan.remove.map(([, saved]) => saved.index),
-                    serializedEntries,
+                    [...historyPlan.remove.map(([, saved]) => saved.index), ...replaced.map(({ index }) => index)],
+                    [...replaced, ...serializedEntries],
                   );
                 }
               } catch (saveErr) {
@@ -2986,6 +3073,7 @@ export class DrawingApp extends LitElement {
           // mustn't read as a failed save.
           await this._backend!.projects.list().then(list => { this._projectList = list; }).catch(() => undefined);
           this._announceSavedThrottled();
+          if (!this._flushingSave) void this._keepStored('save');
 
           // Keep saves at least this far apart (and the indicator, when shown,
           // up long enough not to flash), but skip the delay when flushing
@@ -3036,7 +3124,6 @@ export class DrawingApp extends LitElement {
       } finally {
         (proceedWrite as ((write: null) => void) | null)?.(null);
         this._saving = false;
-        this._saveInProgress = false;
         // Taken mid-save, but the save got the work in after all.
         if (this._stranded && !this._hasUnsavedWork()) this._stranded = false;
       }
@@ -3063,20 +3150,29 @@ export class DrawingApp extends LitElement {
       if (!(node instanceof HTMLElement)) continue;
       if (node.isContentEditable) return true;
       if (node instanceof HTMLTextAreaElement) return true;
-      if (node instanceof HTMLInputElement) {
-        return !DrawingApp.NON_TEXT_INPUT_TYPES.has(node.type);
-      }
+      if (node instanceof HTMLInputElement && !DrawingApp.NON_TEXT_INPUT_TYPES.has(node.type)) return true;
       // Modal dialogs (e.g. resize-dialog) should swallow shortcuts so
-      // tool switches and undo/redo don't fire while the dialog is open.
+      // tool switches and undo/redo don't fire while the dialog is open, with
+      // the focus on a tick box in it too.
       if (node instanceof HTMLDialogElement && node.open) return true;
     }
     return false;
   }
 
+  /** Tells which keys are for what has the focus, and the canvas of Space. */
+  private _focusOrigin = new FocusOrigin(this, e => this._takesSpace(e), held => this.canvas?.holdSpace?.(held));
+
+  /** Whether Space is the canvas's, to pan with. While text is typed there it is a character, whatever was pressed since, unless a colour is being picked. */
+  private _takesSpace(e: KeyboardEvent): boolean {
+    const path = e.composedPath(), at = path.indexOf(this);
+    return (at >= 0 || this._isStrayKey(e)) && this._viewTurns && !this._isTextEntryTarget(e) && (!(this.canvas.isTextEditing?.() || this.canvas.isTypingAhead) || this.canvas.isPicking)
+      && !path.slice(0, Math.max(0, at)).some(node => node instanceof HTMLElement && node.matches('[role=menu]'));
+  }
+
   private _onCropCommit(e: CustomEvent) {
     const { width, height, change } = e.detail;
     const { documentWidth, documentHeight } = this._state;
-    this._applyDocumentDimensions(width, height, change && transformSymmetry(this._state.symmetry, documentWidth, documentHeight, change));
+    this._applyDocumentDimensions(width, height, change && this._linesAfter(change, documentWidth, documentHeight));
     // Force Lit re-render by creating new layers array reference
     // (layer.canvas was mutated in-place by drawing-canvas commitCrop)
     this._state = { ...this._state, layers: [...this._state.layers] };
@@ -3089,6 +3185,163 @@ export class DrawingApp extends LitElement {
   private get _imageEditable(): boolean {
     return !(this._readOnly || this._handingOver || this._switching || this._replacing);
   }
+
+  /** Whether the page can be laid at another angle: a child would have no way back. */
+  private get _viewTurns(): boolean {
+    return !!this.canvas && this._imageEditable && !this._state.childMode;
+  }
+
+  /** These, and the colours painted with, are kept embedded for as long as the page is open: what this site stores is the host's to say. */
+  @state() private _gestures = ALL_GESTURES;
+
+  private _setGestures(change: Partial<GestureSettings>) {
+    this._gestures = { ...this._gestures, ...change };
+    if (!this.embedded) storeGestures(this._gestures);
+  }
+
+  /** Another tab has set something. (No key: all of it was cleared.) */
+  private _onGestureSettings = (e: StorageEvent) => {
+    if (!this.embedded && (e.key === null || e.key === GESTURES_KEY)) this._gestures = loadGestures();
+  };
+
+  @state() private _colours = NO_COLOUR_SETTINGS;
+
+  private _setColours(change: Partial<ColourSettings>) {
+    this._colours = { ...this._colours, ...change };
+    if (!this.embedded) storeColourSettings(this._colours);
+  }
+
+  private _onColourSettings = (e: StorageEvent) => {
+    if (!this.embedded && (e.key === null || e.key === COLOUR_SETTINGS_KEY)) this._colours = loadColourSettings();
+  };
+
+  private _givePaletteStore!: (store: PaletteStore) => void;
+  /** The person's palettes. They are read as the colours are first opened, embedded with the first document. */
+  private _palettes = new PaletteShelf(new Promise(resolve => { this._givePaletteStore = resolve; }), isNews => {
+    this.requestUpdate();
+    if (isNews) this.dispatchEvent(new CustomEvent('palettes-change', { bubbles: true, composed: true }));
+  });
+
+  /** Another tab has changed one. */
+  private _onPalettesStored = (e: StorageEvent) => {
+    if (e.key === null || e.key.startsWith(PALETTE_KEY)) void this._palettes.reread();
+  };
+
+  /** Adds palettes under names that none has yet, and opens the first, whose name it gives, or why that couldn't be. */
+  private async _addPalettes(found: readonly Pick<Palette, 'name' | 'colours'>[]): Promise<{ name: string } | { problem: string }> {
+    await this._palettes.load();
+    const added: Palette[] = [];
+    for (const { name, colours } of found) added.push(newPalette(name, colours, [...this._palettes.list!, ...added]));
+    const problem = await this._palettes.put(added);
+    if (problem) return { problem };
+    this._setColours({ palette: added[0].id });
+    return added[0];
+  }
+
+  private _loadPaletteFile() {
+    return this._loadPart(() => import('../files/palette-file.js'), 'import and export palettes');
+  }
+
+  private async _importPalettes(file: File): Promise<string> {
+    try {
+      if (await fileKind(file) === 'picture') return 'This is a picture. \u201cFrom a picture\u2026\u201d takes its colours.';
+      const { readPaletteFile } = await this._loadPaletteFile();
+      const { palettes, notes } = await readPaletteFile(file, nameOfFile(file)), added = await this._addPalettes(palettes);
+      if ('problem' in added) return added.problem;
+      return [`Imported ${palettes.length > 1 ? `${palettes.length} palettes` : `the palette ${quoted(added.name)} with ${countColours(palettes[0].colours.length)}`}.`, ...notes].join(' ');
+    } catch (err) {
+      return (asFileProblem(err) as FileProblem).message;
+    }
+  }
+
+  private async _exportPalette(palette: Palette, format: 'gpl' | 'ase'): Promise<string | null> {
+    try {
+      const { aseOf, gplOf } = await this._loadPaletteFile();
+      downloadFile(new File([format === 'gpl' ? gplOf(palette) : aseOf(palette)], `${exportFileBaseName(palette.name)}.${format}`, { type: 'application/octet-stream' }));
+      return null;
+    } catch (err) {
+      return (asFileProblem(err) as FileProblem).message;
+    }
+  }
+
+  /** Makes a palette of a picture's colours, or of those of the drawing as it is on screen. */
+  private async _paletteFrom(picture: File | null): Promise<string> {
+    try {
+      const part = await this._loadPart(() => import('../engine/palette-from-picture.js'), 'take colours from a picture');
+      const hexes = part.coloursOf(await (picture ? this._samplesOfPicture(picture, part) : this._samplesOfDrawing(part)));
+      if (!hexes.length) return picture ? 'There is no colour in this picture.' : 'There is no colour in the drawing yet.';
+      const name = picture ? nameOfFile(picture) : this._currentProject?.name ?? 'Drawing';
+      const added = await this._addPalettes([{ name, colours: hexes.map(hex => ({ hex })) }]);
+      return 'problem' in added ? added.problem : `${countColours(hexes.length)} from ${picture ? quoted(picture.name) : 'the drawing'}.`;
+    } catch (err) {
+      return (asFileProblem(err) as FileProblem).message;
+    }
+  }
+
+  /**
+   * Has `draw` draw the strips of a picture that are looked at, each at the
+   * origin, bit by bit, and reads them back all at once, as each reading may
+   * bring all that they are drawn from out of the graphics card. Null where it
+   * isn't current any more.
+   */
+  private async _samplesOf(
+    { samplesOf, stripsOf, STRIP }: typeof PaletteFromPicture, width: number, height: number, draw: (ctx: CanvasRenderingContext2D, strip: { top: number; rows: number }) => void,
+    slices: Slices, isCurrent = () => true,
+  ): Promise<Samples | null> {
+    const strips = stripsOf(height), canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = strips.length * STRIP;
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new RangeError('There is no memory for the strips of a picture');
+      for (const [i, strip] of strips.entries()) {
+        await slices.pause();
+        if (!isCurrent()) return null;
+        ctx.save();
+        ctx.translate(0, i * STRIP);
+        draw(ctx, strip);
+        ctx.restore();
+      }
+      return samplesOf(width, strips, ctx.getImageData(0, 0, width, canvas.height).data);
+    } finally {
+      freeCanvas(canvas);
+    }
+  }
+
+  private async _samplesOfPicture(file: File, part: typeof PaletteFromPicture): Promise<Samples> {
+    const { image, width, height, close } = await decodePictureFile(file);
+    try {
+      return (await this._samplesOf(part, width, height, (ctx, { top, rows }) => ctx.drawImage(image, 0, top, width, rows, 0, 0, width, rows), new Slices()))!;
+    } finally {
+      close();
+    }
+  }
+
+  /** Anew if somebody draws meanwhile, and the third time in one go. */
+  private async _samplesOfDrawing(part: typeof PaletteFromPicture): Promise<Samples> {
+    for (let tries = 1; ; tries++) {
+      const { documentWidth: width, documentHeight: height } = this._state, shown = this.canvas.drawnAsShown();
+      try {
+        const samples = await this._samplesOf(
+          part, width, height, (ctx, { top, rows }) => shown.draw(ctx, { x: 0, y: top, w: width, h: rows }), new Slices({ inOneGo: tries >= 3 }), shown.isCurrent);
+        if (samples) return samples;
+      } finally {
+        shown.done();
+      }
+    }
+  }
+
+  private _onPainted(e: CustomEvent<string[]>) {
+    const recent = withPainted(this._colours.recent, e.detail);
+    if (recent !== this._colours.recent) this._setColours({ recent });
+  }
+
+  /** What is pressed anywhere but on the canvas and in the navigator, which only move the view, calls off a colour being picked, and does what it does. */
+  private _onPressWhilePicking = (e: Event) => {
+    if (!this.canvas?.isPicking) return;
+    const path = e.composedPath();
+    if (!path.slice(0, path.indexOf(this)).some(node => node instanceof Element && node.matches('navigator-panel, #main, .selection-chip, view-badge'))) this.canvas.callOffPick();
+  };
 
   private _imageCommand(command: ImageCommand) {
     if (!this._imageEditable || !this.canvas) return;
@@ -3110,8 +3363,12 @@ export class DrawingApp extends LitElement {
   private _runImageCommand(command: ImageCommand) {
     const transform = IMMEDIATE_TRANSFORMS[command];
     if (transform) {
-      const problem = this._transformDocument(transform);
-      if (problem) this._notice = problem;
+      const say = (problem: string | null) => {
+        if (problem) this._notice = problem;
+      };
+      const answer = this._transformDocument(transform, transform.type === 'flip' ? 'Flipping the image\u2026' : 'Turning the image\u2026');
+      if (answer instanceof Promise) void answer.then(say, unlessDropped);
+      else say(answer);
       return;
     }
     // What waits behind this would be done to the drawing under the dialog.
@@ -3148,17 +3405,26 @@ export class DrawingApp extends LitElement {
    * Turns, flips or resizes the whole document, hidden and locked layers
    * included, as one undo step (a 'crop' entry, which holds every layer
    * before and after with both sizes). Work in progress is committed first.
-   * Returns why it couldn't be done, with the document as it was, or null.
+   * Gives why it couldn't be done, with the document as it was, or null: at
+   * once where that is known, or it doesn't take long, else once it is done,
+   * after a sign with `label`, or with none if who asks is that.
    */
-  private _transformDocument(t: DocumentTransform): string | null {
+  private _transformDocument(t: DocumentTransform, label: string | null = null): string | null | Promise<string | null> {
     if (!this._imageEditable || !this.canvas) return 'This image can\u2019t be changed here right now.';
     const { documentWidth: beforeWidth, documentHeight: beforeHeight } = this._state;
-    const { width, height } = transformedSize(beforeWidth, beforeHeight, t);
-    const problem = documentSizeError(width, height, this._state.layers.filter(isPixelLayer).length, { width: beforeWidth, height: beforeHeight });
+    const { width, height } = transformedSize(beforeWidth, beforeHeight, t), count = this._state.layers.filter(isPixelLayer).length;
+    const problem = documentSizeError(width, height, count, { width: beforeWidth, height: beforeHeight });
     if (problem) return problem;
     const tooLarge = `This browser can\u2019t make an image of ${width} \u00d7 ${height} pixels with these layers. Nothing was changed.`;
     // Asked before anything is committed; what fits one layer may still fail for all, below.
     if (!canAllocateCanvas(width, height)) return tooLarge;
+    return this._soon(
+      label, () => this._carryOutTransform(t, width, height) ? null : tooLarge, count * Math.max(this._pagePixels, width * height) + (this.canvas.unfinishedPixels ?? 0));
+  }
+
+  /** Does what `_transformDocument` found nothing against, to a document of this size; false if there isn't the memory for it. */
+  private _carryOutTransform(t: DocumentTransform, width: number, height: number): boolean {
+    const { documentWidth: beforeWidth, documentHeight: beforeHeight } = this._state;
     this.canvas.finishWork();
     const layers = this._state.layers.filter(isPixelLayer);
     const selected = this.canvas.selection;
@@ -3170,10 +3436,10 @@ export class DrawingApp extends LitElement {
       stillSelected = transformSelection(selected, t);
     } catch (err) {
       console.error('Could not change the image:', err);
-      return tooLarge;
+      return false;
     }
-    const symmetry = this._state.symmetry;
-    this._applyDocumentDimensions(width, height, transformSymmetry(symmetry, beforeWidth, beforeHeight, t));
+    const { symmetry, guides } = this._state;
+    this._applyDocumentDimensions(width, height, this._linesAfter(t, beforeWidth, beforeHeight));
     if (this._lastSymmetryMode) this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, t);
     const canvases = new Map(layers.map(({ id }, i) => [id, after[i].canvas]));
     // Groups and adjustments change by their masks alone.
@@ -3196,10 +3462,11 @@ export class DrawingApp extends LitElement {
       change: t,
       selection: { before: selected, after: stillSelected },
       symmetry: symmetryChange(symmetry, this._state.symmetry),
+      guides: guideChange(guides, this._state.guides),
     });
     this._markDirty();
     if (width !== beforeWidth || height !== beforeHeight) void this._frameDocument();
-    return null;
+    return true;
   }
 
   /** Brings the whole document into view once the layout has followed a change of mode. */
@@ -3243,12 +3510,22 @@ export class DrawingApp extends LitElement {
   }
 
   private _onKeyDown = (e: KeyboardEvent) => {
+    this._longWork.runWaiting();
     // Ctrl/Cmd+S saves (standalone, it exports: the drawing saves itself)
     // from anywhere, text fields included, rather than falling through to the
     // browser's "Save page as" (which it never does, even while the key is
     // otherwise ignored below).
     const saveKey = isSaveKey(e);
     if (this._isKeptFromBrowser(e)) e.preventDefault();
+    // A colour that is being picked comes before all else.
+    if (!this._isTextEntryTarget(e) && this.canvas?.onPickKey?.(e)) {
+      e.preventDefault();
+      return;
+    }
+    // A button that Tab or the like went to has Enter and Space, or Bold couldn't be had by key.
+    const presses = isForFocused(e) && (e.key === 'Enter' || e.key === ' ');
+    // (One then is the pick's own Cancel, and Enter isn't for a float.)
+    if (presses && this.canvas?.isPicking) return;
     const projectCommand = this.embedded ? undefined : projectCommandForKey(e);
     if (projectCommand) {
       // These need no document that can be edited. A held key is one press.
@@ -3287,7 +3564,7 @@ export class DrawingApp extends LitElement {
     const moving = ['Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key);
     // (Alt with Backspace or Delete takes off a word on a Mac.)
     const plain = !e.altKey || e.key === 'Backspace' || e.key === 'Delete';
-    if (!e.ctrlKey && !e.metaKey && plain && (typing || (moving && !usesKeys))
+    if (!e.ctrlKey && !e.metaKey && plain && !presses && (typing || (moving && !usesKeys)) && !this.canvas?.isPicking
       && this.canvas?.focusText?.()) {
       return;
     }
@@ -3296,7 +3573,8 @@ export class DrawingApp extends LitElement {
       this.canvas.cancelExternalFloat();
       return;
     }
-    if (this.canvas?.onSelectingKey?.(e) || this.canvas?.onSymmetryCentreKey?.(e)) {
+    // The figure a stroke has snapped to goes back first of all.
+    if ((e.key === 'Escape' && this.canvas?.callOffSnap?.()) || this.canvas?.onSelectingKey?.(e) || this.canvas?.onSymmetryCentreKey?.(e) || this.canvas?.onGuidePointsKey?.(e)) {
       e.preventDefault();
       return;
     }
@@ -3308,7 +3586,7 @@ export class DrawingApp extends LitElement {
     }
     if (e.key === 'Enter' && this.canvas?.isTransformActive()) {
       e.preventDefault();
-      this.canvas.commitTransform();
+      this.canvas.acceptTransform();
       return;
     }
     const ctrl = e.ctrlKey || e.metaKey;
@@ -3324,7 +3602,7 @@ export class DrawingApp extends LitElement {
       if (!(e.repeat && ['all', 'layer-pixels', 'deselect', 'reselect', 'invert', 'fill'].includes(command))) this._selectionCommand(command);
       return;
     }
-    const nudge = nudgeForKey(e);
+    const nudge = this.canvas ? nudgeForKey(e, this.canvas.getViewport()) : undefined;
     if (nudge && !usesKeys && !e.defaultPrevented && (activeTool === 'select' || activeTool === 'move') && this.canvas?.canNudge) {
       e.preventDefault();
       if (!this.canvas.isGestureActive()) this._whenSettled(() => this.canvas.nudgeSelection(nudge.x, nudge.y), { onLayer: true });
@@ -3410,6 +3688,20 @@ export class DrawingApp extends LitElement {
       if (!usesSymmetry(this._state.activeTool) || e.repeat || this.canvas?.isGestureActive?.()) return;
       e.preventDefault();
       this._toggleSymmetry();
+    } else if (!ctrl && !e.altKey && e.shiftKey && key === SYMMETRY_SHORTCUT) {
+      if (!usesSymmetry(this._state.activeTool) || this._state.childMode || e.repeat || this.canvas?.isGestureActive?.()) return;
+      e.preventDefault();
+      this._toggleGuides();
+    } else if (!ctrl && !e.altKey && !e.shiftKey && key === 'o') {
+      if (e.repeat || this._state.childMode || this.canvas?.isGestureActive?.()) return;
+      // Not taken where the tool has no colour.
+      if ((this._isMobile ? this._toolbar : this._toolSettings)?.toggleColour()) e.preventDefault();
+    } else if (viewCommandForKey(e)) {
+      const turn = viewCommandForKey(e)!;
+      if (!this._viewTurns) return;
+      e.preventDefault();
+      // Held down, the page would go to and fro in the mirror.
+      if (!(e.repeat && turn === 'mirror')) this.canvas.viewCommand(turn);
     } else if (imageCommandForKey(e)) {
       // As the image menu, which Child Mode doesn't have; once per press.
       if (this._state.childMode || e.repeat || this.canvas?.isGestureActive?.()) return;
@@ -3421,12 +3713,21 @@ export class DrawingApp extends LitElement {
       // Child Mode has no select tool: with nothing selected, or shown to be, there is nothing it could do.
       if (!tool || (tool === 'select' && this._state.childMode)) return;
       if (shape || tool !== this._state.activeTool) e.preventDefault();
-      if (tool !== this._state.activeTool) this._setTool(tool);
-      if (shape) this._setSelectOptions({ shape });
+      if (tool !== this._state.activeTool) this._setTool(tool, shape);
+      else if (shape) this._setSelectOptions({ shape });
     }
   };
 
-  private _setTool(tool: ToolType) {
+  private _setTool(tool: ToolType, shape?: SelectionShape) {
+    const use = () => {
+      this._useTool(tool);
+      if (shape) this._setSelectOptions({ shape });
+    };
+    if (tool === this._state.activeTool || keepsFloat(tool)) use();
+    else this._soonDone(TRANSFORMING, use);
+  }
+
+  private _useTool(tool: ToolType) {
     if (this._state.activeTool !== tool) {
       this.canvas?.cancelCrop();
       this.canvas?.shadeSelection?.(false);
@@ -3732,7 +4033,7 @@ export class DrawingApp extends LitElement {
   private async _loadStored(projectId: string, options: LayersOptions = {}) {
     const { strict = false, signal } = options;
     this.canvas?.finishWork();
-    const record = await this._backend!.state.get(projectId);
+    const stored = await this._backend!.state.get(projectId), record = stored && withWholePage(stored);
     signal?.throwIfAborted();
     if (!record) {
       if (strict) throw new MalformedRecordError('Nothing of the project is stored');
@@ -3874,8 +4175,10 @@ export class DrawingApp extends LitElement {
       documentWidth: record.canvasWidth,
       documentHeight: record.canvasHeight,
     };
-    this._lastSymmetryMode = this._symmetryBeforeChild = null;
+    this._lastSymmetryMode = null;
     this._activeBeforeChild = record.activeBeforeChild ?? null;
+    this._symmetryBeforeChild = !this._state.childMode || !record.symmetryBeforeChild ? null
+      : { settings: normalizeSymmetry(record.symmetryBeforeChild, record.canvasWidth, record.canvasHeight), last: null };
     // The layout the view is restored into: the size observer may not have
     // reported yet, and a phone restored in the desktop layout gets reset.
     // Its content width, as the observer reports it (not the safe-area padding).
@@ -3904,14 +4207,15 @@ export class DrawingApp extends LitElement {
     // Loaded after all: what is stored is in, and saves go on over it.
     if (this._unsavableProjectId === projectId) this._unsavableProjectId = null;
     // Restore saved viewport or fall back to centering for legacy records
+    const view = viewOfRecord(record);
     if (this._state.childMode) {
       // The whole of it always; the canvas also sees to that as its layout settles.
       this.canvas?.showWholeDocument();
-    } else if (record.zoom != null && record.panX != null && record.panY != null) {
+    } else if (view) {
       const savedSize = record.viewportWidth != null && record.viewportHeight != null
         ? { width: record.viewportWidth, height: record.viewportHeight }
         : undefined;
-      this.canvas?.restoreViewport(record.zoom, record.panX, record.panY, savedSize);
+      this.canvas?.restoreViewport(view, savedSize);
     } else {
       this.canvas?.resetView();
     }
@@ -3931,9 +4235,26 @@ export class DrawingApp extends LitElement {
   private _unsavableProjectId: string | null = null;
 
 
-  /** Set document dimensions without clearing history (used by crop commit/undo and whole-image changes); `symmetry` is as it lies on the document it becomes. */
-  private _applyDocumentDimensions(width: number, height: number, symmetry = this._state.symmetry) {
-    this._state = { ...this._state, documentWidth: width, documentHeight: height, symmetry };
+  /** Set document dimensions without clearing history (used by crop commit/undo and whole-image changes); `lines` are symmetry's and the guides' as they lie on the document it becomes. */
+  private _applyDocumentDimensions(width: number, height: number, lines?: Pick<DrawingState, 'symmetry' | 'guides'>) {
+    this._state = { ...this._state, documentWidth: width, documentHeight: height, ...lines };
+  }
+
+  private _linesAfter(change: DocumentTransform, width: number, height: number): Pick<DrawingState, 'symmetry' | 'guides'> {
+    const { symmetry, guides } = this._state;
+    return { symmetry: transformSymmetry(symmetry, width, height, change), guides: transformGuides(guides, width, height, change) };
+  }
+
+  private _setGuides(change: Partial<GuideSettings>) {
+    const { guides, documentWidth, documentHeight } = this._state;
+    this._state = { ...this._state, guides: normalizeGuides({ ...guides, ...change }, documentWidth, documentHeight) };
+    this._markDirty('setting');
+  }
+
+  private _toggleGuides() {
+    const { on, kind } = this._state.guides;
+    this._setGuides({ on: !on });
+    this.canvas?.announce?.(`${guideNames[kind]} ${on ? 'off' : 'on'}`);
   }
 
   /** The mode the shortcut turns back on; null before it was ever on. */
@@ -4103,10 +4424,24 @@ export class DrawingApp extends LitElement {
 
   // --- Adjustments ---
 
+  /** Where the box with its settings ends on the canvas. */
+  private _coveredTo = () => {
+    const box = this._adjustmentEditor;
+    return box ? box.offsetTop + box.offsetHeight : 0;
+  };
+
+  /** A crop is being set up on the canvas. */
+  @state() private _cropping = false;
+
+  /** The box would cover a handle of that. (The phone's sheet closes as the crop's buttons come.) */
+  private get _cropHidesBox(): boolean {
+    return this._cropping && !(this._isMobile && !this._isLow);
+  }
+
   /** The adjustment whose editor is shown. One of a kind not known here has none. */
   private get _adjusted(): string | null {
     const { layers, activeLayerId, childMode } = this._state;
-    if (!this._adjusting || childMode || this._readOnly || this._switching) return null;
+    if (!this._adjusting || childMode || this._readOnly || this._switching || this._cropHidesBox) return null;
     const layer = layers.find(l => l.id === activeLayerId);
     return layer?.kind === 'adjustment' && ADJUSTMENTS.has(layer.adjustment.type) ? layer.id : null;
   }
@@ -4171,6 +4506,7 @@ export class DrawingApp extends LitElement {
     if (id !== this._state.activeLayerId) this._editMask(id, false);
     this._adjusting = true;
     this._adjustingByKey = byKey;
+    if (this._cropHidesBox) this._say('The settings show again once the crop is applied or cancelled.');
     // The phone's sheet with the list would cover it.
     if (this._isMobile && this._state.layersPanelOpen) this._state = { ...this._state, layersPanelOpen: false };
     if (byKey) void this.updateComplete.then(() => this._adjustmentEditor?.focusFirst());
@@ -4187,6 +4523,11 @@ export class DrawingApp extends LitElement {
       this.canvas?.say?.(refusal);
       return;
     }
+    const { says, layers } = LAYER_COMMANDS[command].long ?? { says: TRANSFORMING, layers: () => 0 };
+    this._soonDone(says, () => this._runLayerCommand(command, ids), layers(this._state.layers, ids) * this._pagePixels);
+  }
+
+  private _runLayerCommand(command: LayerCommand, ids: readonly string[]) {
     switch (command) {
       case 'add':
         this._addLayer();
@@ -4256,6 +4597,10 @@ export class DrawingApp extends LitElement {
   }
 
   private _buildContextValue(): DrawingContextValue {
+    return this._longWork.comesFirst(this._contextValue(), LOOKS);
+  }
+
+  private _contextValue(): DrawingContextValue {
     const lastSelection = this.canvas?.lastSelection;
     return {
       state: this._state,
@@ -4268,6 +4613,16 @@ export class DrawingApp extends LitElement {
         this._state = { ...this._state, fillColor: color };
         this._markDirty('setting');
       },
+      colours: this._colours,
+      setColours: (change: Partial<ColourSettings>) => this._setColours(change),
+      palettes: this._palettes.list,
+      loadPalettes: () => { void this._palettes.load(); },
+      putPalettes: palettes => this._palettes.put(palettes),
+      deletePalette: id => this._palettes.delete(id),
+      paletteFrom: picture => this._paletteFrom(picture),
+      importPalettes: file => this._importPalettes(file),
+      exportPalette: (palette, format) => this._exportPalette(palette, format),
+      pickFromDrawing: (of: ColourUse) => this.canvas?.pickColour(of),
       setUseFill: (useFill: boolean) => {
         this._state = { ...this._state, useFill };
         this._markDirty('setting');
@@ -4298,10 +4653,17 @@ export class DrawingApp extends LitElement {
         // Also reached from a confirm answered late: nothing changes in a
         // read-only, switching or replaced document.
         if (!this._imageEditable) return;
-        if (allLayers) this._whenSettled(() => this._clearAllLayers());
-        else this._whenSettled(() => this.canvas?.clearCanvas(), { onLayer: true });
+        const clear = () => {
+          if (allLayers) this._whenSettled(() => this._clearAllLayers());
+          else this._whenSettled(() => this.canvas?.clearCanvas(), { onLayer: true });
+        };
+        this._soonDone('Clearing\u2026', clear, allLayers ? copied(this._state.layers.filter(isPixelLayer).length * this._pagePixels) : this._pagePixels);
       },
       imageCommand: (command: ImageCommand) => this._imageCommand(command),
+      viewCommand: (command: ViewCommand) => { if (this._viewTurns) this.canvas.viewCommand(command); },
+      turnView: (angle: number, options?: { quiet?: boolean }) => { if (this._viewTurns) this.canvas.turnView(angle, options); },
+      gestures: this._gestures,
+      setGestures: (change: Partial<GestureSettings>) => this._setGestures(change),
       selectionCommand: (command: SelectionCommand) => this._selectionCommand(command),
       endShading: () => this.canvas?.shadeSelection?.(false),
       selectLayerPixels: (layerId: string, how: SelectMode) => {
@@ -4334,9 +4696,9 @@ export class DrawingApp extends LitElement {
       },
       setActiveLayer: (id: string) => {
         if (!this._state.layers.some(l => l.id === id)) return;
-        if (id !== this._state.activeLayerId) this._editMask(id, false);
+        if (id !== this._state.activeLayerId) this._soonDone(TRANSFORMING, () => this._editMask(id, false));
       },
-      editMask: (id: string, onMask: boolean) => this._editMask(id, onMask),
+      editMask: (id: string, onMask: boolean) => this._soonDone(TRANSFORMING, () => this._editMask(id, onMask)),
       addAdjustment: (type: string, byKey?: boolean) => this._addAdjustment(type, byKey),
       setAdjustment: (id: string, settings: Adjustment['settings'], done: boolean) => this._setAdjustment(id, settings, done),
       adjusting: this._adjusted,
@@ -4545,6 +4907,9 @@ export class DrawingApp extends LitElement {
       setSymmetry: (symmetry: Partial<SymmetrySettings>) => this._setSymmetry(symmetry),
       toggleSymmetry: () => this._toggleSymmetry(),
       placeSymmetryCentre: () => this.canvas?.placeSymmetryCentre(),
+      setGuides: (guides: Partial<GuideSettings>) => this._setGuides(guides),
+      toggleGuides: () => this._toggleGuides(),
+      editGuidePoints: () => this.canvas?.editGuidePoints(),
       confirm: (options: ConfirmOptions) => this._confirm(options),
       canUndo: this._canUndo,
       canRedo: this._canRedo,
@@ -5232,8 +5597,9 @@ export class DrawingApp extends LitElement {
   private _projectCommand(command: ProjectCommand, projectId?: string) {
     if (this.embedded || this._betweenProjects || (this._updateRequired && !this._storageClosed)) return;
     if (command === 'save-copy') this._saveCopy(projectId);
-    // The rest leaves the open project, which this tab may only show, or stores and reads all of them.
     else if (this._storageClosed) return;
+    else if (command === 'storage') this._showStorage();
+    // The rest leaves the open project, which this tab may only show, or stores and reads all of them.
     else if (this._stranded) this._say(KEEP_FIRST);
     else if (command === 'time-lapse') this._showTimeLapse();
     else if (command === 'back-up') this._backUpAll();
@@ -5281,6 +5647,7 @@ export class DrawingApp extends LitElement {
         return this._liveContents({ timeLapse }, signal);
       },
       downloaded: name => this._sayDownloaded('Saved', name),
+      isOut: ({ version }) => { if (version !== undefined) this._copied = { project: project.id, version }; },
     });
   }
 
@@ -5320,7 +5687,7 @@ export class DrawingApp extends LitElement {
         let lacksStamps: boolean | undefined;
         const choice = { timeLapse, keepsSwitch: true };
         const backup = await makeBackup({
-          projects: await backend.projects.list(), library,
+          projects: await backend.projects.list(), library, palettes: this._palettes,
           read: async ({ id }) => {
             if (!isLive || id !== open?.id || id !== this._currentProject?.id || !this._hasUnsavedWork()) {
               return this._holdingSaveLock(id, () => storedContents(backend, id, null, choice));
@@ -5334,7 +5701,124 @@ export class DrawingApp extends LitElement {
         return { ...backup, lacksStamps };
       },
       downloaded: name => this._sayDownloaded('Saved', name),
+      isOut: () => noteKeeping({ lastBackup: Date.now() }),
     });
+  }
+
+  // ── Whether the browser keeps it ──────────────────────────
+
+  /** What the person is being asked, or told, by a notice (`whatToDo`), until they answer. */
+  @state() private _keepingAsked: 'ask-person' | 'tell-person' | null = null;
+  private _keepingTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Whether drawings are stored in this browser, and not in a backend of a host's or for a host's page, who know what becomes of them. */
+  private get _storesHere(): boolean {
+    return this._ownsBackend && !this.embedded;
+  }
+
+  /** What there is to say of where drawings are stored. */
+  private _showStorage() {
+    const dialog = this._storageDialog;
+    if (!dialog || dialog.open) return;
+    this._noteWait(dialog);
+    const browser = browserFacts();
+    let isTriedAgain = false;
+    void dialog.show({
+      report: async () => {
+        const [keeps, estimate, timeLapses] = await Promise.all([isKept(), Promise.resolve(navigator.storage?.estimate?.()).catch(() => undefined), this._keeper.total().catch(() => 0)]);
+        const { lastBackup, tried } = loadKeeping();
+        return {
+          keeping: this._storesHere ? describeKeeping(keeps, isTriedAgain ? 'again' : tried !== undefined, browser) : null,
+          used: this._storesHere ? estimate?.usage ?? null : null, room: estimate?.quota ?? null, timeLapses,
+          lastBackup: lastBackup === undefined ? 'never' : ago(lastBackup),
+        };
+      },
+      ask: () => {
+        isTriedAgain = loadKeeping().tried !== undefined;
+        return askBrowser();
+      },
+      backUp: () => this._projectCommand('back-up'),
+    });
+  }
+
+  /** When the oldest project was made that somebody has drawn in; null without one. (One that came from a file and has no steps yet is still in that file.) */
+  private async _drawnSince(): Promise<number | null> {
+    const { projects, state } = this._backend!;
+    for (const { id, createdAt } of (await projects.list()).sort((a, b) => a.createdAt - b.createdAt)) {
+      const record = await state.get(id);
+      if (record && (record.historyIndex >= 0 || record.layers.length > 1)) return createdAt;
+    }
+    return null;
+  }
+
+  /** Has the browser asked to keep what is stored, or the person, where that is due (`whatToDo`). */
+  private async _keepStored(at: KeepingFacts['at']) {
+    try {
+      const facts = { ...browserFacts(), at, now: Date.now(), notes: loadKeeping(), isHosts: !this._storesHere, isChildMode: this._state.childMode };
+      // Whether anything can come of it is known before storage is asked, which is after each save.
+      if (!whatToDo({ ...facts, keeps: false, drawnSince: 0 })) return;
+      const step = whatToDo({ ...facts, keeps: await isKept(), drawnSince: await this._drawnSince() });
+      if (step === 'ask-browser') await askBrowser();
+      else if (step) this._askOfKeeping(step);
+    } catch (err) {
+      console.warn('Could not find out whether the browser keeps what is stored:', err);
+    }
+  }
+
+  /** Not if somebody has begun with something by now, or there is something else to read: then at another start. */
+  private _askOfKeeping(step: 'ask-person' | 'tell-person') {
+    if (this._notice || this._readOnly || this._switching || this._isAsking || this._openFileDialog?.busy || this.canvas.quietFor !== Infinity) return;
+    this._keepingAsked = step;
+    noteKeeping({ asked: Date.now() });
+    // Whoever had the time to read it isn't asked again.
+    const read = () => {
+      if (document.hidden) this._keepingTimer = setTimeout(read, 1000);
+      else noteKeeping({ answered: true });
+    };
+    this._keepingTimer = setTimeout(read, DrawingApp.READ_AFTER * 1000);
+  }
+
+  private _answerKeeping() {
+    clearTimeout(this._keepingTimer);
+    this._keepingAsked = null;
+    noteKeeping({ answered: true });
+  }
+
+  /** Within the press, as the browser may put a question of its own then. */
+  private async _haveItKept() {
+    this._answerKeeping();
+    this._say(await askBrowser() ? 'The browser keeps your drawings now, until you delete them.'
+      : `The browser didn\u2019t agree. You can ask again under Storage in the ${this._menuOfProjects} menu.`);
+  }
+
+  /** Another tab has the answer. */
+  private _onKeepingNoted = (e: StorageEvent) => {
+    if (e.key !== KEEPING_KEY || !this._keepingAsked || !loadKeeping().answered) return;
+    clearTimeout(this._keepingTimer);
+    this._keepingAsked = null;
+  };
+
+  private get _asksOfKeeping(): boolean {
+    return !!this._keepingAsked && !this._tellsOfRecording && !this._state.childMode && !this._readOnly && !this._switching && !this._replacing;
+  }
+
+  private _renderKeeping() {
+    if (!this._asksOfKeeping) return '';
+    const asks = this._keepingAsked === 'ask-person';
+    return html`
+      <div class="notice asking keeping" role="status">
+        <span>${asks ? ASKS_PERSON : tellsPerson()}</span>
+        <div class="save-actions">
+          ${asks ? html`
+            <button class="notice-action" @click=${() => { void this._haveItKept(); }}>Ask it to keep them</button>
+            <button class="notice-action" @click=${() => this._answerKeeping()}>Not now</button>
+          ` : html`
+            <button class="notice-action" @click=${() => { this._answerKeeping(); this._projectCommand('back-up'); }}>Back up\u2026</button>
+            <button class="notice-action" @click=${() => this._answerKeeping()}>OK</button>
+          `}
+        </div>
+      </div>
+    `;
   }
 
   private _pickFile() {
@@ -5396,12 +5880,17 @@ export class DrawingApp extends LitElement {
     if (!found || dialog.busy) return;
     const { file, kind } = found, isLayer = dropped && kind === 'picture';
     if (this._state.childMode && dropped && !isLayer) return;
+    const only = candidates.length > 1 ? `Ketchup opens one file at a time: this is ${quoted(file.name)}.` : '';
+    // Of no drawing, so nothing that is so with this one matters.
+    if (kind === 'palette') {
+      this._say([await this._importPalettes(file), ...(only ? [only] : [])].join(' '));
+      return;
+    }
     const refusal = this._whyNotOpened(kind, isLayer);
     if (refusal) {
       this._say(refusal);
       return;
     }
-    const only = candidates.length > 1 ? `Ketchup opens one file at a time: this is ${quoted(file.name)}.` : '';
     if (!isLayer) {
       await this._openFile(file, kind as OpenedKind, only);
       return;
@@ -5415,7 +5904,7 @@ export class DrawingApp extends LitElement {
     let first: { file: File; kind: FileKind | null } | null = null;
     for (const candidate of files) {
       const file = 'getFile' in candidate ? await candidate.getFile() : candidate, kind = await fileKind(file);
-      if (kind === 'project' || kind === 'psd' || kind === 'picture') return { file, kind };
+      if (kind === 'project' || kind === 'psd' || kind === 'picture' || kind === 'palette') return { file, kind };
       first ??= { file, kind };
     }
     return first;
@@ -5544,12 +6033,13 @@ export class DrawingApp extends LitElement {
   /** Restores what the person chooses of a backup, beside what is here, and says what came of it. */
   private async _restoreFrom(backup: KetchupBackup, signal: AbortSignal) {
     const dialog = this._openFileDialog!, { _backend: backend, _library: library } = this;
-    const [projects, free] = await Promise.all([backend!.projects.list(), roomInStorage()]);
+    const [projects, free] = await Promise.all([backend!.projects.list(), roomInStorage(), this._palettes.load()]);
     const choice = await dialog.choose({
       backup, free, here: new Map(projects.map(({ id, updatedAt }) => [id, updatedAt])), lacksBrushes: library?.lacksAnyOf(backup.brushes) ?? false,
+      lacksPalettes: missingPalettes(backup.palettes, this._palettes.list!).length > 0,
     });
     if (!choice) return;
-    const result = await this._trackBrushOp(restoreBackup(backup, choice, { backend: backend!, library }, {
+    const result = await this._trackBrushOp(restoreBackup(backup, choice, { backend: backend!, library, palettes: this._palettes }, {
       signal, onStep: (step, share) => dialog.progress(step, share), makeRoom: this._askForRoom(dialog),
     }));
     if (result.projects.length) {
@@ -5558,7 +6048,7 @@ export class DrawingApp extends LitElement {
       // With what they brought all recordings may take too much.
       this._keeper.lookAnew();
     }
-    const isNothing = result.isCancelled && !result.projects.length && !result.brushes;
+    const isNothing = result.isCancelled && !result.projects.length && !result.brushes && !result.palettes;
     if (isNothing) dialog.dismiss();
     // Closed in the middle (storage is, for one), it can't say what there is now.
     else if (!dialog.restored(result, id => this._buildContextValue().switchProject(id))) this._notice = `${summaryOf(result)}.`;
@@ -5680,13 +6170,13 @@ export class DrawingApp extends LitElement {
    * without recent stamps leaves the person those there are.
    */
   private async _forHost({ meta, state, ...contents }: ProjectContents, name = meta.name, previous: StorageProjectMeta | null): Promise<ProjectContents> {
-    const { zoom: _zoom, panX: _x, panY: _y, viewportWidth: _width, viewportHeight: _height, activeBeforeChild, ...rest } = state;
+    const { zoom: _zoom, panX: _x, panY: _y, viewTurn: _turn, viewportWidth: _width, viewportHeight: _height, activeBeforeChild, symmetryBeforeChild, ...rest } = state;
     const held = new HeldBlobs(), carries = this.embedded && previous !== null && contents.stamps.length === 0;
     const stamps = carries ? (await this._stampsOf(previous.id, held)).stamps : contents.stamps;
     return {
       ...contents,
       meta: { ...meta, name },
-      state: { ...rest, toolSettings: { ...rest.toolSettings, childMode: false }, activeLayerId: activeBeforeChild ?? rest.activeLayerId },
+      state: { ...rest, toolSettings: { ...rest.toolSettings, childMode: false, symmetry: symmetryBeforeChild ?? rest.toolSettings.symmetry }, activeLayerId: activeBeforeChild ?? rest.activeLayerId },
       stamps,
       blobs: new Map([...contents.blobs, ...held.blobs]),
     };
@@ -5833,8 +6323,28 @@ export class DrawingApp extends LitElement {
     this._exportMarks.set(file, mark);
   }
 
+  /**
+   * The person's palettes, beside the one that is always there. Set, they take
+   * the place of all there are: a site can offer its own colours, each as hex
+   * digits (`#12ab34`; what is no colour is left out). `palettes-change` tells
+   * that somebody has changed them here. Standalone there are none here before
+   * the colours are first opened.
+   */
+  get palettes(): { name: string; colours: string[] }[] {
+    return (this._palettes.list ?? []).map(({ name, colours }) => ({ name, colours: colours.map(({ hex }) => hex) }));
+  }
+
+  set palettes(palettes: readonly { name: string; colours: readonly string[] }[]) {
+    this._palettes.replace(palettes);
+  }
+
   /** True when the document differs from the one opened or last saved (see `markSaved`). */
   get modified(): boolean {
+    this._longWork.runWaiting();
+    return this._isModified;
+  }
+
+  private get _isModified(): boolean {
     if (!this.canvas) return false;
     // What is on the canvas isn't the document meanwhile.
     if (this._kept) return this._kept.modified;
@@ -5855,6 +6365,7 @@ export class DrawingApp extends LitElement {
    * nothing about the one open now.
    */
   markSaved(exported?: Blob): void {
+    this._longWork.runWaiting();
     const fromExport = exported ? this._exportMarks.get(exported) : undefined;
     if (fromExport && fromExport.generation !== this._documentGeneration) return;
     this._savedDocument = fromExport ?? this._exportedDocument ?? this._markDocument();
@@ -5920,7 +6431,7 @@ export class DrawingApp extends LitElement {
 
   /** Fires `modified-change` when `modified` flips. */
   private _reportModified() {
-    const modified = this.modified;
+    const modified = this._isModified;
     if (modified === this._lastReportedModified) return;
     this._lastReportedModified = modified;
     this.dispatchEvent(new CustomEvent('modified-change', {
@@ -6120,9 +6631,10 @@ export class DrawingApp extends LitElement {
       generation: this._documentGeneration,
       exported: this._exportedDocument,
       text: canvas.unplacedText?.() ?? null,
+      beforeChild: { layer: this._activeBeforeChild, symmetry: this._symmetryBeforeChild },
       isMobile: this._isMobile,
       desktopLayersPanelOpen: this._desktopLayersPanelOpen,
-      viewport: canvas.getViewport(),
+      viewport: canvas.getViewport({ toKeep: true }),
       viewportSize: canvas.getViewportSize(),
     };
   }
@@ -6171,13 +6683,15 @@ export class DrawingApp extends LitElement {
     this._desktopLayersPanelOpen = kept.desktopLayersPanelOpen;
     const failed = this._state.layers;
     this._state = kept.state;
+    this._activeBeforeChild = kept.beforeChild.layer;
+    this._symmetryBeforeChild = kept.beforeChild.symmetry;
     if (this._layoutWidth > 0) this._updateMobileLayout(this._layoutWidth);
     await this.updateComplete;
     await this.canvas?.updateComplete;
     this.canvas?.setHistory(kept.history, kept.index, kept.selection);
     this._freeLayers(failed);
     this.canvas?.composite();
-    this.canvas?.restoreViewport(kept.viewport.zoom, kept.viewport.panX, kept.viewport.panY, kept.viewportSize ?? undefined);
+    this.canvas?.restoreViewport(kept.viewport, kept.viewportSize ?? undefined);
     this._dirty = false;
     this._trackLoadedProject(kept.project.id, [], []);
     if (this._unsavableProjectId === kept.project.id) this._unsavableProjectId = null;
@@ -6223,17 +6737,13 @@ export class DrawingApp extends LitElement {
 
   private _onViewportChange() {
     if (this.canvas) {
-      const vp = this.canvas.getViewport();
       const next: ViewportValue = {
-        zoom: vp.zoom,
-        panX: vp.panX,
-        panY: vp.panY,
+        ...this.canvas.getViewport(),
         viewportWidth: this.canvas.clientWidth,
         viewportHeight: this.canvas.clientHeight,
       };
       const prev = this._viewport;
-      if (next.zoom !== prev.zoom || next.panX !== prev.panX || next.panY !== prev.panY
-        || next.viewportWidth !== prev.viewportWidth || next.viewportHeight !== prev.viewportHeight) {
+      if (!sameView(next, prev) || next.viewportWidth !== prev.viewportWidth || next.viewportHeight !== prev.viewportHeight) {
         this._viewport = next;
         this._viewportProvider?.setValue(next);
       }
@@ -6246,25 +6756,15 @@ export class DrawingApp extends LitElement {
     this._reportModified();
   }
 
-  private _onNavigatorPan(e: CustomEvent<{ panX: number; panY: number }>) {
-    if (!this.canvas) return;
-    const { panX, panY } = e.detail;
-    const vp = this.canvas.getViewport();
-    this.canvas.setViewport(vp.zoom, panX, panY);
+  private _onNavigatorPan(e: CustomEvent<{ x: number; y: number }>) {
+    this.canvas?.centreOn(e.detail);
   }
 
   private _onNavigatorZoom(e: CustomEvent<{ zoom: number }>) {
     if (!this.canvas) return;
-    const newZoom = e.detail.zoom;
-    const vp = this.canvas.getViewport();
     // Center-anchored zoom: keep viewport center stable
-    const cx = this.canvas.clientWidth / 2;
-    const cy = this.canvas.clientHeight / 2;
-    const docX = (cx - vp.panX) / vp.zoom;
-    const docY = (cy - vp.panY) / vp.zoom;
-    const newPanX = cx - docX * newZoom;
-    const newPanY = cy - docY * newZoom;
-    this.canvas.setViewport(newZoom, newPanX, newPanY);
+    const middle = { x: this.canvas.clientWidth / 2, y: this.canvas.clientHeight / 2 };
+    this.canvas.setViewport(zoomAbout(this.canvas.getViewport(), middle, e.detail.zoom));
   }
 
   private _onLayerUndo(e: CustomEvent) {
@@ -6311,13 +6811,15 @@ export class DrawingApp extends LitElement {
         const { documentWidth, documentHeight } = this._state;
         const resized = width !== documentWidth || height !== documentHeight;
         const change: DocumentTransform | undefined = detail.change;
-        this._applyDocumentDimensions(width, height, restoreSymmetry(
-          this._state.symmetry, detail, detail.undone === true, { width: documentWidth, height: documentHeight }, { width, height }));
+        const undone = detail.undone === true, now = { width: documentWidth, height: documentHeight }, size = { width, height };
+        this._applyDocumentDimensions(width, height, {
+          symmetry: restoreSymmetry(this._state.symmetry, detail, undone, now, size), guides: restoreGuides(this._state.guides, detail, undone, now, size),
+        });
         if (this._lastSymmetryMode) this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, change);
         if (this._symmetryBeforeChild) {
           const { settings, last } = this._symmetryBeforeChild;
           this._symmetryBeforeChild = {
-            settings: restoreSymmetry(settings, detail, detail.undone === true, { width: documentWidth, height: documentHeight }, { width, height }),
+            settings: restoreSymmetry(settings, detail, undone, now, size),
             last: last && turnedMode(last, change),
           };
         }
@@ -6409,6 +6911,8 @@ export class DrawingApp extends LitElement {
     // Back after letting go of its project: edit it again, as now stored
     // (another tab may have changed it), if it's free.
     if (this._readOnly && !this._projectLock && this._projectLoads === 0) void this._editHere(false);
+    // At once, as the observer tells of it only after a host's first document is there, which would be fitted into the other layout.
+    if (this.clientWidth) this._updateMobileLayout(this.clientWidth);
     this._mobileObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         this._updateMobileLayout(entry.contentRect.width);
@@ -6427,6 +6931,20 @@ export class DrawingApp extends LitElement {
     window.addEventListener('online', this._onOnline);
     window.addEventListener('pagehide', this._onPageHide);
     window.addEventListener('storage', this._onTimeLapseSettings);
+    window.addEventListener('storage', this._onGestureSettings);
+    window.addEventListener('storage', this._onColourSettings);
+    window.addEventListener('storage', this._onPalettesStored);
+    window.addEventListener('storage', this._onKeepingNoted);
+    void this._palettes.reread();
+    // (Where nothing can be stored they are what they were as it was moved in the page.)
+    if (!this.embedded) {
+      const colours = loadColourSettings(), gestures = loadGestures();
+      if (colours !== NO_COLOUR_SETTINGS) this._colours = colours;
+      if (gestures !== ALL_GESTURES) this._gestures = gestures;
+    }
+    // (A screen reader presses without a pointer.)
+    for (const type of ['pointerdown', 'click']) this.addEventListener(type, this._onPressWhilePicking, true);
+    this._focusOrigin.listen();
     this._onTimeLapseSettings();
     document.addEventListener('visibilitychange', this._onVisibilityChange);
     // A host's page keeps what is dropped beside the editor.
@@ -6450,15 +6968,20 @@ export class DrawingApp extends LitElement {
     this._strayKeysOurs = e.composedPath().includes(this);
   };
 
-  private _onStrayKeyDown = (e: KeyboardEvent) => {
+  /** Whether a key that wasn't pressed in the editor is for it. */
+  private _isStrayKey(e: KeyboardEvent): boolean {
     // Tab moves on from where focus was, as the browser does.
-    if (!this._strayKeysOurs || e.defaultPrevented || e.key === 'Tab') return;
+    if (!this._strayKeysOurs || e.defaultPrevented || e.key === 'Tab') return false;
     // Typed inside the editor: its own handler has it. (In a host component's
     // shadow tree, the target seen here is that component.)
-    if ((this.getRootNode() as Document | ShadowRoot).activeElement === this || e.composedPath().includes(this)) return;
+    if ((this.getRootNode() as Document | ShadowRoot).activeElement === this || e.composedPath().includes(this)) return false;
     // Focus fell to the page, or to what holds the editor (a host's dialog,
     // or a host component whose shadow tree it is in).
-    if (!(e.target instanceof Node) || !containsAcrossShadows(e.target, this)) return;
+    return e.target instanceof Node && containsAcrossShadows(e.target, this);
+  }
+
+  private _onStrayKeyDown = (e: KeyboardEvent) => {
+    if (!this._isStrayKey(e)) return;
     // Standalone, not the browser's either while a dialog has the editor inert.
     if (!this.embedded && this._isKeptFromBrowser(e)) e.preventDefault();
     // Take the keyboard back, so later keys come straight here; an editor
@@ -6485,6 +7008,9 @@ export class DrawingApp extends LitElement {
       this._ownsBackend = !callerSupplied;
       this._autosave = !(this.embedded && !callerSupplied);
       this._projectService = new ProjectService(backend);
+      this._givePaletteStore(backend.palettes ?? new MemoryPaletteStore());
+      // A host may ask for them.
+      if (this.embedded) await this._palettes.load();
       // Custom brushes are the user's, not a project's: loaded before any
       // project, so a brush restored with a sampled tip finds it.
       let brushStore;
@@ -6494,11 +7020,12 @@ export class DrawingApp extends LitElement {
         this._library = library;
         await library.load().catch(err => console.error('Could not load custom brushes:', err));
       }
-      this._storageProvider = new ContextProvider(this, {
+      // (The element keeps them.)
+      new ContextProvider(this, {
         context: storageBackendContext,
         initialValue: this._backend,
       });
-      this._serviceProvider = new ContextProvider(this, {
+      new ContextProvider(this, {
         context: projectServiceContext,
         initialValue: this._projectService,
       });
@@ -6555,6 +7082,7 @@ export class DrawingApp extends LitElement {
       this._noticeButton = { of: notice, label: 'Try again', press: () => this._switchTo(closed.id) };
       this._notice = notice;
     }
+    void this._keepStored('start');
   }
 
   override disconnectedCallback() {
@@ -6579,6 +7107,13 @@ export class DrawingApp extends LitElement {
     this._cancelSaveRetry();
     window.removeEventListener('pagehide', this._onPageHide);
     window.removeEventListener('storage', this._onTimeLapseSettings);
+    window.removeEventListener('storage', this._onGestureSettings);
+    window.removeEventListener('storage', this._onColourSettings);
+    window.removeEventListener('storage', this._onPalettesStored);
+    window.removeEventListener('storage', this._onKeepingNoted);
+    clearTimeout(this._keepingTimer);
+    for (const type of ['pointerdown', 'click']) this.removeEventListener(type, this._onPressWhilePicking, true);
+    this._focusOrigin.unlisten();
     this._stopTellingTimer();
     document.removeEventListener('visibilitychange', this._onVisibilityChange);
     // Deliver a coalesced wheel/pinch viewport change while it can still be saved.
@@ -6587,8 +7122,13 @@ export class DrawingApp extends LitElement {
     // settles. dispose() closes the IDBDatabase, so calling it while _save()
     // still has open transactions would cause InvalidStateError and silently
     // drop the user's final edits.
-    // The tips and patterns this editor registered are shared by every editor on the page: let go of them if it stays out.
-    setTimeout(() => { if (!this.isConnected) this._library?.release(); }, 0);
+    setTimeout(() => {
+      if (this.isConnected) return;
+      // The tips and patterns this editor registered are shared by every editor on the page: let go of them as it stays out.
+      this._library?.release();
+      // What it opened won't be on the screen, and nobody is to take it for what a page died of. (While that still loads, a page may.)
+      if (this._projectLoads === 0) this._openingMark?.end();
+    }, 0);
     if (this._dirty || this._savePromise || this._recorder?.hasWork) {
       // Capture the backend ref and ownership flag now — if the element
       // reconnects before the save settles, _initStorage() will assign a
@@ -6906,7 +7446,7 @@ export class DrawingApp extends LitElement {
         ${this._drops.offered !== null ? html`<div class="drop-frame">${this._drops.offered ? html`<span>${this._drops.offered}</span>` : ''}</div>` : ''}
         <app-toolbar ?inert=${this._readOnly || this._switching || this._replacing}></app-toolbar>
         <div class="canvas-area">
-          ${this._notice || this._showUpdateNotice || this._saveError || this._tellsOfRecording ? html`
+          ${this._notice || this._showUpdateNotice || this._saveError || this._tellsOfRecording || this._asksOfKeeping ? html`
             <div class="notices" style=${this._edgeTaken ? `${this._isMobile ? 'top' : 'bottom'}: ${this._edgeTaken + 8}px` : ''} @click=${this._onNoticePressed}>
               ${this._renderSaveBanner()}
               ${this._showUpdateNotice ? html`
@@ -6917,7 +7457,7 @@ export class DrawingApp extends LitElement {
                 </div>
               ` : ''}
               ${this._tellsOfRecording ? html`
-                <div class="notice telling" role="status">
+                <div class="notice asking telling" role="status">
                   <span>Ketchup records how you draw, to watch again or share as a video: under Time-lapse in the ${this._menuOfProjects} menu. It stays on this device. \u201cDon't record\u201d also deletes what was recorded so far${this._asksOfOthers() ? ', in other drawings too' : ''}.</span>
                   <div class="save-actions">
                     <button class="notice-action" @click=${() => this._answerRecording(true)}>OK</button>
@@ -6925,6 +7465,7 @@ export class DrawingApp extends LitElement {
                   </div>
                 </div>
               ` : ''}
+              ${this._renderKeeping()}
               ${this._notice ? html`
                 <div class="notice" role="status">
                   <span>${this._notice}</span>
@@ -6938,15 +7479,19 @@ export class DrawingApp extends LitElement {
           ` : ''}
           <drawing-canvas
             .covered=${adjusted && !isSheet ? AdjustmentEditor.COVERS : 0}
+            .coveredTo=${this._coveredTo}
             .newTrace=${this._newTrace}
+            .longWork=${this._longWork}
             ?inert=${this._readOnly || this._switching || this._replacing}
             @pointerdown=${this._onCanvasPress}
             @pointerup=${this._onCanvasPress}
             @history-change=${this._onHistoryChange}
             @picture-whole=${() => this._recorder?.pictureIsWhole()}
             @selection-change=${this._onSelectionChange}
+            @crop-set=${(e: CustomEvent<boolean>) => { this._cropping = e.detail; }}
             @edge-taken=${(e: CustomEvent<{ taken: number }>) => { this._edgeTaken = e.detail.taken; }}
             @layer-undo=${this._onLayerUndo}
+            @painted=${this._onPainted}
             @change-failed=${(e: CustomEvent<unknown>) => this._onChangeFailed(e.detail)}
             @crop-commit=${this._onCropCommit}
             @transform-change=${this._onTransformChange}
@@ -6956,6 +7501,7 @@ export class DrawingApp extends LitElement {
           ></drawing-canvas>
           ${adjusted ? html`
             <adjustment-editor .layerId=${adjusted} ?sheet=${isSheet} ?inert=${this._replacing}></adjustment-editor>` : ''}
+          <busy-sign .says=${this._doing}></busy-sign>
         </div>
         ${!this._isMobile ? html`
           <div class="right-sidebar ${this._structured ? 'structured' : ''} ${this._state.layersPanelOpen ? '' : 'collapsed'}" ?inert=${this._readOnly || this._switching}>
@@ -6976,6 +7522,7 @@ export class DrawingApp extends LitElement {
       <export-dialog .hasTimeLapse=${this._timeLapse?.hasSteps ?? false}></export-dialog>
       <save-file-dialog></save-file-dialog>
       <open-file-dialog></open-file-dialog>
+      <storage-dialog></storage-dialog>
       <time-lapse-dialog .settings=${this._timeLapseSettings} .recording=${this._timeLapse}></time-lapse-dialog>
       <input type="file" hidden tabindex="-1" aria-hidden="true" @change=${this._onFilePicked} />
     </div>`;

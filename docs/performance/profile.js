@@ -472,7 +472,7 @@ async (page) => {
               const ctx = app._state.layers[0].canvas.getContext('2d');
               ctx.fillStyle = '#1155aa';
               ctx.fillRect(128, 128, 64, 64);
-              app.canvas.setViewport(0.5, 100, 100);
+              app.canvas.setViewport({ zoom: 0.5, panX: 100, panY: 100 });
             });
             await nextFrame();
             await action('save');
@@ -739,7 +739,7 @@ async (page) => {
           return checker.apply(this, args);
         };
         for (const zoom of [0.375, 0.475, 0.5, 0.6, 0.325, 0.333, 0.49, 0.51, 0.52, 0.599]) {
-          c.setViewport(zoom, 52, 8);
+          c.setViewport({ zoom, panX: 52, panY: 8 });
           c._composite(true);
           const baseline = get();
           c._composite(false);
@@ -747,7 +747,7 @@ async (page) => {
           if (!c._baseCacheKey) throw new Error('Bypassed cache');
           const same = difference(baseline, get());
           const beforePan = renders;
-          c.setViewport(zoom, 55, 10);
+          c.setViewport({ zoom, panX: 55, panY: 10 });
           c._composite(false);
           const shifted = get();
           if (renders !== beforePan) throw new Error('Integer pan repainted the base');
@@ -773,7 +773,7 @@ async (page) => {
         const result = await tab.evaluate(async mode => {
           const app = document.querySelector('drawing-app');
           const c = app.canvas;
-          if (mode === 'actual') c.setViewport(1, -500, -700);
+          if (mode === 'actual') c.setViewport({ zoom: 1, panX: -500, panY: -700 });
           const rect = c.mainCanvas.getBoundingClientRect();
           let cached = 0;
           const draw = c._drawCachedBase;
@@ -1132,7 +1132,7 @@ async (page) => {
         const get = () => ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height).data;
         const results = [];
         for (const [zoom, x, y] of [[1, 6, 9], [0.375, 7, -11], [0.475, 52, 8], [0.733, 51, -10], [0.733, 51.25, -10.625], [1.15, -123.75, 30.25]]) {
-          c.setViewport(zoom, x, y);
+          c.setViewport({ zoom, panX: x, panY: y });
           c._composite(true);
           const expected = get();
           c._composite(false);
@@ -1141,7 +1141,7 @@ async (page) => {
             throw new Error('Cache bypassed');
           const actual = get();
           if (c._baseCacheKey && x > 0 && y > 0) {
-            c.setViewport(zoom, x + 3, y + 2);
+            c.setViewport({ zoom, panX: x + 3, panY: y + 2 });
             c._composite(false);
             const translated = get();
             c._composite(true);
@@ -1355,10 +1355,10 @@ async (page) => {
             c.mainCanvas.getContext('2d').getImageData(0, 0, 1, 1);
           });
           for (let i = 0; i < 24; i++) {
-            c.setViewport(v.zoom, v.panX + i % 12, v.panY);
+            c.setViewport({ zoom: v.zoom, panX: v.panX + i % 12, panY: v.panY });
             frames.pan.push(frame());
           }
-          c.setViewport(v.zoom, v.panX, v.panY);
+          c.setViewport({ zoom: v.zoom, panX: v.panX, panY: v.panY });
           c._composite(true);
           const r = c.mainCanvas.getBoundingClientRect();
           const send = (type, x, y) => c.mainCanvas.dispatchEvent(new PointerEvent(type, {
@@ -1539,8 +1539,8 @@ async (page) => {
           await c.updateComplete;
           await settled();
           const pan = [], stroke = [];
-          for (let i = 0; i < 24; i++) pan.push(shown(() => c.setViewport(v.zoom, v.panX + i % 12, v.panY)));
-          c.setViewport(v.zoom, v.panX, v.panY);
+          for (let i = 0; i < 24; i++) pan.push(shown(() => c.setViewport({ zoom: v.zoom, panX: v.panX + i % 12, panY: v.panY })));
+          c.setViewport({ zoom: v.zoom, panX: v.panX, panY: v.panY });
           shown();
           const down = shown(() => send('pointerdown', 1000, 1000));
           for (let i = 1; i < 24; i++) stroke.push(shown(() => send('pointermove', 1000 + i * 80, 1000 + i * 60)));

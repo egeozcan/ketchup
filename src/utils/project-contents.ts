@@ -25,7 +25,7 @@ import { imageDataToBlob } from './canvas-helpers.js';
 import { decodeMask, encodeMask } from './mask-codec.js';
 import { ownBlob } from './own-blob.js';
 import { Slices, type SliceOptions } from './slices.js';
-import { lacksImage } from './storage-serialization.js';
+import { lacksImage, withWholePage } from './storage-serialization.js';
 import { brushOfRecord, freshTools, toolSettingsRecord } from './tool-settings-record.js';
 import { generateUUID } from './uuid.js';
 
@@ -386,7 +386,7 @@ export async function storedContents(
   });
 }
 
-const stateOf = ({ projectId: _id, historyIndex: _index, historyKeys: _keys, ...state }: ProjectStateRecord): StoredState => state;
+const stateOf = ({ projectId: _id, historyIndex: _index, historyKeys: _keys, ...state }: ProjectStateRecord): StoredState => withWholePage(state);
 
 /**
  * A layer whose record lacks its image, which a load leaves out, is one whose

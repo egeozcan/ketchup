@@ -1,3 +1,4 @@
+import { endInSteps } from '../engine/clean-shape.js';
 import { SHAPE_TOOLS } from '../types.js';
 import type { Point, ShapeType, ToolType } from '../types.js';
 
@@ -5,6 +6,17 @@ export { SHAPE_TOOLS };
 
 export function isShapeTool(tool: ToolType): tool is ShapeType {
   return (SHAPE_TOOLS as readonly ToolType[]).includes(tool);
+}
+
+/**
+ * Where a shape dragged from `start` to `end` ends instead if it is to be
+ * regular: a line in steps of 15°, any other in a square box, as large as the
+ * longer way has it.
+ */
+export function regularEnd(tool: ShapeType, start: Point, end: Point): Point {
+  if (tool === 'line') return endInSteps(start, end);
+  const dx = end.x - start.x, dy = end.y - start.y, side = Math.max(Math.abs(dx), Math.abs(dy));
+  return { x: start.x + (dx < 0 ? -side : side), y: start.y + (dy < 0 ? -side : side) };
 }
 
 function finishPath(ctx: CanvasRenderingContext2D, useFill: boolean) {

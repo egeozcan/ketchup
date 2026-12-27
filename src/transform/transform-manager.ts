@@ -11,6 +11,7 @@ import {
 import { releaseGpuSource, warpPerspectiveGpu } from './perspective-gl.js';
 import { Warp } from './warp.js';
 import { viewCanvasSize } from '../utils/view-canvas.js';
+import { applyView, asSeen, onPage, toView, type View } from '../utils/view.js';
 import {
   hitTestHandle, hitTestRotationHandle, isInsideTransform,
   getCommitCancelPositions,
@@ -55,8 +56,8 @@ export class TransformManager {
 
   // --- Rendering ---
   private _previewCanvas: HTMLCanvasElement;
-  private _zoom: number;
-  private _pan: Point;
+  private _view: View;
+  private get _zoom(): number { return this._view.zoom; }
 
   constructor(
     /**
@@ -67,8 +68,7 @@ export class TransformManager {
     source: ImageData | null,
     sourceRect: TransformRect,
     previewCanvas: HTMLCanvasElement,
-    zoom: number,
-    pan: Point,
+    view: View,
     /**
      * `touch`: laid out for a finger from the start; `handles`: see
      * `showHandles`; `underlay` draws, in document pixels, what goes under the
@@ -86,8 +86,7 @@ export class TransformManager {
     this._sourceImageData = source;
     this._sourceRect = sourceRect;
     this._previewCanvas = previewCanvas;
-    this._zoom = zoom;
-    this._pan = pan;
+    this._view = view;
 
     if (source) {
       this._sourceCanvas = document.createElement('canvas');
@@ -329,8 +328,8 @@ export class TransformManager {
     // ✓ then ✗ in reading order, left to right or top to bottom, as they
     // usually sit (from a left-hand corner, or on a float turned around,
     // they'd come out the other way).
-    const { commitCenter: c, cancelCenter: x } = b;
-    return x.x + x.y < c.x + c.y ? { ...b, commitCenter: x, cancelCenter: c } : b;
+    const { commitCenter, cancelCenter } = b, c = asSeen(this._view, commitCenter), x = asSeen(this._view, cancelCenter);
+    return x.x + x.y < c.x + c.y ? { ...b, commitCenter: cancelCenter, cancelCenter: commitCenter } : b;
   }
 
   private _placeButtons(): { commitCenter: Point; cancelCenter: Point; buttonRadius: number } {
@@ -340,15 +339,20 @@ export class TransformManager {
     const order = [1, 0, 2, 3] as const;
     const outside = order.map(corner => getCommitCancelPositions(corners, config, zoom, corner));
     const r = outside[0].buttonRadius;
-    const left = -this._pan.x / zoom, top = -this._pan.y / zoom;
-    const view = viewCanvasSize(this._previewCanvas);
-    const right = (view.width - this._covered() - this._pan.x) / zoom;
-    const bottom = (view.height - this._pan.y) / zoom;
+    // The view's edges, along its own axes (`asSeen`) from the document's origin, in document pixels.
+    const { panX, panY } = this._view, seen = (p: Point) => asSeen(this._view, p);
+    const left = -panX / zoom, top = -panY / zoom;
+    const { width, height } = viewCanvasSize(this._previewCanvas);
+    const right = (width - this._covered() - panX) / zoom;
+    const bottom = (height - panY) / zoom;
     // On touch, kept back from the screen's edges too where they can be: a
     // finger there is taken by the toolbar beside the canvas.
     const m = r + (this.touchMode ? 12 / zoom : 0);
     const x0 = left + m, y0 = top + m, x1 = Math.max(x0, right - m), y1 = Math.max(y0, bottom - m);
-    const fits = (p: Point, edge = m) => p.x >= left + edge && p.x <= right - edge && p.y >= top + edge && p.y <= bottom - edge;
+    const fits = (p: Point, edge = m) => {
+      const { x, y } = seen(p);
+      return x >= left + edge && x <= right - edge && y >= top + edge && y <= bottom - edge;
+    };
     // Buttons are hit first, so none may cover a drawn handle, the rotation
     // handle or the float's middle (to move it by).
     const center = {
@@ -375,11 +379,11 @@ export class TransformManager {
         const dv = Math.min(Math.max(v, lo), hi) - v, dw = Math.min(Math.max(w, lo), hi) - w;
         return Math.abs(dv) > Math.abs(dw) ? dv : dw;
       };
-      const sx = shift(b.commitCenter.x, b.cancelCenter.x, x0, x1);
-      const sy = shift(b.commitCenter.y, b.cancelCenter.y, y0, y1);
+      const c = seen(b.commitCenter), x = seen(b.cancelCenter);
+      const by = onPage(this._view, { x: shift(c.x, x.x, x0, x1), y: shift(c.y, x.y, y0, y1) });
       return {
-        commitCenter: { x: b.commitCenter.x + sx, y: b.commitCenter.y + sy },
-        cancelCenter: { x: b.cancelCenter.x + sx, y: b.cancelCenter.y + sy },
+        commitCenter: { x: b.commitCenter.x + by.x, y: b.commitCenter.y + by.y },
+        cancelCenter: { x: b.cancelCenter.x + by.x, y: b.cancelCenter.y + by.y },
         buttonRadius: r,
       };
     };
@@ -531,8 +535,7 @@ export class TransformManager {
     const { width: w, height: h } = viewCanvasSize(this._previewCanvas);
     ctx.clearRect(0, 0, w, h);
     ctx.save();
-    ctx.translate(this._pan.x, this._pan.y);
-    ctx.scale(this._zoom, this._zoom);
+    applyView(ctx, this._view);
 
     this._underlay?.(ctx, this);
     const corners = this._getCorners();
@@ -560,7 +563,7 @@ export class TransformManager {
       drawHandles(ctx, corners, this._handleConfig, this._zoom);
       drawRotationHandleUI(ctx, corners, this._handleConfig, this._zoom);
     }
-    drawCommitCancelButtons(ctx, this.getButtons(), this._zoom);
+    drawCommitCancelButtons(ctx, this.getButtons(), this._view);
 
     ctx.restore();
   }
@@ -758,9 +761,8 @@ export class TransformManager {
 
   // --- Viewport ---
 
-  updateViewport(zoom: number, pan: Point): void {
-    this._zoom = zoom;
-    this._pan = pan;
+  updateViewport(view: View): void {
+    this._view = view;
     this.renderPreview();
   }
 
@@ -772,13 +774,13 @@ export class TransformManager {
       case 'move-pending':
       case 'moving': return 'move';
       case 'rotating': return 'grabbing';
-      case 'resizing': return getHandleCursor(inter.handle, corners);
-      case 'skewing': return getHandleCursor(inter.edge, corners);
-      case 'perspective': return getHandleCursor(inter.corner, corners);
+      case 'resizing': return getHandleCursor(inter.handle, corners, this._view);
+      case 'skewing': return getHandleCursor(inter.edge, corners, this._view);
+      case 'perspective': return getHandleCursor(inter.corner, corners, this._view);
       case 'button': return 'pointer';
     }
     if (this.hitTestButton(docPoint)) return 'pointer';
-    return this._showHandles ? getCursorForPoint(docPoint, corners, this._handleConfig, this._zoom) : 'move';
+    return this._showHandles ? getCursorForPoint(docPoint, corners, this._handleConfig, this._view) : 'move';
   }
 
   // --- Private helpers ---
@@ -825,8 +827,8 @@ export class TransformManager {
   grips(): Grip[] {
     const { commitCenter, cancelCenter, buttonRadius } = this.getButtons();
     const buttons = [commitCenter, cancelCenter]
-      .map(({ x, y }) => ({ x: x * this._zoom + this._pan.x, y: y * this._zoom + this._pan.y, r: buttonRadius * this._zoom }));
-    return this._showHandles ? [...buttons, ...gripsOf(this._getCorners(), this._handleConfig, this._zoom, this._pan)] : buttons;
+      .map(p => ({ ...toView(this._view, p), r: buttonRadius * this._zoom }));
+    return this._showHandles ? [...buttons, ...gripsOf(this._getCorners(), this._handleConfig, this._view)] : buttons;
   }
 
   /** What a press at a point would grab, as laid out now. */

@@ -1,4 +1,6 @@
+import type { Point } from '../types.js';
 import { MOD_KEY } from '../utils/platform.js';
+import { stepOf, type View } from '../utils/view.js';
 
 /** What moves the edge of the selection, or softens it, by the select tool's amount. */
 export type EdgeCommand = 'grow' | 'shrink' | 'soften';
@@ -77,15 +79,9 @@ export function selectionCommandForKey(e: KeyboardEvent, selected: boolean): Sel
   return key === 'i' ? 'invert' : undefined;
 }
 
-/** Which way an arrow key moves what is selected, in document pixels: by 1, with Shift by 10. */
-export function nudgeForKey(e: KeyboardEvent): { x: number; y: number } | undefined {
+/** Which way an arrow key moves what is selected as the page is seen, in document pixels: by 1, with Shift by 10. */
+export function nudgeForKey(e: KeyboardEvent, view: Pick<View, 'angle' | 'mirrored'>): Point | undefined {
   if (e.ctrlKey || e.metaKey || e.altKey) return undefined;
-  const by = e.shiftKey ? 10 : 1;
-  switch (e.key) {
-    case 'ArrowLeft': return { x: -by, y: 0 };
-    case 'ArrowRight': return { x: by, y: 0 };
-    case 'ArrowUp': return { x: 0, y: -by };
-    case 'ArrowDown': return { x: 0, y: by };
-  }
-  return undefined;
+  const step = stepOf(view, e.key), by = e.shiftKey ? 10 : 1;
+  return step ? { x: step.x * by, y: step.y * by } : undefined;
 }

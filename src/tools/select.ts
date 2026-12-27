@@ -1,5 +1,6 @@
 import type { PixelRect } from '../utils/image-diff.js';
 import type { Point } from '../types.js';
+import { boxInView, isSquare, toView, type View } from '../utils/view.js';
 
 /** Strokes `trace` in black and white dashes, as the outline will be that takes its place. */
 function dashed(ctx: CanvasRenderingContext2D, trace: () => void) {
@@ -16,14 +17,33 @@ function dashed(ctx: CanvasRenderingContext2D, trace: () => void) {
   ctx.restore();
 }
 
-/** The box being dragged out, along the inside of its edge. All here is in the view's CSS pixels. */
-export function drawSelectionBox(ctx: CanvasRenderingContext2D, { x, y, w, h }: PixelRect) {
-  dashed(ctx, () => ctx.rect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.max(0, Math.round(w) - 1), Math.max(0, Math.round(h) - 1)));
+/**
+ * The box being dragged out on the page, along the inside of its edge. `ctx`
+ * is here as below in the view's CSS pixels, so that the dashes are.
+ */
+export function drawSelectionBox(ctx: CanvasRenderingContext2D, box: PixelRect, view: View) {
+  if (isSquare(view)) {
+    const { x, y, w, h } = boxInView(view, box);
+    dashed(ctx, () => ctx.rect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.max(0, Math.round(w) - 1), Math.max(0, Math.round(h) - 1)));
+    return;
+  }
+  const inset = 0.5 / view.zoom;
+  const [x0, y0, x1, y1] = [box.x + inset, box.y + inset, box.x + Math.max(box.w - inset, inset), box.y + Math.max(box.h - inset, inset)];
+  dashed(ctx, () => {
+    [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }].map(p => toView(view, p))
+      .forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    ctx.closePath();
+  });
 }
 
 /** The ellipse in the box being dragged out. */
-export function drawSelectionEllipse(ctx: CanvasRenderingContext2D, { x, y, w, h }: PixelRect) {
-  dashed(ctx, () => ctx.ellipse(x + w / 2, y + h / 2, Math.max(0, w / 2 - 0.5), Math.max(0, h / 2 - 0.5), 0, 0, Math.PI * 2));
+export function drawSelectionEllipse(ctx: CanvasRenderingContext2D, box: PixelRect, view: View) {
+  const isAlong = isSquare(view), at = toView(view, { x: box.x + box.w / 2, y: box.y + box.h / 2 });
+  const { x, y, w, h } = isAlong ? boxInView(view, box) : { ...at, w: box.w * view.zoom, h: box.h * view.zoom };
+  const [cx, cy] = isAlong ? [x + w / 2, y + h / 2] : [x, y];
+  // Mirrored, an ellipse is the same one: only the turn is left.
+  const turned = isAlong ? 0 : view.angle * Math.PI / 180;
+  dashed(ctx, () => ctx.ellipse(cx, cy, Math.max(0, w / 2 - 0.5), Math.max(0, h / 2 - 0.5), turned, 0, Math.PI * 2));
 }
 
 /** The line of a lasso or polygon so far, and fainter, the one that would close it. */

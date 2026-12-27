@@ -2,6 +2,7 @@
 // Adobe RGB, Display P3, ProPhoto, and the greys of Photoshop (Dot Gain, Gray
 // Gamma). Those made of tables, as for print, aren't read.
 
+import { FROM_XYZ, encoded } from '../adobe/colours.js';
 import { ByteReader } from '../adobe/reader.js';
 import { AdobeParseError } from '../adobe/errors.js';
 import { ByteWriter } from '../adobe/writer.js';
@@ -18,19 +19,6 @@ export interface CurveProfile {
 
 /** What a file's profile is here: taken as sRGB if it is as good as that, and 'unread' if it is of tables or damaged. */
 export type Profile = 'srgb' | CurveProfile | { kind: 'unread'; name: string };
-
-/** From light to sRGB's number, 0 to 1. */
-export const encoded = (light: number): number => (light <= 0.0031308 ? Math.max(0, light) * 12.92 : Math.min(1, 1.055 * light ** (1 / 2.4) - 0.055));
-
-/** From the XYZ of a profile, which is for the light of D50, to sRGB's three: the inverse of what sRGB's own profile has. */
-const FROM_XYZ = [3.1338561, -1.6168667, -0.4906146, -0.9787684, 1.9161415, 0.033454, 0.0719453, -0.2289914, 1.4052427];
-/** The colour that Lab's numbers (0 to 100, and about -128 to 127) stand for, as sRGB's, 0 to 1. */
-export function fromLab(l: number, a: number, b: number): [number, number, number] {
-  const y = (l + 16) / 116, light = (t: number) => (t > 6 / 29 ? t ** 3 : 3 * (6 / 29) ** 2 * (t - 4 / 29));
-  // White is the light of D50.
-  const xyz = [0.9642 * light(y + a / 500), light(y), 0.8249 * light(y - b / 200)];
-  return [0, 3, 6].map(i => encoded(FROM_XYZ[i] * xyz[0] + FROM_XYZ[i + 1] * xyz[1] + FROM_XYZ[i + 2] * xyz[2])) as [number, number, number];
-}
 
 /** Up to so many levels of 255 off, a profile is as good as sRGB: some write that in a hundred ways. */
 const NEAR_ENOUGH = 2;

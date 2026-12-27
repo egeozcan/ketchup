@@ -25,6 +25,8 @@ import type {
   TimeLapseRow,
   TimeLapseStore,
   WholeRecording,
+  Palette,
+  PaletteStore,
 } from '../types.js';
 import { firstFrames } from '../../time-lapse/frame.js';
 import type { TipMask } from '../../engine/tip-mask.js';
@@ -297,6 +299,23 @@ class MemoryTimeLapseStore implements TimeLapseStore {
 
 const inOrder = (rows: Map<number, TimeLapseRow> | undefined): [number, TimeLapseRow][] => [...rows ?? []].sort(([a], [b]) => a - b);
 
+/** Also what an editor has whose backend keeps no palettes. */
+export class MemoryPaletteStore implements PaletteStore {
+  private _palettes = new Map<string, Palette>();
+
+  async list(): Promise<Palette[]> {
+    return [...this._palettes.values()].map(palette => structuredClone(palette));
+  }
+
+  async put(palettes: readonly Palette[]): Promise<void> {
+    for (const palette of palettes) this._palettes.set(palette.id, structuredClone(palette));
+  }
+
+  async delete(ids: readonly string[]): Promise<void> {
+    for (const id of ids) this._palettes.delete(id);
+  }
+}
+
 export class MemoryBackend implements StorageBackend {
   readonly blobs: BlobStore;
   readonly projects: ProjectStore;
@@ -305,6 +324,7 @@ export class MemoryBackend implements StorageBackend {
   readonly stamps: StampStore;
   readonly brushes: BrushLibraryStore = new MemoryBrushStore();
   readonly timeLapses: TimeLapseStore;
+  readonly palettes: PaletteStore = new MemoryPaletteStore();
   /** The same four, for what goes in with the names and dates it has. */
   private _stores: { blobs: MemoryBlobStore; projects: MemoryProjectStore; stamps: MemoryStampStore; timeLapses: MemoryTimeLapseStore };
 

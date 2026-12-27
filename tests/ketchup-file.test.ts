@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Mask } from '../src/engine/mask.ts';
 import { ADJUSTMENTS } from '../src/engine/adjustments.ts';
+import { NO_GUIDES, firstPlacement } from '../src/engine/guides.ts';
 import { checkContents, describeParts, withoutParts } from '../src/files/check-contents.ts';
 import { FileProblem } from '../src/files/file-problem.ts';
 import { KETCHUP_TYPE, readKetchupFile, writeKetchupFile } from '../src/files/ketchup-file.ts';
@@ -10,7 +11,7 @@ import { imageDataToBlob } from '../src/utils/canvas-helpers.ts';
 import * as historySize from '../src/utils/history-size.ts';
 import { HeldBlobs, mapBlobRefs, newProjectState, type ProjectContents } from '../src/utils/project-contents.ts';
 import { deserializeLayers } from '../src/utils/storage-serialization.ts';
-import { contentsOf, everything, expectSame, H, image, ownBrush, PATTERN_ID, pixels, storeMask, TIP_ID, W } from './contents.ts';
+import { contentsOf, everything, expectSame, GUIDES, H, image, ownBrush, PATTERN_ID, pixels, storeMask, TIP_ID, W } from './contents.ts';
 import { HEAD, put, takeApart, type Json } from './file-parts.ts';
 import { installStreams, readBlob } from './helpers.ts';
 import { installPictures, crc32, png } from './pictures.ts';
@@ -107,7 +108,7 @@ describe('a project with everything there is', () => {
     type Known = Record<keyof Required<ProjectContents['state']>, true>;
     const known = {
       activeBeforeChild: true, activeLayerId: true, canvasHeight: true, canvasWidth: true, layers: true, layersPanelOpen: true,
-      panX: true, panY: true, selection: true, toolSettings: true, viewportHeight: true, viewportWidth: true, zoom: true,
+      panX: true, panY: true, selection: true, symmetryBeforeChild: true, toolSettings: true, viewportHeight: true, viewportWidth: true, viewTurn: true, zoom: true,
     } satisfies Known; // one more doesn't compile
     expect(fields(state)).toBe(fields(known));
     expect([...new Set(state.layers.flatMap(layer => Object.keys(layer)))].sort()).toEqual([
@@ -294,6 +295,25 @@ describe('what stands in a manifest', () => {
     expect(JSON.stringify(state)).not.toContain('example.com');
   });
 
+  it('has a page whose angle can\u2019t be read lie upright, where it was', async () => {
+    const turned = async (viewTurn: unknown) => {
+      const { contents: { state } } = await open(await changed(p => Object.assign(p.state, { zoom: 2, panX: -5, panY: 7, viewportWidth: 300, viewportHeight: 200, viewTurn })));
+      expect(state).toMatchObject({ zoom: 2, panX: -5, panY: 7, viewportWidth: 300, viewportHeight: 200 });
+      return 'viewTurn' in state ? state.viewTurn : 'none';
+    };
+    const sound = { angle: 17.25, mirrored: false, panX: 40, panY: -3 };
+    expect(await turned(sound)).toEqual(sound);
+    expect(await turned({ ...sound, angle: 377.25, more: 1 })).toEqual(sound);
+    expect(await turned({ ...sound, angle: 0, mirrored: true })).toEqual({ ...sound, angle: 0, mirrored: true });
+    for (const odd of [
+      undefined, null, 17, [17], 'x', {}, { ...sound, angle: '17' }, { ...sound, angle: null }, { ...sound, mirrored: 1 }, { ...sound, panX: 1e9 },
+      { ...sound, panY: undefined }, { ...sound, angle: 360 }, // which is upright
+    ]) expect(await turned(odd), JSON.stringify(odd)).toBe('none');
+    // Without a view there is none to turn.
+    const { contents: { state } } = await open(await changed(p => Object.assign(p.state, { zoom: 'x', panX: 1, panY: 1, viewTurn: sound })));
+    expect('viewTurn' in state).toBe(false);
+  });
+
   it('keeps what it doesn\u2019t know of a layer, a megabyte at most', async () => {
     const more = { depth: [1, { a: 'b' }] };
     const { contents } = await open(await changed(p => { p.state.layers[0].more = more; p.state.layers[1].more = 'x'.repeat(2 ** 20); }));
@@ -333,6 +353,27 @@ describe('what stands in a manifest', () => {
     }).then(async file => new Blob([file, await readBlob(png(3, 3))])));
     const saved = Date.parse('2025-12-24T10:00:00.000Z');
     expect([meta.createdAt, meta.updatedAt, stamps[0].createdAt]).toEqual([saved, saved, saved]);
+  });
+});
+
+describe('guides in a file', () => {
+  it('are where they were, and only while they are on is it said what an older build goes without', async () => {
+    const contents = await everything(), tools = contents.state.toolSettings;
+    expect(tools.guides).toEqual(GUIDES);
+    const needs = async (guides: unknown) => {
+      const file = await writeKetchupFile({ ...contents, state: { ...contents.state, toolSettings: { ...tools, guides } } });
+      const { contents: got, unknown } = await open(file);
+      expect(unknown).toEqual([]);
+      return [(await takeApart(file)).manifest.needs, got.state.toolSettings.guides];
+    };
+    expect(await needs(GUIDES)).toEqual([[], GUIDES]);
+    const on = { ...GUIDES, on: true };
+    expect(await needs(on)).toEqual([[{ feature: 'guides', says: 'the perspective guides or grid', essential: false }], on]);
+    // One from before there were any.
+    expect(await needs(undefined)).toEqual([[], NO_GUIDES]);
+    // From anywhere: whatever isn't one is as if it had never been placed.
+    expect((await needs({ on: true, kind: 'five', lines: 'x', placed: { one: { points: [{ x: 1e300, y: null }] }, grid: { points: [{ x: 1, y: 2 }], angle: 500, spacing: 1e9 }, __proto__: 5 } }))[1])
+      .toMatchObject({ on: true, kind: 'one', lines: true, follow: true, placed: { one: firstPlacement('one', W, H), grid: { points: [{ x: 1, y: 2 }], spacing: 1024 } } });
   });
 });
 

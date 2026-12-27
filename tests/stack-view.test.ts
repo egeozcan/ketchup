@@ -113,6 +113,7 @@ const multiply = { blendMode: 'multiply' } as const;
 /** A base layer and one in Multiply on it. */
 const two = (side = 1024) => [makeLayer(side, side, { id: 'a' }), makeLayer(side, side, { id: 'b', ...multiply })];
 const at = (x: number, y: number, w = 10, h = 10): PixelRect => ({ x, y, w, h });
+const part = (key: string, region: PixelRect[] | null, more: Partial<LivePart> = {}): LivePart => ({ key, region, draw: vi.fn(), ...more });
 
 describe('what is made again', () => {
   it('is all of it at first, in tiles, and then nothing', () => {
@@ -220,8 +221,6 @@ describe('what is made again', () => {
 });
 
 describe('what is live', () => {
-  const part = (key: string, region: PixelRect[] | null, more: Partial<LivePart> = {}): LivePart => ({ key, region, draw: vi.fn(), ...more });
-
   it('is made where it was and where it is, once for each state', () => {
     const v = view(two());
     v.draw();
@@ -264,6 +263,18 @@ describe('what is live', () => {
     v.draw();
     v.host.parts = {};
     expect(v.redone()).toEqual([at(10, 10), at(300, 10)]);
+  });
+
+  it('of a stroke laid anew is where it was and where it is, the hundredth time as the second, and only there redone when it goes', () => {
+    const v = view(two()), place = (i: number) => at(i * 5, 100 + i % 2 * 300, 40, 40);
+    v.draw();
+    for (let i = 1; i <= 100; i++) {
+      v.host.parts = { b: { pixels: part('stroke', [place(i)], { fresh: () => (i > 1 ? [place(i - 1), place(i)] : [place(i)]), relaid: true }) } };
+      const redone = v.redone();
+      if (i > 1) expect(redone).toEqual([place(i - 1), place(i)]);
+    }
+    v.host.parts = {};
+    expect(v.redone()).toEqual([place(100)]);
   });
 
   it('isn\'t made again at its commit if that is what showed, but later where it may be rounded otherwise', () => {
@@ -764,6 +775,89 @@ describe('making it bit by bit', () => {
     tick();
     vi.advanceTimersByTime(5000);
     expect(v.made()).toEqual([]);
+  });
+});
+
+describe('where the picture shown is another than last time', () => {
+  const told = (v: ReturnType<typeof view>) => v.stack.update(v.picture.scale, v.picture.visible);
+
+  it('is anywhere at first, nowhere without a change, and else where that is, for each frame once', () => {
+    const v = view(two());
+    expect(told(v)).toBeNull();
+    expect(told(v)).toEqual([]);
+    v.edit('b', [at(10, 10), at(600, 600)]);
+    expect(told(v)).toEqual([at(10, 10), at(600, 600)]);
+    expect(told(v)).toEqual([]);
+    v.host.layers = [v.host.layers[0], { ...v.host.layers[1], opacity: 0.5 }];
+    expect(told(v)).toBeNull();
+    // Drawing it is asking, too.
+    v.edit('b', [at(10, 10)]);
+    v.draw();
+    expect(told(v)).toEqual([]);
+  });
+
+  it('is where what is live was and is, and what its commit still changes', () => {
+    const v = view(two());
+    v.draw();
+    v.host.parts = { b: { pixels: part('1', [at(100, 100)]) } };
+    expect(told(v)).toEqual([at(100, 100)]);
+    v.host.parts = { b: { pixels: part('2', [at(300, 300)]) } };
+    expect(told(v)).toEqual([at(100, 100), at(300, 300)]);
+    v.host.parts = {};
+    v.edit('b', [at(300, 300)]);
+    v.stack.settle(v.host.layers[1], 'pixels', { key: '2' });
+    expect(told(v)).toEqual([]);
+    const steps = [[at(10, 10)], [at(30, 10)]];
+    v.host.parts = { b: { pixels: part('stroke', null, { fresh: () => steps.shift() ?? [] }) } };
+    expect([told(v), told(v)]).toEqual([[at(10, 10)], [at(30, 10)]]);
+    v.host.parts = {};
+    v.edit('b', [at(10, 10, 40, 10)]);
+    v.stack.settle(v.host.layers[1], 'pixels', { redo: [at(40, 10)] });
+    expect(told(v)).toEqual([at(40, 10)]);
+  });
+
+  it('is told though somebody else has looked in between, who gets a part of it', () => {
+    const v = view(two());
+    v.draw();
+    v.edit('b', [at(10, 10)]);
+    expect(v.stack.isMade(at(500, 500))).toBe(true);
+    expect(told(v)).toEqual([at(10, 10)]);
+  });
+
+  it('is anywhere where the commit may have rounded it otherwise, once that is made again', () => {
+    const v = view(two());
+    v.draw();
+    v.host.parts = { b: { pixels: part('float', [at(100, 100)]) } };
+    v.draw();
+    v.host.parts = {};
+    v.edit('b', [at(100, 100)]);
+    v.stack.settle(v.host.layers[1], 'pixels', { key: 'float', rough: true });
+    expect(told(v)).toEqual([]);
+    v.finish();
+    expect(v.host.changed).toHaveBeenCalledTimes(1);
+    expect(told(v)).toBeNull();
+  });
+
+  it('is anywhere when it is a coarser picture or a finer one, and in a coarse one reaches two of its pixels further', () => {
+    const layers = Array.from({ length: 3 }, (_, i) => makeLayer(1, 1, { id: `l${i}`, ...(i === 2 ? multiply : {}) }));
+    const v = view(layers, { side: 4096, scale: 0.2 });
+    v.draw();
+    v.finish();
+    v.draw();
+    expect([told(v), v.shows()]).toEqual([[], 1]);
+    v.host.isHeld = true;
+    v.host.layers = layers.map(l => (l.id === 'l1' ? { ...l, opacity: 0.5 } : l));
+    expect(told(v)).toBeNull();
+    v.draw();
+    const by = 2 / v.shows();
+    expect(by).toBeGreaterThan(2);
+    v.edit('l1', [at(1000, 1000)]);
+    expect(told(v)).toEqual([at(1000 - by, 1000 - by, 10 + 2 * by, 10 + 2 * by)]);
+    v.host.isHeld = false;
+    v.finish();
+    expect(told(v)).toBeNull();
+    v.draw();
+    expect([told(v), v.shows()]).toEqual([[], 1]);
   });
 });
 

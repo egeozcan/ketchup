@@ -1,12 +1,13 @@
-// All projects and the brush library in one file, and out of it again: each
-// project, and each brush, whole or not at all.
+// All projects, the brush library and the palettes in one file, and out of it
+// again: each project, and each brush, whole or not at all.
 
 import type { BrushLibrary } from '../engine/brush-library.js';
 import { StorageClosedError, StorageNotFoundError, StorageQuotaError } from '../storage/errors.js';
 import { withRoom, type MakeRoom } from '../storage/room.js';
-import type { ProjectMeta, StorageBackend } from '../storage/types.js';
+import type { Palette, ProjectMeta, StorageBackend } from '../storage/types.js';
 import { freeName } from '../utils/free-name.js';
 import { addProjectIfRoom, libraryContents, noBrushes, storedSize, withoutRecording, type LibraryContents, type ProjectContents } from '../utils/project-contents.js';
+import { missingPalettes, type PaletteShelf } from '../utils/palettes.js';
 import { Slices, type SliceOptions } from '../utils/slices.js';
 import { checkContents, whatIsLost, withoutParts } from './check-contents.js';
 import {
@@ -20,15 +21,18 @@ export interface BackupSource {
   /** One of them as it was stored last. */
   read: (project: ProjectMeta) => Promise<ProjectContents>;
   library: BrushLibrary | undefined;
+  palettes?: PaletteShelf;
 }
 
 export interface Backup extends WrittenBackup {
   /** The library couldn't be read at all, so whether there are brushes isn't known. */
   lacksBrushes: boolean;
+  /** As little is known of the palettes. */
+  lacksPalettes: boolean;
 }
 
 /** Everything in one file. What can't be read of it is left out and named; `onProgress` is told in projects. */
-export async function makeBackup({ projects, read, library }: BackupSource, options: SliceOptions = {}): Promise<Backup> {
+export async function makeBackup({ projects, read, library, palettes: shelf }: BackupSource, options: SliceOptions = {}): Promise<Backup> {
   const slices = new Slices(options), found: ProjectContents[] = [], unread: string[] = [];
   /** Whether to go on without what couldn't be read. */
   const goesOn = (error: unknown) => {
@@ -57,14 +61,22 @@ export async function makeBackup({ projects, read, library }: BackupSource, opti
     goesOn(error);
     lacksBrushes = true;
   }
-  const written = await writeBackup(found, brushes, options);
-  if (written.projects + written.brushes === 0) throw new FileProblem(NOTHING_TO_BACK_UP);
-  return { ...written, unread: [...unread, ...written.unread], lacksBrushes };
+  let palettes: Palette[] = [], lacksPalettes = false;
+  try {
+    palettes = await shelf?.stored() ?? [];
+  } catch (error) {
+    goesOn(error);
+    lacksPalettes = true;
+  }
+  const written = await writeBackup(found, { ...brushes, palettes }, options);
+  if (written.projects + written.brushes + written.palettes === 0) throw new FileProblem(NOTHING_TO_BACK_UP);
+  return { ...written, unread: [...unread, ...written.unread], lacksBrushes, lacksPalettes };
 }
 
 export interface RestoreChoice {
   projects: readonly BackupProject[];
   brushes: boolean;
+  palettes?: boolean;
 }
 
 export interface RestoredProject {
@@ -88,6 +100,8 @@ export interface Restored {
   /** How many brushes were added; null if they weren't to be. */
   brushes: number | null;
   brushesLeftOut: string[];
+  /** As many palettes as were added; null if they weren't to be, or why they couldn't be, for people. */
+  palettes: number | string | null;
   /** Why it ended before all was done. */
   ended: string | null;
   /** It was called off before all was done. */
@@ -95,11 +109,16 @@ export interface Restored {
 }
 
 export const countOf = (projects: number): string => `${projects} ${projects === 1 ? 'project' : 'projects'}`;
-export const brushesAdded = (n: number): string => `${n || 'No'} ${n === 1 ? 'brush' : 'brushes'} added to yours`;
+/** "2 brushes and 1 palette added to yours", of what was to be; empty if neither was. */
+export function ownAdded({ brushes, palettes }: Pick<Restored, 'brushes' | 'palettes'>): string {
+  const count = (n: number, one: string, several: string) => `${n || 'no'} ${n === 1 ? one : several}`;
+  const parts = [...(brushes === null ? [] : [count(brushes, 'brush', 'brushes')]), ...(typeof palettes === 'number' ? [count(palettes, 'palette', 'palettes')] : [])];
+  return parts.length ? `${parts.join(' and ').replace(/^n/, 'N')} added to yours` : '';
+}
 
 /** What came of it, in a line. */
-export function summaryOf({ wanted, projects: { length }, brushes }: Restored): string {
-  return wanted ? `${length < wanted ? `${length} of ` : ''}${countOf(wanted)} restored` : brushesAdded(brushes ?? 0);
+export function summaryOf({ wanted, projects: { length }, brushes, palettes }: Restored): string {
+  return wanted ? `${length < wanted ? `${length} of ` : ''}${countOf(wanted)} restored` : ownAdded({ brushes, palettes }) || 'Nothing was restored';
 }
 
 export interface RestoreOptions {
@@ -130,18 +149,18 @@ export async function roomInStorage(): Promise<number | null> {
 const ENDS_ALL: readonly string[] = [NOT_READ, NOT_STORED, TOO_OLD_BROWSER];
 
 /**
- * Adds what was chosen of a backup: the brushes first, then one project after
- * another, each checked like one that is opened and stored in one step. A
+ * Adds what was chosen of a backup: the brushes and the palettes first, then one
+ * project after another, each checked like one that is opened and stored in one step. A
  * project keeps its id and dates, unless there is one with that id here, which
  * it then comes in beside, as a copy, and its name, if none here has that.
  * Nothing that is here is changed. It never fails: what is done by the time it
  * has to end stays, and is told.
  */
 export async function restoreBackup(
-  backup: KetchupBackup, choice: RestoreChoice, { backend, library }: { backend: StorageBackend; library: BrushLibrary | undefined }, { signal, onStep, makeRoom }: RestoreOptions = {},
+  backup: KetchupBackup, choice: RestoreChoice, { backend, library, palettes: shelf }: { backend: StorageBackend; library: BrushLibrary | undefined; palettes?: PaletteShelf }, { signal, onStep, makeRoom }: RestoreOptions = {},
 ): Promise<Restored> {
   const { projects } = choice, all = sizeOfChoice(backup, choice) || 1;
-  const result: Restored = { wanted: projects.length, projects: [], failed: [], brushes: null, brushesLeftOut: [], ended: null, isCancelled: false };
+  const result: Restored = { wanted: projects.length, projects: [], failed: [], brushes: null, brushesLeftOut: [], palettes: null, ended: null, isCancelled: false };
   let done = 0;
   try {
     if (choice.brushes && library) {
@@ -163,6 +182,12 @@ export async function restoreBackup(
       }, () => size, makeRoom?.('your brushes', size));
       result.brushesLeftOut = [...new Set([...backup.leftOut, ...leftOut])];
       done = size;
+    }
+    if (choice.palettes && shelf) {
+      signal?.throwIfAborted();
+      await shelf.load();
+      const missing = missingPalettes(backup.palettes, shelf.list!);
+      result.palettes = await shelf.put(missing) ?? missing.length;
     }
     const names = (await backend.projects.list()).map(({ name }) => name);
     for (const [i, project] of projects.entries()) {

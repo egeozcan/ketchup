@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppToolbar } from '../src/components/app-toolbar.ts';
 import '../src/components/app-toolbar.ts';
 import { Mask } from '../src/engine/mask.ts';
+import { NO_SYMMETRY } from '../src/engine/symmetry.ts';
 import type { Layer, PixelLayer, ToolType } from '../src/types.ts';
 import { installStreams, makeLayer } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
@@ -249,6 +250,29 @@ describe('leaving Child Mode', () => {
     next.app._buildContextValue().setChildMode(true);
     next.app._buildContextValue().setChildMode(false);
     expect(next.app._state.activeLayerId).toBe('a');
+  });
+
+  it('has symmetry as it was set up before, after a reload too, but none that a record hasn\u2019t got', async () => {
+    const s = await stackEditor('a'), set = { ...NO_SYMMETRY, mode: 'kaleidoscope', slices: 8, angle: 15, centre: { x: 30, y: 40 } } as const, plain = { ...NO_SYMMETRY, mode: 'horizontal' };
+    s.ctx().setSymmetry(set);
+    s.ctx().setChildMode(true);
+    await s.save();
+    expect((await s.state()).symmetryBeforeChild).toEqual(set);
+    const next = await s.reload(), ctx = () => next.app._buildContextValue();
+    expect(next.app._state.symmetry).toEqual(plain);
+    ctx().setChildMode(false);
+    expect(next.app._state.symmetry).toEqual(set);
+    // Outside Child Mode there is none, nor in what an older build has stored since, or somebody damaged.
+    await next.save();
+    expect(await s.state()).not.toHaveProperty('symmetryBeforeChild');
+    ctx().setChildMode(true);
+    await next.save();
+    for (const [record, after] of [[undefined, plain], [{ mode: 'spiral', slices: 'many' }, NO_SYMMETRY]] as const) {
+      await s.backend.state.save({ ...await s.state(), symmetryBeforeChild: record });
+      const other = await s.reload();
+      other.app._buildContextValue().setChildMode(false);
+      expect(other.app._state.symmetry).toEqual(after);
+    }
   });
 
   it('keeps the active one where a child painted on that', async () => {

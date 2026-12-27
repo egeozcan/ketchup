@@ -60,22 +60,15 @@ const ROWS_AT_ONCE = 512;
 
 /**
  * A project of a picture: a page of its size with one layer, both named after
- * the file. It is refused before it is decoded if its header says that it is
- * larger than a page can be, as a small file can hold one of gigabytes.
+ * the file.
  */
 export async function readPictureFile(file: File, { signal, onStep }: Omit<ReadingOptions, 'ask'> = {}): Promise<ReadProject> {
   const slices = new Slices({ signal }), name = nameOfFile(file);
-  const checkSize = ({ width, height }: { width: number; height: number }) => {
-    if (Math.max(width, height) > MAX_DOCUMENT_SIDE) throw new FileProblem(pictureTooLarge(width, height));
-  };
-  const said = await pictureSize(file);
-  if (said) checkSize(said);
   onStep?.('Reading the picture', 0);
-  const { image, width, height, close } = await decoded(file);
+  const { image, width, height, close } = await decodePictureFile(file);
   const blobs = new HeldBlobs();
   let pixels: ImageData, thumbnail: Blob | null;
   try {
-    checkSize({ width, height });
     await slices.pause();
     pixels = new ImageData(width, height);
     const rows = makeLayerCanvas(width, Math.min(height, ROWS_AT_ONCE)), ctx = rows.getContext('2d', { willReadFrequently: true })!;
@@ -118,6 +111,27 @@ interface DecodedPicture {
   width: number;
   height: number;
   close: () => void;
+}
+
+/**
+ * A picture, to be closed once it isn't needed any more. It is refused before
+ * it is decoded if its header says that it is larger than a page can be, as a
+ * small file can hold one of gigabytes.
+ */
+export async function decodePictureFile(file: Blob): Promise<DecodedPicture> {
+  const checkSize = ({ width, height }: { width: number; height: number }) => {
+    if (Math.max(width, height) > MAX_DOCUMENT_SIDE) throw new FileProblem(pictureTooLarge(width, height));
+  };
+  const said = await pictureSize(file);
+  if (said) checkSize(said);
+  const picture = await decoded(file);
+  try {
+    checkSize(picture);
+  } catch (err) {
+    picture.close();
+    throw err;
+  }
+  return picture;
 }
 
 async function decoded(file: Blob): Promise<DecodedPicture> {

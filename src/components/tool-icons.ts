@@ -230,6 +230,20 @@ export const backupIcon = svg`
     <path d="M2 4h20v5H2zM4 9v11h16V9M10 13h4"/>
   </svg>`;
 
+/** A stack of discs: what the browser stores. */
+export const storageIcon = svg`
+  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <ellipse cx="12" cy="5" rx="8" ry="3"/>
+    <path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>
+  </svg>`;
+
+/** A painter's palette. */
+export const paletteIcon = svg`
+  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M12 3a9 9 0 1 0 0 18c1.4 0 2-1 1.7-2.2-.4-1.6.6-2.8 2.3-2.8h2c1.8 0 3-1.3 3-3.5C21 7 17 3 12 3z"/>
+    <circle cx="7.5" cy="12" r="0.75" fill="currentColor"/><circle cx="10" cy="7.75" r="0.75" fill="currentColor"/><circle cx="15" cy="8" r="0.75" fill="currentColor"/>
+  </svg>`;
+
 /** A play triangle with an arrow around it: how a drawing came about. */
 export const timeLapseIcon = svg`
   <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

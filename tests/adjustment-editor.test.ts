@@ -240,6 +240,39 @@ describe('on a phone', () => {
     expect([!!s.editor(), s.app.canvas.isTransformActive()]).toEqual([false, true]);
   });
 
+  it('is out of the way of a crop\u2019s handles for as long as that is set up, and says so to whoever asks for it', async () => {
+    const s = await mounted(['levels']), { canvas } = s.app, id = s.active().id;
+    s.app._buildContextValue().setTool('crop');
+    await s.settled();
+    expect(!!s.editor()).toBe(true);
+    canvas._cropRect = { x: 1, y: 1, w: 20, h: 10 };
+    await s.settled();
+    expect([s.editor(), canvas.style.getPropertyValue('--covered')]).toEqual([null, '0px']);
+    s.app._buildContextValue().editAdjustment(id);
+    await s.settled();
+    expect([s.editor(), s.app._notice]).toEqual([null, 'The settings show again once the crop is applied or cancelled.']);
+    canvas.cancelCrop();
+    await s.settled();
+    expect(!!s.editor()).toBe(true);
+  });
+
+  it('leaves the chip the whole side of the view where that is below it', async () => {
+    const s = await mounted(['levels']), { canvas } = s.app, chip = document.createElement('div');
+    // In a view of 200 × 150: as wide as it may be, and higher where that isn't much.
+    const narrow = () => chip.style.maxWidth === '';
+    Object.defineProperties(chip, { offsetWidth: { get: () => (narrow() ? 176 - canvas.covered : 176) }, offsetHeight: { get: () => (narrow() ? 60 : 30) } });
+    const find = canvas.shadowRoot.querySelector.bind(canvas.shadowRoot);
+    vi.spyOn(canvas.shadowRoot, 'querySelector').mockImplementation(((what: string) => (what === '.selection-chip' ? chip : find(what))) as any);
+    let end = 100;
+    canvas.coveredTo = () => end;
+    canvas.covered = 80;
+    expect(canvas._placeChip()).toEqual({ x: 12, y: 108, w: 176, h: 30 });
+    end = 110;
+    expect(canvas._placeChip()).toEqual({ x: 12, y: 78, w: 96, h: 60 });
+    canvas.covered = 0;
+    expect([canvas._placeChip(), chip.style.maxWidth]).toEqual([{ x: 12, y: 78, w: 176, h: 60 }, '']);
+  });
+
   it('is the box where the window is low, and stays open beside what is painted', async () => {
     const s = await mounted(['levels'], { mobile: true, low: true }), before = s.types();
     s.app._state = { ...s.app._state, activeTool: 'fill' };
@@ -466,6 +499,10 @@ describe('the fields', () => {
     expect(await s.key(' ')).toBe(true);
     expect(comparing()).toBe(true);
     button.dispatchEvent(new KeyboardEvent('keyup', { key: ' ' }));
+    expect(comparing()).toBe(false);
+    // Let go of while Cmd is down, of which a Mac doesn't tell.
+    await s.key(' ');
+    button.dispatchEvent(new KeyboardEvent('keyup', { key: 'Meta' }));
     expect(comparing()).toBe(false);
     await s.key('Enter');
     expect(comparing()).toBe(true);

@@ -2,7 +2,7 @@ import { render } from 'lit';
 import { describe, expect, it, vi } from 'vitest';
 import { AppToolbar } from '../src/components/app-toolbar.ts';
 import { ToolSettings } from '../src/components/tool-settings.ts';
-import { drawShapePreview, isShapeTool, SHAPE_TOOLS } from '../src/tools/shapes.ts';
+import { drawShapePreview, isShapeTool, regularEnd, SHAPE_TOOLS } from '../src/tools/shapes.ts';
 import type { ShapeType } from '../src/types.ts';
 import { makeState } from './helpers.ts';
 
@@ -109,4 +109,26 @@ describe('additional shape drawing', () => {
       expect(curves).toHaveBeenCalledTimes(shape === 'heart' ? 4 : 0);
     },
   );
+});
+
+describe('the end of a regular shape', () => {
+  const start = { x: 100, y: 100 };
+
+  it('is that of a square box by the longer way, whichever way it is drawn', () => {
+    for (const shape of SHAPE_TOOLS.filter(shape => shape !== 'line')) {
+      expect(regularEnd(shape, start, { x: 160, y: 120 }), shape).toEqual({ x: 160, y: 160 });
+      expect(regularEnd(shape, start, { x: 90, y: 40 }), shape).toEqual({ x: 40, y: 40 });
+      expect(regularEnd(shape, start, { x: 70, y: 110 }), shape).toEqual({ x: 70, y: 130 });
+    }
+  });
+
+  it('is where a line in steps of 15 degrees comes nearest to the pointer', () => {
+    for (const degrees of [0, 15, 45, 90, -120, 165]) {
+      const at = (off: number, r = 80) => ({ x: 100 + r * Math.cos((degrees + off) * Math.PI / 180), y: 100 + r * Math.sin((degrees + off) * Math.PI / 180) });
+      const end = regularEnd('line', start, at(6));
+      expect(Math.hypot(end.x - at(0).x, end.y - at(0).y)).toBeLessThan(0.6);
+      expect(Math.abs((end.x - start.x) * (at(0).y - start.y) - (end.y - start.y) * (at(0).x - start.x))).toBeLessThan(1e-6);
+    }
+    expect(regularEnd('line', start, start)).toEqual(start);
+  });
 });

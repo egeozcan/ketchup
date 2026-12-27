@@ -230,7 +230,7 @@ export class ImageMenu extends LitElement {
     return html`
       <button
         class="trigger ${this._open ? 'open' : ''}"
-        title="Image: resize, rotate or flip it (Shift+H flips it)"
+        title="Image: resize, rotate or flip it (Shift+H flips it, N only mirrors the view)"
         aria-label=${`Image, ${size}: resize, rotate or flip it`}
         aria-haspopup="menu"
         aria-expanded=${this._open ? 'true' : 'false'}
@@ -246,9 +246,9 @@ export class ImageMenu extends LitElement {
       ${this._open ? html`
         <div class="menu" role="menu" aria-label="Whole image" @keydown=${this._onMenuKeydown}>
           <div class="heading" aria-hidden="true">Whole image</div>
-          ${IMAGE_COMMANDS.map(({ id, label, shortcut, icon }) => html`
+          ${IMAGE_COMMANDS.map(({ id, label, shortcut, about, icon }) => html`
             ${id === 'rotate-left' || id === 'flip-horizontal' ? html`<div class="divider" role="separator"></div>` : ''}
-            <button class="item" role="menuitem" tabindex="-1" aria-keyshortcuts=${shortcut ?? nothing} @click=${(e: MouseEvent) => this._run(id, e.detail === 0)}
+            <button class="item" role="menuitem" tabindex="-1" title=${about ?? nothing} aria-keyshortcuts=${shortcut ?? nothing} @click=${(e: MouseEvent) => this._run(id, e.detail === 0)}
             >${icon}<span class="label">${label}</span>${shortcut ? html`<kbd aria-hidden="true">${shortcut}</kbd>` : ''}</button>
           `)}
         </div>

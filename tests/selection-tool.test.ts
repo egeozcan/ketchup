@@ -987,7 +987,7 @@ describe('the chip', () => {
     let taken = 0;
     s.canvas.addEventListener('edge-taken', e => { ({ taken } = (e as CustomEvent).detail); });
     // The view is 560 x 400, with the page from (40, 20) to (520, 380); a handle reaches 6 px, or a finger's 20.
-    const at = () => { s.c._placeChip(); return taken - 40; };
+    const at = () => { s.c._placeOnView(); return taken - 40; };
     s.app._isMobile = true;
     s.select(40, 30, 20, 20);
     expect(at()).toBe(12);
@@ -1018,17 +1018,17 @@ describe('the chip', () => {
     expect(at()).toBe(27);
     expect(chip.style.translate).toBe('0 -15px');
 
-    // The buttons of a crop take their room there, too, but on a phone they aren't where the notices are.
+    // The buttons of a crop take their room there, too, below the chip that says a colour is being picked, but on a phone they aren't where the notices are.
     vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockReturnValue(330);
     const buttons = document.createElement('div');
     buttons.className = 'crop-actions';
     chip.after(buttons);
-    expect(at()).toBe(30);
+    expect(at()).toBe(71);
     chip.remove();
     expect(at()).toBe(30);
     s.app._isMobile = true;
     s.app._state = { ...s.app._state };
-    s.c._placeChip();
+    s.c._placeOnView();
     expect(taken).toBe(0);
   });
 });

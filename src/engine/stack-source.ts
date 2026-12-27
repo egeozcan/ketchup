@@ -24,6 +24,8 @@ export interface LivePart {
    * beside its region. It is drawn at the document's own size only.
    */
   fresh?(): PixelRect[];
+  /** With that: it needn't have grown, as it was laid anew, so `region` is all of where it is now. */
+  relaid?: boolean;
   /** Whole pixels: the layer is read as if it had been moved by this. */
   offset?: Point;
   /** The layer is read as if it had gone by this matrix (document pixels); there is no `draw` then. */
@@ -64,8 +66,11 @@ function drawLive(ctx: CanvasRenderingContext2D, part: LivePart, rect: PixelRect
   ctx.save();
   ctx.translate(-rect.x, -rect.y);
   if (scale !== 1) ctx.scale(scale, scale);
-  part.draw(ctx, onDocument(rect, scale), scale);
-  ctx.restore();
+  try {
+    part.draw(ctx, onDocument(rect, scale), scale);
+  } finally {
+    ctx.restore();
+  }
 }
 
 /** A layer's pixels within `rect` of a picture at `scale`, of which `image` holds them as they are, with what is live. */

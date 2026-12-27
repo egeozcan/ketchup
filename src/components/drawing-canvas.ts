@@ -4,22 +4,32 @@ import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue, type TransformValues } from '../contexts/drawing-context.js';
 import {
   isPixelLayer, type GroupLayer, type HistoryEntry, type Layer, type LayerMask, type LayerSnapshot, type MaskChange, type PatchStep, type PixelLayer, type Point,
-  type SelectionChange, type ShapeType,
+  type SelectionChange, type ShapeType, type ToolType,
 } from '../types.js';
-import { isShapeTool } from '../tools/shapes.js';
-import { StampStrokeEngine } from '../engine/stamp-stroke.js';
+import { isShapeTool, regularEnd } from '../tools/shapes.js';
+import { StampStrokeEngine, type PathPoint, type StrokeOptions } from '../engine/stamp-stroke.js';
+import { freshSeed } from '../engine/rng.js';
+import { describeShape, type CleanShape } from '../engine/clean-shape.js';
 import { blendsInMemory, paintStroke } from '../engine/stroke-buffer-pool.js';
 import { stabilizerTimeConstant } from '../engine/stabilizer.js';
 import { symmetryTransforms, NO_SYMMETRY, type SymmetryTransform } from '../engine/symmetry.js';
-import { drawSymmetricShape, symmetricShapeBoxes, symmetricShapeRegion } from '../tools/symmetric-shapes.js';
-import { SymmetryOverlay, usesSymmetry } from './symmetry-overlay.js';
+import { guideOf, NO_GUIDES, type Guide, type Quad } from '../engine/guides.js';
+import { drawGuidedShape, drawSymmetricShape, guidedShapeBoxes, shapeRegion, symmetricShapeBoxes, type GuidedShape } from '../tools/symmetric-shapes.js';
+import { ColourPick, type ColourUse } from './colour-pick.js';
+import { drawLoupe, loupeBeside, loupePixels, LOUPE_HEIGHT, LOUPE_SIZE } from './loupe.js';
+import { GuideOverlay } from './guide-overlay.js';
+import { GuidePoints } from './guide-points.js';
+import { GuidedFigure, GuidedStroke, PlaneName, followsGuides } from './guide-following.js';
+import { SymmetryOverlay, usesSymmetry, type SymmetryView } from './symmetry-overlay.js';
 import { WORKING, type EdgeCommand } from './selection-commands.js';
 import { SelectionController, type SelectionPixels } from './selection-controller.js';
 import { SelectionAnts } from './selection-ants.js';
+import { HoldToSnap, Regularity } from './hold-to-snap.js';
 import type { BrushDescriptor, GroupBlendMode } from '../engine/types.js';
 import { tintAlphaMask, type AnyCanvas, type Ctx2D } from '../engine/canvas-pool.js';
 import { createThrottledScheduler } from '../utils/raf-throttle.js';
-import { normalizePointerPressure, pointerTilt, pointerTwist } from '../utils/pointer-pressure.js';
+import { copied, type LongWork } from '../utils/before-long-work.js';
+import { normalizePointerPressure, penOnPage } from '../utils/pointer-pressure.js';
 import { getDefaultDescriptor } from '../engine/brush-presets.js';
 import { Mask } from '../engine/mask.js';
 import { fromImageAt, greyCoverage, invert, transformSelection, translate, type PixelSource } from '../engine/mask-ops.js';
@@ -28,7 +38,7 @@ import { editedMask, maskBox, maskContent, patchMask, sameMask, transformLayerMa
 import { MaskSurface, takeMask } from '../engine/mask-surface.js';
 import { histogramOf, type Histogram } from '../engine/histogram.js';
 import { flatLayers, insideOf, isShown, itemOf, layersBelow, lookOf, numberOf, paintPlace } from '../engine/layer-tree.js';
-import { remakeLayers, restoreStack, withProps } from '../utils/layer-ops.js';
+import { pixelsBroughtBack, remakeLayers, restoreStack, withProps } from '../utils/layer-ops.js';
 import { goingWith, movedLive, prepareMove, shiftLayers } from '../utils/move-layers.js';
 import { contentBox } from '../utils/content-box.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
@@ -42,28 +52,41 @@ import type { SelectMode } from '../tools/selection-options.js';
 import { flattenedPixels } from '../tools/wand.js';
 import { whatHidesLayer, whatHidesPaint, type PaintedPatch } from '../tools/unseen-paint.js';
 import { planSymmetricFill } from '../tools/symmetric-fill.js';
-import { drawCropOverlay, hitTestCropHandle, parseAspectRatio, constrainCropToRatio, type CropRect, type CropHandle } from '../tools/crop.js';
+import { cropGrips, drawCropOverlay, hitTestCropHandle, parseAspectRatio, constrainCropToRatio, type CropRect, type CropHandle } from '../tools/crop.js';
 import { drawText, isBlankText, measureTextBlock, buildFontString, textBounds, textLineBoxes, LINE_HEIGHT } from '../tools/text.js';
 import { TransformManager } from '../transform/transform-manager.js';
 import { MaskCompanion, Together } from '../transform/companions.js';
+import { HANDLE_SIDES, resizeCursor } from '../transform/transform-handles.js';
 import { HANDLE_CONFIG_TOUCH, clickSlop, keepsFloat, type TransformModifiers, type TransformRect } from '../transform/transform-types.js';
 import { detectContentBounds } from '../transform/transform-math.js';
 import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
-import { createLayerCanvas, freeCanvas, loadImage } from '../utils/canvas-helpers.js';
+import { contextOf, createLayerCanvas, freeCanvas, loadImage } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
 import { historyByteBudget, historyCost, historyThatFits } from '../utils/history-size.js';
+import { hexOf } from '../utils/colour.js';
+import { isForFocused } from '../utils/focus-origin.js';
+import { heardOfFollowing, heardOfSnapping } from '../utils/gesture-settings.js';
 import { isUnseenStep } from '../utils/unseen-step.js';
 import { focusEditor } from '../utils/focus-editor.js';
 import { HeldPointers } from '../utils/held-pointers.js';
 import { takeDismissingPress } from '../utils/dismissing-press.js';
 import { allocateLayerCanvas, transformPoint, untransformPoint, type DocumentTransform } from '../utils/document-transform.js';
+import { guideChange, transformGuides } from '../utils/document-guides.js';
 import { symmetryChange, transformSymmetry } from '../utils/document-symmetry.js';
 import { exportFileBaseName } from '../utils/export-image.js';
 import { UNREADABLE_PICTURE } from '../files/file-problem.js';
 import { nameOfFile } from '../files/open-file.js';
 import { OPAQUE_VIEW, sizeViewCanvas, viewBackingSize, viewCanvasSize } from '../utils/view-canvas.js';
+import {
+  applyView, asUpright, isSquare, isUpright, laidAt, middleShown, mirrorAbout, offPixels, onPixels, pageBox, placed, sameView, shownShare, stepOf, toDocument,
+  toView, turnAbout, uprightView, viewLinear, visibleRect, zoomAbout, type View, type WholeView,
+} from '../utils/view.js';
+import { DragTurn, FingerTurn, nextStep, viewText } from '../utils/view-turning.js';
 import { MAX_ZOOM, fitZoom, minZoom } from '../utils/zoom.js';
+import { beginParts, TurnedFrames, type Frame, type UnderWay } from './turned-frames.js';
+import { TURN_CURSOR, viewCommandForKey, type ViewCommand } from './view-commands.js';
 import './resize-dialog.js';
+import './view-badge.js';
 import type { ResizeDialog } from './resize-dialog.js';
 
 /**
@@ -135,6 +158,18 @@ interface Move {
   shown: Point;
 }
 
+/** What a brush stroke was begun with: with that and the same samples it is the same again. */
+interface StrokeStart {
+  brush: BrushDescriptor;
+  color: string;
+  eraser: boolean;
+  options: StrokeOptions;
+}
+
+/** The colours a stroke has painted, if it has. */
+const coloursOf = ({ brush, color, eraser, options }: StrokeStart): string[] =>
+  (eraser || brush.blendMode === 'clear' ? [] : [color, ...(brush.color.fgBg > 0 && options.secondaryColor ? [options.secondaryColor] : [])]);
+
 /** How bright a colour picked is, as the grey that a mask takes it for. */
 function greyOf(r: number, g: number, b: number): string {
   const [grey] = greyCoverage({ data: new Uint8ClampedArray([r, g, b, 255]) } as ImageData);
@@ -147,8 +182,6 @@ const oppositeGrey = (grey: string) => {
   return hexOf(opposite, opposite, opposite);
 };
 
-const hexOf = (...rgb: [number, number, number]) => `#${rgb.map(v => v.toString(16).padStart(2, '0')).join('')}`;
-
 /** A layer's name as the chip has room for it. */
 const inShort = (name: string) => (name.length > 24 ? `${name.slice(0, 23).trimEnd()}\u2026` : name);
 
@@ -160,6 +193,8 @@ const NO_PIXELS_TO_PAINT = 'Choose a layer to paint on';
 /** The name of a layer that something pasted comes on. */
 const PASTED = 'Pasted Image';
 const EMPTY_AREA = 'The selected area of this layer is empty';
+/** How much of a stamp shows at the pointer. */
+const STAMP_CURSOR_ALPHA = 0.55;
 const ONLY_SELECTED = 'Only the selected area can be painted';
 const HIDDEN_ALREADY = 'The mask hides all of this already';
 const NOTHING_ON_MASK = 'There is nothing on this mask to move';
@@ -180,11 +215,33 @@ const FULL_LOOK_PIXELS = 1 << 22;
 /** How large a picture a histogram is counted from. */
 const HISTOGRAM_SIDE = 256;
 
+/** The lowest zoom while the guides' points are edited, which can lie many pages off. */
+const POINTS_MIN_ZOOM = 0.02;
+
 /** How much shows of the part of a shape, text or stamp that the selection will cut off. */
 const CUT_OFF_ALPHA = 0.25;
 
-/** The part of the document round a pixel that the loupe shows. */
-const LOUPE_PIXELS = 11;
+/** For how long the chip offers a snapped stroke as it was drawn the first time, when it says what that was, in ms. */
+const FIRST_TOLD_MS = 10_000;
+
+/** What is said while a stroke is laid that takes long, and how much work it counts as then: more than any there is no sign for. */
+const DRAWING = 'Drawing\u2026', LONG = Number.MAX_SAFE_INTEGER;
+
+/** A shape that is dragged, as it is drawn: from where it began to `end`, or, on a plane of the guides, between four corners. */
+interface DrawnShape {
+  tool: ShapeType;
+  end: Point;
+  quad: Quad | null;
+}
+
+/** Where the dabs of a stroke have been laid, for each of those who redo only that. */
+type Stamps = Record<'display' | 'merged' | 'picture', PixelRect[]>;
+type StrokePreview = NonNullable<ReturnType<StampStrokeEngine['getStrokePreview']>>;
+const noStamps = (): Stamps => ({ display: [], merged: [], picture: [] });
+/** So many boxes are kept for one who doesn't ask; more become one. */
+const MAX_STAMPED = 64;
+
+const NOWHERE: PixelRect = { x: 0, y: 0, w: 0, h: 0 };
 
 /** One box round all of a region. */
 const around = (region: PixelRect | PixelRect[]): PixelRect => (Array.isArray(region) ? region.reduce(unionRect) : region);
@@ -195,11 +252,31 @@ function roundOut({ x, y, w, h }: PixelRect): PixelRect {
   return { x: left, y: top, w: Math.ceil(x + w) - left, h: Math.ceil(y + h) - top };
 }
 
+/** The box around `rect` as a transform has it lie. */
+function boxUnder({ a, b, c, d, e, f }: Pick<DOMMatrix, 'a' | 'b' | 'c' | 'd' | 'e' | 'f'>, { x, y, w, h }: PixelRect): PixelRect {
+  return {
+    x: x * a + y * c + e + Math.min(0, w * a) + Math.min(0, h * c),
+    y: x * b + y * d + f + Math.min(0, w * b) + Math.min(0, h * d),
+    w: w * Math.abs(a) + h * Math.abs(c),
+    h: w * Math.abs(b) + h * Math.abs(d),
+  };
+}
+
+/** How many of its bitmap's pixels a view canvas under the view's transform has to a document pixel. */
+function scaleOf(ctx: CanvasRenderingContext2D): number {
+  const { a, b } = ctx.getTransform();
+  return Math.hypot(a, b);
+}
+
 /** Runs `task` when the browser has nothing better to do. (Safari has no such call.) */
 const whenIdle = (task: () => void) => {
   if (typeof requestIdleCallback === 'function') requestIdleCallback(task, { timeout: 500 });
   else setTimeout(task, 50);
 };
+
+/** Whether a press is the second of a double click that began with one that ended so. */
+const repeats = (ended: { time: number; x: number; y: number } | null, e: PointerEvent): boolean =>
+  ended !== null && e.timeStamp - ended.time < 400 && Math.hypot(e.clientX - ended.x, e.clientY - ended.y) < 6;
 
 /** A pointer release at (clientX, clientY), standing in for one that was missed. */
 function releasedAt(e: PointerEvent, clientX: number, clientY: number): PointerEvent {
@@ -221,13 +298,21 @@ function coalescedSamples(e: PointerEvent): PointerEvent[] {
 /** A press that has to wait for a selection still being worked out, with all that came of it so far, to be played back then. */
 interface HeldPress {
   pointerId: number;
-  events: { type: 'down' | 'move' | 'up'; event: PointerEvent; zoom: number; panX: number; panY: number }[];
+  events: { type: 'down' | 'move' | 'up'; event: PointerEvent; view: View }[];
   /** The tool, colours and settings it was made with. */
   context: DrawingContextValue;
   /** The document as a whole hasn't been changed since as long as this is its epoch. */
   epoch: number;
   /** It turned into a pinch, or was called off. */
   dropped: boolean;
+  /** What has been typed since for the text box it will open, once that is complete. */
+  typed?: Typed;
+}
+
+/** The text of a text box, and what is selected in it. */
+interface Typed {
+  text: string;
+  caret: [number, number];
 }
 
 @customElement('drawing-canvas')
@@ -251,6 +336,20 @@ export class DrawingCanvas extends LitElement {
       cursor: crosshair;
     }
 
+    /* The guides' lines, at the display's resolution. */
+    #guides {
+      position: absolute;
+      top: 0;
+      left: 0;
+      transform-origin: 0 0;
+      pointer-events: none;
+    }
+
+    /* A shape under way is on the canvas above theirs, but lies below them as it will on its layer. */
+    :host(.shaping) #guides {
+      z-index: 1;
+    }
+
     /* A bitmap pixel for each CSS pixel, so that the dashes are that wide on any screen. */
     #ants {
       position: absolute;
@@ -258,6 +357,15 @@ export class DrawingCanvas extends LitElement {
       left: 0;
       transform-origin: 0 0;
       image-rendering: pixelated;
+      pointer-events: none;
+    }
+
+    /* Of a colour that is picked while something else is under way, which stays as it is. */
+    #loupe {
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 2;
       pointer-events: none;
     }
 
@@ -287,9 +395,21 @@ export class DrawingCanvas extends LitElement {
       padding-right: 0.625rem;
     }
 
+    /* What it says breaks before a button's label does. */
     .selection-chip .buttons {
       display: flex;
+      flex: none;
       align-self: stretch;
+      max-width: calc(100% - 4.5rem);
+    }
+
+    .selection-chip .swatch {
+      flex: none;
+      width: 1.125rem;
+      height: 1.125rem;
+      border-radius: 0.1875rem;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3);
+      forced-color-adjust: none;
     }
 
     .selection-chip .mark {
@@ -357,6 +477,7 @@ export class DrawingCanvas extends LitElement {
 
     .selection-chip.top.long .buttons {
       grid-column: 1 / -1;
+      max-width: none;
       min-height: 40px;
       border-top: 1px solid #555;
     }
@@ -373,6 +494,38 @@ export class DrawingCanvas extends LitElement {
 
     :host(.pressed) .selection-chip {
       opacity: 0.35;
+      pointer-events: none;
+    }
+
+    /* This is said to whoever holds it. */
+    :host(.pressed) .selection-chip.held {
+      opacity: 1;
+    }
+
+    .selection-chip > .text:first-child {
+      padding-left: 0.125rem;
+    }
+
+    .selection-chip.top.long > .text:first-child {
+      grid-column: 1 / -1;
+      padding-left: 0.75rem;
+    }
+
+    /* On a phone the chip and the notices are at the top. */
+    view-badge {
+      position: absolute;
+      left: 12px;
+      top: 12px;
+      z-index: 1;
+    }
+
+    view-badge.bottom {
+      top: auto;
+      bottom: 12px;
+    }
+
+    /* (It says the angle meanwhile, so it doesn't fade.) */
+    :host(.pressed) view-badge {
       pointer-events: none;
     }
 
@@ -440,6 +593,8 @@ export class DrawingCanvas extends LitElement {
 
   /** How far the editor of an adjustment reaches over the view from its right edge, in CSS pixels. What the canvas shows besides the drawing keeps clear of it. */
   @property({ attribute: false }) covered = 0;
+  /** How far down that reaches, just now. */
+  @property({ attribute: false }) coveredTo: () => number = () => 0;
 
   private get ctx(): DrawingContextValue {
     return this._ctx.value!;
@@ -457,23 +612,39 @@ export class DrawingCanvas extends LitElement {
   private _lastPoint: Point | null = null;
   private _startPoint: Point | null = null;
 
+  // --- The view ---
+  /** How the drawing is looked at. A value: another view is another object. */
+  private _view = uprightView(1, 0, 0);
+  private get _zoom() { return this._view.zoom; }
+  private set _zoom(zoom: number) { this._view = { ...this._view, zoom }; }
+  private get _panX() { return this._view.panX; }
+  private set _panX(panX: number) { this._view = { ...this._view, panX }; }
+  private get _panY() { return this._view.panY; }
+  private set _panY(panY: number) { this._view = { ...this._view, panY }; }
+  /** The view that was last put on whole pixels, and what that took off its pan. */
+  private _rest: WholeView = { view: this._view, dx: 0, dy: 0 };
+
   // --- Pan state ---
-  private _panX = 0;
-  private _panY = 0;
   private _panning = false;
   private _panStartX = 0;
   private _panStartY = 0;
   private _panStartOffsetX = 0;
   private _panStartOffsetY = 0;
   private _panPointerId = -1;
-  /** The pan `_resizeToFit` last set, and what rounding took off it. */
-  private _resizePan = { x: NaN, y: NaN, dx: 0, dy: 0 };
+
+  // --- Turning the view by a gesture ---
+  /** The drag about the middle of the view that turns it. */
+  private _dragTurn: { drag: DragTurn; pointerId: number } | null = null;
+  /** What two fingers have turned; null where they don't. */
+  private _fingerTurn: FingerTurn | null = null;
+  /** The gesture under way has turned the view, which goes on whole pixels again at its end. */
+  private _turnsView = false;
+  /** Space is down, so that a press pans, or with Shift turns the view, whatever the tool. */
+  private _spaceHeld = false;
 
   // --- Move tool state ---
   private _move: Move | null = null;
 
-  // --- Zoom state ---
-  private _zoom = 1;
   private static readonly ZOOM_STEP = 1.1;
 
   // --- Multi-touch state ---
@@ -514,27 +685,61 @@ export class DrawingCanvas extends LitElement {
   private _strokeSymmetry: SymmetryTransform[] = [];
   /** Gives what follows a stroke's way for the drawing's recording, or null; none without a recorder. */
   newTrace: (() => StrokeTrace | null) | null = null;
+  /** Has a sign painted before what takes long; without it that is done at once. */
+  longWork: LongWork | null = null;
   /** That of the stroke under way, and the way it took, until its step is recorded. */
   private _trace: StrokeTrace | null = null;
   private _strokePath: StrokePath | null = null;
   /** What the stroke or shape under way is limited by, as it was selected when it began. */
   private _strokeLimit: MaskLimit | null = null;
-  /** Where a shape being drawn has got to, to draw its preview again when the view moves. */
-  private _shapeEnd: Point | null = null;
+  /** How the brush stroke under way was begun. */
+  private _stroke: StrokeStart | null = null;
+  /** That it snaps to a figure if it is held at its end; null where it doesn't. */
+  private _hold: HoldToSnap | null = null;
+  /** What the chip says of the figure that is held. */
+  private _heldText: string | null = null;
+  /** Whether a figure or a shape under way is to be regular. */
+  private _regular = new Regularity(() => {
+    if (!this._drawing) return;
+    this._hold?.update();
+    const { activeTool } = this.ctx.state;
+    if (this._shapeTo && isShapeTool(activeTool)) this._renderShapePreview(activeTool, this._shapeTo);
+  });
+  /** That the brush stroke, or the shape, under way follows the guides, as they were when it began; null where it doesn't. */
+  private _guided: GuidedStroke | null = null;
+  private _guidedFigure: GuidedFigure | null = null;
+  /** What the chip says of the plane that the shape lies on. */
+  private _planeName = new PlaneName(() => this.requestUpdate(), (text, before) => this._sayStatus(text, before));
+  /** Where the pointer has got to with a shape being drawn, and what is drawn of it. */
+  private _shapeTo: Point | null = null;
+  private _shapeDrawn: DrawnShape | null = null;
   private _symmetryOverlay = new SymmetryOverlay({
     settings: () => this._ctx.value?.state?.symmetry,
-    view: () => ({
-      zoom: this._zoom, panX: this._panX, panY: this._panY, width: this._vw, height: this._vh,
-      docWidth: this._docWidth, docHeight: this._docHeight,
-    }),
-    available: () => {
-      const tool = this._ctx.value?.state?.activeTool;
-      return !!tool && usesSymmetry(tool) && !this._transformManager && !this._cropRect && !this._altSampling;
-    },
-    movable: () => !this.ctx.state.childMode,
+    view: () => this._pageInView,
+    available: () => this._linesAvailable,
+    movable: () => !this.ctx.state.childMode && !this._guidePoints.editing,
     setCentre: (centre) => this.ctx.setSymmetry?.({ centre }),
     changed: () => { this._renderPreview(); this.requestUpdate(); },
   });
+  private _guideOverlay = new GuideOverlay({
+    canvas: () => this.renderRoot?.querySelector<HTMLCanvasElement>('#guides') ?? null,
+    guide: () => (this.isConnected && this._showsGuides ? this._guidePoints.dragged ?? this._guide : null),
+    view: () => this._pageInView,
+    density: () => this._density,
+    available: () => this._linesAvailable,
+    beyond: () => this._guidePoints.editing,
+  });
+  private _guidePoints = new GuidePoints({
+    settings: () => this.ctx.state.guides,
+    view: () => this._pageInView,
+    right: () => this._vw - this.covered,
+    taken: () => [this._actionsBox].filter(box => box !== null),
+    set: change => this.ctx.setGuides(change),
+    changed: () => { this._renderPreview(); this._guideOverlay.update(); this.requestUpdate(); },
+    ended: () => this._guidePointsEnded(),
+  });
+  /** The view as it was before the points were edited, which it is again after that, and the tool then in use. */
+  private _beforeGuidePoints: { view: View; width: number; height: number; tool: ToolType } | null = null;
   /** The view the guides and the selection's handles on the preview canvas were drawn for (_overlayKey); '' when none are. */
   private _guidesKey = '';
   private _selectionTool = new SelectionController({
@@ -543,7 +748,7 @@ export class DrawingCanvas extends LitElement {
     mode: () => this.ctx.state.selectMode,
     selection: () => this._shownSelection,
     view: () => ({
-      zoom: this._zoom, panX: this._panX, panY: this._panY, width: this._vw, height: this._vh,
+      ...this._view, width: this._vw, height: this._vh,
       docWidth: this._docWidth, docHeight: this._docHeight,
     }),
     layer: () => {
@@ -567,11 +772,34 @@ export class DrawingCanvas extends LitElement {
     canvas: () => this.renderRoot?.querySelector<HTMLCanvasElement>('#ants') ?? null,
     mask: () => !this.isConnected || this._floatHidesSelection ? null : this._selectionTool.outlined,
     view: () => {
-      const { x, y } = this._selectionTool.outlineOffset;
-      return { zoom: this._zoom, panX: this._panX + x * this._zoom, panY: this._panY + y * this._zoom, width: this._vw, height: this._vh };
+      const { x, y } = toView(this._view, this._selectionTool.outlineOffset);
+      return { ...this._view, panX: x, panY: y, width: this._vw, height: this._vh };
     },
     marching: () => !this._drawing && !this._move && this._ctx.value?.imageEditable !== false,
     shaded: () => this._shadesSelection,
+  });
+  private _pick = new ColourPick({
+    view: () => this._pageInView,
+    colourAt: p => this._sampleColor(p.x, p.y),
+    show: loupe => this._showLoupe(loupe),
+    centreOn: p => this.centreOn(p),
+    taken: (of, colour) => {
+      const name = this._pickFor(of);
+      if (of === 'fill') this.ctx.setFillColor(colour);
+      else this.ctx.setStrokeColor(colour);
+      this._selectionTool.say(`${name[0].toUpperCase()}${name.slice(1)}: ${colour}`, { swatch: colour });
+      // The keyboard goes back to where it was.
+      if (!this.focusText()) focusEditor(this);
+    },
+    tell: text => this.announce(text),
+    changed: () => {
+      if (!this.mainCanvas || !this._ctx.value) return;
+      const text = this._pickText;
+      this.announce(text ? `${text}. Or go there with the arrow keys and press Enter` : '');
+      if (!this.isGestureActive()) this._showCursor();
+      this._renderPreview();
+      this.requestUpdate();
+    },
   });
   private _shadesSelection = false;
   private _heldPointers = new HeldPointers();
@@ -627,9 +855,13 @@ export class DrawingCanvas extends LitElement {
   private _lastPointerScreenX = 0;
   private _lastPointerScreenY = 0;
   private _pointerOnCanvas = false;
+  /** The ring of the brush, or the stamp under the pointer, may be on the preview canvas. */
+  private _cursorDrawn = false;
 
   /** When and where ✓/✗ last ended a float, to ignore the second press of a double-click. */
   private _floatButtonEnd: { time: number; x: number; y: number } | null = null;
+  /** Likewise of the press that picked a colour. */
+  private _pickEnd: { time: number; x: number; y: number } | null = null;
   /**
    * A touch on a tool that acts on a tap (stamp, fill, eyedropper, a new text
    * box), held until the finger lifts: a second finger first makes it a
@@ -651,8 +883,12 @@ export class DrawingCanvas extends LitElement {
   private _replayingTap = false;
   /** The press still down that waits for what is being selected; those let go of wait too, in line with the commands (`whenSettled`). */
   private _heldPress: HeldPress | null = null;
-  /** A press that waited is being played back now. */
+  /** A press that waited is being played back now, */
   private _playingBack = false;
+  /** with this for the text box it opens. */
+  private _playedText: Typed | null = null;
+  /** The press that waits whose text box what is typed now is for: the text field takes it already. */
+  private _typingFor: HeldPress | null = null;
   /** Shift, Ctrl (or Cmd) and Alt as last seen held: the select tool's cursor goes by them. */
   private _modifiers: TransformModifiers = { shift: false, ctrl: false, alt: false };
 
@@ -677,7 +913,10 @@ export class DrawingCanvas extends LitElement {
   }
 
   private set _cropRect(rect: CropRect | null) {
+    const was = this._cropRectValue;
     this._cropRectValue = rect;
+    // Heard by drawing-app: what lies over the canvas would cover its handles.
+    if (!was !== !rect) this.dispatchEvent(new CustomEvent('crop-set', { detail: rect !== null }));
     this._updateCropActions();
   }
 
@@ -708,7 +947,7 @@ export class DrawingCanvas extends LitElement {
   private _textCursorVisible = false;
   private _textCursorInterval = 0;
   /** Typed text of which nothing could land, all of it outside the selection, while another tool is in use: Text brings it back as it was. */
-  private _textAway: { text: string; position: Point; caret: [number, number] } | null = null;
+  private _textAway: Typed & { position: Point } | null = null;
   /** The text (`_textKey`) a commit found nothing of in the selection, though a box round a line of it reaches in. */
   private _textMissed = '';
   /** What the chip says lies where nothing is selected, or waits for the text tool; see `UNPLACED`. */
@@ -727,7 +966,7 @@ export class DrawingCanvas extends LitElement {
   public getWidth() { return this._docWidth; }
   public getHeight() { return this._docHeight; }
   public invalidateSamplingBuffer() { this._samplingDirty = true; }
-  private _fill: { plan: ReturnType<typeof planSymmetricFill>; target: Target } | null = null;
+  private _fill: { plan: ReturnType<typeof planSymmetricFill>; target: Target; colour: string } | null = null;
   private _fillTimer?: ReturnType<typeof setTimeout>;
   get fillPending() { return this._fill !== null; }
 
@@ -754,11 +993,18 @@ export class DrawingCanvas extends LitElement {
         if (step.done) {
           this._fill = null;
           if (step.value.length) {
-            for (const patch of step.value) job.target.ctx.putImageData(patch.after, patch.x, patch.y);
-            this._takeDrawn(job.target, step.value.map(({ x, y, after }) => ({ x, y, w: after.width, h: after.height })));
+            const put = (side: 'before' | 'after') => { for (const patch of step.value) job.target.ctx.putImageData(patch[side], patch.x, patch.y); };
+            put('after');
+            try {
+              this._takeDrawn(job.target, step.value.map(({ x, y, after }) => ({ x, y, w: after.width, h: after.height })));
+            } catch (err) {
+              put('before');
+              this._maskSurface?.restored();
+              throw err;
+            }
             this._pushPatches(job.target, step.value);
             this.composite();
-            this._sayIfUnseen(job.target);
+            this._hasPainted(job.target, job.colour);
           } else {
             this.dispatchEvent(new Event('fill-pending-change', { bubbles: true, composed: true }));
           }
@@ -769,7 +1015,8 @@ export class DrawingCanvas extends LitElement {
     } catch (error) {
       this._fill = null;
       this.dispatchEvent(new Event('fill-pending-change', { bubbles: true, composed: true }));
-      throw error;
+      if (!(error instanceof RangeError)) throw error;
+      this._noMemory(error);
     }
   }
 
@@ -812,10 +1059,10 @@ export class DrawingCanvas extends LitElement {
 
   /**
    * While text is being edited, puts the keyboard back in it (a click on a
-   * font control took it away). Returns whether text is being edited.
+   * font control took it away), or typed ahead. Returns whether it is.
    */
   focusText(): boolean {
-    if (!this._textEditing || !this._textAreaEl) return false;
+    if ((!this._textEditing && !this._typingFor) || !this._textAreaEl) return false;
     this._textAreaEl.focus({ preventScroll: true });
     return true;
   }
@@ -824,6 +1071,9 @@ export class DrawingCanvas extends LitElement {
   isTextEditing(): boolean {
     return this._textEditing;
   }
+
+  /** Whether what is typed is for a text box that is still to open. */
+  get isTypingAhead(): boolean { return this._typingFor !== null; }
 
   /** Puts text still being typed onto its layer (before an export, say). */
   commitPendingText() {
@@ -848,8 +1098,7 @@ export class DrawingCanvas extends LitElement {
   /** Typed text that is not on a layer yet, for `restoreText`; null if there is none. */
   public unplacedText(): DrawingCanvas['_textAway'] {
     if (!this.hasPendingText()) return this._textAway;
-    const { value: text, selectionStart, selectionEnd } = this._textAreaEl!;
-    return { text, position: this._textPosition, caret: [selectionStart, selectionEnd] };
+    return { ...this._typed(), position: this._textPosition };
   }
 
   /** Has such text wait for its place again, open if the text tool is in use, in the document it was typed on. */
@@ -903,7 +1152,11 @@ export class DrawingCanvas extends LitElement {
       return;
     }
     const target = this._targetToChange();
-    if (!target) return;
+    if (target) this._orPutBack(() => this._liftAll(target, after));
+  }
+
+  /** Has all there is on a layer float, or on its mask, or, where there is nothing on it, what goes along with it transformed. */
+  private _liftAll(target: Target, after: 'end' | 'stay') {
     const { ctx, mask, layer } = target;
     const { width, height } = ctx.canvas;
     let image: ImageData, rect: PixelRect;
@@ -1002,12 +1255,13 @@ export class DrawingCanvas extends LitElement {
     along?: (float: TransformManager) => void,
   ) {
     this._putTextAway();
+    this._selectionTool.dropOffer();
     this._transformContentMode = mode;
     this._floatSelection = selection;
     this._floatCommitCache = null;
     try {
       this._transformManager = new TransformManager(
-        image, rect, this.previewCanvas, this._zoom, { x: this._panX, y: this._panY },
+        image, rect, this.previewCanvas, this._view,
         { touch: this._selectionTool.touchHandles, handles: this._ctx.value?.state.activeTool !== 'move', underlay: this._drawFloatCutOff, covered: () => this.covered },
       );
       along?.(this._transformManager);
@@ -1068,7 +1322,7 @@ export class DrawingCanvas extends LitElement {
     if (!limit || !edited || !isShown(this.ctx.state.layers, edited.layer.id)) return;
     ctx.save();
     ctx.globalAlpha = CUT_OFF_ALPHA * (edited.mask ? 1 : edited.layer.opacity);
-    tm.renderTransformed(ctx);
+    this._ifRoom(() => tm.renderTransformed(ctx));
     ctx.restore();
     limit.erase(ctx);
   };
@@ -1107,10 +1361,14 @@ export class DrawingCanvas extends LitElement {
   private _liftSelection(): boolean {
     const selection = this._shownSelection, target = selection && this._targetToChange();
     if (!selection || !target) return false;
-    const image = this._takeSelected(target.ctx, selection);
+    const image = this._orPutBack(() => this._takeSelected(target.ctx, selection));
     if (!image || !this._captureBeforeLift()) return false;
-    removePixels(target.ctx, selection);
-    this._takeDrawn(target, [selection.bounds!]);
+    const isTaken = this._orPutBack(() => {
+      removePixels(target.ctx, selection);
+      this._takeDrawn(target, [selection.bounds!]);
+      return true;
+    });
+    if (!isTaken) return false;
     // With everything selected it is the layer that is lifted, and not a part of it.
     this._startFloat(image, selection.bounds!, 'lifted', 'follow', selection.everything ? this._takeMaskAlong(target) : undefined);
     return this._transformManager !== null;
@@ -1152,6 +1410,7 @@ export class DrawingCanvas extends LitElement {
    * it, nothing is done but to say so, and it goes on.
    */
   commitTransform({ deselect = false } = {}): void {
+    this.longWork?.runWaiting();
     const tm = this._transformManager;
     if (!tm) return;
     let live: LiveContent | null, done: { entry: HistoryEntry | null; cached?: boolean; missed?: boolean } | null;
@@ -1178,7 +1437,8 @@ export class DrawingCanvas extends LitElement {
       this._beforeDrawCanvas = null;
       this._endFloat();
       if (entry) this._pushHistoryEntry(entry);
-      if (live && entry && entry.type !== 'selection') this._stackView.settleAll(live, true);
+      // (What was stored before is on its layer as it was drawn there, not as the picture has it.)
+      if (live && entry && entry.type !== 'selection' && !done.cached) this._stackView.settleAll(live, true);
       this._clearPreview();
       this.composite();
       this._dispatchTransformChange();
@@ -1190,6 +1450,24 @@ export class DrawingCanvas extends LitElement {
     } finally {
       this._committingAsPreviewed = false;
     }
+  }
+
+  /** Commits it because somebody said so, by ✓, Enter or a press beside it, rather than on the way to something else. */
+  public acceptTransform(options?: { deselect: boolean }) {
+    this._soon('Transforming\u2026', () => this.commitTransform(options), this.unfinishedPixels);
+  }
+
+  /** How many pixels are gone through as what is being transformed is put down, as `finishWork` does. */
+  public get unfinishedPixels(): number {
+    if (this._together) return this._together.pixels({ x: 0, y: 0, w: this._docWidth, h: this._docHeight });
+    const region = this._float && !this._isFloatUnmoved() ? this._floatRegion() : null;
+    return region ? region.w * region.h : 0;
+  }
+
+  /** `LongWork.soon`, where there is one. */
+  private _soon(label: string, work: () => void, size: number) {
+    if (this.longWork) void this.longWork.soon(label, work, size);
+    else work();
   }
 
   /** Commits the transform, or calls it off if there is no memory for that: what is done next wants it ended. */
@@ -1227,14 +1505,19 @@ export class DrawingCanvas extends LitElement {
       this._maskSurface!.sync(cached.mask.mask);
       layer.mask = cached.mask;
       entry = cached.entry;
+    } else if (cached) {
+      // Those very pixels too: another canvas needn't have smoothed them as
+      // this one would, and Redo or a reload would bring others back.
+      if (this._transformContentMode === 'lifted') this._restoreBeforeDraw(ctx);
+      ({ entry } = cached);
+      if (entry?.type === 'patch') ctx.putImageData(entry.after, entry.x, entry.y);
     } else {
-      const region = cached ? null : this._floatRegion();
+      const region = this._floatRegion();
       const before = region && this._readUnderFloat(ctx, region);
       try {
         this._layFloat(ctx.canvas);
         if (region) this._takeDrawn(target, [region]);
-        entry = cached ? cached.entry : this._floatCommitEntry(
-          target, region, before, region && ctx.getImageData(region.x, region.y, region.w, region.h));
+        entry = this._floatCommitEntry(target, region, before, region && ctx.getImageData(region.x, region.y, region.w, region.h));
       } catch (err) {
         this._takeFloatOff(target, region, before);
         throw err;
@@ -1498,6 +1781,13 @@ export class DrawingCanvas extends LitElement {
     if (why) this._selectionTool.say(why);
   }
 
+  /** Paint of these colours has just got onto a target. */
+  private _hasPainted(target: Pick<Target, 'layer' | 'mask'>, ...colours: string[]) {
+    this._sayIfUnseen(target);
+    // Heard by drawing-app on this element; not part of the host API.
+    if (!target.mask && !this.ctx.state.childMode && colours.length) this.dispatchEvent(new CustomEvent('painted', { detail: colours }));
+  }
+
   /**
    * The layers that are to be drawn one on the other, where that is all there
    * is to the picture (`flatLayers`); null where it takes the stack's view.
@@ -1564,7 +1854,7 @@ export class DrawingCanvas extends LitElement {
     const { layers } = this.ctx.state, { x, y, w, h } = visible;
     if (!w || !h) return;
     // Its own pixels, unless they are so many that it would take a while.
-    const scale = w * h <= FULL_LOOK_PIXELS ? 1 : Math.min(1, displayCtx.getTransform().a);
+    const scale = w * h <= FULL_LOOK_PIXELS ? 1 : Math.min(1, scaleOf(displayCtx));
     const key = [this._without, numberOf(layers), x, y, w, h, scale, ...layers.map(({ id }) => this.getLayerRevision(id))].join(' ');
     if (this._viewWithout?.key !== key) {
       this._freeViewWithout();
@@ -1632,40 +1922,17 @@ export class DrawingCanvas extends LitElement {
     this._compositeScheduler.cancel();
     this._compositeContentPending = false;
     const displayCtx = this.mainCanvas.getContext('2d', OPAQUE_VIEW)!;
-    const vw = this._vw;
     if (!this._transformManager && this._transformViewCanvas) {
       // Free the scratch canvas once the transform has ended.
       this._transformViewCanvas.width = this._transformViewCanvas.height = 0;
       this._transformViewCanvas = null;
     }
-    const vh = this._vh;
-
-    // Clear entire viewport with workspace background
-    displayCtx.fillStyle = '#3a3a3a';
-    displayCtx.fillRect(0, 0, vw, vh);
-
-    // Translate to document position
-    displayCtx.save();
-    displayCtx.translate(this._panX, this._panY);
-    displayCtx.scale(this._zoom, this._zoom);
-
-    const alone = this._without === null ? this._alone() : null, flat = alone ?? this._flat();
-    if (flat) this._compositeFlat(displayCtx, flat, contentChanged);
-    else this._compositeStack(displayCtx);
-    if (alone && this._paintsInColour) {
-      // Only its brightness will count, by the formula this blends with.
-      displayCtx.globalCompositeOperation = 'saturation';
-      displayCtx.fillStyle = '#808080';
-      displayCtx.fillRect(0, 0, this._docWidth, this._docHeight);
-      displayCtx.globalCompositeOperation = 'source-over';
-    }
-
-    // Document border
-    displayCtx.strokeStyle = 'rgba(0,0,0,0.3)';
-    displayCtx.lineWidth = 1;
-    displayCtx.strokeRect(-0.5, -0.5, this._docWidth + 1, this._docHeight + 1);
-
-    displayCtx.restore();
+    const isTurned = !isSquare(this._view);
+    if (!isTurned) this._turnedFrames.forget();
+    if (isTurned || isUpright(this._view)) this._freeSquare();
+    if (isTurned) this._paintTurned(displayCtx, contentChanged);
+    else if (isUpright(this._view)) this._paintView(displayCtx, { view: this._view, width: this._vw, height: this._vh }, contentChanged);
+    else this._paintSquare(displayCtx, contentChanged);
 
     this._syncOverlays();
     this.dispatchEvent(new CustomEvent('composited', {
@@ -1675,9 +1942,160 @@ export class DrawingCanvas extends LitElement {
     if (contentChanged) this.invalidateSamplingBuffer();
   }
 
+  /** On which a view at a quarter turn, or only mirrored, is painted upright; there only in such a view. */
+  private _squareCanvas: HTMLCanvasElement | null = null;
+
+  /**
+   * Paints a square view upright, by the very path of an upright one, and lays
+   * the picture on the display as the page lies, which only moves whole
+   * pixels. (Drawing layers at a quarter turn runs across the rows of each.)
+   */
+  private _paintSquare(displayCtx: CanvasRenderingContext2D, contentChanged: boolean) {
+    const { width, height } = displayCtx.canvas, { a, b, c, d } = viewLinear(this._view), across = a !== 0;
+    const canvas = this._squareCanvas ??= document.createElement('canvas'), w = across ? width : height, h = across ? height : width;
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    const painted = asUpright(this._view, this._vw, this._vh), ctx = canvas.getContext('2d', OPAQUE_VIEW);
+    if (!ctx) {
+      // Without memory for it, slowly.
+      this._freeSquare();
+      this._paintView(displayCtx, { view: this._view, width: this._vw, height: this._vh }, contentChanged);
+      return;
+    }
+    ctx.setTransform(w / painted.width, 0, 0, h / painted.height, 0, 0);
+    this._paintView(ctx, painted, contentChanged);
+    displayCtx.save();
+    displayCtx.setTransform(a, b, c, d, laidAt(a, c, w, h), laidAt(b, d, w, h));
+    displayCtx.imageSmoothingEnabled = false;
+    displayCtx.drawImage(canvas, 0, 0);
+    displayCtx.restore();
+  }
+
+  private _freeSquare() {
+    if (this._squareCanvas) this._squareCanvas.width = this._squareCanvas.height = 0;
+    this._squareCanvas = null;
+  }
+
+  /** What is being painted: the display's view, or the upright one that is laid on it turned; of a view at an angle maybe only what is within `clip`, in the bitmap's pixels. */
+  private _painted: { view: View; width: number; height: number; clip?: PixelRect } = { view: this._view, width: 0, height: 0 };
+
+  /** Paints a view of the drawing on a canvas of that size, in CSS pixels. */
+  private _paintView(displayCtx: CanvasRenderingContext2D, painted: DrawingCanvas['_painted'], contentChanged: boolean) {
+    this._painted = painted;
+    // Clear entire viewport with workspace background
+    displayCtx.fillStyle = '#3a3a3a';
+    displayCtx.fillRect(0, 0, painted.width, painted.height);
+
+    // To the document's pixels
+    displayCtx.save();
+    // (Whatever fails on the way, as a canvas may be refused for want of memory: the next frame begins from there.)
+    try {
+      applyView(displayCtx, painted.view);
+
+      const alone = this._without === null ? this._alone() : null, flat = alone ?? this._flat();
+      if (flat) this._compositeFlat(displayCtx, flat, contentChanged);
+      else this._compositeStack(displayCtx);
+      if (alone && this._paintsInColour) {
+        // Only its brightness will count, by the formula this blends with.
+        displayCtx.globalCompositeOperation = 'saturation';
+        displayCtx.fillStyle = '#808080';
+        displayCtx.fillRect(0, 0, this._docWidth, this._docHeight);
+        displayCtx.globalCompositeOperation = 'source-over';
+      }
+
+      // Document border
+      displayCtx.strokeStyle = 'rgba(0,0,0,0.3)';
+      displayCtx.lineWidth = 1;
+      displayCtx.strokeRect(-0.5, -0.5, this._docWidth + 1, this._docHeight + 1);
+    } finally {
+      displayCtx.restore();
+    }
+  }
+
   /** Whether what is under way may have other colours than the grey a mask is painted with. */
   private get _paintsInColour(): boolean {
     return this._transformManager !== null ? this._transformContentMode === 'inserted' : this._drawing && this._engine.getStrokePreview()?.color === null;
+  }
+
+  // --- At an angle: only what has changed ---
+
+  private _turnedFrames = new TurnedFrames(() => this.scheduleComposite(false), () => this.isHeld);
+
+  /** Paints a view at an angle, by what has changed in it if the display shows it already. */
+  private _paintTurned(displayCtx: CanvasRenderingContext2D, contentChanged: boolean) {
+    const frame = this._frameNow(), { size } = frame;
+    const parts = this._turnedFrames.next(frame, (view, before) => {
+      const changed = this._changedSince(before, frame, { view, ...size }, scaleOf(displayCtx) * view.zoom);
+      // Whatever it is that somebody says has changed, it shows.
+      return contentChanged && !changed?.length && !before.underWay && !frame.underWay ? null : changed;
+    });
+    if (!parts) {
+      this._paintView(displayCtx, { view: this._view, ...size }, contentChanged);
+      return;
+    }
+    beginParts(displayCtx, parts);
+    try {
+      this._paintView(displayCtx, { view: parts.view, ...size, clip: parts.clip.length ? parts.clip.reduce(unionRect) : NOWHERE }, contentChanged);
+    } finally {
+      displayCtx.restore();
+    }
+  }
+
+  private _frameNow(): Frame {
+    const { layers, activeLayerId } = this.ctx.state, { width, height } = this.mainCanvas, alone = this._alone(), flat = alone ?? this._flat();
+    // The picture of a stack finds out for itself what of the layers is another.
+    const looks = flat ? [activeLayerId, alone && numberOf(this._edited(true)!.mask!.mask), alone && this._paintsInColour, ...layers.map(lookOf)] : ['stack'];
+    return {
+      view: this._view, size: { width: this._vw, height: this._vh }, bitmap: { width, height },
+      key: [this._docWidth, this._docHeight, this._without, ...looks].join('|'),
+      revisions: flat && layers.map(({ id }) => this.getLayerRevision(id)),
+      underWay: this._underWay(flat !== null),
+    };
+  }
+
+  /** What isn't on its layer yet, as far as `_changedSince` doesn't know of it. */
+  private _underWay(isFlat: boolean): UnderWay | null {
+    const float = this._float, move = this._move;
+    // (In the picture of a stack a float is, too, but for what is beyond the page.)
+    if (float) return { what: float, at: [float.getBounds()], from: [float.getSourceRect()] };
+    if (!isFlat) return null;
+    if (move?.from) {
+      const { x, y } = move.by, box = this._boxOfMoved(move.from);
+      return { what: move, at: box ? [{ ...box, x: box.x + x, y: box.y + y }] : [], from: box ? [box] : [] };
+    }
+    const bounds = this._drawing ? this._engine.getStrokePreview()?.bounds : null;
+    return bounds ? { what: this._stamped, at: [bounds], fresh: this._takeStamped('display') } : null;
+  }
+
+  /** Where a layer that is moved had anything as that began; the whole page where there is no memory to find out. */
+  private _boxOfMoved(from: HTMLCanvasElement): PixelRect | null {
+    const layer = this._activeLayer(), page = { x: 0, y: 0, w: this._docWidth, h: this._docHeight };
+    if (!layer || this._edited()?.mask) return page;
+    try {
+      return contentBox(from, this._holds(layer));
+    } catch {
+      return page;
+    }
+  }
+
+  /** Where the pixels of the drawing are others than in the frame before, as far as they are on their layers or in the picture of the stack; null: anywhere. */
+  private _changedSince(before: Frame, now: Frame, painted: DrawingCanvas['_painted'], scale: number): PixelRect[] | null {
+    if (this._without !== null) return null;
+    if (!now.revisions || !before.revisions) return this._stackView.update(scale, this._pageShown(painted));
+    const changed: PixelRect[] = [];
+    for (const [i, { id }] of this.ctx.state.layers.entries()) {
+      const was = before.revisions[i];
+      if (was === now.revisions[i]) continue;
+      const edits = this.getEditsSince(id, was);
+      if (!edits) return null;
+      changed.push(...edits);
+    }
+    return changed;
+  }
+
+  /** What `painted` shows of the page, rounded out to its pixels. */
+  private _pageShown({ view, width, height }: DrawingCanvas['_painted']): PixelRect {
+    return intersectRect(roundOut(visibleRect(view, width, height)), { x: 0, y: 0, w: this._docWidth, h: this._docHeight }) ?? NOWHERE;
   }
 
   /** Draws layers that only lie one on the other, all of them in Normal. */
@@ -1721,12 +2139,17 @@ export class DrawingCanvas extends LitElement {
       // A symmetric stroke's box is soon most of the document: only what each
       // copy touched since the last frame is redone (everything else is still
       // as it was tinted or merged then). So is a limited stroke's, where every
-      // pixel redone costs a pass more.
+      // pixel redone costs a pass more, and that of one laid anew, which has to
+      // go from where it was before.
       const limit = preview?.limit ?? null;
-      const regions = b && (this._engine.takePreviewRegions() ?? (limit && [this._engine.takePreviewDelta()].filter(r => r !== null)));
+      const regions = b && (limit || this._strokeSymmetry.length > 1 || this._engine.relaid) ? this._takeStamped('merged') : null;
 
       if (mergeTransform) {
-        this._drawLayerWithTransformInView(displayCtx, layer, transform);
+        const isDrawn = this._ifRoom(() => {
+          this._drawLayerWithTransformInView(displayCtx, layer, transform);
+          return true;
+        });
+        if (!isDrawn) displayCtx.drawImage(layer.canvas, 0, 0);
       } else if (preview && b) {
         // Source-over is associative, so a plain stroke on an opaque layer can
         // go straight to the display. Erasing cannot: its destination-out would
@@ -1739,63 +2162,16 @@ export class DrawingCanvas extends LitElement {
 
         if (canDrawDirect) {
           displayCtx.drawImage(layer.canvas, 0, 0);
-          let strokeSrc = preview.canvas as HTMLCanvasElement;
-          if (preview.color !== null || limit) {
-            // The stroke's first frame tints it all, on a canvas made or emptied for it.
-            const stale = regions && this._strokeTintCanvas && !this._strokeTintNeedsClear ? regions : [b];
-            for (const r of stale) this._tintStrokeRegion(preview.canvas as HTMLCanvasElement, r, preview.color, limit);
-            strokeSrc = this._strokeTintCanvas!;
-          }
+          const strokeSrc = this._ifRoom(() => this._strokeToLay(preview, b, regions));
           if (regions) this._tintPreviewNeedsCopy = true;
-          displayCtx.globalAlpha = preview.opacity;
-          displayCtx.drawImage(strokeSrc, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
-          displayCtx.globalAlpha = layer.opacity;
+          if (strokeSrc) {
+            displayCtx.globalAlpha = preview.opacity;
+            displayCtx.drawImage(strokeSrc, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
+            displayCtx.globalAlpha = layer.opacity;
+          }
         } else {
-          if (!this._tintPreviewCanvas || this._tintPreviewCanvas.width !== this._docWidth || this._tintPreviewCanvas.height !== this._docHeight) {
-            this._tintPreviewCanvas = document.createElement('canvas');
-            this._tintPreviewCanvas.width = this._docWidth;
-            this._tintPreviewCanvas.height = this._docHeight;
-            this._tintPreviewNeedsCopy = true;
-          }
-          const tintCtx = this._tintPreviewCanvas.getContext('2d')!;
-          tintCtx.globalCompositeOperation = 'source-over';
-
-          // Start with the layer content. The layer doesn't change until the
-          // stroke commits, and the stroke's bounds only grow, so after one full
-          // copy per stroke only the stroke's region needs refreshing.
-          // A stroke blended in memory costs per pixel, so there only what the
-          // latest dabs touched is redone: the buffer is as the last frame saw
-          // it everywhere else, and the copy already holds that frame's result.
-          const delta = this._engine.takePreviewDelta();
-          let stale = regions ?? (blendsInMemory(preview) ? delta && [delta] : [b]) ?? [];
-          const fresh = this._tintPreviewNeedsCopy;
-          if (fresh) {
-            tintCtx.clearRect(0, 0, this._docWidth, this._docHeight);
-            tintCtx.drawImage(layer.canvas, 0, 0);
-            this._tintPreviewNeedsCopy = false;
-            stale = [b];
-          }
-
-          // The same call commit makes, so the preview shows what commit writes:
-          // erasing, the brush's mode and the layer's alpha lock all apply here.
-          // (An eraser's coverage is never tinted, and used as is unless limited.)
-          for (const r of stale) {
-            if (!fresh) {
-              tintCtx.clearRect(r.x, r.y, r.w, r.h);
-              tintCtx.drawImage(layer.canvas, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
-            }
-            const color = preview.eraser ? null : preview.color;
-            const strokeSrc = color === null && !limit
-              ? preview.canvas
-              : this._tintStrokeRegion(preview.canvas as HTMLCanvasElement, r, color, limit);
-            paintStroke(tintCtx, strokeSrc, r, preview);
-          }
-
-          tintCtx.globalAlpha = 1;
-          tintCtx.globalCompositeOperation = 'source-over';
-
           // Draw the combined layer+stroke preview instead of the raw layer
-          displayCtx.drawImage(this._tintPreviewCanvas, 0, 0);
+          displayCtx.drawImage(this._ifRoom(() => this._layerWithStroke(layer, preview, b, regions)) ?? layer.canvas, 0, 0);
         }
       } else {
         displayCtx.drawImage(asBefore ? this._beforeDrawCanvas! : layer.canvas, 0, 0);
@@ -1803,11 +2179,11 @@ export class DrawingCanvas extends LitElement {
 
       if (transform) {
         if (!mergeTransform) {
-          this._drawFloatInView(displayCtx, transform);
+          this._ifRoom(() => this._drawFloatInView(displayCtx, transform));
         } else if (!this._floatLimit) {
           // The merged copy stops at the document edge; still show the float
           // beyond it while it is being positioned, as on a normal layer.
-          this._drawFloatOffPage(displayCtx, transform);
+          this._ifRoom(() => this._drawFloatOffPage(displayCtx, transform));
         }
       }
       displayCtx.globalAlpha = 1.0;
@@ -1815,15 +2191,85 @@ export class DrawingCanvas extends LitElement {
     if ((!cached || dynamic) && stacks?.above) displayCtx.drawImage(stacks.above, 0, 0);
   }
 
+  /**
+   * What a frame shows by way of a canvas of its own. Where there is no memory
+   * for that (null) this one does without, and the next begins anew.
+   */
+  private _ifRoom<T>(make: () => T): T | null {
+    try {
+      return make();
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      this._strokeTintCanvas = null;
+      this._tintPreviewNeedsCopy = true;
+      this._turnedFrames.forget();
+      return null;
+    }
+  }
+
+  /** The stroke under way as it is laid on the display right after its layer: tinted, and limited to what is selected. */
+  private _strokeToLay(preview: StrokePreview, b: PixelRect, regions: readonly PixelRect[] | null): HTMLCanvasElement {
+    const { color, limit } = preview, stroke = preview.canvas as HTMLCanvasElement;
+    if (color === null && !limit) return stroke;
+    // The stroke's first frame tints it all, on a canvas made or emptied for it.
+    const stale = regions && this._strokeTintCanvas && !this._strokeTintNeedsClear ? regions : [b];
+    for (const r of stale) this._tintStrokeRegion(stroke, r, color, limit);
+    return this._strokeTintCanvas!;
+  }
+
+  /** The layer with the stroke under way merged onto it, as the commit will do that. */
+  private _layerWithStroke(layer: PixelLayer, preview: StrokePreview, b: PixelRect, regions: readonly PixelRect[] | null): HTMLCanvasElement {
+    if (!this._tintPreviewCanvas || this._tintPreviewCanvas.width !== this._docWidth || this._tintPreviewCanvas.height !== this._docHeight) {
+      this._tintPreviewCanvas = document.createElement('canvas');
+      this._tintPreviewCanvas.width = this._docWidth;
+      this._tintPreviewCanvas.height = this._docHeight;
+      this._tintPreviewNeedsCopy = true;
+    }
+    const tintCtx = contextOf(this._tintPreviewCanvas), { limit } = preview;
+    tintCtx.globalCompositeOperation = 'source-over';
+
+    // Start with the layer content. The layer doesn't change until the
+    // stroke commits, and the stroke's bounds only grow, so after one full
+    // copy per stroke only the stroke's region needs refreshing.
+    // A stroke blended in memory costs per pixel, so there only what the
+    // latest dabs touched is redone: the buffer is as the last frame saw
+    // it everywhere else, and the copy already holds that frame's result.
+    let stale: readonly PixelRect[] = regions ?? (blendsInMemory(preview) ? this._takeStamped('merged') : [b]);
+    const fresh = this._tintPreviewNeedsCopy;
+    if (fresh) {
+      tintCtx.clearRect(0, 0, this._docWidth, this._docHeight);
+      tintCtx.drawImage(layer.canvas, 0, 0);
+      this._tintPreviewNeedsCopy = false;
+      stale = [b];
+    }
+
+    // The same call commit makes, so the preview shows what commit writes:
+    // erasing, the brush's mode and the layer's alpha lock all apply here.
+    // (An eraser's coverage is never tinted, and used as is unless limited.)
+    for (const r of stale) {
+      if (!fresh) {
+        tintCtx.clearRect(r.x, r.y, r.w, r.h);
+        tintCtx.drawImage(layer.canvas, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+      }
+      const color = preview.eraser ? null : preview.color;
+      const strokeSrc = color === null && !limit
+        ? preview.canvas
+        : this._tintStrokeRegion(preview.canvas as HTMLCanvasElement, r, color, limit);
+      paintStroke(tintCtx, strokeSrc, r, preview);
+    }
+
+    tintCtx.globalAlpha = 1;
+    tintCtx.globalCompositeOperation = 'source-over';
+    return this._tintPreviewCanvas;
+  }
+
   /** Draws any other stack by the picture its view keeps, in which what isn't on its layer yet is in that layer's place. */
   private _compositeStack(displayCtx: CanvasRenderingContext2D) {
     this._freeFlat();
     this._drawCheckerboard(displayCtx);
-    const { layers, activeLayerId } = this.ctx.state, tm = this._float, zoom = this._zoom;
-    const shown = roundOut({ x: -this._panX / zoom, y: -this._panY / zoom, w: this._vw / zoom, h: this._vh / zoom });
-    const visible = intersectRect(shown, { x: 0, y: 0, w: this._docWidth, h: this._docHeight }) ?? { x: 0, y: 0, w: 0, h: 0 };
+    const { layers, activeLayerId } = this.ctx.state, tm = this._float, visible = this._pageShown(this._painted);
     if (layers.some(layer => layer.id === this._without)) this._drawWithout(displayCtx, visible);
-    else this._stackView.draw(displayCtx, displayCtx.getTransform().a, visible);
+    else this._stackView.draw(displayCtx, scaleOf(displayCtx), visible);
     this._liveShown = this._livePart()?.key ?? '';
     const edited = this._edited();
     if (tm && edited && !edited.mask && !this._floatLimit && !this._isFloatUnmoved() && isShown(layers, activeLayerId)) {
@@ -1842,8 +2288,11 @@ export class DrawingCanvas extends LitElement {
     ctx.rect(-1e6, -1e6, 2e6, 2e6);
     ctx.rect(0, 0, this._docWidth, this._docHeight);
     ctx.clip('evenodd');
-    tm.renderTransformed(ctx);
-    ctx.restore();
+    try {
+      tm.renderTransformed(ctx);
+    } finally {
+      ctx.restore();
+    }
   }
 
   // --- The drawing as it is committed, for its recording ---
@@ -1884,8 +2333,11 @@ export class DrawingCanvas extends LitElement {
       if (!makes && !now) return false;
       ctx.save();
       ctx.translate(-x, -y);
-      this._stackView.drawPart(ctx, rect);
-      ctx.restore();
+      try {
+        this._stackView.drawPart(ctx, rect);
+      } finally {
+        ctx.restore();
+      }
       return true;
     }
     this._drawFlat(ctx, rect, flat);
@@ -1979,16 +2431,16 @@ export class DrawingCanvas extends LitElement {
     if (this._textEditing) return this.hasPendingText() ? this._liveText() : null;
     if (!this._drawing) return null;
     const { activeTool } = this.ctx.state;
-    return isShapeTool(activeTool) && this._shapeEnd ? this._liveShape(activeTool, this._shapeEnd) : this._liveStroke();
+    return isShapeTool(activeTool) && this._shapeDrawn ? this._liveShape(this._shapeDrawn) : this._liveStroke();
   }
 
   /** The stroke under way, laid by the call its commit makes. */
   private _liveStroke(): LivePart | null {
     const preview = this._engine.getStrokePreview(), bounds = preview?.bounds;
     if (!preview || !bounds) return null;
-    const { eraser, limit } = preview, stroke = preview.canvas as HTMLCanvasElement;
+    const { eraser, limit } = preview, stroke = preview.canvas as HTMLCanvasElement, { relaid } = this._engine;
     return {
-      key: 'stroke', region: [bounds], fresh: () => this._takeStamped(), reads: blendsInMemory(preview),
+      key: 'stroke', region: relaid ? this._engine.touched() : [bounds], fresh: () => this._takeStamped('picture'), relaid, reads: blendsInMemory(preview),
       draw: (ctx, rect) => {
         const r = intersectRect(rect, bounds);
         if (!r) return;
@@ -1998,9 +2450,25 @@ export class DrawingCanvas extends LitElement {
     };
   }
 
-  /** Where the stroke's dabs have been laid since this was last asked, but for copies that may overlap in one box. */
-  private _takeStamped(): PixelRect[] {
-    return this._engine.takePreviewRegions() ?? [this._engine.takePreviewDelta()].filter(r => r !== null);
+  /** Where the stroke's dabs have been laid that each of those who redo no more than that hasn't been told of yet; another for each stroke. */
+  private _stamped = noStamps();
+
+  /**
+   * Where the stroke's dabs have been laid since `reader` last asked, but for
+   * copies that may overlap in one box: the display, the layer's copy that it
+   * is merged on, or the picture of the stack. The engine forgets what it has
+   * told, so nothing else may ask it.
+   */
+  private _takeStamped(reader: keyof Stamps): PixelRect[] {
+    const laid = this._engine.takePreviewRegions() ?? [this._engine.takePreviewDelta()].filter(r => r !== null), stamped = this._stamped;
+    for (const key of ['display', 'merged', 'picture'] as const) {
+      const all = [...stamped[key], ...laid];
+      // One that nobody asks for mustn't grow with the stroke.
+      stamped[key] = key !== reader && all.length > MAX_STAMPED ? [all.reduce(unionRect)] : all;
+    }
+    const mine = stamped[reader];
+    stamped[reader] = [];
+    return mine;
   }
 
   /** The layer moved by whole pixels. It is only read elsewhere, unless its canvas already shows it on the way. */
@@ -2027,10 +2495,11 @@ export class DrawingCanvas extends LitElement {
     return { ...part, cut };
   }
 
-  private _liveShape(tool: ShapeType, end: Point): LivePart {
-    const { stroke, fill } = this._paint, { useFill } = this.ctx.state, start = this._startPoint!, region = this._shapeRegion(end);
-    const key = [tool, start.x, start.y, end.x, end.y, stroke, fill, useFill, this._brushDescriptor.size, this._strokeLimit && this._selectionRevision].join('|');
-    return this._livePaint(key, [this._withinLimit(region)].flat(), around(region), this._strokeLimit, ctx => this._drawShape(ctx, tool, end));
+  private _liveShape(shape: DrawnShape): LivePart {
+    const { stroke, fill } = this._paint, { useFill } = this.ctx.state, region = this._shapeRegion(shape);
+    const corners = shape.quad ?? [this._startPoint!, shape.end];
+    const key = [shape.tool, ...corners.flatMap(({ x, y }) => [x, y]), stroke, fill, useFill, this._brushDescriptor.size, this._strokeLimit && this._selectionRevision].join('|');
+    return this._livePaint(key, [this._withinLimit(region)].flat(), around(region), this._strokeLimit, ctx => this._drawShape(ctx, shape));
   }
 
   private _liveText(): LivePart {
@@ -2167,7 +2636,7 @@ export class DrawingCanvas extends LitElement {
       this._strokeTintCanvas.height = h;
       this._strokeTintNeedsClear = false; // a fresh canvas is already blank
     }
-    const ctx = this._strokeTintCanvas.getContext('2d')!;
+    const ctx = contextOf(this._strokeTintCanvas);
     if (this._strokeTintNeedsClear) {
       ctx.clearRect(0, 0, w, h);
       this._strokeTintNeedsClear = false;
@@ -2191,14 +2660,66 @@ export class DrawingCanvas extends LitElement {
   private _baseCache: HTMLCanvasElement | null = null;
   private _baseCacheKey = '';
 
+  /** The guides that are on, which a child neither sees nor follows. */
+  private get _guide(): Guide | null {
+    const state = this._ctx.value?.state;
+    return state?.guides && !state.childMode ? guideOf(state.guides) : null;
+  }
+
+  /** Alt held over the canvas picks colours, which the lines aren't to be in the way of. */
+  private _sampleByAlt(on: boolean) {
+    if (on === this._altSampling) return;
+    this._altSampling = on;
+    this._guideOverlay.update();
+  }
+
+  /** Whether there is a canvas for their lines, which other tools only hide. */
+  private get _showsGuides(): boolean {
+    return this._guide !== null && (this.ctx.state.guides.lines || this._guidePoints.editing);
+  }
+
+  /** Whether symmetry's lines and those of the guides may show: a tool that goes by them, and nothing else over the page. */
+  private get _linesAvailable(): boolean {
+    const tool = this._ctx.value?.state?.activeTool;
+    return !!tool && usesSymmetry(tool) && !this._transformManager && !this._cropRect && !this._altSampling;
+  }
+
+  private get _pageInView(): SymmetryView {
+    return { ...this._view, width: this._vw, height: this._vh, docWidth: this._docWidth, docHeight: this._docHeight };
+  }
+
+  /** The points and the horizon get handles on the canvas until that is ended (the settings panel's "Edit points"). */
+  public editGuidePoints() {
+    this.finishWork();
+    if (!this._guide || !this._guidePoints.start()) return;
+    this._beforeGuidePoints = { view: this._view, width: this._vw, height: this._vh, tool: this.ctx.state.activeTool };
+    // Its keys are heard there, and the button that asked is going away.
+    focusEditor(this);
+  }
+
+  private _guidePointsEnded() {
+    const before = this._beforeGuidePoints;
+    this._beforeGuidePoints = null;
+    if (before) {
+      const { view, width, height } = before;
+      this._view = { ...view, panX: view.panX + Math.trunc((this._vw - width) / 2), panY: view.panY + Math.trunc((this._vh - height) / 2) };
+      this._viewMoved();
+      this._dispatchViewportChange();
+    }
+    this._renderPreview();
+    if (this._ctx.value) this.mainCanvas.style.cursor = this._toolCursor();
+    // The lines too, once what was put back is there.
+    this.requestUpdate();
+  }
+
   private _symmetryTransforms(): SymmetryTransform[] {
     return symmetryTransforms(this.ctx.state.symmetry ?? NO_SYMMETRY, this._docWidth, this._docHeight);
   }
 
   /** What the guides and the selection's handles on the preview canvas depend on. */
   private get _overlayKey(): string {
-    const guides = this._symmetryOverlay.key, handles = this._selectionTool.key;
-    return guides || handles ? `${guides}|${handles}` : '';
+    const keys = [this._symmetryOverlay.key, this._selectionTool.key, this._guidePoints.key];
+    return keys.some(key => key) ? keys.join('|') : '';
   }
 
   /** Empties the preview canvas but for the symmetry guides and the selection's handles, which lie under whatever is drawn on it next. */
@@ -2206,6 +2727,8 @@ export class DrawingCanvas extends LitElement {
     const ctx = this.previewCanvas?.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, this._vw, this._vh);
+    this.classList.remove('shaping');
+    this._cursorDrawn = false;
     this._freeLimitedView();
     this._drawOverlays(ctx);
   }
@@ -2214,6 +2737,7 @@ export class DrawingCanvas extends LitElement {
     this._guidesKey = this._overlayKey;
     if (this._symmetryOverlay.key) this._symmetryOverlay.draw(ctx);
     if (this._selectionTool.key) this._selectionTool.draw(ctx);
+    if (this._guidePoints.editing) this._guidePoints.draw(ctx);
   }
 
   /** Every pan, zoom and resize composites, so this keeps guides, handles and outline on the document through them all. */
@@ -2221,15 +2745,41 @@ export class DrawingCanvas extends LitElement {
     // A float's own overlay replaced the ones on the preview canvas.
     if (this._transformManager) this._guidesKey = '';
     else if (this._overlayKey !== this._guidesKey) this._renderPreview();
-    this._placeChip();
+    this._placeOnView();
     this._ants.update();
+    this._guideOverlay.update();
+    this._pick.update();
   }
 
   /** The symmetry's centre goes where the next press on the canvas is let go (the settings panel's "Move centre"). */
   public placeSymmetryCentre() {
+    this._guidePoints.finish();
     this._symmetryOverlay.startPlacing();
     // Its keys are heard there, and the button that asked is going away.
     focusEditor(this);
+  }
+
+  /** A key while the guides' points are edited: arrows move the handle used last, Enter keeps all as it is, and Escape puts it back. */
+  public onGuidePointsKey(e: KeyboardEvent): boolean {
+    const points = this._guidePoints;
+    if (!points.editing || e.ctrlKey || e.metaKey || e.altKey) return false;
+    const from = e.composedPath()[0];
+    if (e.key === 'Escape') {
+      if (points.dragging) points.cancelDrag();
+      else points.cancel();
+      return true;
+    }
+    if (e.key === 'Enter') {
+      // On a button of the bar it presses that.
+      if (from instanceof HTMLButtonElement) return false;
+      // Still held from pressing "Edit points".
+      if (!e.repeat && !points.dragging) points.finish();
+      return true;
+    }
+    const step = this.stepOf(e.key);
+    if (!step || from instanceof HTMLInputElement || from instanceof HTMLSelectElement) return false;
+    points.nudge(step, e.shiftKey);
+    return true;
   }
 
   /** A key while the centre is being placed: arrows move it, Enter keeps it. (Escape cancels, with finishWork.) */
@@ -2244,10 +2794,10 @@ export class DrawingCanvas extends LitElement {
       if (!e.repeat) overlay.confirm();
       return true;
     }
-    const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    const step = this.stepOf(e.key);
     if (!step || from instanceof HTMLInputElement || from instanceof HTMLSelectElement) return false;
     const by = e.shiftKey ? 10 : 1;
-    overlay.nudge(step[0] * by, step[1] * by);
+    overlay.nudge(step.x * by, step.y * by);
     return true;
   }
 
@@ -2283,9 +2833,14 @@ export class DrawingCanvas extends LitElement {
     // integer part only when copying, including on a fresh content render.
     const dx = Math.floor(m.e), dy = Math.floor(m.f);
     const phaseX = m.e - dx, phaseY = m.f - dy;
-    if (this._docWidth * m.a + phaseX > w || this._docHeight * m.d + phaseY > h) return false;
-    const key = [count, w, h, m.a, m.d, phaseX, phaseY].join(',');
+    // The page's box as it lies in the view, from its origin: to the right of that and below, when upright.
+    const page = boxUnder({ a: m.a, b: m.b, c: m.c, d: m.d, e: 0, f: 0 }, { x: 0, y: 0, w: this._docWidth, h: this._docHeight });
+    const left = Math.floor(page.x), top = Math.floor(page.y);
+    if (page.w + page.x - left + phaseX > w || page.h + page.y - top + phaseY > h) return false;
+    const key = [count, w, h, m.a, m.b, m.c, m.d, phaseX, phaseY].join(',');
     if (key !== this._baseCacheKey) {
+      // For a part of the view all of it would take longer than drawing that.
+      if (this._painted.clip) return false;
       const canvas = this._baseCache ??= document.createElement('canvas');
       if (canvas.width !== w) canvas.width = w;
       if (canvas.height !== h) canvas.height = h;
@@ -2294,7 +2849,7 @@ export class DrawingCanvas extends LitElement {
       base.setTransform(1, 0, 0, 1, 0, 0);
       base.fillStyle = '#3a3a3a';
       base.fillRect(0, 0, w, h);
-      base.setTransform(m.a, 0, 0, m.d, phaseX, phaseY);
+      base.setTransform(m.a, m.b, m.c, m.d, phaseX - left, phaseY - top);
       this._drawCheckerboard(base);
       if (stacks?.below) base.drawImage(stacks.below, 0, 0);
       for (let i = stacks?.below ? activeIndex : 0; i < count; i++) {
@@ -2310,17 +2865,19 @@ export class DrawingCanvas extends LitElement {
     }
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(this._baseCache!, dx, dy);
+    ctx.drawImage(this._baseCache!, dx + left, dy + top);
     ctx.restore();
     return true;
   }
 
-  private _getCheckerboardPattern(ctx: CanvasRenderingContext2D): CanvasPattern {
+  private _getCheckerboardPattern(ctx: CanvasRenderingContext2D): CanvasPattern | string {
     if (!this._checkerboardPattern) {
       const tile = document.createElement('canvas');
       tile.width = 20;
       tile.height = 20;
-      const tileCtx = tile.getContext('2d')!;
+      const tileCtx = tile.getContext('2d');
+      // Without memory for it, plain for this once.
+      if (!tileCtx) return '#ffffff';
       tileCtx.fillStyle = '#ffffff';
       tileCtx.fillRect(0, 0, 20, 20);
       tileCtx.fillStyle = '#e0e0e0';
@@ -2370,6 +2927,7 @@ export class DrawingCanvas extends LitElement {
       this._notifyHistory(false);
     }
 
+    if (this._ctx.value && (childMode || this._ctx.value.imageEditable === false)) this._pick.callOff();
     // Not to be edited here any more: what is only half selected is dropped.
     if (this._ctx.value?.imageEditable === false) {
       this._selectionTool.cancel();
@@ -2379,6 +2937,9 @@ export class DrawingCanvas extends LitElement {
 
     // Symmetry turned off, or the tool changed, while its centre was being placed.
     if (this._symmetryOverlay.placing && !this._symmetryOverlay.visible) this._symmetryOverlay.cancel(true);
+    // Other guides now, or none, another tool, or nothing here is to be changed any more.
+    if (this._guidePoints.editing && this._ctx.value && (!this._guidePoints.valid || this._ctx.value.state.childMode
+      || this._ctx.value.imageEditable === false || this._ctx.value.state.activeTool !== this._beforeGuidePoints?.tool)) this._guidePoints.finish();
     this._renderPreview();
     if (this._ctx.value) {
       this._prepareLimit();
@@ -2388,42 +2949,100 @@ export class DrawingCanvas extends LitElement {
 
   override updated() {
     this._ants.update();
-    this._placeChip();
+    this._guideOverlay.update();
+    // (Its canvas is there only now.)
+    this._pick.update();
+    // The bar with their buttons, which they keep off, is there only now.
+    if (this._guidePoints.editing && this._overlayKey !== this._guidesKey) this._renderPreview();
+    this._placeOnView();
   }
 
   /**
-   * Has the chip keep off handles and buttons, which it would take the presses
-   * of: it goes on from its place along the side of the view as far as that
-   * takes, on a phone down, else up. Never under a finger, but once that lifts.
+   * Has the chip and the badge keep off handles and buttons, which they would
+   * take the presses of, never under a finger, but once that lifts.
    */
-  private _placeChip() {
+  private _placeOnView() {
+    const badge = this.shadowRoot?.querySelector('view-badge');
+    if (badge?.show(this._view)) void badge.updateComplete.then(() => this._placeOnView());
     if (this._pointers.size > 0) return;
+    const chip = this._placeChip();
+    if (badge && !isUpright(this._view)) this._placeBadge(badge, chip);
+  }
+
+  /** What can be pressed on the canvas. */
+  private _grips(): PixelRect[] {
+    const crop = this._cropRect ? cropGrips(this._cropRect, this._view, this._selectionTool.touchHandles ? HANDLE_CONFIG_TOUCH.hitRadius : undefined) : [];
+    return [...this._selectionTool.grips(), ...this._symmetryOverlay.grips(), ...(this._transformManager?.grips() ?? []), ...crop]
+      .map(({ x, y, r }) => ({ x: x - r, y: y - r, w: 2 * r, h: 2 * r })).concat(this._guidePoints.boxes());
+  }
+
+  /**
+   * Has something at a side of the view cover none of `grips`: it goes on from
+   * its place at the top, or without `down` at the bottom, along that side as
+   * far as that takes, or stays there where there is no room. Returns where it is.
+   */
+  private _placeAlong(el: HTMLElement, x: number, down: boolean, grips: readonly PixelRect[]): PixelRect {
+    const { offsetWidth: w, offsetHeight: h } = el, last = this._vh - CHIP_MARGIN - h, home = down ? CHIP_MARGIN : last;
+    const beside = grips.filter(at => at.x < x + w && at.x + at.w > x);
+    let y = home;
+    for (let at; (at = beside.find(at => at.y < y + h && at.y + at.h > y)); ) y = down ? at.y + at.h + 1 : at.y - h - 1;
+    if (y < CHIP_MARGIN || y > last) y = home;
+    el.style.translate = `0 ${y - home}px`;
+    return { x, y, w, h };
+  }
+
+  /** On a phone from the top down, else from the bottom up. */
+  private _placeChip(): PixelRect | null {
     const chip = this.shadowRoot?.querySelector<HTMLElement>('.selection-chip'), down = this.ctx.isMobile;
-    let taken = 0;
-    if (chip) {
-      const { offsetWidth: w, offsetHeight: h } = chip;
-      const x = down ? (this._vw - this.covered - w) / 2 : CHIP_MARGIN, last = this._vh - CHIP_MARGIN - h, home = down ? CHIP_MARGIN : last;
-      const grips = [...this._selectionTool.grips(), ...this._symmetryOverlay.grips(), ...(this._transformManager?.grips() ?? [])]
-        .filter(at => at.x > x - at.r && at.x < x + w + at.r);
-      let y = home;
-      for (let at; (at = grips.find(at => at.y > y - at.r && at.y < y + h + at.r)); ) y = down ? at.y + at.r + 1 : at.y - at.r - h - 1;
-      if (y < CHIP_MARGIN || y > last) y = home;
-      chip.style.translate = `0 ${y - home}px`;
-      // One that had to go most of the way up leaves room below it.
-      taken = down ? y + h : y > this._vh / 2 ? this._vh - y : 0;
-    }
+    // (The buttons of a crop are there with it only as a colour is picked.)
+    const room = () => this._grips().concat(this._actionsBox ?? []);
+    const place = (x: number, maxWidth = '') => {
+      if (chip!.style.maxWidth !== maxWidth) chip!.style.maxWidth = maxWidth;
+      return this._placeAlong(chip!, x, down, room());
+    };
+    let at = !chip ? null : down ? place((this._vw - this.covered - chip.offsetWidth) / 2)
+      // Below the box with the settings of an adjustment the whole side is its.
+      : place(CHIP_MARGIN, this.covered ? 'calc(100% - 24px)' : '');
+    if (at && !down && this.covered && at.x + at.w > this._vw - this.covered && at.y < this.coveredTo()) at = place(CHIP_MARGIN);
+    // One that had to go most of the way up leaves room below it.
+    let taken = !at ? 0 : down ? at.y + at.h : at.y > this._vh / 2 ? this._vh - at.y : 0;
     // On a phone these are at the other side.
-    const buttons = down ? null : this.shadowRoot?.querySelector<HTMLElement>('.crop-actions');
+    const buttons = down ? null : this._actions;
     if (buttons) taken = Math.max(taken, this._vh - buttons.offsetTop);
-    if (taken === this._edgeTaken) return;
-    this._edgeTaken = taken;
-    // Heard by drawing-app, whose notices stand clear of it; not part of the host API.
-    this.dispatchEvent(new CustomEvent('edge-taken', { detail: { taken } }));
+    if (taken !== this._edgeTaken) {
+      this._edgeTaken = taken;
+      // Heard by drawing-app, whose notices stand clear of it; not part of the host API.
+      this.dispatchEvent(new CustomEvent('edge-taken', { detail: { taken } }));
+    }
+    return at;
+  }
+
+  /** At the other end of that side, clear of the chip and a crop's buttons as well. */
+  private _placeBadge(badge: HTMLElement, chip: PixelRect | null) {
+    const grips = this._grips(), buttons = this._actionsBox;
+    if (chip) grips.push(chip);
+    if (buttons) grips.push(buttons);
+    this._placeAlong(badge, CHIP_MARGIN, !this.ctx.isMobile, grips);
+  }
+
+  /** The buttons of a crop, of "Move centre" or of "Edit points". */
+  private get _actions(): HTMLElement | null {
+    return this.shadowRoot?.querySelector<HTMLElement>('.crop-actions') ?? null;
+  }
+
+  private get _actionsBox(): PixelRect | null {
+    const buttons = this._actions;
+    if (!buttons) return null;
+    const { offsetWidth: w, offsetHeight: h, offsetTop: y } = buttons;
+    return { x: (this._vw - this.covered - w) / 2, y, w, h };
   }
 
   /** The cursor of the tool in use, where the pointer is, without a float. */
   private _toolCursor(): string {
+    if (this._spaceHeld && !this._panning) return this._modifiers.shift ? TURN_CURSOR : 'grab';
+    if (this._pick.on && !this._panning) return 'crosshair';
     if (this._selectionTool.jobs.busy && !this._panning) return 'progress';
+    if (this._guidePoints.editing && !this._panning) return this._guidePoints.cursorAt({ x: this._lastPointerScreenX, y: this._lastPointerScreenY });
     switch (this.ctx.state.activeTool) {
       case 'hand': return this._panning ? 'grabbing' : 'grab';
       case 'move': return 'move';
@@ -2441,9 +3060,7 @@ export class DrawingCanvas extends LitElement {
     this._sizeViewCanvases(vw, vh, view?.scale ?? DrawingCanvas._devicePixelRatio());
 
     // Center document in viewport, shrinking it to fit small screens
-    this._zoom = Math.max(this._minZoom, Math.min(this._zoom, this._fitZoom()));
-    this._panX = Math.round((vw - this._docWidth * this._zoom) / 2);
-    this._panY = Math.round((vh - this._docHeight * this._zoom) / 2);
+    this._view = this._centred({ ...this._view, zoom: Math.max(this._minZoom, Math.min(this._zoom, this._fitZoom())) });
 
     this._observeSize();
 
@@ -2526,23 +3143,39 @@ export class DrawingCanvas extends LitElement {
     return { width, height, scale: DrawingCanvas._devicePixelRatio() * (rect.width / cssW) };
   }
 
+  /** Device pixels per CSS pixel. */
+  private _density = 1;
+
   /** Sizes the display and preview canvases to the view, at device resolution. */
   private _sizeViewCanvases(width: number, height: number, scale: number) {
+    this._density = scale;
     sizeViewCanvas(this.mainCanvas, width, height, scale, true);
+    this._turnedFrames.forget();
     sizeViewCanvas(this.previewCanvas, width, height, scale);
     this._guidesKey = '';
+  }
+
+  /** `view` with the middle of the page, as it lies there, in the middle. */
+  private _centred(view: View): View {
+    const { x, y, w, h } = pageBox(view, this._docWidth, this._docHeight), { zoom } = view;
+    return onPixels({ ...view, panX: (this._vw - w * zoom) / 2 - x * zoom, panY: (this._vh - h * zoom) / 2 - y * zoom }).view;
   }
 
   /** Center the document in the viewport */
   public centerDocument() {
     if (!this.mainCanvas) return;
-    this._panX = Math.round((this._vw - this._docWidth * this._zoom) / 2);
-    this._panY = Math.round((this._vh - this._docHeight * this._zoom) / 2);
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-    this.composite();
+    this._view = this._centred(this._view);
+    this._viewMoved(true);
+    this._dispatchViewportChange();
+  }
+
+  /** What shows the drawing, or things on it, goes by the view as it is now: in the next frame, or at once with `now`. */
+  private _viewMoved(now = false) {
+    this._transformManager?.updateViewport(this._view);
+    if (now) this.composite();
+    else this.scheduleComposite(false);
     if (this._textEditing) this._renderTextPreview();
     if (this._cropRect) this._drawCropPreview();
-    this._dispatchViewportChange();
   }
 
   private _resizeToFit() {
@@ -2581,8 +3214,9 @@ export class DrawingCanvas extends LitElement {
     // would blur the document at 100%). What rounding took off is carried to
     // the next resize, so resizing back returns to the same pan instead of
     // drifting a pixel each time; any other pan change drops it.
-    const exactX = this._panX + (this._panX === this._resizePan.x ? this._resizePan.dx : 0) + (newWidth - oldWidth) / 2;
-    const exactY = this._panY + (this._panY === this._resizePan.y ? this._resizePan.dy : 0) + (newHeight - oldHeight) / 2;
+    const { dx: restX, dy: restY } = this._restNow();
+    const exactX = this._panX + restX + (newWidth - oldWidth) / 2;
+    const exactY = this._panY + restY + (newHeight - oldHeight) / 2;
     if (this.isGestureActive()) {
       // Under a finger or a button held, the document stays where it is on the
       // screen, or a drag would carry things off by as much as the layout
@@ -2594,13 +3228,13 @@ export class DrawingCanvas extends LitElement {
       this._panY += dy;
       this._panStartOffsetX += dx;
       this._panStartOffsetY += dy;
+      this._rest = { view: this._view, dx: exactX - this._panX, dy: exactY - this._panY };
     } else {
-      this._panX = Math.round(exactX);
-      this._panY = Math.round(exactY);
+      this._rest = onPixels({ ...this._view, panX: exactX, panY: exactY });
+      this._view = this._rest.view;
     }
-    this._resizePan = { x: this._panX, y: this._panY, dx: exactX - this._panX, dy: exactY - this._panY };
     if (whole) {
-      this._wholeView = { zoom: this._zoom, x: this._panX, y: this._panY };
+      this._wholeView = this._view;
       this._refitOnRelease = true;
     }
 
@@ -2611,9 +3245,16 @@ export class DrawingCanvas extends LitElement {
     this._dispatchViewportChange();
   }
 
+  /** What rounding took off the pan, each way in which the view hasn't moved since. */
+  private _restNow(): { dx: number; dy: number } {
+    const { view, dx, dy } = this._rest, now = this._view;
+    const isTurned = view.angle !== now.angle || view.mirrored !== now.mirrored;
+    return { dx: isTurned || view.panX !== now.panX ? 0 : dx, dy: isTurned || view.panY !== now.panY ? 0 : dy };
+  }
+
   /** Repaints the display and preview canvases after a resize cleared them. */
   private _redrawView(contentChanged: boolean) {
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
+    this._transformManager?.updateViewport(this._view);
     if (contentChanged) this.composite();
     else this._composite(false);
     if (this._textEditing) this._renderTextPreview();
@@ -2797,7 +3438,8 @@ export class DrawingCanvas extends LitElement {
     if (this._maskSurface && (!edited?.mask || edited.layer.id !== this._surfaceOf)) this._freeSurface();
     if (editing === before) return;
     this._toldOf = editing;
-    if (edited?.mask) this._selectionTool.status = `Editing the mask of ${edited.layer.name}`;
+    // (Paint goes to a group's mask all the same, but what moves is all of it.)
+    if (edited?.mask) this._selectionTool.status = editedMask(this.ctx.state)!.taken ? `Editing the mask of ${edited.layer.name}` : `Editing ${edited.layer.name} with its mask`;
     // (Of another layer the list says that it is the active one.)
     else if (edited && before.startsWith(`mask ${edited.layer.id} `)) this._selectionTool.status = `Editing ${edited.layer.name}`;
     // It is drawn in another way, or something else is.
@@ -2828,14 +3470,18 @@ export class DrawingCanvas extends LitElement {
    */
   private get _chipShown(): boolean {
     if (!this._ctx.value || this._ctx.value.state.childMode || this._ctx.value.imageEditable === false) return false;
-    if (this._cropRect || this._symmetryOverlay.placing) return false;
+    if (this._pick.on || this._selectionTool.swatch) return true;
+    if (this._cropRect || this._symmetryOverlay.placing || this._guidePoints.editing) return false;
+    if (this._heldText !== null || this._planeName.text !== null) return true;
     const { message, corners, jobs } = this._selectionTool;
     if (this._floatHidesSelection) return message !== null;
     return message !== null || corners > 0 || jobs.busy || this._shownSelection !== null || this._textAway !== null || this._maskChip !== null;
   }
   /** Whether the chip has more than one button beside what it says, which on a phone go on a line of their own. */
   private get _chipIsLong(): boolean {
-    const { message, corners, moving, jobs } = this._selectionTool;
+    if (this._pick.on) return false;
+    const { message, offer, corners, moving, jobs } = this._selectionTool;
+    if (offer) return this._shownSelection !== null || message!.length > 40;
     if (message !== null || corners || moving || jobs.busy) return false;
     if (this._unplaced) return this._unplaced !== 'stamp';
     const mask = this._maskChip;
@@ -2874,6 +3520,7 @@ export class DrawingCanvas extends LitElement {
 
   /** Selects what `mask`, of the document's size, covers, as an undo step of its own; null or an empty mask selects nothing. */
   public setSelection(mask: Mask | null) {
+    this.longWork?.runWaiting();
     const after = mask?.bounds ? mask : null;
     this.finishPendingFill();
     if (after === this._selection) return;
@@ -2946,6 +3593,10 @@ export class DrawingCanvas extends LitElement {
     this._limitPreparedFor = null;
     this._openStep = null;
     this._histogram = null;
+    // The view that was before isn't one of this document.
+    this._beforeGuidePoints = null;
+    this._guidePoints.finish();
+    this._pick.callOff();
     this._history = entries;
     this._historyIndex = Math.max(-1, Math.min(index, entries.length - 1));
     this._replaceSelection(selection);
@@ -2999,13 +3650,37 @@ export class DrawingCanvas extends LitElement {
     if (ctx === this._maskSurface?.ctx) this._maskSurface.restored();
   }
 
+  /** Has what was drawn on since `_captureBeforeDraw()` as it was, and that operation over. */
+  private _putBack() {
+    const ctx = this._beforeDrawCanvas && this._target()?.ctx;
+    if (ctx) this._restoreBeforeDraw(ctx);
+    this._beforeDrawCanvas = null;
+  }
+
+  /**
+   * Draws on the layer or its mask, with `_captureBeforeDraw()` before or in
+   * it, and records that. Where there isn't the memory for all of it, up to
+   * the last reading back, everything is as it was, and that is said: null.
+   */
+  private _orPutBack<T>(draw: () => T): T | null {
+    try {
+      return draw();
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      this._putBack();
+      this._noMemory(err);
+      return null;
+    }
+  }
+
   /**
    * Call after a drawing operation completes (pointerup). Records only the
    * rectangle that changed, not the whole layer. `region` bounds where the
    * operation can have drawn, when the caller knows it, so only that much of
    * the document is read back and compared. `selection` is what the operation
    * did to what is selected, for the same step, and `mask` what it does to the
-   * layer's mask, which that gets here. Returns whether there is one.
+   * layer's mask, which that gets here. Returns whether there is one. Without
+   * the memory for it it throws, with nothing recorded: see `_orPutBack`.
    */
   private _pushDrawHistory(force = false, region?: PixelRect | PixelRect[], selection?: SelectionChange, mask?: MaskChange): boolean {
     const target = this._beforeDrawCanvas && this._target();
@@ -3094,23 +3769,165 @@ export class DrawingCanvas extends LitElement {
    * a stroke.
    */
   private _endStroke(force = false): boolean {
-    const target = this._target();
-    const region = target ? this._commitStroke(target.ctx) : undefined;
-    const limit = this._strokeLimit;
-    this._drawing = false;
-    this._lastPoint = null;
-    this._startPoint = null;
-    this._strokeLimit = null;
+    const target = this._target(), { _hold: hold, _stroke: stroke } = this;
+    const snapped = hold?.finish() ?? null;
+    this._dropHold();
     const wasStroke = this._beforeDrawCanvas !== null;
+    const region = target ? this._orPutBack(() => this._commitStroke(target.ctx)) ?? undefined : undefined;
+    // What couldn't be laid isn't laid with the next.
+    if (!region) this._engine.cancel();
+    const limit = this._strokeLimit, followed = this._guided?.chosen === true;
+    this._dropStroke();
     this._strokePath = this._trace?.end(this._strokeSymmetry) ?? null;
     this._trace = null;
-    const recorded = this._pushDrawHistory(force && !limit, region);
+    const recorded = this._orPutBack(() => this._pushDrawHistory(force && !limit, region));
     this._strokePath = null;
     // The picture has all of it but the last dabs.
-    if (recorded && target) this._settle(target, { redo: this._takeStamped() });
-    if (recorded && region && target) this._sayIfUnseen(target);
-    if (limit && region && !recorded && !this._engine.landed()) this._selectionTool.say(ONLY_SELECTED);
+    if (recorded && target) this._settle(target, { redo: this._takeStamped('picture') });
+    if (recorded && region && target) this._hasPainted(target, ...coloursOf(stroke!));
+    if (limit && region && recorded === false && !this._engine.landed()) this._selectionTool.say(ONLY_SELECTED);
+    // (That it can't be seen comes first.)
+    if (snapped && recorded && this._selectionTool.message === null) this._offerAsDrawn(snapped, stroke!, hold!);
+    if (followed && recorded && this._selectionTool.message === null) this._tellOfFollowing();
     return wasStroke;
+  }
+
+  /** Nothing is being drawn any more. */
+  private _dropStroke() {
+    this._drawing = false;
+    this._lastPoint = this._startPoint = null;
+    this._strokeLimit = this._stroke = null;
+    this._guided = this._guidedFigure = null;
+    this._planeName.end();
+  }
+
+  /** Begins a stroke of the brush, that of a press or the very one there was; false, after saying so, where there is no memory for it. */
+  private _beginStroke(stroke: StrokeStart): boolean {
+    const begun = this._orPutBack(() => {
+      this._stroke = stroke;
+      this._captureBeforeDraw();
+      this._trace = this.newTrace?.() ?? null;
+      this._engine.begin(stroke.brush, stroke.color, stroke.eraser, this._docWidth, this._docHeight, { ...stroke.options, trace: this._trace });
+      return true;
+    });
+    if (!begun) {
+      this._engine.cancel();
+      this._dropStroke();
+      return false;
+    }
+    // The tint scratch canvas is only cleared inside the previous stroke's bounds,
+    // so wipe it once per stroke before reusing it.
+    this._strokeTintNeedsClear = true;
+    this._tintPreviewNeedsCopy = true;
+    this._stamped = noStamps();
+    return true;
+  }
+
+  /** Where the pen is on the page, and how it is held. */
+  private _sampleOf(e: PointerEvent, { x, y } = this._getDocPoint(e)): PathPoint {
+    return { x, y, pressure: normalizePointerPressure(e), timestamp: e.timeStamp, ...penOnPage(e, this._view) };
+  }
+
+  private _strokeTo({ x, y, pressure, timestamp, ...pen }: PathPoint) {
+    this._engine.stroke(x, y, pressure, this._stroke!.brush.ink.wetness > 0 ? this._target()?.ctx : undefined, timestamp, pen);
+  }
+
+  /** Pixels of the screen per pixel of the document, through a host's CSS zoom too. */
+  private _screenScale(): number {
+    return this._zoom / this._clientScale(this._getCanvasRect()).x;
+  }
+
+  /** Has the stroke that has just begun snap to a figure if it is held at its end. */
+  private _watchHold({ pointerType }: PointerEvent) {
+    this._dropHold();
+    // Holding an airbrush builds up paint, a child hasn't asked for anything, and along a guide a stroke is a clean line as it is.
+    if (!this._ctx.value?.gestures?.snap || this.ctx.state.childMode || this._engine.airbrushActive || this._guided) return;
+    this._hold = new HoldToSnap({
+      scale: () => this._screenScale(),
+      regular: () => this._regular.on,
+      drawing: () => !this._altSampling,
+      lay: (path, work) => {
+        this._trace = this.newTrace?.() ?? null;
+        return this._engine.relay(path, this._trace, work);
+      },
+      layOn: work => this._engine.layOn(work),
+      redraw: samples => {
+        this._trace = this.newTrace?.() ?? null;
+        this._engine.restart(this._trace);
+        for (const p of samples) this._strokeTo(p);
+      },
+      show: () => this._composite(false),
+      drawLine: () => this._renderPreview(),
+      say: () => this._sayHeld(),
+    }, pointerType === 'touch' || pointerType === 'pen' ? pointerType : 'mouse');
+  }
+
+  private _dropHold() {
+    this._hold?.drop();
+    this._hold = null;
+    this._sayHeld();
+  }
+
+  private _sayHeld() {
+    const text = this._hold?.text ?? null;
+    if (text === this._heldText) return;
+    this._sayStatus(text, this._heldText);
+    this._heldText = text;
+  }
+
+  /** Tells screen readers `text`, or null that what they were told is over, so that it is news again another time. */
+  private _sayStatus(text: string | null, before: string | null) {
+    if (this._selectionTool.status === before) this._selectionTool.status = '';
+    if (text) this._selectionTool.status = text;
+    this.requestUpdate();
+  }
+
+  /** Escape, while a figure is held: the stroke is as it was drawn. Returns whether there was one. */
+  public callOffSnap(): boolean {
+    const hold = this._hold;
+    if (!hold?.held) return false;
+    this._soon(DRAWING, () => hold.callOff(), hold.isLong ? LONG : 0);
+    return true;
+  }
+
+  /** Says what a stroke has become, with the way back to what it was. */
+  private _offerAsDrawn(shape: CleanShape, stroke: StrokeStart, { asDrawn, isLong }: HoldToSnap) {
+    const { article, name } = describeShape(shape), step = this._history[this._historyIndex], is = `Snapped to ${article} ${name}`;
+    const offer = { of: 'Shape', label: 'As drawn', run: () => this._soon(DRAWING, () => this._drawAgain(step, stroke, asDrawn), isLong ? LONG : 0) };
+    if (heardOfSnapping(this.ctx.embedded)) this._selectionTool.say(is, { offer });
+    else this._selectionTool.say(`${is}. Hold at the end of a stroke to snap it. You can turn this off in the brush\u2019s settings.`, { offer, ms: FIRST_TOLD_MS });
+  }
+
+  /** Says once why strokes are straight all of a sudden: somebody may only have wanted lines to look at. */
+  private _tellOfFollowing() {
+    if (!this.ctx.state.guides.follow || heardOfFollowing(this.ctx.embedded)) return;
+    const run = () => {
+      this._selectionTool.hush();
+      this._selectionTool.status = 'Strokes don\u2019t follow the guides any more';
+      this.ctx.setGuides({ follow: false });
+    };
+    this._selectionTool.say(`Strokes follow the guides${this._selectionTool.touchHandles ? '' : '. Shift at the start draws freely'}`, {
+      offer: { of: 'Guides', label: 'Don\u2019t follow', run }, ms: FIRST_TOLD_MS,
+    });
+  }
+
+  /** In place of the step that was made of it, records the stroke as it was drawn. */
+  private _drawAgain(step: HistoryEntry, stroke: StrokeStart, samples: readonly PathPoint[]) {
+    this.finishWork();
+    if (this._history[this._historyIndex] !== step) return;
+    this.undo();
+    this.longWork?.runWaiting();
+    // It may have been called off for want of memory.
+    if (this._history[this._historyIndex] === step) return;
+    this._drawing = true;
+    this._strokeSymmetry = [...stroke.options.symmetry!];
+    this._strokeLimit = stroke.options.limit!;
+    if (!this._beginStroke(stroke)) return;
+    for (const p of samples) this._strokeTo(p);
+    this._endStroke();
+    this._selectionTool.status = 'As drawn';
+    this.composite();
+    this.requestUpdate();
   }
 
   /**
@@ -3493,6 +4310,7 @@ export class DrawingCanvas extends LitElement {
   }
 
   public undo() {
+    this.longWork?.runWaiting();
     this.finishPendingFill();
     this.recordOpenStep();
     // What is under way is what it takes back.
@@ -3508,13 +4326,23 @@ export class DrawingCanvas extends LitElement {
     if (this._textEditing) {
       this._commitText();
     }
-    if (this._drawing) {
-      const wasStroke = this._endStroke();
-      this._clearPreview();
-      this.composite();
-      if (!wasStroke) return;
+    // If nothing came of it (a shape, which only its release draws, paint all
+    // of it outside the selection, or no memory), it is gone, and the step
+    // before it isn't meant.
+    if (this._drawing || this._move) {
+      const before = this._history, moves = !this._move || this._move.by.x !== 0 || this._move.by.y !== 0;
+      if (this._drawing) {
+        this._endStroke();
+        this._clearPreview();
+        this.composite();
+      } else this._endMove();
+      if (moves && this._history === before) return;
     }
-    if (this._move) this._endMove();
+    const size = this.unfinishedPixels + this._stepPixels(this._nextStep(false), 'before');
+    this._soon('Undoing\u2026', () => this._takeStepBack(), size);
+  }
+
+  private _takeStepBack() {
     // A live float is committed and that step undone, so nothing is lost for
     // good: Redo puts it back. (A float that changed nothing just ends, and so
     // does a transform there is no memory for.)
@@ -3529,7 +4357,13 @@ export class DrawingCanvas extends LitElement {
     this._replay(step, 'before', made);
   }
 
+  /** How many pixels a step takes, by `LongWork`'s measure. */
+  private _stepPixels(step: readonly HistoryEntry[], side: 'before' | 'after'): number {
+    return copied(step.reduce((n, entry) => n + pixelsBroughtBack(entry, side, this._docWidth * this._docHeight), 0));
+  }
+
   public redo() {
+    this.longWork?.runWaiting();
     this.finishPendingFill();
     this.recordOpenStep();
     // Committing typed text would be a new step, which ends the redo stack:
@@ -3548,15 +4382,17 @@ export class DrawingCanvas extends LitElement {
       if (!wasStroke) return;
     }
     if (this._move) this._endMove();
-    const step = this._nextStep(true);
-    if (!step.length) return;
+    const next = this._nextStep(true);
+    if (!next.length) return;
     if (this._transformManager) {
       this.cancelTransform();
     }
-    const made = this._prepareStep(step, 'after');
-    if (!made) return;
-    this._historyIndex += step.length;
-    this._replay(step, 'after', made);
+    this._soon('Redoing\u2026', () => {
+      const step = this._nextStep(true), made = this._prepareStep(step, 'after');
+      if (!made) return;
+      this._historyIndex += step.length;
+      this._replay(step, 'after', made);
+    }, this._stepPixels(next, 'after'));
   }
 
   /**
@@ -3585,6 +4421,8 @@ export class DrawingCanvas extends LitElement {
   /** Takes the document to one side of each of `entries` in turn, with what `_prepareStep` made for them. */
   private _replay(entries: HistoryEntry[], side: 'before' | 'after', { layers: made, spare }: PreparedStep) {
     if (!entries.length) return;
+    // It was about how things were: a layer that was hidden, say.
+    this._selectionTool.hush();
     for (const entry of entries) {
       this._applyEntry(entry, side, made.get(entry) ?? [], spare);
       this._restoreSelection(entry, side);
@@ -3680,18 +4518,27 @@ export class DrawingCanvas extends LitElement {
       case 'props':
         tell({ action: 'stack', layers: layers.map(layer => (layer.id === entry.layerId ? withProps(layer, entry[side]) : layer)) });
         break;
-      case 'crop':
+      case 'crop': {
         // Measured on the document as it was.
         this._symmetryOverlay.cancel(true);
+        this._guidePoints.finish();
+        const from = this.ctx.state;
         tell({
           action: 'crop-restore',
           layers: made,
           width: undone ? entry.beforeWidth : entry.afterWidth,
           height: undone ? entry.beforeHeight : entry.afterHeight,
           keepView: entry.keepView === true,
-          change: entry.change, symmetry: entry.symmetry, undone,
+          change: entry.change, symmetry: entry.symmetry, guides: entry.guides, undone,
         });
+        // The way back brings what was changed since as well, though it may not
+        // have fitted here: a spacing has its limits, a centre stays on the page.
+        const [before, after] = undone ? [this.ctx.state, from] : [from, this.ctx.state];
+        if (from.guides) entry.guides = guideChange(before.guides, after.guides);
+        // (In Child Mode the symmetry is that mode's own, and what the entry says is of the one put away.)
+        if (from.symmetry && !from.childMode) entry.symmetry = symmetryChange(before.symmetry, after.symmetry);
         break;
+      }
       case 'merge':
         tell({
           action: 'stack-replace',
@@ -3734,9 +4581,11 @@ export class DrawingCanvas extends LitElement {
       else this._selectionTool.say(HIDDEN_ALREADY);
       return;
     }
-    this._captureBeforeDraw();
-    this._target()?.ctx.clearRect(0, 0, this._docWidth, this._docHeight);
-    this._pushDrawHistory(true);
+    this._orPutBack(() => {
+      this._captureBeforeDraw();
+      this._target()?.ctx.clearRect(0, 0, this._docWidth, this._docHeight);
+      this._pushDrawHistory(true);
+    });
     this.composite();
   }
 
@@ -3771,13 +4620,10 @@ export class DrawingCanvas extends LitElement {
     // cleared and copied.
     const m = ctx.getTransform();
     const lw = layer.canvas.width, lh = layer.canvas.height;
-    const xs = [m.e, m.a * lw + m.e, m.c * lh + m.e, m.a * lw + m.c * lh + m.e];
-    const ys = [m.f, m.b * lw + m.f, m.d * lh + m.f, m.b * lw + m.d * lh + m.f];
-    const rx = Math.max(0, Math.floor(Math.min(...xs))), ry = Math.max(0, Math.floor(Math.min(...ys)));
-    const rw = Math.min(width, Math.ceil(Math.max(...xs))) - rx;
-    const rh = Math.min(height, Math.ceil(Math.max(...ys))) - ry;
-    if (rw <= 0 || rh <= 0) return;
-    const sctx = scratch.getContext('2d')!;
+    const shown = intersectRect(roundOut(boxUnder(m, { x: 0, y: 0, w: lw, h: lh })), this._painted.clip ?? { x: 0, y: 0, w: width, h: height });
+    if (!shown) return;
+    const { x: rx, y: ry, w: rw, h: rh } = shown;
+    const sctx = contextOf(scratch);
     sctx.setTransform(1, 0, 0, 1, 0, 0);
     sctx.clearRect(rx, ry, rw, rh);
     sctx.setTransform(m);
@@ -3785,9 +4631,12 @@ export class DrawingCanvas extends LitElement {
     sctx.beginPath();
     sctx.rect(0, 0, lw, lh);
     sctx.clip();
-    sctx.drawImage(layer.canvas, 0, 0);
-    this._drawFloatInView(sctx, tm);
-    sctx.restore();
+    try {
+      sctx.drawImage(layer.canvas, 0, 0);
+      this._drawFloatInView(sctx, tm);
+    } finally {
+      sctx.restore();
+    }
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(scratch, rx, ry, rw, rh, rx, ry, rw, rh);
@@ -3898,12 +4747,7 @@ export class DrawingCanvas extends LitElement {
 
   /** Convert viewport pointer position to document coordinates */
   private _getDocPoint(e: PointerEvent): Point {
-    const rect = this._getCanvasRect();
-    const k = this._clientScale(rect);
-    return {
-      x: ((e.clientX - rect.left) * k.x - this._panX) / this._zoom,
-      y: ((e.clientY - rect.top) * k.y - this._panY) / this._zoom,
-    };
+    return toDocument(this._view, this._clientToView(e.clientX, e.clientY));
   }
 
   /**
@@ -3926,15 +4770,6 @@ export class DrawingCanvas extends LitElement {
     return { x: (clientX - rect.left) * k.x, y: (clientY - rect.top) * k.y };
   }
 
-  private _clientToDoc(clientX: number, clientY: number): Point {
-    const rect = this._getCanvasRect();
-    const k = this._clientScale(rect);
-    return {
-      x: ((clientX - rect.left) * k.x - this._panX) / this._zoom,
-      y: ((clientY - rect.top) * k.y - this._panY) / this._zoom,
-    };
-  }
-
   // --- Panning ---
 
   private _startPan(e: PointerEvent) {
@@ -3953,10 +4788,7 @@ export class DrawingCanvas extends LitElement {
     const k = this._clientScale(this._getCanvasRect());
     this._panX = this._panStartOffsetX + (e.clientX - this._panStartX) * k.x;
     this._panY = this._panStartOffsetY + (e.clientY - this._panStartY) * k.y;
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-    this.scheduleComposite(false);
-    if (this._textEditing) this._renderTextPreview();
-    if (this._cropRect) this._drawCropPreview();
+    this._viewMoved();
   }
 
   private _endPan() {
@@ -3973,19 +4805,110 @@ export class DrawingCanvas extends LitElement {
     this._dispatchViewportChange();
   }
 
+  // --- Turning ---
+
+  /** Whether the page may lie at another angle by keys, buttons and the like: not while a press is under way, which draws or drags in the view as it is. */
+  private get _canTurn(): boolean {
+    return !!this.mainCanvas && !this.isGestureActive();
+  }
+
+  /** What the keys and buttons do to the view. Nothing of the drawing changes. */
+  public viewCommand(command: ViewCommand) {
+    if (!this._canTurn) return;
+    const { angle, mirrored } = this._view, middle = this._middle;
+    switch (command) {
+      case 'fit': this.zoomToFit(); return;
+      case 'mirror': this._layPage(v => mirrorAbout(v, middle.x)); return;
+      case 'turn-left': this.turnView(nextStep(angle, -1)); return;
+      case 'turn-right': this.turnView(nextStep(angle, 1)); return;
+      case 'upright': if (!isUpright(this._view)) this._layPage(v => turnAbout(mirrored ? mirrorAbout(v, middle.x) : v, middle, 0));
+    }
+  }
+
+  /** Turns the page to an angle about the middle of the view; `quiet` where the control says it itself. */
+  public turnView(angle: number, { quiet = false } = {}) {
+    if (this._canTurn && angle !== this._view.angle) this._layPage(v => turnAbout(v, this._middle, angle), quiet);
+  }
+
+  private get _middle(): Point { return { x: this._vw / 2, y: this._vh / 2 }; }
+
+  private _layPage(change: (view: View) => View, quiet = false) {
+    this._rest = onPixels(change(offPixels({ view: this._view, ...this._restNow() })));
+    this._view = this._rest.view;
+    this._viewMoved(true);
+    this._dispatchViewportChange();
+    if (!quiet) this._sayView();
+  }
+
+  private _sayView() {
+    this._selectionTool.status = viewText(this._view);
+    this.requestUpdate();
+  }
+
+  /** Turns it within a gesture, at whose end `_settleView` has a square view on whole pixels again. */
+  private _turnWithGesture(at: Point, angle: number) {
+    if (angle === this._view.angle) return;
+    if (!this._turnsView) this._view = offPixels({ view: this._view, ...this._restNow() });
+    this._turnsView = true;
+    this._view = turnAbout(this._view, at, angle);
+  }
+
+  private _settleView() {
+    if (!this._turnsView) return;
+    this._turnsView = false;
+    this._rest = onPixels(this._view);
+    this._view = this._rest.view;
+    this._viewMoved();
+    this._dispatchViewportChange();
+    this._sayView();
+  }
+
+  private _startTurn(e: PointerEvent) {
+    this._dragTurn = { drag: new DragTurn(this._middle, this._clientToView(e.clientX, e.clientY), this._view), pointerId: e.pointerId };
+    this._capture(e);
+    this.mainCanvas.style.cursor = TURN_CURSOR;
+  }
+
+  private _updateTurn(e: PointerEvent) {
+    this._turnWithGesture(this._middle, this._dragTurn!.drag.to(this._clientToView(e.clientX, e.clientY)));
+    this._viewMoved();
+    this._scheduleViewportChange();
+  }
+
+  private _endTurn() {
+    if (!this._dragTurn) return;
+    try { this.mainCanvas.releasePointerCapture(this._dragTurn.pointerId); } catch { /* already released */ }
+    this._dragTurn = null;
+    if (this._ctx.value) this.mainCanvas.style.cursor = this._toolCursor();
+    this._settleView();
+  }
+
+  /** With Space down a press on the canvas pans, or with Shift turns the view, and never reaches a tool. One that is under way already goes on as it is. */
+  public holdSpace(held: boolean) {
+    if (held === this._spaceHeld) return;
+    this._spaceHeld = held;
+    if (!this.mainCanvas || !this._ctx.value || this.isGestureActive()) return;
+    if (held) {
+      this._selectionTool.hover(null);
+      this._pick.leave();
+      this._clearEyedropperPreview();
+    }
+    this._showCursor();
+    // The ring of the brush goes and comes back.
+    this._renderPreview();
+  }
+
+  /** The cursor where the pointer is, for what a press would do there now. */
+  private _showCursor() {
+    const at = { x: this._lastPointerScreenX, y: this._lastPointerScreenY };
+    this.mainCanvas.style.cursor = this._transformManager && !this._spaceHeld && !this._pick.on ? this._transformCursor(toDocument(this._view, at)) : this._toolCursor();
+  }
+
   private _onWheel = (e: WheelEvent) => {
     if (e.ctrlKey || e.metaKey) {
       // Zoom anchored to cursor position
       e.preventDefault();
       if (e.deltaY === 0) return; // Pure horizontal scroll — don't zoom
-      const rect = this._getCanvasRect();
-      const k = this._clientScale(rect);
-      const viewportX = (e.clientX - rect.left) * k.x;
-      const viewportY = (e.clientY - rect.top) * k.y;
-
-      const docX = (viewportX - this._panX) / this._zoom;
-      const docY = (viewportY - this._panY) / this._zoom;
-
       // Scale zoom factor by delta magnitude for smooth pinch-to-zoom.
       // Clamp delta to avoid huge jumps from mouse wheel acceleration.
       const delta = Math.max(-5, Math.min(5, -e.deltaY * 0.01));
@@ -3998,14 +4921,8 @@ export class DrawingCanvas extends LitElement {
       );
       if (newZoom === this._zoom) return;
 
-      this._panX = viewportX - docX * newZoom;
-      this._panY = viewportY - docY * newZoom;
-      this._zoom = newZoom;
-
-      this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-      this.scheduleComposite(false);
-      if (this._textEditing) this._renderTextPreview();
-      if (this._cropRect) this._drawCropPreview();
+      this._view = zoomAbout(this._view, this._clientToView(e.clientX, e.clientY), newZoom);
+      this._viewMoved();
       this._dispatchZoomChange(true);
       return;
     }
@@ -4016,10 +4933,7 @@ export class DrawingCanvas extends LitElement {
     const k = this._clientScale(this._getCanvasRect());
     this._panX -= e.deltaX * k.x;
     this._panY -= e.deltaY * k.y;
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-    this.scheduleComposite(false);
-    if (this._textEditing) this._renderTextPreview();
-    if (this._cropRect) this._drawCropPreview();
+    this._viewMoved();
     this._scheduleViewportChange();
   };
 
@@ -4064,22 +4978,27 @@ export class DrawingCanvas extends LitElement {
     this._zoomToCenter(this._zoom / DrawingCanvas.ZOOM_STEP);
   }
 
-  /** Show the whole document: 100% when it fits, otherwise fit it to the viewport. */
+  /** Show the whole document upright: 100% when it fits, otherwise fit it to the viewport. */
   public resetView() {
+    this._view = { ...this._view, angle: 0, mirrored: false };
+    this.showWholePage();
+  }
+
+  /** The same with the page lying as it does. */
+  public showWholePage() {
     if (!this.mainCanvas) return;
     this._setCenteredZoom(Math.min(1, this._fitZoom()));
-    this._wholeView = { zoom: this._zoom, x: this._panX, y: this._panY };
+    this._wholeView = this._view;
     this._refitOnRelease = false;
   }
 
-  /** The view as `resetView` left it, and whether a resize during a gesture put off showing the whole again. */
-  private _wholeView: { zoom: number; x: number; y: number } | null = null;
+  /** The view as `showWholePage` left it, and whether a resize during a gesture put off showing the whole again. */
+  private _wholeView: View | null = null;
   private _refitOnRelease = false;
 
   /** Whether the view hasn't been moved since it showed the whole document. */
   private _showsWhole(): boolean {
-    const view = this._wholeView;
-    return !view || (view.zoom === this._zoom && view.x === this._panX && view.y === this._panY);
+    return !this._wholeView || sameView(this._wholeView, this._view);
   }
 
   /** Once the last finger's release has been dealt with, does what a resize left for then. */
@@ -4113,30 +5032,26 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _fitZoom(): number {
-    return fitZoom(this._vw, this._vh, this._docWidth, this._docHeight);
+    const { w, h } = pageBox(this._view, this._docWidth, this._docHeight);
+    return fitZoom(this._vw, this._vh, w, h);
   }
 
   /** The view may already be lower (the window grew, the document was cropped): zooming out then stops there, not further in. */
   private get _minZoom(): number {
-    return Math.min(this._zoom, minZoom(this._vw, this._vh, this._docWidth, this._docHeight));
+    const { w, h } = pageBox(this._view, this._docWidth, this._docHeight);
+    return Math.min(this._zoom, minZoom(this._vw, this._vh, w, h), this._guidePoints.editing ? POINTS_MIN_ZOOM : Infinity);
   }
 
   private _setCenteredZoom(zoom: number) {
-    this._zoom = Math.min(MAX_ZOOM, Math.max(this._minZoom, zoom));
-    this._panX = Math.round((this._vw - this._docWidth * this._zoom) / 2);
-    this._panY = Math.round((this._vh - this._docHeight * this._zoom) / 2);
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-    this.composite();
-    if (this._textEditing) this._renderTextPreview();
-    if (this._cropRect) this._drawCropPreview();
+    this._view = this._centred({ ...this._view, zoom: Math.min(MAX_ZOOM, Math.max(this._minZoom, zoom)) });
+    this._viewMoved(true);
     this._dispatchZoomChange();
   }
 
   public getZoom(): number { return this._zoom; }
 
-  public getViewport(): { zoom: number; panX: number; panY: number } {
-    return { zoom: this._zoom, panX: this._panX, panY: this._panY };
-  }
+  /** `toKeep`: to come back to another time, which where the guides' points are being edited is the view from before, as one goes far out for them. */
+  public getViewport({ toKeep = false } = {}): View { return (toKeep && this._beforeGuidePoints?.view) || this._view; }
 
   /** Whether the display canvas has been sized from real layout, not the 800×600 fallback. */
   private _laidOut = false;
@@ -4149,37 +5064,34 @@ export class DrawingCanvas extends LitElement {
   /**
    * Restore a saved view. When it was saved on a noticeably different screen
    * size (a desktop project opened on a phone), or it would leave most of the
-   * document off-screen, show the whole document instead.
+   * document off-screen, show the whole document instead, at its angle.
    */
-  public restoreViewport(
-    zoom: number,
-    panX: number,
-    panY: number,
-    savedSize?: { width: number; height: number },
-  ) {
+  public restoreViewport(saved: View, savedSize?: { width: number; height: number }) {
     // Measured now, not when the size observer next reports: the layout may
     // have just changed (the phone layout chosen as the document loads).
     this._resizeToFit();
     if (savedSize && this._laidOut) {
       if (!DrawingCanvas._similarSize(savedSize, { width: this._vw, height: this._vh })) {
-        this.resetView();
+        this._view = { ...this._view, angle: saved.angle, mirrored: saved.mirrored };
+        this.showWholePage();
         return;
       }
       // Keep the same document point at the centre, as a window resize does,
-      // on whole pixels. A half pixel either way is dropped, not rounded up,
-      // or reloads at sizes an odd pixel apart would creep the view along.
+      // a square view on whole pixels. A half pixel either way is dropped, not
+      // rounded up, or reloads at sizes an odd pixel apart would creep the
+      // view along.
       const ox = (this._vw - savedSize.width) / 2, oy = (this._vh - savedSize.height) / 2;
-      const exactX = panX + ox, exactY = panY + oy;
-      panX = Math.round(panX + Math.trunc(ox));
-      panY = Math.round(panY + Math.trunc(oy));
-      this.setViewport(zoom, panX, panY);
+      const exact = { ...saved, panX: saved.panX + ox, panY: saved.panY + oy };
+      const view = isSquare(saved)
+        ? { ...saved, panX: Math.round(saved.panX + Math.trunc(ox)), panY: Math.round(saved.panY + Math.trunc(oy)) } : exact;
+      this.setViewport(view);
       // The canvas often resizes again (the tool bar settling to the saved
       // tool's height), which takes the view back to where it was saved.
-      this._resizePan = { x: panX, y: panY, dx: exactX - panX, dy: exactY - panY };
+      this._rest = { view, dx: exact.panX - view.panX, dy: exact.panY - view.panY };
     } else {
-      this.setViewport(zoom, panX, panY);
+      this.setViewport(saved);
     }
-    if (this._visibleDocumentFraction() < 0.5) this.resetView();
+    if (shownShare(this._view, this._docWidth, this._docHeight, this._vw, this._vh) < 0.5) this.showWholePage();
   }
 
   private static _similarSize(a: { width: number; height: number }, b: { width: number; height: number }): boolean {
@@ -4187,34 +5099,27 @@ export class DrawingCanvas extends LitElement {
     return close(a.width, b.width) && close(a.height, b.height);
   }
 
-  /**
-   * How much of the document is on screen, relative to the most that could
-   * be: the whole document when it is smaller than the viewport, otherwise a
-   * viewport's worth of it.
-   */
-  private _visibleDocumentFraction(): number {
-    const docW = this._docWidth * this._zoom;
-    const docH = this._docHeight * this._zoom;
-    const visW = Math.max(0, Math.min(this._vw, this._panX + docW) - Math.max(0, this._panX));
-    const visH = Math.max(0, Math.min(this._vh, this._panY + docH) - Math.max(0, this._panY));
-    const possible = Math.min(docW, this._vw) * Math.min(docH, this._vh);
-    return possible > 0 ? (visW * visH) / possible : 0;
+  /** Pans until a document point is in the middle. */
+  public centreOn(p: Point) {
+    this.setViewport(placed(this._view, p, { x: this._vw / 2, y: this._vh / 2 }));
   }
 
-  public setViewport(zoom: number, panX: number, panY: number) {
-    this._zoom = Math.min(MAX_ZOOM, Math.max(this._minZoom, zoom));
+  /** Where an arrow key goes on the page as it is seen (see `stepOf` in `view.ts`). */
+  public stepOf(key: string): Point | null { return stepOf(this._view, key); }
+
+  /** Without an angle, or whether it is mirrored, the page goes on lying as it does. */
+  public setViewport(view: Pick<View, 'zoom' | 'panX' | 'panY'> & Partial<View>) {
+    this._view = { ...this._view, angle: view.angle ?? this._view.angle, mirrored: view.mirrored ?? this._view.mirrored };
+    const zoom = Math.min(MAX_ZOOM, Math.max(this._minZoom, view.zoom));
+    let { panX, panY } = view;
     // A zoom not allowed here keeps what was in the middle there.
-    const scale = this._zoom / zoom;
+    const scale = zoom / view.zoom;
     if (scale !== 1 && Number.isFinite(scale)) {
       panX = this._vw / 2 - (this._vw / 2 - panX) * scale;
       panY = this._vh / 2 - (this._vh / 2 - panY) * scale;
     }
-    this._panX = panX;
-    this._panY = panY;
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-    this.scheduleComposite(false);
-    if (this._textEditing) this._renderTextPreview();
-    if (this._cropRect) this._drawCropPreview();
+    this._view = { ...this._view, zoom, panX, panY };
+    this._viewMoved();
     this._dispatchViewportChange();
   }
 
@@ -4222,19 +5127,8 @@ export class DrawingCanvas extends LitElement {
     const clamped = Math.min(MAX_ZOOM, Math.max(this._minZoom, newZoom));
     if (clamped === this._zoom) return;
 
-    const cx = this._vw / 2;
-    const cy = this._vh / 2;
-    const docX = (cx - this._panX) / this._zoom;
-    const docY = (cy - this._panY) / this._zoom;
-
-    this._panX = cx - docX * clamped;
-    this._panY = cy - docY * clamped;
-    this._zoom = clamped;
-
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-    this.composite();
-    if (this._textEditing) this._renderTextPreview();
-    if (this._cropRect) this._drawCropPreview();
+    this._view = zoomAbout(this._view, { x: this._vw / 2, y: this._vh / 2 }, clamped);
+    this._viewMoved(true);
     this._dispatchZoomChange();
   }
 
@@ -4254,11 +5148,81 @@ export class DrawingCanvas extends LitElement {
     return { ctx, left: -rect.x, top: -rect.y };
   }
 
+  /** What a colour that is being picked is for, as whoever paints with it calls it. */
+  private _pickFor(of: ColourUse): string {
+    const { activeTool } = this.ctx.state;
+    return of === 'fill' || activeTool === 'fill' ? 'fill' : activeTool === 'text' ? 'text' : 'stroke';
+  }
+
+  /** What the chip says while a colour is being picked. */
+  private get _pickText(): string | null {
+    const { of, missed } = this._pick;
+    if (!of) return null;
+    const asks = `${this._selectionTool.touchHandles ? 'Tap' : 'Click'} the colour for the ${this._pickFor(of)}`;
+    return missed ? `No colour there${this._samplesPicture ? '' : ' on this layer'}. ${asks}` : asks;
+  }
+
+  /** The next press on the canvas gives the stroke or the fill its colour, whatever is under way. */
+  public pickColour(of: ColourUse) {
+    if (this.isGestureActive() || this.ctx.state.childMode || this.ctx.imageEditable === false) return;
+    this._pick.start(of);
+    // Its keys are heard there, and the button that asked is going away.
+    focusEditor(this);
+  }
+
+  public get isPicking(): boolean { return this._pick.on; }
+
+  public callOffPick() { this._pick.callOff(); }
+
+  /**
+   * A key while a colour is being picked. Arrows show the loupe and move it,
+   * Enter takes what it shows, and Escape calls the picking off, as does any
+   * other key, which then does what it does. Modifiers and the keys of the
+   * view leave it waiting. Returns whether the key was the pick's.
+   */
+  public onPickKey(e: KeyboardEvent): boolean {
+    if (!this._pick.on) return false;
+    const from = e.composedPath()[0], command = e.ctrlKey || e.metaKey;
+    // A button that somebody went to by other ways than a press, its Cancel say, has them.
+    if (isForFocused(e) && (e.key === 'Enter' || e.key === ' ')) return false;
+    if (!command && !e.altKey) {
+      if (e.key === 'Enter') {
+        // (Still held from pressing the button that asked.)
+        if (!e.repeat) this._pick.confirm();
+        return true;
+      }
+      const step = this.stepOf(e.key), by = e.shiftKey ? 10 : 1;
+      if (step) {
+        // A slider of the navigator has them for the view.
+        if (from instanceof HTMLInputElement) return false;
+        this._pick.nudge({ x: step.x * by, y: step.y * by });
+        return true;
+      }
+    }
+    const isOfView = viewCommandForKey(e) || e.key === ' ' || (command && ['0', '=', '+', '-'].includes(e.key));
+    if (isOfView || ['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock'].includes(e.key)) return false;
+    this._pick.callOff();
+    return e.key === 'Escape';
+  }
+
+  /** The loupe of a pick has a small canvas of its own, so that what is on the preview canvas stays there: typed text, a float's box, a crop. */
+  private _showLoupe(loupe: { p: Point; at: Point } | null) {
+    const canvas = this.shadowRoot?.querySelector<HTMLCanvasElement>('#loupe');
+    if (!canvas) return;
+    canvas.hidden = !loupe;
+    if (!loupe) return;
+    // With its border.
+    sizeViewCanvas(canvas, LOUPE_SIZE + 2, LOUPE_HEIGHT + 2, this._density);
+    this._drawLoupe(canvas.getContext('2d')!, loupe.p, { x: 1, y: 1 });
+    canvas.style.translate = `${Math.round(loupe.at.x) - 1}px ${Math.round(loupe.at.y) - 1}px`;
+  }
+
   /** An empty canvas for what the loupe shows round a document pixel: `rect` of the document, of which `page` is on it. */
   private _loupeAround(x: number, y: number): { ctx: CanvasRenderingContext2D; rect: PixelRect; page: PixelRect | null } {
     const ctx = (this._loupe ??= document.createElement('canvas')).getContext('2d', { willReadFrequently: true })!;
-    ctx.canvas.width = ctx.canvas.height = LOUPE_PIXELS;
-    const rect = { x: x - (LOUPE_PIXELS - 1) / 2, y: y - (LOUPE_PIXELS - 1) / 2, w: LOUPE_PIXELS, h: LOUPE_PIXELS };
+    const cells = loupePixels(this._view);
+    ctx.canvas.width = ctx.canvas.height = cells;
+    const rect = { x: x - (cells - 1) / 2, y: y - (cells - 1) / 2, w: cells, h: cells };
     return { ctx, rect, page: intersectRect(rect, { x: 0, y: 0, w: this._docWidth, h: this._docHeight }) };
   }
 
@@ -4304,8 +5268,9 @@ export class DrawingCanvas extends LitElement {
 
   /** The colour to paint with that a place in the drawing gives, on a mask a grey; null for none. */
   private _sampleColor(docX: number, docY: number): string | null {
-    const x = Math.round(docX);
-    const y = Math.round(docY);
+    // The document pixel under the pointer.
+    const x = Math.floor(docX);
+    const y = Math.floor(docY);
     if (x < 0 || y < 0 || x >= this._docWidth || y >= this._docHeight) return null;
 
     const mask = this._edited()?.mask;
@@ -4342,75 +5307,19 @@ export class DrawingCanvas extends LitElement {
     const previewCtx = this.previewCanvas.getContext('2d')!;
     previewCtx.clearRect(0, 0, this._vw, this._vh);
     this._guidesKey = '';
+    this._drawLoupe(previewCtx, this._getDocPoint(e), loupeBeside(this._clientToView(e.clientX, e.clientY), this._vw));
+  }
 
-    const docPoint = this._getDocPoint(e);
-    const color = this._sampleColor(docPoint.x, docPoint.y);
-
-    // The loupe's cells are document pixels, read from what is picked from:
-    // the flattened document or the active layer (not the display canvas,
-    // whose device pixels differ from them by zoom and devicePixelRatio).
-    const srcX = Math.round(docPoint.x), srcY = Math.round(docPoint.y);
-    const { ctx: source, left, top } = this._sampledAround(srcX, srcY);
-
-    const GRID_SIZE = 88;
-    const SWATCH_HEIGHT = 24;
-    const TOTAL_HEIGHT = GRID_SIZE + SWATCH_HEIGHT + 4;
-    const OFFSET = 20;
-
-    const view = this._clientToView(e.clientX, e.clientY);
-    let destX = view.x + OFFSET;
-    let destY = view.y - OFFSET - TOTAL_HEIGHT;
-
-    if (destX + GRID_SIZE > this._vw) destX = destX - GRID_SIZE - 2 * OFFSET;
-    if (destY < 0) destY = destY + TOTAL_HEIGHT + 2 * OFFSET;
-
-    previewCtx.save();
-    previewCtx.imageSmoothingEnabled = false;
-
-    const half = (LOUPE_PIXELS - 1) / 2;
-    previewCtx.drawImage(source.canvas, srcX + left - half, srcY + top - half, LOUPE_PIXELS, LOUPE_PIXELS, destX, destY, GRID_SIZE, GRID_SIZE);
-
-    previewCtx.restore();
-
-    // Grid lines
-    previewCtx.strokeStyle = 'rgba(255,255,255,0.3)';
-    previewCtx.lineWidth = 0.5;
-    const cellSize = GRID_SIZE / LOUPE_PIXELS;
-    for (let i = 0; i <= LOUPE_PIXELS; i++) {
-      const x = destX + i * cellSize;
-      const y = destY + i * cellSize;
-      previewCtx.beginPath();
-      previewCtx.moveTo(x, destY);
-      previewCtx.lineTo(x, destY + GRID_SIZE);
-      previewCtx.stroke();
-      previewCtx.beginPath();
-      previewCtx.moveTo(destX, y);
-      previewCtx.lineTo(destX + GRID_SIZE, y);
-      previewCtx.stroke();
-    }
-
-    // Center crosshair
-    const cx = destX + 5 * cellSize;
-    const cy = destY + 5 * cellSize;
-    previewCtx.strokeStyle = '#fff';
-    previewCtx.lineWidth = 1.5;
-    previewCtx.strokeRect(cx, cy, cellSize, cellSize);
-
-    // Border
-    previewCtx.strokeStyle = '#555';
-    previewCtx.lineWidth = 1;
-    previewCtx.strokeRect(destX - 0.5, destY - 0.5, GRID_SIZE + 1, TOTAL_HEIGHT + 1);
-
-    // Color swatch and hex label, on a dark strip: white on white paper, or a mask, it couldn't be read.
-    previewCtx.fillStyle = '#333';
-    previewCtx.fillRect(destX, destY + GRID_SIZE, GRID_SIZE, SWATCH_HEIGHT + 4);
-    if (color) {
-      previewCtx.fillStyle = color;
-      previewCtx.fillRect(destX, destY + GRID_SIZE + 2, SWATCH_HEIGHT, SWATCH_HEIGHT);
-      previewCtx.fillStyle = '#fff';
-      previewCtx.font = '11px monospace';
-      previewCtx.fillText(color.toUpperCase(), destX + SWATCH_HEIGHT + 6, destY + GRID_SIZE + 16);
-    }
+  /**
+   * Draws the loupe at `at` for a point of the document. Its cells are
+   * document pixels, read from what is picked from: the flattened document or
+   * the active layer (not the display canvas, whose device pixels differ from
+   * them by zoom and devicePixelRatio).
+   */
+  private _drawLoupe(ctx: CanvasRenderingContext2D, p: Point, at: Point) {
+    const colour = this._sampleColor(p.x, p.y), pixel = { x: Math.floor(p.x), y: Math.floor(p.y) };
+    const { ctx: source, left, top } = this._sampledAround(pixel.x, pixel.y);
+    drawLoupe(ctx, at, pixel, this._view, { canvas: source.canvas, left, top }, colour);
   }
 
   private _clearEyedropperPreview() {
@@ -4438,7 +5347,7 @@ export class DrawingCanvas extends LitElement {
 
   /** On macOS Ctrl+click opens it, and a transform and the selection's handles and outline use Ctrl+drag. */
   private _onContextMenu = (e: Event) => {
-    if (this._transformManager
+    if (this._transformManager || this._pick.on
       || (this._ctx.value?.state.activeTool === 'select' && (this._shownSelection || this._selectionTool.corners))) e.preventDefault();
   };
 
@@ -4446,6 +5355,11 @@ export class DrawingCanvas extends LitElement {
   private _onModifierKey = (e: KeyboardEvent) => {
     if (!['Shift', 'Alt', 'Control', 'Meta'].includes(e.key)) return;
     this._modifiers = modifiersOf(e);
+    if (this._drawing) this._regular.shift(e.shiftKey, e.timeStamp);
+    if (this._spaceHeld && !this.isGestureActive()) {
+      this._showCursor();
+      return;
+    }
     if (!this._pointerOnCanvas || this._transformManager || this._ctx.value?.state.activeTool !== 'select') return;
     this._selectionTool.hover({ x: this._lastPointerScreenX, y: this._lastPointerScreenY }, e.shiftKey);
     this.mainCanvas.style.cursor = this._toolCursor();
@@ -4454,8 +5368,9 @@ export class DrawingCanvas extends LitElement {
   private _onWindowBlur = () => {
     this._stopAirbrush();
     this._engine.suspendAirbrush();
-    this._altSampling = false;
+    this._sampleByAlt(false);
     this._modifiers = { shift: false, ctrl: false, alt: false };
+    this._regular.shift(false, performance.now());
     this._clearEyedropperPreview();
     // Something may be copied elsewhere now; see paste().
     this._systemClipboardWrite = null;
@@ -4483,8 +5398,8 @@ export class DrawingCanvas extends LitElement {
     const cy = this._lastPointerScreenY;
     const outerRadius = (brushSize / 2) * this._zoom;
 
-    // Over a handle or while placing the centre, a press doesn't paint.
-    if (this._symmetryOverlay.cursorAt({ x: cx, y: cy })) return;
+    // Over a handle, or while the centre is placed or the guides' points are edited, a press doesn't paint.
+    if (this._guidePoints.editing || this._symmetryOverlay.cursorAt({ x: cx, y: cy })) return;
     // Where symmetry will repeat the stroke, a fainter ring each; a dot when
     // there are so many that large rings would hide the drawing.
     const copies = this._symmetryOverlay.copiesOf({ x: cx, y: cy });
@@ -4539,18 +5454,45 @@ export class DrawingCanvas extends LitElement {
     const scale = size / Math.max(img.naturalWidth, img.naturalHeight);
     const w = Math.max(1, img.naturalWidth * scale) * this._zoom;
     const h = Math.max(1, img.naturalHeight * scale) * this._zoom;
-    const x = this._lastPointerScreenX - w / 2;
-    const y = this._lastPointerScreenY - h / 2;
+    let x = this._lastPointerScreenX - w / 2;
+    let y = this._lastPointerScreenY - h / 2;
+    const limit = this._limit;
+    if (limit) this._drawCutStamp(previewCtx, img, scale, limit);
 
     previewCtx.save();
-    previewCtx.globalAlpha = 0.55;
-    previewCtx.drawImage(img, x, y, w, h);
-    previewCtx.globalAlpha = 1;
+    if (!isUpright(this._view)) {
+      // It will lie as the page does.
+      const { a, b, c, d } = viewLinear(this._view);
+      previewCtx.transform(a, b, c, d, this._lastPointerScreenX, this._lastPointerScreenY);
+      x = -w / 2;
+      y = -h / 2;
+    }
+    if (!limit) {
+      previewCtx.globalAlpha = STAMP_CURSOR_ALPHA;
+      previewCtx.drawImage(img, x, y, w, h);
+      previewCtx.globalAlpha = 1;
+    }
     previewCtx.strokeStyle = 'rgba(255,255,255,0.9)';
     previewCtx.lineWidth = 1;
     previewCtx.setLineDash([4, 3]);
     previewCtx.strokeRect(x - 0.5, y - 0.5, w + 1, h + 1);
     previewCtx.restore();
+  }
+
+  /** The stamp at the pointer, with what the selection will cut off shown as of any stamp. */
+  private _drawCutStamp(ctx: CanvasRenderingContext2D, img: HTMLImageElement, scale: number, limit: MaskLimit) {
+    const at = toDocument(this._view, { x: this._lastPointerScreenX, y: this._lastPointerScreenY });
+    const w = Math.max(1, img.naturalWidth * scale), h = Math.max(1, img.naturalHeight * scale), x = at.x - w / 2, y = at.y - h / 2;
+    // What limits it would take what lies under it off too.
+    ctx.clearRect(0, 0, this._vw, this._vh);
+    ctx.save();
+    applyView(ctx, this._view);
+    this._drawLimitedInView(ctx, { x, y, w, h }, limit, view => {
+      view.globalAlpha = STAMP_CURSOR_ALPHA;
+      view.drawImage(img, x, y, w, h);
+    }, 'all');
+    ctx.restore();
+    this._drawOverlays(ctx);
   }
 
   private _renderPreview() {
@@ -4569,52 +5511,85 @@ export class DrawingCanvas extends LitElement {
     if (activeTool === 'pencil' || activeTool === 'eraser' || activeTool === 'eyedropper' || activeTool === 'stamp') {
       this._clearPreview();
 
-      if (this._altSampling || activeTool === 'eyedropper') {
+      if (this._altSampling || this._spaceHeld || this._pick.on || activeTool === 'eyedropper') {
         return;
       }
 
+      this._cursorDrawn = !this._drawing;
       if (activeTool === 'stamp') {
         this._renderStampCursor();
       } else if (!this._drawing) {
         this._renderBrushCursor();
+      } else if (this._hold?.line) {
+        this._renderFigure(previewCtx, this._hold.line);
       }
     } else if (activeTool === 'select') {
       this._clearPreview();
-    } else if (this._guidesKey || this._symmetryOverlay.visible || activeTool === 'fill') {
-      // (Fill has its rings to clear even when no guides show.)
-      // The guides come and go with the shape tools too, under the shape being drawn.
-      if (this._drawing && this._shapeEnd && isShapeTool(activeTool)) this._renderShapePreview(activeTool, this._shapeEnd);
+    } else if (this._guidesKey || this._overlayKey || this._symmetryOverlay.visible || activeTool === 'fill' || this._cursorDrawn) {
+      // (Fill has its rings to clear even when no guides show, and the ring of the brush is there until another tool comes.)
+      // The guides come and go with the shape tools too, over the shape being drawn.
+      if (this._drawing && this._shapeTo && isShapeTool(activeTool)) this._renderShapePreview(activeTool, this._shapeTo);
       else this._clearPreview();
       // Text that was put away is back just as the handles of the selection go.
       if (this._textEditing) this._renderTextPreview();
       const at = { x: this._lastPointerScreenX, y: this._lastPointerScreenY };
-      if (activeTool === 'fill' && this._pointerOnCanvas && !this._symmetryOverlay.cursorAt(at)) {
+      if (activeTool === 'fill' && this._pointerOnCanvas && !this._spaceHeld && !this._pick.on && !this._guidePoints.editing && !this._symmetryOverlay.cursorAt(at)) {
         this._renderCopyRings(previewCtx, this._symmetryOverlay.copiesOf(at), 4);
       }
     }
   }
 
-  private _renderShapePreview(tool: ShapeType, end: Point) {
-    this._shapeEnd = end;
+  /** A thin line where the figure that is held is by now, until the brush has laid it there. */
+  private _renderFigure(ctx: CanvasRenderingContext2D, points: readonly Point[]) {
+    ctx.save();
+    ctx.beginPath();
+    for (const p of points) {
+      const { x, y } = toView(this._view, p);
+      ctx.lineTo(x, y);
+    }
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** The shape under way with the pointer at `to`. */
+  private _shapeWith(tool: ShapeType, to: Point): DrawnShape {
+    const figure = this._guidedFigure;
+    if (figure && tool === 'line') return { tool, end: figure.lineTo(to), quad: null };
+    if (figure && (tool === 'rectangle' || tool === 'circle')) {
+      return { tool, end: to, quad: figure.quadTo(to, { width: this._docWidth, height: this._docHeight }, this._regular.on) };
+    }
+    return { tool, end: this._regular.on ? regularEnd(tool, this._startPoint!, to) : to, quad: null };
+  }
+
+  private _renderShapePreview(tool: ShapeType, to: Point) {
+    this._shapeTo = to;
+    const shape = this._shapeDrawn = this._shapeWith(tool, to);
+    if (shape.quad) this._planeName.show(this._guidedFigure!.planeAt(to));
     const limit = this._strokeLimit;
     const previewCtx = this.previewCanvas.getContext('2d')!;
-    if (limit) previewCtx.clearRect(0, 0, this._vw, this._vh);
-    else this._clearPreview();
+    previewCtx.clearRect(0, 0, this._vw, this._vh);
+    this._cursorDrawn = false;
+    this.classList.add('shaping');
     // Preview on overlay with pan transform
     previewCtx.save();
-    previewCtx.translate(this._panX, this._panY);
-    previewCtx.scale(this._zoom, this._zoom);
-    const draw = (ctx: Ctx2D) => this._drawShape(ctx, tool, end), inPicture = this._showsPicture;
+    applyView(previewCtx, this._view);
+    const draw = (ctx: Ctx2D) => this._drawShape(ctx, shape), inPicture = this._showsPicture;
     if (limit) {
       // Beyond the page too, where the preview of a shape goes on as well.
-      const box = around(symmetricShapeBoxes(this._strokeSymmetry, this._startPoint!, end, this._brushDescriptor.size));
+      const box = around(this._shapeBoxes(shape));
       this._drawLimitedInView(previewCtx, box, limit, draw, inPicture ? 'cut off' : 'all');
     } else if (!inPicture) {
       draw(previewCtx);
     }
     previewCtx.restore();
-    // What limits the shape would have taken the guides under it off too.
-    if (limit) this._drawOverlays(previewCtx);
+    // Symmetry's lines lie over it, as they will once it is let go of. (What limits it would have taken those under it off too.)
+    this._drawOverlays(previewCtx);
     if (inPicture) this._showLive();
   }
 
@@ -4633,7 +5608,7 @@ export class DrawingCanvas extends LitElement {
   ) {
     const { width, height } = target.canvas, m = target.getTransform();
     // The bitmap's pixels it takes, with those its smoothed edge may reach. Only they are worked on.
-    const inView = roundOut({ x: region.x * m.a + m.e - 1, y: region.y * m.d + m.f - 1, w: region.w * m.a + 2, h: region.h * m.d + 2 });
+    const lies = boxUnder(m, region), inView = roundOut({ x: lies.x - 1, y: lies.y - 1, w: lies.w + 2, h: lies.h + 2 });
     const box = intersectRect(inView, { x: 0, y: 0, w: width, h: height });
     if (!box) return;
     const { x, y, w, h } = box;
@@ -4642,7 +5617,12 @@ export class DrawingCanvas extends LitElement {
       scratch.width = width;
       scratch.height = height;
     }
-    const ctx = scratch.getContext('2d')!;
+    const ctx = scratch.getContext('2d');
+    if (!ctx) {
+      // Without memory for it nothing shows this once: it is only a preview.
+      freeCanvas(scratch);
+      return;
+    }
     const lay = () => {
       target.setTransform(1, 0, 0, 1, 0, 0);
       target.drawImage(scratch, x, y, w, h, x, y, w, h);
@@ -4680,20 +5660,29 @@ export class DrawingCanvas extends LitElement {
   /** Lets go of the scratch canvases for what is limited or live once that has ended. */
   private _freeLimitedView() {
     if (this._drawing || this._textEditing || this._transformManager) return;
+    // The cursor of a stamp is drawn anew with each move.
+    if (this._pointerOnCanvas && this.ctx.state.activeTool === 'stamp' && this._limit) return;
     for (const canvas of [this._limitedViewCanvas, this._livePainted?.canvas]) if (canvas) canvas.width = canvas.height = 0;
     this._limitedViewCanvas = null;
     this._livePainted = null;
   }
 
   /** The shape under way, with its symmetry copies: the same call for the preview and the layer. */
-  private _drawShape(ctx: Ctx2D, tool: ShapeType, end: Point) {
-    const { stroke, fill } = this._paint;
-    drawSymmetricShape(ctx as CanvasRenderingContext2D, this._strokeSymmetry, tool, this._startPoint!, end, stroke, fill, this.ctx.state.useFill, this._brushDescriptor.size);
+  private _drawShape(ctx: Ctx2D, { tool, end, quad }: DrawnShape) {
+    const { stroke, fill } = this._paint, how = [stroke, fill, this.ctx.state.useFill, this._brushDescriptor.size] as const;
+    if (quad) drawGuidedShape(ctx as CanvasRenderingContext2D, this._strokeSymmetry, tool as GuidedShape, quad, ...how);
+    else drawSymmetricShape(ctx as CanvasRenderingContext2D, this._strokeSymmetry, tool, this._startPoint!, end, ...how);
+  }
+
+  /** The box around each of its copies, whether that is on the page or not. */
+  private _shapeBoxes({ tool, end, quad }: DrawnShape): PixelRect[] {
+    const { size } = this._brushDescriptor;
+    return quad ? guidedShapeBoxes(this._strokeSymmetry, tool as GuidedShape, quad, size) : symmetricShapeBoxes(this._strokeSymmetry, this._startPoint!, end, size);
   }
 
   /** Where the shape under way can paint. */
-  private _shapeRegion(end: Point): PixelRect | PixelRect[] {
-    return symmetricShapeRegion(this._strokeSymmetry, this._startPoint!, end, this._brushDescriptor.size, this._docWidth, this._docHeight);
+  private _shapeRegion(shape: DrawnShape): PixelRect | PixelRect[] {
+    return shapeRegion(this._shapeBoxes(shape), this._docWidth, this._docHeight);
   }
 
   // --- Pointer events ---
@@ -4705,8 +5694,10 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _onPointerDown(e: PointerEvent) {
+    this.longWork?.runWaiting();
     this.finishPendingFill();
     this.shadeSelection(false);
+    this._selectionTool.dropOffer();
     // Re-measure once per gesture: panels and toolbars may have shifted the canvas
     // since the last pointer interaction.
     this._invalidateCanvasRect();
@@ -4714,6 +5705,12 @@ export class DrawingCanvas extends LitElement {
     if (!this._replayingTap && !this._playingBack) {
       // A touch while a pen is down is a resting palm, not a second finger.
       if (e.pointerType === 'touch' && [...this._pointers.values()].some(p => p.type === 'pen')) {
+        this._palmPointers.add(e.pointerId);
+        return;
+      }
+      // Beside one that holds a figure it says that this is to be regular, and is no pinch.
+      if (e.pointerType === 'touch' && this._hold?.takesFinger) {
+        this._regular.finger(e.pointerId, true, e.timeStamp);
         this._palmPointers.add(e.pointerId);
         return;
       }
@@ -4728,15 +5725,18 @@ export class DrawingCanvas extends LitElement {
         }
         this._pendingTap = null;
         this._undecidedPress = null;
-        this._pinching = false;
+        this._endPinch();
       }
       // A primary pointer means no other of its kind is down: any still
-      // listed lost its release (lifted off the canvas, say).
+      // listed lost its release (lifted off the canvas, say). What it drew or
+      // moved ends where it was, as a step of its own, or that could never be
+      // undone, or would be gone.
       if (e.isPrimary) {
+        if ([...this._pointers.values()].some(({ type }) => type === e.pointerType)) this.finishStroke();
         for (const [id, p] of this._pointers) {
           if (id !== e.pointerId && p.type === e.pointerType) this._pointers.delete(id);
         }
-        if (this._pointers.size < 2) this._pinching = false;
+        if (this._pointers.size < 2) this._endPinch();
       }
       // A value typed in a panel field applies when the field blurs, which
       // this press would only do after this handler; apply it first. It may
@@ -4787,8 +5787,25 @@ export class DrawingCanvas extends LitElement {
       return;
     }
 
+    if (this._spaceHeld && !this._replayingTap && !this._pressDecided && !this._playingBack) {
+      if (e.shiftKey) this._startTurn(e);
+      else this._startPan(e);
+      return;
+    }
+
+    // A colour is being picked: whatever lies here, the press is for that.
+    if (this._pick.on && !this._replayingTap && !this._pressDecided && !this._playingBack) {
+      // Text being typed gets its keyboard back as the finger lifts, which what the browser makes of the tap would take away.
+      e.preventDefault();
+      this._capture(e);
+      this._pick.press(e.pointerId, this._clientToView(e.clientX, e.clientY));
+      return;
+    }
+
     // The press that closes a popover would paint where it lands. (A float's ✓/✗ is meant all the same.)
-    if (!this._replayingTap && !this._pressDecided && takeDismissingPress(e) && !this._transformManager?.hitTestButton(this._getDocPoint(e))) {
+    // So would the second of a double click that picked a colour, wherever that is.
+    const picks = repeats(this._pickEnd, e);
+    if (!this._replayingTap && !this._pressDecided && (picks || (takeDismissingPress(e) && !this._transformManager?.hitTestButton(this._getDocPoint(e))))) {
       this._undecidedPress = { down: e, moves: [], taps: false };
       this._capture(e);
       // Text being typed keeps its field, as below.
@@ -4835,6 +5852,17 @@ export class DrawingCanvas extends LitElement {
 
     const { activeTool } = this.ctx.state;
 
+    // While the guides' points are edited a press is on one of their handles, or pans.
+    if (this._guidePoints.editing) {
+      if (this._guidePoints.pointerDown(this._clientToView(e.clientX, e.clientY), e.pointerType === 'touch')) {
+        this._capture(e);
+        this.mainCanvas.style.cursor = this._toolCursor();
+      } else {
+        this._startPan(e);
+      }
+      return;
+    }
+
     // The symmetry's centre: one of its handles, or "Move centre". Before the tap tools: it is dragged,
     // so it needs the press itself, not one played back when the finger has gone.
     if (!this._replayingTap && this._symmetryOverlay.pointerDown(this._clientToView(e.clientX, e.clientY), e.pointerType === 'touch')) {
@@ -4857,7 +5885,7 @@ export class DrawingCanvas extends LitElement {
 
     // Alt-hold eyedropper modifier for drawing tools
     if (e.altKey && (activeTool === 'pencil' || activeTool === 'eraser')) {
-      this._altSampling = true;
+      this._sampleByAlt(true);
       this._pickColor(this._getDocPoint(e));
       return;
     }
@@ -4910,7 +5938,7 @@ export class DrawingCanvas extends LitElement {
       this._capture(e);
       // The layer as it was is what gets moved: the copy captured for
       // history, which nothing writes to until the move ends.
-      if (!group) this._captureBeforeDraw();
+      if (!group && !this._captureBeforeLift()) return;
       this._move = { start: this._getDocPoint(e), by: nowhere, from: group ? null : this._beforeDrawCanvas, shown: nowhere };
       return;
     }
@@ -4937,6 +5965,7 @@ export class DrawingCanvas extends LitElement {
               childMode ? DEFAULT_FILL_TOLERANCE : fillTolerance, target.alphaLocked, selection,
               childMode ? this._pictureAround(target.layer as PixelLayer, fx, fy) : undefined),
             target,
+            colour: this._paint.stroke,
           };
           this._advanceFill(false);
           if (this._fill) this.dispatchEvent(new Event('fill-pending-change', { bubbles: true, composed: true }));
@@ -4991,46 +6020,52 @@ export class DrawingCanvas extends LitElement {
         this._commitText();
         return;
       }
-      this._openText({ text: '', position: p, caret: [0, 0] });
+      this._openText({ text: '', caret: [0, 0], ...this._playedText, position: p });
+      if (this._playedText) this._dispatchPendingTextChange();
       return;
     }
 
     this._drawing = true;
     this._lastPoint = p;
     this._startPoint = p;
-    this._shapeEnd = null;
+    this._shapeDrawn = this._shapeTo = null;
     this._strokeSymmetry = this._symmetryTransforms();
     this._strokeLimit = this._limit;
+    // Shift that says whether this follows the guides counts for nothing else until it is pressed anew.
+    const { guides = NO_GUIDES } = this.ctx.state, guide = followsGuides(activeTool) ? this._guide : null;
+    const follows = guide && guides.follow !== e.shiftKey ? guide : null, isStroke = activeTool === 'pencil' || activeTool === 'eraser', scale = () => this._screenScale();
+    this._guided = follows && isStroke ? new GuidedStroke(follows, p, scale) : null;
+    this._guidedFigure = follows && !isStroke ? new GuidedFigure(follows, p, scale) : null;
+    this._regular.begin(e.shiftKey, guide !== null);
 
     if (activeTool === 'pencil' || activeTool === 'eraser') {
       // Clear the brush cursor ring from the preview canvas before drawing starts
       this._clearPreview();
-      this._captureBeforeDraw();
       const { stroke, fill } = this._paint;
-      let desc = this._brushDescriptor, color = stroke, eraser = activeTool === 'eraser';
+      let brush = this._brushDescriptor, color = stroke, eraser = activeTool === 'eraser';
       if (eraser && target.mask) {
         // There is nothing to take off a mask: it paints the opposite, plainly.
         eraser = false;
         color = oppositeGrey(stroke);
-        desc = { ...desc, blendMode: 'normal', ink: { ...desc.ink, wetness: 0 }, color: getDefaultDescriptor().color };
+        brush = { ...brush, blendMode: 'normal', ink: { ...brush.ink, wetness: 0 }, color: getDefaultDescriptor().color };
       }
-      this._trace = this.newTrace?.() ?? null;
-      this._engine.begin(desc, color, eraser, this._docWidth, this._docHeight, {
-        stabilizerMs: stabilizerTimeConstant(this.ctx.state.stabilizer),
-        secondaryColor: fill,
-        alphaLocked: target.alphaLocked,
-        symmetry: this._strokeSymmetry,
-        limit: this._strokeLimit,
-        trace: this._trace,
-        // Client (screen) pixels per document pixel, through a host's CSS zoom too.
-        viewScale: this._zoom / this._clientScale(this._getCanvasRect()).x,
+      const begun = this._beginStroke({
+        brush, color, eraser,
+        options: {
+          seed: freshSeed(),
+          stabilizerMs: stabilizerTimeConstant(this.ctx.state.stabilizer),
+          secondaryColor: fill,
+          alphaLocked: target.alphaLocked,
+          symmetry: this._strokeSymmetry,
+          limit: this._strokeLimit,
+          viewScale: this._screenScale(),
+        },
       });
-      // The tint scratch canvas is only cleared inside the previous stroke's bounds,
-      // so wipe it once per stroke before reusing it.
-      this._strokeTintNeedsClear = true;
-      this._tintPreviewNeedsCopy = true;
-      const layerCtx = desc.ink.wetness > 0 ? target.ctx : undefined;
-      this._engine.stroke(p.x, p.y, normalizePointerPressure(e), layerCtx, e.timeStamp, { ...pointerTilt(e), twist: pointerTwist(e) });
+      if (!begun) return;
+      this._watchHold(e);
+      const at = this._sampleOf(e, p);
+      this._hold?.moveTo(at);
+      this._strokeTo(at);
       this._startAirbrush();
       this.composite();
     }
@@ -5055,18 +6090,54 @@ export class DrawingCanvas extends LitElement {
     const press: HeldPress = { pointerId: e.pointerId, events: [], context: this.ctx, epoch: this._revisionEpoch, dropped: false };
     this._heldPress = press;
     this._recordHeld('down', e);
-    this._selectionTool.jobs.whenSettled(() => this._playBack(press), () => this._dropHeld(press));
+    // (A finger's box opens as that lifts.)
+    if (e.pointerType !== 'touch') this._typeAhead(press);
+    this._selectionTool.jobs.whenSettled(() => {
+      this.longWork?.runWaiting();
+      this._playBack(press);
+    }, () => this._dropHeld(press));
   }
 
   /** Adds an event to the press that waits, with the view it was made in. */
   private _recordHeld(type: 'down' | 'move' | 'up', event: PointerEvent) {
-    this._heldPress!.events.push({ type, event, zoom: this._zoom, panX: this._panX, panY: this._panY });
+    this._heldPress!.events.push({ type, event, view: this._view });
   }
 
   private _dropHeld(press: HeldPress | null) {
     if (!press) return;
     press.dropped = true;
     if (this._heldPress === press) this._heldPress = null;
+    if (this._typingFor === press) this._stopTypingAhead();
+  }
+
+  /**
+   * Has the text field take what is typed from now on, for the box that a
+   * press which waits will open: within that press, or a phone wouldn't bring
+   * up its keyboard. One after that lies beside that box, and closes it.
+   */
+  private _typeAhead(press: HeldPress) {
+    if (press.context.state.activeTool !== 'text' || this._textEditing || !this._textAreaEl) return;
+    if (this._typingFor) {
+      this._stopTypingAhead();
+      return;
+    }
+    this._typingFor = press;
+    this._textAreaEl.value = '';
+    this._textAreaEl.focus({ preventScroll: true });
+  }
+
+  /** The box is as it is by now: what else is typed isn't for it. */
+  private _stopTypingAhead() {
+    if (!this._typingFor) return;
+    this._typingFor.typed = this._typed();
+    this._typingFor = null;
+    this._emptyTextField();
+  }
+
+  /** What is in the text field. */
+  private _typed(): Typed {
+    const { value: text, selectionStart, selectionEnd } = this._textAreaEl!;
+    return { text, caret: [selectionStart, selectionEnd] };
   }
 
   /**
@@ -5078,12 +6149,17 @@ export class DrawingCanvas extends LitElement {
     const released = this._heldPress !== press;
     if (!released) this._heldPress = null;
     // Another document, or one of another size, has other pixels under it.
-    if (press.dropped || press.epoch !== this._revisionEpoch) return;
+    if (press.dropped || press.epoch !== this._revisionEpoch) {
+      this._dropHeld(press);
+      return;
+    }
+    // What is typed stays in the field, which may be in the middle of a composition.
+    this._playedText = this._typingFor === press ? this._typed() : press.typed ?? null;
     this._asAsked(press.context, () => {
-      const { _zoom, _panX, _panY, _pointers, _panning, _pinching, _lastPointerScreenX, _lastPointerScreenY } = this;
+      const { _view, _pointers, _panning, _dragTurn, _pinching, _lastPointerScreenX, _lastPointerScreenY } = this;
       this._playingBack = true;
       // Whatever pointers do at the moment (they may pan) is nothing to it.
-      Object.assign(this, { _pointers: new Map(), _panning: false, _pinching: false });
+      Object.assign(this, { _pointers: new Map(), _panning: false, _dragTurn: null, _pinching: false });
       let clock = press.events[0].event.timeStamp;
       // An airbrush builds up while it is held, too.
       const passTime = (until: number) => {
@@ -5091,9 +6167,10 @@ export class DrawingCanvas extends LitElement {
         clock = until;
       };
       try {
-        for (const { type, event, zoom, panX, panY } of press.events) {
-          Object.assign(this, { _zoom: zoom, _panX: panX, _panY: panY });
+        for (const { type, event, view } of press.events) {
+          this._view = view;
           passTime(event.timeStamp);
+          this._regular.passTime(event.timeStamp);
           if (type === 'down') this._onPointerDown(event);
           else if (type === 'move') this._onPointerMove(event);
           else this._onPointerUp(event);
@@ -5101,11 +6178,17 @@ export class DrawingCanvas extends LitElement {
         if (!released) passTime(performance.now());
       } finally {
         this._playingBack = false;
-        Object.assign(this, { _zoom, _panX, _panY, _pointers, _panning, _pinching, _lastPointerScreenX, _lastPointerScreenY });
+        Object.assign(this, { _view, _pointers, _panning, _dragTurn, _pinching, _lastPointerScreenX, _lastPointerScreenY });
         // A float it made is where the view was then.
-        this._transformManager?.updateViewport(_zoom, { x: _panX, y: _panY });
+        this._transformManager?.updateViewport(_view);
       }
     });
+    this._playedText = null;
+    if (this._typingFor === press) {
+      this._typingFor = null;
+      // No box came of it: on a layer that can't be painted on, say.
+      if (!this._textEditing) this._emptyTextField();
+    }
     this._renderPreview();
     this.composite();
   }
@@ -5149,8 +6232,7 @@ export class DrawingCanvas extends LitElement {
   private _repeatsFloatButton(e: PointerEvent): boolean {
     const ended = this._floatButtonEnd;
     this._floatButtonEnd = null;
-    return ended !== null && e.timeStamp - ended.time < 400
-      && Math.hypot(e.clientX - ended.x, e.clientY - ended.y) < 6;
+    return repeats(ended, e);
   }
 
   private _onPointerMove(e: PointerEvent) {
@@ -5163,6 +6245,8 @@ export class DrawingCanvas extends LitElement {
       this._pointersChanged();
       return;
     }
+    // A stroke that is being put back as it was drawn goes on from there.
+    if (tracked && this._drawing) this.longWork?.runWaiting();
 
     // While another pointer is down, a pen or mouse merely hovering moves
     // nothing (the gesture under way would follow it).
@@ -5212,8 +6296,30 @@ export class DrawingCanvas extends LitElement {
       return;
     }
 
+    if (this._dragTurn) {
+      this._updateTurn(e);
+      return;
+    }
+
+    // Nothing that shows what a tool would do here.
+    if (this._spaceHeld && !tracked) {
+      this._showCursor();
+      return;
+    }
+
+    if (!this._playingBack && (this._pick.on || this._pick.has(e.pointerId))) {
+      this._pick.move(e.pointerId, view, e.pointerType === 'touch');
+      return;
+    }
+
     if (this._symmetryOverlay.dragging) {
       this._symmetryOverlay.pointerMove(view);
+      return;
+    }
+
+    if (this._guidePoints.editing) {
+      this._guidePoints.pointerMove(view);
+      this.mainCanvas.style.cursor = this._toolCursor();
       return;
     }
 
@@ -5263,7 +6369,7 @@ export class DrawingCanvas extends LitElement {
       }
 
       if (this._altSampling || (e.altKey && (activeTool === 'pencil' || activeTool === 'eraser'))) {
-        this._altSampling = e.altKey;
+        this._sampleByAlt(e.altKey);
         if (!e.altKey) {
           this._clearEyedropperPreview();
           return;
@@ -5333,23 +6439,27 @@ export class DrawingCanvas extends LitElement {
 
     if (!this._drawing || !this._lastPoint) return;
     const p = this._getDocPoint(e);
+    this._regular.shift(e.shiftKey, e.timeStamp);
 
     if (activeTool === 'pencil' || activeTool === 'eraser') {
-      const desc = this._brushDescriptor;
-      const layerCtx = desc.ink.wetness > 0 ? this._target()?.ctx : undefined;
+      let drawn = false;
       // A fast pen reports several samples per frame; feed the brush each one
       // rather than letting the spline guess the curve between frames.
       // Samples that don't move still count: their time lets the stabilizer
       // catch up, and their pressure may be a lift.
       for (const sample of coalescedSamples(e)) {
-        const sp = sample === e ? p : this._getDocPoint(sample);
-        this._engine.stroke(sp.x, sp.y, normalizePointerPressure(sample), layerCtx, sample.timeStamp, { ...pointerTilt(sample), twist: pointerTwist(sample) });
+        const at = this._sampleOf(sample, sample === e ? p : undefined);
+        if (this._hold && !this._hold.moveTo(at)) continue;
+        const to = this._guided ? this._guided.follow(at) : at;
+        if (!to) continue;
+        this._strokeTo(to);
+        drawn = true;
       }
       this._lastPoint = p;
       // A blur stopped the loop; a pen still moving brings it back.
       this._startAirbrush();
       // The stroke stays in the engine's buffer until pointerup; the layer is unchanged.
-      this.scheduleComposite(false);
+      if (drawn) this.scheduleComposite(false);
     } else if (isShapeTool(activeTool)) {
       this._renderShapePreview(activeTool, p);
     }
@@ -5383,7 +6493,7 @@ export class DrawingCanvas extends LitElement {
 
   /** What the pointer is over once a gesture ends, while a transform is still active. */
   private _refreshTransformCursor(e: PointerEvent) {
-    if (this._transformManager) this.mainCanvas.style.cursor = this._transformCursor(this._getDocPoint(e));
+    if (this._transformManager && !this._spaceHeld) this.mainCanvas.style.cursor = this._transformCursor(this._getDocPoint(e));
   }
 
   /** The cursor over `p` during a transform; under the hand tool, which only pans, the float's own except on ✓/✗. */
@@ -5393,23 +6503,28 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _onPointerUp(e: PointerEvent) {
-    if (this._palmPointers.delete(e.pointerId)) return;
+    if (this._endPalm(e)) return;
+    if (this._drawing) this.longWork?.runWaiting();
     // Remove pointer from tracking
     this._pointers.delete(e.pointerId);
     this._refitIfReleased();
 
     // End pinch mode when fewer than 2 pointers
     if (this._pinching) {
-      if (this._pointers.size < 2) {
-        this._pinching = false;
-      }
+      if (this._pointers.size < 2) this._endPinch();
       return;
     }
 
     if (!this._ctx.value) return;
 
+    if (!this._playingBack && this._pick.release(e.pointerId, this._clientToView(e.clientX, e.clientY), e.pointerType === 'touch')) {
+      if (!this._pick.on) this._pickEnd = { time: e.timeStamp, x: e.clientX, y: e.clientY };
+      return;
+    }
+
     if (this._heldPress?.pointerId === e.pointerId) {
       this._recordHeld('up', e);
+      if (e.pointerType === 'touch') this._typeAhead(this._heldPress);
       this._heldPress = null;
       return;
     }
@@ -5451,14 +6566,21 @@ export class DrawingCanvas extends LitElement {
     }
 
     // A middle-button pan, also during a transform.
-    if (this._panning) {
+    if (this._panning || this._dragTurn) {
       this._endPan();
+      this._endTurn();
       this._refreshTransformCursor(e);
       return;
     }
 
     if (this._symmetryOverlay.dragging) {
       this._symmetryOverlay.pointerUp();
+      return;
+    }
+
+    if (this._guidePoints.dragging) {
+      this._guidePoints.pointerUp();
+      this.mainCanvas.style.cursor = this._toolCursor();
       return;
     }
 
@@ -5478,7 +6600,7 @@ export class DrawingCanvas extends LitElement {
       const p = this._getDocPoint(e);
       const result = this._transformManager.onPointerUp(p);
       if (result === 'commit' || result === 'commit-button') {
-        this.commitTransform({ deselect: result === 'commit' });
+        this.acceptTransform({ deselect: result === 'commit' });
       } else if (result === 'cancel-button') {
         this.cancelTransform();
       }
@@ -5530,6 +6652,15 @@ export class DrawingCanvas extends LitElement {
     else {
       // Time owed since the last frame is still owed: density follows the clock, not the frames.
       if (this._engine.airbrushActive) this._engine.tick(e.timeStamp);
+      if (this._hold?.letGo()) {
+        // (Until it is there the pointer only passes over it.)
+        this._lastPoint = null;
+        this._soon(DRAWING, () => {
+          this._endStroke();
+          this.composite();
+        }, LONG);
+        return;
+      }
       this._endStroke();
     }
     this.composite();
@@ -5595,40 +6726,33 @@ export class DrawingCanvas extends LitElement {
 
   /** What is being moved is back where it was. */
   private _callOffMove() {
-    if (this._beforeDrawCanvas) {
-      const ctx = this._target()?.ctx;
-      if (ctx) this._restoreBeforeDraw(ctx);
-      this._beforeDrawCanvas = null;
-    }
+    this._putBack();
     this._move = null;
     this.composite();
   }
 
-  /** Draws the shape under way, let go of at `end`, on its layer. */
-  private _commitShape(tool: ShapeType, end: Point) {
-    const target = this._target(), { key } = this._liveShape(tool, end);
-    // Capture before draw for shapes (they only commit on pointerup)
-    this._captureBeforeDraw();
-    let region: PixelRect | PixelRect[] | undefined;
-    let missed = () => false;
+  /** Draws the shape under way, let go of with the pointer at `to`, on its layer. */
+  private _commitShape(tool: ShapeType, to: Point) {
+    const shape = this._shapeWith(tool, to), target = this._target(), { key } = this._liveShape(shape), start = this._startPoint!;
     if (target) {
-      region = this._shapeRegion(end);
-      const limit = this._strokeLimit, box = around(region);
-      const draw = (ctx: Ctx2D) => this._drawShape(ctx, tool, end);
-      drawLimited(target.ctx, box, limit, draw);
-      region = this._withinLimit(region);
-      missed = () => limit !== null && !lands(box, limit, draw);
+      const region = this._shapeRegion(shape), limit = this._strokeLimit, box = around(region);
+      const draw = (ctx: Ctx2D) => this._drawShape(ctx, shape);
+      const recorded = this._orPutBack(() => {
+        // (A shape is only drawn as it is let go of.)
+        this._captureBeforeDraw();
+        drawLimited(target.ctx, box, limit, draw);
+        return this._pushDrawHistory(false, this._withinLimit(region));
+      });
+      if (recorded) {
+        this._settle(target, { key, rough: true });
+        const { stroke, fill } = this._paint;
+        this._hasPainted(target, stroke, ...(this.ctx.state.useFill && tool !== 'line' ? [fill] : []));
+      // (A mere click draws nothing anywhere.)
+      } else if (recorded === false && limit && (to.x !== start.x || to.y !== start.y) && !lands(box, limit, draw)) {
+        this._selectionTool.say(ONLY_SELECTED);
+      }
     }
-    if (target && this._pushDrawHistory(false, region)) {
-      this._settle(target, { key, rough: true });
-      this._sayIfUnseen(target);
-    } else if (missed()) {
-      this._selectionTool.say(ONLY_SELECTED);
-    }
-    this._drawing = false;
-    this._lastPoint = null;
-    this._startPoint = null;
-    this._strokeLimit = null;
+    this._dropStroke();
     this._clearPreview();
   }
 
@@ -5642,6 +6766,7 @@ export class DrawingCanvas extends LitElement {
 
   private _onPointerLeave(e: PointerEvent) {
     this._pointerOnCanvas = false;
+    if (!this._pointers.has(e.pointerId)) this._pick.leave();
     this._selectionTool.hover(null);
     this._renderPreview();
     if (this._pinching) {
@@ -5662,16 +6787,20 @@ export class DrawingCanvas extends LitElement {
     this._onPointerUp(e);
   }
 
+  /** Whether that was only a palm, or a finger beside one that holds a figure. */
+  private _endPalm({ pointerId, timeStamp }: PointerEvent): boolean {
+    this._regular.finger(pointerId, false, timeStamp);
+    return this._palmPointers.delete(pointerId);
+  }
+
   private _onPointerCancel(e: PointerEvent) {
-    if (this._palmPointers.delete(e.pointerId)) return;
+    if (this._endPalm(e)) return;
     this._pointers.delete(e.pointerId);
     this._refitIfReleased();
     if (this._pendingTap?.pointerId === e.pointerId) this._pendingTap = null;
     if (this._undecidedPress?.down.pointerId === e.pointerId) this._undecidedPress = null;
     if (this._pinching) {
-      if (this._pointers.size < 2) {
-        this._pinching = false;
-      }
+      if (this._pointers.size < 2) this._endPinch();
     } else {
       // Single-pointer cancel: discard any in-progress tool operation
       this._cancelCurrentTool(e.pointerId);
@@ -5687,29 +6816,24 @@ export class DrawingCanvas extends LitElement {
     // Release pointer capture if held
     try { this.mainCanvas.releasePointerCapture(pointerId); } catch { /* not captured */ }
 
+    this._pick.letGo();
     if (this._heldPress?.pointerId === pointerId) this._dropHeld(this._heldPress);
 
     // Cancel brush/shape strokes
     this._stopAirbrush();
+    this._dropHold();
     this._engine.cancel();
     this._trace = null;
     if (this._drawing) {
-      this._drawing = false;
-      this._lastPoint = null;
-      this._startPoint = null;
-      this._strokeLimit = null;
-      // Restore layer to before the stroke
-      if (this._beforeDrawCanvas) {
-        const ctx = this._target()?.ctx;
-        if (ctx) this._restoreBeforeDraw(ctx);
-        this._beforeDrawCanvas = null;
-      }
+      this._dropStroke();
+      this._putBack();
       // Clear shape preview
       this._clearPreview();
       this.composite();
     }
 
     this._symmetryOverlay.cancel();
+    this._guidePoints.cancelDrag();
     this._selectionTool.cancel();
     // The pixels a pinch's first finger lifted go back with it, and the layer goes that was added for its paint.
     if (this._liftedByPress && revert) this.cancelTransform();
@@ -5722,6 +6846,7 @@ export class DrawingCanvas extends LitElement {
     if (this._panning) {
       this._endPan();
     }
+    this._endTurn();
 
     // End a transform gesture where it is (or was, for a pinch), so a finger
     // left on the screen stops driving it and a drafted warp is redone in full.
@@ -5789,9 +6914,26 @@ export class DrawingCanvas extends LitElement {
     this._lastPinchDist = Math.hypot(dx, dy);
     this._lastPinchMidX = (pts[0].x + pts[1].x) / 2;
     this._lastPinchMidY = (pts[0].y + pts[1].y) / 2;
+    this._startFingerTurn();
   }
 
-  /** Process a pinch/pan gesture frame: update zoom and pan */
+  private _endPinch() {
+    this._pinching = false;
+    this._fingerTurn = null;
+    this._settleView();
+  }
+
+  private _startFingerTurn() {
+    const { state, gestures } = this._ctx.value ?? {}, [p, q] = this._pinchPoints();
+    this._fingerTurn = gestures?.turn && !state!.childMode ? new FingerTurn(p, q, this._view) : null;
+  }
+
+  /** Where the first two fingers are in the view. */
+  private _pinchPoints(): Point[] {
+    return [...this._pointers.values()].slice(0, 2).map(({ x, y }) => this._clientToView(x, y));
+  }
+
+  /** Process a pinch/pan gesture frame: update zoom, pan and angle */
   private _updatePinch() {
     const pts = [...this._pointers.values()];
     if (pts.length < 2) return;
@@ -5802,6 +6944,7 @@ export class DrawingCanvas extends LitElement {
       this._lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       this._lastPinchMidX = (pts[0].x + pts[1].x) / 2;
       this._lastPinchMidY = (pts[0].y + pts[1].y) / 2;
+      this._startFingerTurn();
       return;
     }
 
@@ -5821,30 +6964,18 @@ export class DrawingCanvas extends LitElement {
     // Zoom: ratio of current distance to previous distance
     if (this._lastPinchDist > 0) {
       const scale = dist / this._lastPinchDist;
-      const { x: viewportX, y: viewportY } = this._clientToView(midX, midY);
-
       // Anchor zoom to the midpoint between the two fingers
-      const docX = (viewportX - this._panX) / this._zoom;
-      const docY = (viewportY - this._panY) / this._zoom;
-
-      const newZoom = Math.min(
-        MAX_ZOOM,
-        Math.max(this._minZoom, this._zoom * scale),
-      );
-
-      this._panX = viewportX - docX * newZoom;
-      this._panY = viewportY - docY * newZoom;
-      this._zoom = newZoom;
+      this._view = zoomAbout(this._view, this._clientToView(midX, midY), Math.min(MAX_ZOOM, Math.max(this._minZoom, this._zoom * scale)));
     }
+
+    const [p, q] = this._pinchPoints(), angle = this._fingerTurn?.to(p, q) ?? null;
+    if (angle !== null) this._turnWithGesture(this._clientToView(midX, midY), angle);
 
     this._lastPinchDist = dist;
     this._lastPinchMidX = midX;
     this._lastPinchMidY = midY;
 
-    this._transformManager?.updateViewport(this._zoom, { x: this._panX, y: this._panY });
-    this.scheduleComposite(false);
-    if (this._textEditing) this._renderTextPreview();
-    if (this._cropRect) this._drawCropPreview();
+    this._viewMoved();
     this._dispatchZoomChange(true);
   }
 
@@ -5922,21 +7053,13 @@ export class DrawingCanvas extends LitElement {
     if (this._cropRect) {
       const handle = hitTestCropHandle(this._cropRect, p, this._zoom);
       if (handle && handle !== 'move') {
-        this.mainCanvas.style.cursor = this._cropHandleCursor(handle);
+        this.mainCanvas.style.cursor = resizeCursor(this._view, HANDLE_SIDES[handle]);
       } else if (handle === 'move') {
         this.mainCanvas.style.cursor = 'move';
       } else {
         this.mainCanvas.style.cursor = 'crosshair';
       }
     }
-  }
-
-  private _cropHandleCursor(handle: CropHandle): string {
-    const cursors: Record<string, string> = {
-      nw: 'nwse-resize', n: 'ns-resize', ne: 'nesw-resize', e: 'ew-resize',
-      se: 'nwse-resize', s: 'ns-resize', sw: 'nesw-resize', w: 'ew-resize',
-    };
-    return cursors[handle] ?? 'crosshair';
   }
 
   private _resizeCropRect(orig: CropRect, handle: CropHandle, dx: number, dy: number): CropRect {
@@ -6034,15 +7157,15 @@ export class DrawingCanvas extends LitElement {
     const previewCtx = this.previewCanvas.getContext('2d')!;
     previewCtx.clearRect(0, 0, this._vw, this._vh);
     previewCtx.save();
-    previewCtx.translate(this._panX, this._panY);
-    previewCtx.scale(this._zoom, this._zoom);
-    drawCropOverlay(previewCtx, this._cropRect, this._docWidth, this._docHeight, this._zoom);
+    applyView(previewCtx, this._view);
+    drawCropOverlay(previewCtx, this._cropRect, this._docWidth, this._docHeight, this._view);
     previewCtx.restore();
   }
 
   /** Commit the active crop, with what is selected, once that is worked out. */
   public commitCrop() {
-    this.whenSettled(() => this._applyCrop());
+    this.whenSettled(() => this._soon('Cropping\u2026', () => this._applyCrop(),
+      this.unfinishedPixels + this.ctx.state.layers.filter(isPixelLayer).length * this._docWidth * this._docHeight));
   }
 
   /**
@@ -6052,6 +7175,8 @@ export class DrawingCanvas extends LitElement {
    */
   private _applyCrop() {
     this.finishPendingFill();
+    // Enter in the middle of a drag lets go of the frame, which is on whole pixels only then.
+    if (this._cropDragging || this._cropHandle !== null) this._handleCropPointerUp();
     if (!this._cropRect) return;
     // Within the document (it may have changed size under the rectangle).
     const x = Math.max(0, this._cropRect.x), y = Math.max(0, this._cropRect.y);
@@ -6118,6 +7243,7 @@ export class DrawingCanvas extends LitElement {
       selection,
       keepView: true,
       ...(state.symmetry && { symmetry: symmetryChange(state.symmetry, transformSymmetry(state.symmetry, beforeWidth, beforeHeight, change)) }),
+      ...(state.guides && { guides: guideChange(state.guides, transformGuides(state.guides, beforeWidth, beforeHeight, change)) }),
     };
     this._pushHistoryEntry(entry);
 
@@ -6138,7 +7264,7 @@ export class DrawingCanvas extends LitElement {
     this._palmPointers.clear();
     this._pendingTap = null;
     this._undecidedPress = null;
-    this._pinching = false;
+    this._endPinch();
     this._pointersChanged();
   }
 
@@ -6148,6 +7274,7 @@ export class DrawingCanvas extends LitElement {
    * float stays, and so does a drag of one.
    */
   public finishStroke() {
+    this.longWork?.runWaiting();
     // A press that has only closed a popover so far doesn't start one either.
     this._undecidedPress = null;
     if (!this._drawing && !this._move) return;
@@ -6158,6 +7285,7 @@ export class DrawingCanvas extends LitElement {
     this._onPointerUp(releasedAt({
       pointerId, pointerType: type, isPrimary: true, timeStamp: performance.now(), preventDefault() {},
     } as unknown as PointerEvent, x, y));
+    this.longWork?.runWaiting();
   }
 
   /** The frame of the crop being set up; null without one. */
@@ -6231,7 +7359,8 @@ export class DrawingCanvas extends LitElement {
    * a dropped image, or a group that has been transformed.
    */
   public hasInteractionInProgress(): boolean {
-    return this._cropRect !== null || this._selectionTool.pressed || this._selectionTool.unfinished || this.hasUnplacedText() || this.isAsking
+    return !!this.longWork?.waiting || this._cropRect !== null || this._guidePoints.editing || this._selectionTool.pressed || this._selectionTool.unfinished
+      || this.hasUnplacedText() || this.isAsking
       // (What was done to a float is stored with it.)
       || (this._together !== null && this._floatHoldsWork());
   }
@@ -6259,6 +7388,7 @@ export class DrawingCanvas extends LitElement {
    * Creates a new layer, optionally shows resize dialog, places a TransformManager.
    */
   private async _handleExternalImage(img: HTMLImageElement, name: string) {
+    this.longWork?.runWaiting();
     // It ends the selection, so not one that comes only after it.
     const pending = this.selectionSettled(), came = this._documentGeneration;
     if (pending) {
@@ -6319,10 +7449,7 @@ export class DrawingCanvas extends LitElement {
 
     // Centred on the part of the document in view (all of it, when all is),
     // so it lands on screen when zoomed in on a corner.
-    const vx0 = Math.max(0, -this._panX / this._zoom), vx1 = Math.min(this._docWidth, (this._vw - this._panX) / this._zoom);
-    const vy0 = Math.max(0, -this._panY / this._zoom), vy1 = Math.min(this._docHeight, (this._vh - this._panY) / this._zoom);
-    const cx = vx1 > vx0 ? (vx0 + vx1) / 2 : this._docWidth / 2;
-    const cy = vy1 > vy0 ? (vy0 + vy1) / 2 : this._docHeight / 2;
+    const { x: cx, y: cy } = middleShown(this._view, this._docWidth, this._docHeight, this._vw, this._vh);
     // Inside the document where it fits (a sliver of it in view would
     // hang it off the edge, where commit clips it).
     const within = (v: number, size: number, doc: number) => (size <= doc ? Math.min(Math.max(v, 0), doc - size) : v);
@@ -6634,9 +7761,15 @@ export class DrawingCanvas extends LitElement {
    * or the layer is gone, `dropped` is called.
    */
   public whenSettled(run: () => void, { onLayer = false, dropped }: { onLayer?: boolean; dropped?: () => void } = {}) {
+    this.longWork?.runWaiting();
     const { jobs } = this._selectionTool, asked = this._ctx.value;
-    if (onLayer && jobs.running && asked) jobs.whenSettled(() => { if (!this._asAsked(asked, run)) dropped?.(); }, dropped);
-    else jobs.whenSettled(run, dropped);
+    // (What waited in line before it may have begun something long.)
+    const inTurn = (run: () => void) => jobs.whenSettled(() => {
+      this.longWork?.runWaiting();
+      run();
+    }, dropped);
+    if (onLayer && jobs.running && asked) inTurn(() => { if (!this._asAsked(asked, run)) dropped?.(); });
+    else inTurn(run);
   }
 
   /** Drops what waits for that. */
@@ -6762,7 +7895,7 @@ export class DrawingCanvas extends LitElement {
       const copy = this._targetToChange() && this._copySelected();
       if (!copy) return;
       // Deleting the duplicate is an explicit undo step, matching paste.
-      this._captureBeforeDraw();
+      if (!this._captureBeforeLift()) return;
       this._startFloat(copy.image, this._shownSelection.bounds!, 'inserted', 'follow');
       return;
     }
@@ -6790,7 +7923,7 @@ export class DrawingCanvas extends LitElement {
     this.commitTransform();
     if (this._transformManager) return;
     // Deleting the duplicate is an explicit undo step, matching paste.
-    this._captureBeforeDraw();
+    if (!this._captureBeforeLift()) return;
     this._startFloat(
       imageData, { x: snapshot.x, y: snapshot.y, w: snapshot.w, h: snapshot.h },
       'inserted', follows && this._selection ? 'follow' : 'stay');
@@ -6818,15 +7951,18 @@ export class DrawingCanvas extends LitElement {
     const selection = this._shownSelection, target = selection && this._targetToChange({ paints: true });
     if (!selection || !target) return;
     const { x, y, w, h } = selection.bounds!, { stroke } = this._paint;
-    this._captureBeforeDraw();
-    drawLimited(target.ctx, { x, y, w, h }, this._limit, ctx => {
-      ctx.fillStyle = stroke;
-      ctx.fillRect(x, y, w, h);
-    }, target.alphaLocked ? 'source-atop' : 'source-over');
-    if (this._pushDrawHistory(false, { x, y, w, h })) {
+    const recorded = this._orPutBack(() => {
+      this._captureBeforeDraw();
+      drawLimited(target.ctx, { x, y, w, h }, this._limit, ctx => {
+        ctx.fillStyle = stroke;
+        ctx.fillRect(x, y, w, h);
+      }, target.alphaLocked ? 'source-atop' : 'source-over');
+      return this._pushDrawHistory(false, { x, y, w, h });
+    });
+    if (recorded) {
       this.composite();
-      this._sayIfUnseen(target);
-    } else if (target.alphaLocked) {
+      this._hasPainted(target, stroke);
+    } else if (recorded === false && target.alphaLocked) {
       // Of that colour already, or nothing there that the lock would let it colour, which this says.
       this._takeSelected(target.ctx, selection);
     }
@@ -6838,11 +7974,13 @@ export class DrawingCanvas extends LitElement {
    * nothing there to take.
    */
   private _eraseSelected(target: Target, after: Mask | null) {
-    const selection = this._selection!;
-    this._captureBeforeDraw();
-    removePixels(target.ctx, selection);
-    if (this._pushDrawHistory(false, selection.bounds!, { before: selection, after })) this.composite();
-    else this._selectionTool.say(target.mask ? HIDDEN_ALREADY : EMPTY_AREA);
+    const selection = this._selection!, recorded = this._orPutBack(() => {
+      this._captureBeforeDraw();
+      removePixels(target.ctx, selection);
+      return this._pushDrawHistory(false, selection.bounds!, { before: selection, after });
+    });
+    if (recorded) this.composite();
+    else if (recorded === false) this._selectionTool.say(target.mask ? HIDDEN_ALREADY : EMPTY_AREA);
   }
 
   /** Drops the float for good, as a step of its own. The selection is where its commit would leave it, or ends. */
@@ -6865,11 +8003,11 @@ export class DrawingCanvas extends LitElement {
     const after = kept ? this._selection : deselect && this._floatSelection === 'follow' ? null : this._selectionAfterFloat();
     // The hole is all that changed on the layer; nothing under pixels only inserted.
     const region = inserted ? { x: 0, y: 0, w: 1, h: 1 } : this._transformManager!.getSourceRect();
-    if (!this._beforeDrawCanvas) this._captureBeforeDraw();
+    if (!this._beforeDrawCanvas && !this._captureBeforeLift()) return;
     // Discard the transform content by NOT putting it back on the layer.
     this._endFloat();
-    // Push history so the deletion is undoable.
-    this._pushDrawHistory(true, region, { before: this._selection, after });
+    // Push history so the deletion is undoable. (Or it is back where it was lifted from.)
+    this._orPutBack(() => this._pushDrawHistory(true, region, { before: this._selection, after }));
     this._clearPreview();
     this.composite();
     this._dispatchTransformChange();
@@ -6887,16 +8025,21 @@ export class DrawingCanvas extends LitElement {
    * Finishes work in progress, as anything that goes on to other work asks:
    * typed text, a stroke, a layer move and a float go onto their layer, a
    * polygon is selected, a moved outline is where it is now, and a crop being
-   * set up is dropped; with `keepCrop`, for a save that isn't the end of the
-   * work, those three are kept as they are. A selection being worked out goes
+   * set up is dropped, and the guides' points are where they are now; with
+   * `keepCrop`, for a save that isn't the end of the work, those four are kept as they are. A selection being worked out goes
    * on. What is selected stays, and so does text of which nothing could land,
    * all of it outside the selection, unless this is `final`: the project is
    * going away from here.
    */
   public finishWork({ keepCrop = false, final = false } = {}) {
+    this.longWork?.runWaiting();
     this.finishPendingFill();
     this.recordOpenStep();
     this._symmetryOverlay.cancel(true);
+    if (!keepCrop || final) {
+      this._pick.callOff();
+      this._guidePoints.finish();
+    }
     if (this._textEditing) {
       this._commitText();
     }
@@ -7066,10 +8209,12 @@ export class DrawingCanvas extends LitElement {
       this._limitPreparedFor = null;
       this._prepareLimit();
       this._ants.update();
+      this._guideOverlay.update();
     }
   }
 
   override disconnectedCallback() {
+    this.longWork?.runWaiting();
     this.finishPendingFill();
     super.disconnectedCallback();
     this._isAway = true;
@@ -7087,6 +8232,9 @@ export class DrawingCanvas extends LitElement {
     this._resizeObserver = null;
     this._unwatchDevicePixelRatio();
     this._stopAirbrush();
+    this._dropHold();
+    this._pick.callOff();
+    this._selectionTool.dropOffer();
     this._compositeScheduler.cancel();
     this._releaseLayerStacks();
     // drawing-app flushes a pending viewport change from its own disconnect,
@@ -7096,12 +8244,18 @@ export class DrawingCanvas extends LitElement {
     if (this._transformManager) {
       this._endFloat();
     }
+    // (It may leave under a pointer that doesn't.)
+    this._pointerOnCanvas = false;
     this._freeLimitedView();
     this._freeSurface();
+    this._freeSquare();
+    this._turnedFrames.forget();
     this._stackView.free();
     this._freeViewWithout();
     this._maskLimit?.release();
     this._ants.stop();
+    this._guideOverlay.stop();
+    this._guidePoints.cancelDrag();
     this._selectionTool.jobs.cancel();
     this._selectionTool.cancel();
     if (this._transformViewCanvas) {
@@ -7112,9 +8266,11 @@ export class DrawingCanvas extends LitElement {
     this._pointersChanged();
     this._pendingTap = null;
     this._undecidedPress = null;
-    this._pinching = false;
+    this._endPinch();
     this._panning = false;
     this._panPointerId = -1;
+    this._dragTurn = null;
+    this._spaceHeld = false;
     this.removeEventListener('wheel', this._onWheel);
     window.removeEventListener('blur', this._onWindowBlur);
     this._heldPointers.disconnect();
@@ -7137,6 +8293,17 @@ export class DrawingCanvas extends LitElement {
     return [...this._typedText(), this._selectionRevision].join('|');
   }
 
+  /**
+   * Puts the hidden text field below a point of the page, as an input method
+   * opens its window there. Not by touch, or the page would be scrolled for it
+   * as the keyboard comes up.
+   */
+  private _placeTextArea(p: Point) {
+    const isMoved = !this._selectionTool.touchHandles, at = isMoved ? toView(this._view, p) : { x: 0, y: 0 };
+    const within = (n: number, size: number) => `${Math.max(0, Math.min(size - 1, Math.round(n)))}px`;
+    Object.assign(this._textAreaEl!.style, { position: isMoved ? 'absolute' : 'fixed', left: within(at.x, this._vw), top: within(at.y, this._vh) });
+  }
+
   /** Re-render the text preview on the overlay canvas with cursor and bounding box. */
   private _renderTextPreview() {
     if (!this._textEditing || !this._textAreaEl || !this.previewCanvas) return;
@@ -7148,8 +8315,7 @@ export class DrawingCanvas extends LitElement {
     const { fontFamily, fontSize, fontBold, fontItalic } = state, { stroke } = this._paint;
 
     previewCtx.save();
-    previewCtx.translate(this._panX, this._panY);
-    previewCtx.scale(this._zoom, this._zoom);
+    applyView(previewCtx, this._view);
 
     // Draw text, first of all: what limits it would take the caret off too
     const limit = isBlankText(text) ? null : this._limit;
@@ -7235,6 +8401,8 @@ export class DrawingCanvas extends LitElement {
       previewCtx.fillStyle = stroke;
       previewCtx.fillRect(pos.x, pos.y, 2 / this._zoom, fontSize);
     }
+    const caret = offsetToPos(selEnd);
+    this._placeTextArea({ x: caret.x, y: caret.y + fontSize });
 
     // Draw bounding box (dashed border for drag affordance)
     const padding = 4 / this._zoom;
@@ -7330,11 +8498,12 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _onTextKeydown(e: KeyboardEvent) {
-    if (!this._textEditing) return;
+    if (!this._textEditing && !this._typingFor) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      this.escapeText();
+      if (this._textEditing) this.escapeText();
+      else this._dropHeld(this._typingFor);
     } else if (e.key === 'Tab') {
       // Prevent Tab from moving focus out of the hidden textarea
       e.preventDefault();
@@ -7361,15 +8530,25 @@ export class DrawingCanvas extends LitElement {
     const page = { x: 0, y: 0, w: ctx.canvas.width, h: ctx.canvas.height };
     const inked = textBounds(ctx, ...typed) ?? page;
     const box = intersectRect(roundOut(inked), limit ? limit.bounds : page);
-    const before = box && ctx.getImageData(box.x, box.y, box.w, box.h);
-    drawLimited(ctx, inked, limit, draw);
-    if (box) this._takeDrawn(target, [box]);
-    const patch = before && changedPixelPatch(before, ctx.getImageData(box.x, box.y, box.w, box.h), box.x, box.y);
+    let before: ImageData | null = null, patch: ReturnType<typeof changedPixelPatch> = null;
+    try {
+      before = box && ctx.getImageData(box.x, box.y, box.w, box.h);
+      drawLimited(ctx, inked, limit, draw);
+      if (box) this._takeDrawn(target, [box]);
+      patch = before && changedPixelPatch(before, ctx.getImageData(box!.x, box!.y, box!.w, box!.h), box!.x, box!.y);
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      // It stays in its box, and the layer as it was.
+      if (before) ctx.putImageData(before, box!.x, box!.y);
+      this._maskSurface?.restored();
+      this._noMemory(err);
+      return false;
+    }
     if (patch) {
       const { key } = this._liveText();
       this._pushPatches(target, [patch]);
       this._settle(target, { key, rough: true });
-      this._sayIfUnseen(target);
+      this._hasPainted(target, stroke);
     } else if (limit && !lands(inked, limit, draw)) {
       this._textMissed = this._textKey();
       this._updateUnplaced();
@@ -7385,8 +8564,9 @@ export class DrawingCanvas extends LitElement {
     this._textPosition = position;
     this._textEditing = true;
     if (this._textAreaEl) {
-      this._textAreaEl.value = text;
-      this._textAreaEl.setSelectionRange(...caret);
+      // (Typed ahead, it is there already.)
+      if (this._textAreaEl.value !== text) this._textAreaEl.value = text;
+      if (!this._typingFor) this._textAreaEl.setSelectionRange(...caret);
       if (focus) this._textAreaEl.focus({ preventScroll: true });
     }
     this._startTextCursorBlink();
@@ -7401,6 +8581,7 @@ export class DrawingCanvas extends LitElement {
   private _syncText(focus = true) {
     const inUse = this._ctx.value?.state.activeTool === 'text' && !this._transformManager;
     if (!inUse) {
+      this._stopTypingAhead();
       this._putTextAway();
     } else if (this._textAway && !this._textEditing && this.previewCanvas) {
       const text = this._textAway;
@@ -7434,15 +8615,18 @@ export class DrawingCanvas extends LitElement {
     this._showLive();
     this._textMissed = '';
     this._stopTextCursorBlink();
-    if (this._textAreaEl) {
-      this._textAreaEl.value = '';
-      // Give the keyboard back to the app (its shortcuts listen there), not
-      // the page; unless the user already moved focus somewhere else.
-      if (this.shadowRoot?.activeElement === this._textAreaEl) focusEditor(this);
-      this._textAreaEl.blur();
-    }
+    this._emptyTextField();
     this._dispatchPendingTextChange();
     this._clearPreview();
+  }
+
+  private _emptyTextField() {
+    if (!this._textAreaEl) return;
+    this._textAreaEl.value = '';
+    // Give the keyboard back to the app (its shortcuts listen there), not
+    // the page; unless the user already moved focus somewhere else.
+    if (this.shadowRoot?.activeElement === this._textAreaEl) focusEditor(this);
+    this._textAreaEl.blur();
   }
 
   /**
@@ -7453,7 +8637,14 @@ export class DrawingCanvas extends LitElement {
    * selected or moved is finished or called off here.
    */
   private _renderChip() {
-    const { message, corners, moving, jobs: { busy } } = this._selectionTool;
+    const picking = this._pickText;
+    if (picking) return html`
+      <div class="selection-chip ${this.ctx.isMobile ? 'top' : ''}" role="group" aria-label="Colour">
+        <span class="text">${picking}</span>
+        <span class="buttons"><button type="button" title="Cancel (Esc)" @mousedown=${this._keepFocus} @click=${this._onPickCancel}>Cancel</button></span>
+      </div>
+    `;
+    const held = this._heldText ?? this._planeName.text, { offer, swatch, corners, moving, jobs: { busy } } = this._selectionTool, message = held ?? this._selectionTool.message;
     const unplaced = message || corners || moving || busy ? null : this._unplaced;
     const mask = message || corners || moving || busy || unplaced ? null : this._maskChip;
     const text = busy ? WORKING
@@ -7464,21 +8655,25 @@ export class DrawingCanvas extends LitElement {
       </button>
     `;
     const cancel = button('Cancel', 'Cancel (Esc)', this._onChipCancel);
-    const buttons = busy ? [cancel] : corners ? [
+    const buttons = held ? [] : busy ? [cancel] : corners ? [
       button('Done', 'Select it (Enter, or a double click)', this._onChipDone, false, corners < 3),
       button('Undo point', 'Undo point (Backspace)', this._onChipUndoPoint),
       cancel,
     ] : moving ? [button('Done', 'Keep it here (Enter)', this._onChipDone), cancel] : [
+      offer ? button(offer.label, '', e => this._fromChip(e, offer.run)) : nothing,
       unplaced === 'away' ? button('Edit text', '', this._onChipEditText) : nothing,
       mask?.alone ? button('Show drawing', '', this._onChipShowDrawing) : nothing,
       mask?.off ? button('Turn on', 'Turn mask on', this._onChipTurnOn) : nothing,
       mask?.back ? button(mask.back, `${mask.back} (Shift+M)`, this._onChipEditLayer) : nothing,
-      this._shownSelection && !this._floatHidesSelection ? button('Deselect', 'Deselect (Esc)', this._onChipDeselect, !unplaced && !mask) : nothing,
+      this._shownSelection && !this._floatHidesSelection && !this._cropRect ? button('Deselect', 'Deselect (Esc)', this._onChipDeselect, !unplaced && !mask && !offer) : nothing,
       unplaced === 'text' || unplaced === 'away' ? button('Discard text', '', this._onChipDiscardText) : nothing,
     ].filter(b => b !== nothing);
     return html`
-      <div class="selection-chip ${this.ctx.isMobile ? 'top' : ''} ${this._chipIsLong ? 'long' : ''}" role="group" aria-label=${mask ? 'Mask' : 'Selection'}>
-        <span class="mark ${mask ? 'mask' : ''}" aria-hidden="true"></span>
+      <div
+        class="selection-chip ${this.ctx.isMobile ? 'top' : ''} ${this._chipIsLong ? 'long' : ''} ${held ? 'held' : ''}"
+        role="group" aria-label=${held ? 'Shape' : offer ? offer.of : swatch ? 'Colour' : mask ? 'Mask' : 'Selection'}
+      >
+        ${held || offer ? nothing : swatch ? html`<span class="swatch" style="background:${swatch}" aria-hidden="true"></span>` : html`<span class="mark ${mask ? 'mask' : ''}" aria-hidden="true"></span>`}
         <span class="text">${text}</span>
         ${buttons.length ? html`<span class="buttons">${buttons}</span>` : nothing}
       </div>
@@ -7487,6 +8682,11 @@ export class DrawingCanvas extends LitElement {
 
   /** A press on the chip leaves the keyboard where it is: in text being typed, say. */
   private _keepFocus = (e: Event) => e.preventDefault();
+
+  private _onPickCancel = (e: Event) => {
+    this._pick.callOff();
+    this._fromChip(e, () => this.focusText());
+  };
 
   private _onChipDeselect = (e: Event) => this._fromChip(e, () => this.ctx.selectionCommand('deselect'));
 
@@ -7497,6 +8697,12 @@ export class DrawingCanvas extends LitElement {
   private _onChipEditLayer = (e: Event) => this._fromChip(e, () => this.ctx.editMask(this.ctx.state.activeLayerId, false));
 
   private _onChipDone = (e: Event) => this._fromChip(e, () => this._selectionTool.finish());
+
+  private _onPointsDone = (e: Event) => this._fromChip(e, () => this._guidePoints.finish());
+
+  private _onPointsCancel = (e: Event) => this._fromChip(e, () => this._guidePoints.cancel());
+
+  private _onPointsReset = () => this._guidePoints.reset();
 
   private _onChipUndoPoint = (e: Event) => this._fromChip(e, () => this._selectionTool.undoCorner());
 
@@ -7510,7 +8716,9 @@ export class DrawingCanvas extends LitElement {
     this.ctx.setTool('text');
   };
 
-  /** Does what a button of the chip says. Pressed by key, that had the keyboard, and it goes. */
+  private _onBadge = (e: Event) => this._fromChip(e, () => this.ctx.viewCommand('upright'));
+
+  /** Does what a button of the chip, or the view's badge, says. Pressed by key, that had the keyboard, and it goes. */
   private _fromChip(e: Event, run: () => void) {
     const focused = this.shadowRoot?.activeElement === e.currentTarget;
     run();
@@ -7520,7 +8728,7 @@ export class DrawingCanvas extends LitElement {
   /** A pointer went down or up: meanwhile the chip is out of its way, and the outline stands still under a stroke. */
   private _pointersChanged() {
     this.classList.toggle('pressed', this._pointers.size > 0);
-    this._placeChip();
+    this._placeOnView();
     this._ants.update();
   }
 
@@ -7536,6 +8744,7 @@ export class DrawingCanvas extends LitElement {
         @pointercancel=${(e: PointerEvent) => { this._onPointerCancel(e); this._pointersChanged(); }}
         @contextmenu=${this._onContextMenu}
       ></canvas>
+      ${this._showsGuides ? html`<canvas id="guides"></canvas>` : nothing}
       ${this._shownSelection ? html`<canvas id="ants"></canvas>` : nothing}
       <canvas
         id="preview"
@@ -7563,8 +8772,18 @@ export class DrawingCanvas extends LitElement {
           <button type="button" title="Leave the centre where it was (Esc)" @click=${() => this._symmetryOverlay.cancel(true)}>Cancel</button>
         </div>
       ` : ''}
+      ${this._guidePoints.editing ? html`
+        <div class="crop-actions" role="group" aria-label="Edit points">
+          <span class=${this.ctx.isMobile ? 'visually-hidden' : 'hint'} role="status">${this._guidePoints.said ?? (this.ctx.state.guides.kind === 'one' ? 'Drag the point, the horizon, or its ends to lean it' : 'Drag the points or the horizon')}</span>
+          <button class="apply" type="button" title="Keep them there (Enter)" @click=${this._onPointsDone}>Done</button>
+          <button type="button" title="Put them back (Esc)" @click=${this._onPointsCancel}>Cancel</button>
+          <button type="button" title="Where they were at first" @click=${this._onPointsReset}>Reset</button>
+        </div>
+      ` : ''}
+      ${this._pick.on ? html`<canvas id="loupe" hidden></canvas>` : nothing}
       ${this._chipShown ? this._renderChip() : nothing}
-      <span class="visually-hidden" role="status">${this._selectionTool.status}</span>
+      <view-badge class=${this._ctx.value?.isMobile ? 'bottom' : ''} @upright=${this._onBadge}></view-badge>
+      <span class="visually-hidden" role="status">${this._ctx.value?.state.childMode && this._selectionTool.tellsOfSelection ? '' : this._selectionTool.status}</span>
       <resize-dialog></resize-dialog>
     `;
   }

@@ -4,7 +4,10 @@ import { customElement, state } from 'lit/decorators.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, viewportContext, type DrawingContextValue, type ViewportValue } from '../contexts/drawing-context.js';
 import { focusEditor } from '../utils/focus-editor.js';
+import type { Point } from '../types.js';
+import { isUpright, pageBox, toDocument, toView, uprightView } from '../utils/view.js';
 import { MAX_ZOOM, minZoom } from '../utils/zoom.js';
+import './view-controls.js';
 
 @customElement('navigator-panel')
 export class NavigatorPanel extends LitElement {
@@ -170,7 +173,7 @@ export class NavigatorPanel extends LitElement {
   });
 
   private get _viewport(): ViewportValue {
-    return this._viewportCtx.value ?? { zoom: 1, panX: 0, panY: 0, viewportWidth: 800, viewportHeight: 600 };
+    return this._viewportCtx.value ?? { ...uprightView(1, 0, 0), viewportWidth: 800, viewportHeight: 600 };
   }
 
   private _minimapCanvas = document.createElement('canvas');
@@ -272,9 +275,8 @@ export class NavigatorPanel extends LitElement {
   private _docImageDocH = 0;
 
   // --- Minimap drag state ---
-  private _dragging = false;
-  private _dragOffsetX = 0;
-  private _dragOffsetY = 0;
+  /** From what is under the pointer to the middle of the view, in document pixels, while the view's frame is dragged. */
+  private _dragOffset: Point | null = null;
 
   private _renderMinimap() {
     if (!this._ctx.value) return;
@@ -359,6 +361,27 @@ export class NavigatorPanel extends LitElement {
     canvasH: number,
   ) {
     const { zoom, panX, panY, viewportWidth, viewportHeight } = this._viewport;
+    ctx.fillStyle = 'rgba(255, 68, 68, 0.1)';
+    ctx.strokeStyle = '#ff4444';
+    ctx.lineWidth = 1.5;
+    if (!isUpright(this._viewport)) {
+      // The picture stays as it is, to find one's way by, and the frame lies on it as the screen does.
+      const corners = [[0, 0], [viewportWidth, 0], [viewportWidth, viewportHeight], [0, viewportHeight]].map(([x, y]) => {
+        const p = toDocument(this._viewport, { x, y });
+        return { x: this._minimapOffsetX + p.x * scale, y: this._minimapOffsetY + p.y * scale };
+      });
+      ctx.beginPath();
+      for (const { x, y } of corners) ctx.lineTo(x, y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // The side that is at the top.
+      ctx.beginPath();
+      for (const { x, y } of corners.slice(0, 2)) ctx.lineTo(x, y);
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      return;
+    }
 
     const rectX = this._minimapOffsetX + (-panX / zoom) * scale;
     const rectY = this._minimapOffsetY + (-panY / zoom) * scale;
@@ -373,99 +396,47 @@ export class NavigatorPanel extends LitElement {
 
     if (clippedW <= 0 || clippedH <= 0) return;
 
-    ctx.fillStyle = 'rgba(255, 68, 68, 0.1)';
     ctx.fillRect(clippedX, clippedY, clippedW, clippedH);
-    ctx.strokeStyle = '#ff4444';
-    ctx.lineWidth = 1.5;
     ctx.strokeRect(clippedX, clippedY, clippedW, clippedH);
   }
 
   // --- Minimap pointer interaction ---
 
-  /** Convert a pointer event on the minimap canvas to minimap-local CSS coords */
-  private _getMinimapPoint(e: PointerEvent): { x: number; y: number } {
-    const rect = this._minimapCanvas.getBoundingClientRect();
-    return {
-      x: e.clientX - rect.left,
-      y: e.clientY - rect.top,
-    };
+  /** The document point under a pointer on the minimap. */
+  private _documentPoint(e: PointerEvent): Point {
+    const rect = this._minimapCanvas.getBoundingClientRect(), scale = this._minimapScale;
+    return { x: (e.clientX - rect.left - this._minimapOffsetX) / scale, y: (e.clientY - rect.top - this._minimapOffsetY) / scale };
   }
 
-  /** Get the current viewport rect in minimap CSS coords */
-  private _getViewportRectInMinimap(): { x: number; y: number; w: number; h: number } {
-    const { zoom, panX, panY, viewportWidth, viewportHeight } = this._viewport;
-    const scale = this._minimapScale;
-    return {
-      x: this._minimapOffsetX + (-panX / zoom) * scale,
-      y: this._minimapOffsetY + (-panY / zoom) * scale,
-      w: (viewportWidth / zoom) * scale,
-      h: (viewportHeight / zoom) * scale,
-    };
-  }
-
-  private _isInsideViewportRect(px: number, py: number): boolean {
-    const r = this._getViewportRectInMinimap();
-    return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
-  }
-
-  private _panToMinimapPoint(px: number, py: number) {
-    const { zoom, viewportWidth, viewportHeight } = this._viewport;
-    const scale = this._minimapScale;
-    const docX = (px - this._minimapOffsetX) / scale;
-    const docY = (py - this._minimapOffsetY) / scale;
-    const panX = viewportWidth / 2 - docX * zoom;
-    const panY = viewportHeight / 2 - docY * zoom;
-    this.dispatchEvent(new CustomEvent('navigator-pan', {
-      bubbles: true, composed: true,
-      detail: { panX, panY },
-    }));
+  /** Asks for a view with a document point in the middle. */
+  private _panTo(detail: Point) {
+    this.dispatchEvent(new CustomEvent('navigator-pan', { bubbles: true, composed: true, detail }));
   }
 
   private _onMinimapPointerDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
-    const pt = this._getMinimapPoint(e);
-
-    if (this._isInsideViewportRect(pt.x, pt.y)) {
-      // Start dragging the viewport rectangle
-      const r = this._getViewportRectInMinimap();
-      this._dragging = true;
-      this._dragOffsetX = pt.x - r.x;
-      this._dragOffsetY = pt.y - r.y;
-      this._minimapCanvas.setPointerCapture(e.pointerId);
+    const p = this._documentPoint(e), { viewportWidth: width, viewportHeight: height } = this._viewport, at = toView(this._viewport, p);
+    if (at.x >= 0 && at.y >= 0 && at.x <= width && at.y <= height) {
+      // Inside the frame, which the pointer takes along as it has hold of it.
+      const middle = toDocument(this._viewport, { x: width / 2, y: height / 2 });
+      this._dragOffset = { x: middle.x - p.x, y: middle.y - p.y };
     } else {
-      // Click-to-pan: center viewport on click point
-      this._panToMinimapPoint(pt.x, pt.y);
-      // Then start dragging from center of viewport rect
-      const r = this._getViewportRectInMinimap();
-      this._dragging = true;
-      this._dragOffsetX = r.w / 2;
-      this._dragOffsetY = r.h / 2;
-      this._minimapCanvas.setPointerCapture(e.pointerId);
+      // Anywhere else it jumps to the pointer first.
+      this._panTo(p);
+      this._dragOffset = { x: 0, y: 0 };
     }
+    this._minimapCanvas.setPointerCapture(e.pointerId);
   };
 
   private _onMinimapPointerMove = (e: PointerEvent) => {
-    if (!this._dragging) return;
-    const pt = this._getMinimapPoint(e);
-    // The new top-left of the viewport rect in minimap coords
-    const newRectX = pt.x - this._dragOffsetX;
-    const newRectY = pt.y - this._dragOffsetY;
-    // Convert back to pan coordinates
-    const { zoom } = this._viewport;
-    const scale = this._minimapScale;
-    const docX = (newRectX - this._minimapOffsetX) / scale;
-    const docY = (newRectY - this._minimapOffsetY) / scale;
-    const panX = -docX * zoom;
-    const panY = -docY * zoom;
-    this.dispatchEvent(new CustomEvent('navigator-pan', {
-      bubbles: true, composed: true,
-      detail: { panX, panY },
-    }));
+    if (!this._dragOffset) return;
+    const p = this._documentPoint(e);
+    this._panTo({ x: p.x + this._dragOffset.x, y: p.y + this._dragOffset.y });
   };
 
   private _onMinimapPointerUp = (e: PointerEvent) => {
-    if (!this._dragging) return;
-    this._dragging = false;
+    if (!this._dragOffset) return;
+    this._dragOffset = null;
     this._minimapCanvas.releasePointerCapture(e.pointerId);
   };
 
@@ -473,8 +444,8 @@ export class NavigatorPanel extends LitElement {
 
   /** As low as the canvas goes, which for a very large document is below 10%. */
   private get _minZoom(): number {
-    const { documentWidth, documentHeight } = this.ctx.state;
-    return minZoom(this._viewport.viewportWidth, this._viewport.viewportHeight, documentWidth, documentHeight);
+    const { documentWidth, documentHeight } = this.ctx.state, { w, h } = pageBox(this._viewport, documentWidth, documentHeight);
+    return minZoom(this._viewport.viewportWidth, this._viewport.viewportHeight, w, h);
   }
 
   /** Convert zoom level to slider position [0, SLIDER_MAX] using logarithmic mapping */
@@ -636,6 +607,7 @@ export class NavigatorPanel extends LitElement {
             }
           </button>
         </div>
+        <view-controls place="navigator"></view-controls>
       </div>
     `;
   }

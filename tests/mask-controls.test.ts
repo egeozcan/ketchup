@@ -25,7 +25,7 @@ function stateOf(text: string, active: string, change: Record<string, Partial<La
 async function mount<E extends HTMLElement & { updateComplete: Promise<boolean> }>(el: E, state: DrawingState, more: Partial<DrawingContextValue> = {}) {
   const host = document.createElement('div');
   const context = {
-    state, isMobile: false, projectList: [], saving: false, imageEditable: true, customBrushes: [],
+    state, isMobile: false, gestures: { turn: true, snap: true }, projectList: [], saving: false, imageEditable: true, customBrushes: [],
     layerCommand: vi.fn(), setActiveLayer: vi.fn(), editMask: vi.fn(), selectMask: vi.fn(), selectLayerPixels: vi.fn(), setMaskColor: vi.fn(), setStrokeColor: vi.fn(),
     selectionCommand: vi.fn(), clearCanvas: vi.fn(), ...more,
   } as unknown as DrawingContextValue;
@@ -186,7 +186,7 @@ describe('what a mask is painted with', () => {
   it('takes the place of the colours, for every tool that has them', async () => {
     for (const activeTool of ['pencil', 'rectangle', 'line', 'fill', 'text', 'eyedropper'] satisfies ToolType[]) {
       for (const isMobile of [false, true]) {
-        const plain = await bar({ activeTool }, isMobile), colours = isMobile ? '.color-grid' : '.color-trigger';
+        const plain = await bar({ activeTool }, isMobile), colours = isMobile ? 'colour-swatches' : '.color-trigger';
         expect([!!plain.root.querySelector(colours), !!plain.root.querySelector('.mask-paint')]).toEqual([true, false]);
         await plain.show({ editMask: true });
         expect([!!plain.root.querySelector(colours), !!plain.root.querySelector('.mask-paint')]).toEqual([false, true]);
@@ -214,9 +214,9 @@ describe('what a mask is painted with', () => {
 
   it('is what a shape is filled with, too, so there is no colour for that', async () => {
     const s = await bar({ activeTool: 'rectangle', useFill: true });
-    expect(s.root.querySelector('input[title="Fill color"]')).not.toBeNull();
+    expect(s.root.querySelector('button[title="Fill colour"]')).not.toBeNull();
     await s.show({ editMask: true });
-    expect(s.root.querySelector('input[title="Fill color"]')).toBeNull();
+    expect(s.root.querySelector('button[title="Fill colour"]')).toBeNull();
   });
 });
 

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import { MAX_VIEW_BACKING_PIXELS, sizeViewCanvas, viewBackingSize, viewCanvasSize } from '../src/utils/view-canvas.ts';
 import { attachCanvasElements, makeLayer, makeState } from './helpers.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 function setDevicePixelRatio(dpr: number) {
   Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: dpr });
@@ -76,15 +77,15 @@ describe('DrawingCanvas on a high-DPI screen', () => {
     expect([previewCanvas.width, previewCanvas.height]).toEqual([2400, 1600]);
     expect(canvas.getViewportSize()).toEqual({ width: 1200, height: 800 });
     canvas.resetView();
-    expect(canvas.getViewport()).toEqual({ zoom: 1, panX: 200, panY: 100 });
+    expect(canvas.getViewport()).toEqual(uprightView(1, 200, 100));
   });
 
   it('maps a pointer to the document point under it', () => {
     setDevicePixelRatio(2);
     const { canvas, resize } = setup(100, 100);
     resize(1200, 800);
-    canvas.setViewport(2, 100, 50);
-    const p = (canvas as any)._clientToDoc(10 + 300, 20 + 250);
+    canvas.setViewport({ zoom: 2, panX: 100, panY: 50 });
+    const p = (canvas as any)._getDocPoint({ clientX: 10 + 300, clientY: 20 + 250 });
     expect(p).toEqual({ x: 100, y: 100 });
     expect((canvas as any)._clientToView(10 + 300, 20 + 250)).toEqual({ x: 300, y: 250 });
   });
@@ -93,12 +94,12 @@ describe('DrawingCanvas on a high-DPI screen', () => {
     setDevicePixelRatio(1);
     const { canvas, mainCanvas, resize } = setup(100, 100);
     resize(1200, 800);
-    canvas.setViewport(1.5, 37, 41);
+    canvas.setViewport({ zoom: 1.5, panX: 37, panY: 41 });
     const dispatch = vi.spyOn(canvas as any, '_dispatchViewportChange');
     setDevicePixelRatio(3);
     resize(1200, 800);
     expect([mainCanvas.width, mainCanvas.height]).toEqual([3600, 2400]);
-    expect(canvas.getViewport()).toEqual({ zoom: 1.5, panX: 37, panY: 41 });
+    expect(canvas.getViewport()).toEqual(uprightView(1.5, 37, 41));
     expect(dispatch).not.toHaveBeenCalled();
   });
 
@@ -112,18 +113,18 @@ describe('DrawingCanvas on a high-DPI screen', () => {
       (canvas as any)._resizeToFit();
     };
     layOut(60, 800, 700);
-    canvas.setViewport(0.75, 100, 125);
-    const under = () => (canvas as any)._clientToDoc(410, 400);
+    canvas.setViewport({ zoom: 0.75, panX: 100, panY: 125 });
+    const under = () => (canvas as any)._getDocPoint({ clientX: 410, clientY: 400 });
     const before = under();
     const pointers: Map<number, unknown> = (canvas as any)._pointers;
     pointers.set(1, { x: 400, y: 340, type: 'mouse' });
     // The bar takes a second line, as it does for the values of pixels a drag has just lifted.
     layOut(103, 800, 657);
     expect(under()).toEqual(before);
-    expect(canvas.getViewport()).toEqual({ zoom: 0.75, panX: 100, panY: 82 });
+    expect(canvas.getViewport()).toEqual(uprightView(0.75, 100, 82));
     pointers.clear();
     layOut(60, 800, 700);
-    expect(canvas.getViewport()).toEqual({ zoom: 0.75, panX: 100, panY: 125 });
+    expect(canvas.getViewport()).toEqual(uprightView(0.75, 100, 125));
     // With nothing held, the middle stays in the middle.
     layOut(103, 800, 657);
     expect(canvas.getViewport().panY).toBe(104);
@@ -151,9 +152,9 @@ describe('DrawingCanvas on a high-DPI screen', () => {
     }
     expect(canvas.getViewportSize()).toEqual({ width: 800, height: 600 });
     expect([mainCanvas.width, mainCanvas.height]).toEqual([2400, 1800]);
-    canvas.setViewport(1, 0, 0);
+    canvas.setViewport({ zoom: 1, panX: 0, panY: 0 });
     // A client pixel is 2/3 of a view pixel.
-    expect((canvas as any)._clientToDoc(10 + 300, 20 + 150)).toEqual({ x: 200, y: 100 });
+    expect((canvas as any)._getDocPoint({ clientX: 10 + 300, clientY: 20 + 150 })).toEqual({ x: 200, y: 100 });
   });
 
   it('shows document pixels in the eyedropper loupe, the ones picked, whatever the screen', () => {
@@ -161,7 +162,7 @@ describe('DrawingCanvas on a high-DPI screen', () => {
     const { canvas, mainCanvas, previewCanvas, resize } = setup(100, 100);
     (canvas as any)._ctx.value.state.eyedropperSampleAll = true;
     resize(1200, 800);
-    canvas.setViewport(2, 100, 50);
+    canvas.setViewport({ zoom: 2, panX: 100, panY: 50 });
     const draw = vi.spyOn(previewCanvas.getContext('2d')!, 'drawImage');
     (canvas as any)._renderEyedropperPreview({ clientX: 10 + 300, clientY: 20 + 250 } as PointerEvent);
     const loupe = draw.mock.calls.find(args => args.length === 9)!;

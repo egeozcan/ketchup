@@ -3,7 +3,7 @@ import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import type { Backup } from '../files/backup.js';
 import { checkContents, describeParts, withoutParts } from '../files/check-contents.js';
-import { BRUSHES_UNREAD, DAMAGED, FileProblem, incompleteInFile, noRoomInFile, notInFile, quoted, whyNotSaved } from '../files/file-problem.js';
+import { BRUSHES_UNREAD, DAMAGED, PALETTES_UNREAD, FileProblem, incompleteInFile, noRoomInFile, notInFile, quoted, whyNotSaved } from '../files/file-problem.js';
 import { KETCHUP_TYPE, writeKetchupFile } from '../files/ketchup-file.js';
 import { canShareFile, downloadFile, shareFile } from '../utils/download.js';
 import { exportFileBaseName, formatFileSize, loadExportChoices, saveExportChoices, type ExportProject } from '../utils/export-image.js';
@@ -17,6 +17,8 @@ export interface CopyContents {
   contents: ProjectContents;
   /** Its recent stamps can't be read now, so whether it has any isn't known. */
   lacksStamps?: boolean;
+  /** Of the open project: which state of its content that is. */
+  version?: number;
 }
 
 interface Source {
@@ -32,6 +34,8 @@ interface Source {
 export interface CopySource extends Source {
   project: ExportProject;
   contents: (timeLapse: boolean, signal: AbortSignal) => Promise<CopyContents>;
+  /** A file with all of that has left the browser, downloaded or shared. */
+  isOut: (copy: CopyContents) => void;
 }
 
 /** Those of the open project, where that is taken as it is on screen, may be what can't be read. */
@@ -42,6 +46,8 @@ export interface BackupRequest extends Source {
   /** What it is called unless another name is typed. */
   fileName: string;
   backup: (timeLapses: boolean, options: SliceOptions) => Promise<OfferedBackup>;
+  /** The file has left the browser, downloaded or shared. */
+  isOut: () => void;
 }
 
 interface Copy extends CopyContents {
@@ -68,14 +74,16 @@ export function describeContents({ state: { layers }, stamps, brushes }: Project
   ].join(', ');
 }
 
-const describeBackup = ({ projects, brushes }: Backup) => (
-  [...(projects ? [count(projects, 'project')] : []), ...(brushes ? [count(brushes, 'brush', 'brushes')] : [])].join(', '));
+const describeBackup = ({ projects, brushes, palettes }: Backup) => [
+  ...(projects ? [count(projects, 'project')] : []), ...(brushes ? [count(brushes, 'brush', 'brushes')] : []), ...(palettes ? [count(palettes, 'palette')] : []),
+].join(', ');
 
 /** What people would look for in a backup and not find, in sentences. */
-const missingFrom = ({ incomplete, unread, noRoomFor, brushesLeftOut, lacksBrushes }: Backup) => [
+const missingFrom = ({ incomplete, unread, noRoomFor, brushesLeftOut, lacksBrushes, lacksPalettes }: Backup) => [
   ...(incomplete.length ? [incompleteInFile(incomplete)] : []),
   ...(unread.length ? [notInFile('project', unread)] : []), ...(noRoomFor.length ? [noRoomInFile(noRoomFor)] : []),
   ...(lacksBrushes ? [BRUSHES_UNREAD] : brushesLeftOut.length ? [notInFile('brush', brushesLeftOut)] : []),
+  ...(lacksPalettes ? [PALETTES_UNREAD] : []),
 ];
 
 /** Makes a file of a project, or of all of them, and says what is in it before it is downloaded or shared. */
@@ -270,10 +278,10 @@ export class SaveFileDialog extends EditorDialog {
         if (!signal.aborted) this._backup = backup;
         return;
       }
-      const { contents, lacksStamps } = await source.contents(this._withTimeLapse, signal);
+      const { contents, lacksStamps, version } = await source.contents(this._withTimeLapse, signal);
       const file = await writeKetchupFile(contents, { signal });
       if (signal.aborted) return;
-      this._copy = { contents, lacksStamps, file, without: null };
+      this._copy = { contents, lacksStamps, version, file, without: null };
       this._setPicture(contents.thumbnailRef && contents.blobs.get(contents.thumbnailRef));
       await this._check(this._copy, signal);
     } catch (err) {
@@ -310,7 +318,7 @@ export class SaveFileDialog extends EditorDialog {
     if (!source || !this._file || this._sharing) return;
     const file = this._named(source, this._file);
     downloadFile(file);
-    this._remember(source);
+    this._isOut(source, this._copy);
     this._close();
     source.downloaded(file.name);
   }
@@ -320,19 +328,24 @@ export class SaveFileDialog extends EditorDialog {
     return new File([file], copyFileName(name), { type: KETCHUP_TYPE });
   }
 
-  private _remember(source: CopySource | BackupRequest) {
-    if ('backup' in source) return; // the next one has another date
+  private _isOut(source: CopySource | BackupRequest, copy: Copy | null) {
+    if ('backup' in source) {
+      // (Its name isn't kept: the next one has another date.)
+      source.isOut();
+      return;
+    }
+    if (copy && !copy.without) source.isOut(copy);
     const { project } = source;
     saveExportChoices(project, { ...loadExportChoices(project), copyName: withoutExtension(this._name).trim() });
   }
 
   private async _share() {
-    const source = this._source, file = this._file;
+    const source = this._source, file = this._file, copy = this._copy;
     if (!source || !file || this._sharing) return;
     this._failure = null;
     this._sharing = true;
     const came = await shareFile(this._named(source, file));
-    if (came === 'shared') this._remember(source);
+    if (came === 'shared') this._isOut(source, copy);
     if (this._source !== source) return;
     this._sharing = false;
     if (came === 'shared') this._close();

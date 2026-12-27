@@ -1,4 +1,4 @@
-import { expect, vi } from 'vitest';
+import { expect, onTestFinished, vi } from 'vitest';
 import { DrawingApp } from '../src/components/drawing-app.ts';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import type { Mask } from '../src/engine/mask.ts';
@@ -37,12 +37,16 @@ export function openEditor(backend: StorageBackend, layers: Layer[], view?: { wi
   } });
   Object.defineProperties(canvas, { _vw: { value: view?.width ?? width }, _vh: { value: view?.height ?? height } });
   attachCanvasElements(canvas, view?.width ?? width, view?.height ?? height);
+  canvas.longWork = app._longWork;
   (canvas as any).requestUpdate = vi.fn();
   canvas.addEventListener('history-change', e => app._onHistoryChange(e));
   canvas.addEventListener('selection-change', () => app._onSelectionChange());
   canvas.addEventListener('layer-undo', e => app._onLayerUndo(e));
   canvas.addEventListener('crop-commit', e => app._onCropCommit(e));
+  canvas.addEventListener('painted', e => app._onPainted(e as CustomEvent));
   canvas.addEventListener('change-failed', e => app._onChangeFailed((e as CustomEvent).detail));
+  // What records its drawing goes on by timers, which would find no page any more.
+  onTestFinished(() => app._endRecorder());
 
   const layer = (): PixelLayer => app._state.layers.find((l: Layer) => l.id === app._state.activeLayerId);
   return {

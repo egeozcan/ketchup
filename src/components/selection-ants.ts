@@ -1,6 +1,7 @@
 import type { Mask } from '../engine/mask.js';
 import { outline, type OutlineView } from '../engine/mask-outline.js';
 import { shade } from '../engine/mask-shade.js';
+import { asSeen, onPage, sameView, type View } from '../utils/view.js';
 
 /** Between two steps of the dashes, and so the most often the outline is read off. */
 const TICK_MS = 125;
@@ -15,6 +16,22 @@ const WHITE = 0xffffffff;
 const SHADES = new Uint32Array(Uint8Array.from({ length: 256 * 4 }, (_, i) => [70, 76, 94, Math.round(0.6 * (255 - (i >> 2)))][i & 3]).buffer);
 /** The canvas is put back in squares of this many pixels, only those with outline in them. */
 const BLOCK_SHIFT = 7;
+
+/** What brings a picture drawn for one view to where another has it, as a CSS transform; '' for nothing. */
+export function moveBetween(from: View, to: View): string {
+  if (sameView(from, to)) return '';
+  const scale = to.zoom / from.zoom;
+  if (from.angle === to.angle && from.mirrored === to.mirrored) {
+    return `translate(${to.panX - from.panX * scale}px, ${to.panY - from.panY * scale}px) scale(${scale})`;
+  }
+  // Out of the one view onto the page and from there into the other.
+  const by = (p: { x: number; y: number }) => {
+    const { x, y } = asSeen(to, onPage(from, p));
+    return { x: x * scale, y: y * scale };
+  };
+  const x = by({ x: 1, y: 0 }), y = by({ x: 0, y: 1 }), at = by({ x: from.panX, y: from.panY });
+  return `matrix(${[x.x, x.y, y.x, y.y, to.panX - at.x, to.panY - at.y].join(', ')})`;
+}
 
 export interface AntsHost {
   canvas(): HTMLCanvasElement | null;
@@ -77,10 +94,8 @@ export class SelectionAnts {
       this._mask = mask;
       this._draw(canvas, view);
     } else {
-      this._moved = last.zoom !== view.zoom || last.panX !== view.panX || last.panY !== view.panY;
-      const scale = view.zoom / last.zoom;
-      canvas.style.transform = this._moved
-        ? `translate(${view.panX - last.panX * scale}px, ${view.panY - last.panY * scale}px) scale(${scale})` : '';
+      this._moved = !sameView(last, view);
+      canvas.style.transform = moveBetween(last, view);
     }
     this._resume();
   }

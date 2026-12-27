@@ -226,6 +226,8 @@ export class TimeLapseRecorder {
 
   /** Something was done before the store said what there is. */
   private _isEarly = false;
+  /** The store hasn't said it, or not in time. It is asked again as there is something to store. */
+  private _isUnread = false;
 
   constructor(private _host: RecorderHost, private _options: RecorderOptions) {
     this._isPaused = _options.isPaused;
@@ -368,7 +370,7 @@ export class TimeLapseRecorder {
 
   /** Records what there is, or as much of it as can be now, for half a second at the most, or as long as is said (`Infinity`: until it is done). (A drawing to which nothing was done is left as it is.) */
   async settle(most = SETTLE_MS): Promise<void> {
-    if (this._isEnded || (this._isOpen && !(this._isTouched && this._waits))) return;
+    if (this._isEnded || this._isUnread || (this._isOpen && !(this._isTouched && this._waits))) return;
     const until = performance.now() + most;
     this._settlesUntil = Math.max(until, this._settlesUntil ?? 0);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -406,8 +408,9 @@ export class TimeLapseRecorder {
         // Where another tab has changed what is stored, that is read again
         // first, and what was said here is done to what it left.
         for (let i = 0; i < MOST_TRIES; i++) {
+          if (this._isUnread) this._opened = this._open();
           await this._opened;
-          if (await this._write(covered ?? this._covered ?? new Set()) || !this.hasOrders) break;
+          if (this._isUnread || await this._write(covered ?? this._covered ?? new Set()) || !this.hasOrders) break;
         }
         this._lackedRoom = false;
       } catch (error) {
@@ -499,8 +502,18 @@ export class TimeLapseRecorder {
   // ── Where history stands ──────────────────────────────────
 
   private async _open() {
+    let header: TimeLapseHeader | null;
     try {
-      const header = await this._host.store.header(this._host.projectId);
+      header = await this._host.store.header(this._host.projectId);
+      this._isUnread = false;
+    } catch (error) {
+      if (!this._isUnread) console.warn('Whether there is a time-lapse isn\'t known yet:', error);
+      this._isUnread = true;
+      // By then more may have been done than history still has.
+      this._options.blank = undefined;
+      return;
+    }
+    try {
       // (Nothing can be stored without that: `packFrame`.)
       this._canRecord = await canCompress();
       if (this._isEnded) return;
@@ -821,6 +834,7 @@ export class TimeLapseRecorder {
       if (this._isEnded || (this._settlesUntil !== null && performance.now() > this._settlesUntil)) return 'done';
       if (!this._isOpen) {
         await this._opened;
+        if (this._isUnread) return 'failed';
         continue;
       }
       const packs = this._made.find(({ content }) => content !== null);

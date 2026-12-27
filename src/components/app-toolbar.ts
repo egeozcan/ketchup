@@ -9,9 +9,12 @@ import { MOD_KEY } from '../utils/platform.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { editedMask } from '../engine/layer-mask.js';
 import { paintPlace } from '../engine/layer-tree.js';
-import { IMAGE_COMMANDS } from './image-commands.js';
+import { IMAGE_COMMANDS, titleOf } from './image-commands.js';
 import './tool-settings.js';
-import { keyIsForEditorOf } from '../utils/focus-editor.js';
+import './view-controls.js';
+import { hasColour } from './color-picker.js';
+import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
+import { guideIcons, guideNames, guidesInUse, guidesOf } from './guides-panel.js';
 import { butterflyIcon, symmetryIcons, symmetryInUse, symmetryLabels, symmetryOf } from './symmetry-panel.js';
 
 const shapeToolGroup: ToolType[] = [...SHAPE_TOOLS];
@@ -240,7 +243,8 @@ export class AppToolbar extends LitElement {
       bottom: calc(52px + env(safe-area-inset-bottom));
       left: 8px;
       right: 8px;
-      max-height: calc(100dvh - 72px - env(safe-area-inset-bottom));
+      /* Of the editor, as an embedded one may be lower than the window: what is above it can be off the page. */
+      max-height: calc(min(100dvh, 100%) - 72px - env(safe-area-inset-bottom));
       box-sizing: border-box;
       overflow-y: auto;
       overscroll-behavior: contain;
@@ -256,6 +260,11 @@ export class AppToolbar extends LitElement {
 
     .popover > * {
       flex-shrink: 0;
+    }
+
+    /* A page of the tool's settings takes the whole sheet. */
+    .popover:has(tool-settings[page]) > :not(tool-settings) {
+      display: none;
     }
 
     .popover-backdrop {
@@ -414,6 +423,11 @@ export class AppToolbar extends LitElement {
     .symmetry-badge svg {
       width: 14px;
       height: 14px;
+    }
+
+    .guide-badge {
+      top: auto;
+      bottom: -2px;
     }
 
     /* ── Child Mode ───────────────────────────── */
@@ -617,8 +631,29 @@ export class AppToolbar extends LitElement {
     // Nor (preventDefault) a host dialog's close request.
     e.stopPropagation();
     e.preventDefault();
+    const hadFocus = this.shadowRoot?.querySelector('.popover')?.contains(this.shadowRoot.activeElement);
     this._closePopover();
+    if (hadFocus) focusEditor(this);
   };
+
+  /** `O` on the phone: opens the tool's sheet at the page with the picker, or closes it there. False where the tool has no colour. */
+  toggleColour(): boolean {
+    if (!this._ctx.value || !hasColour(this.ctx.state)) return false;
+    const settings = () => this.shadowRoot!.querySelector('tool-settings');
+    if (settings()?.showsColourPage) {
+      this._closePopover();
+      focusEditor(this);
+      return true;
+    }
+    this._popoverGroup = toolGroups.findIndex(group => group.includes(this.ctx.state.activeTool));
+    // One sheet at a time.
+    if (this.ctx.state.layersPanelOpen) this.ctx.toggleLayersPanel();
+    void this.updateComplete.then(async () => {
+      await settings()?.updateComplete;
+      settings()?.openColour('stroke', { toRing: true });
+    });
+    return true;
+  }
 
   override willUpdate() {
     this.toggleAttribute('mobile', this.ctx?.isMobile ?? false);
@@ -786,7 +821,8 @@ export class AppToolbar extends LitElement {
             class="child-color-picker"
             .value=${strokeColor}
             @input=${(e: Event) => this.ctx.setStrokeColor((e.target as HTMLInputElement).value)}
-            title="Pick color"
+            title="Pick a colour"
+            aria-label="Pick a colour"
           />
         </div>
 
@@ -884,18 +920,19 @@ export class AppToolbar extends LitElement {
         const isShapeGroup = group === shapeToolGroup;
         const mirrored = isActiveGroup && symmetryInUse(this.ctx);
         const mode = symmetryOf(this.ctx).mode;
-        const label = (isShapeGroup ? 'Shapes' : toolLabels[displayTool]) + (mirrored ? `, ${symmetryLabels[mode]} symmetry on` : '');
+        const guided = isActiveGroup && guidesInUse(this.ctx), { kind } = guidesOf(this.ctx);
+        const label = (isShapeGroup ? 'Shapes' : toolLabels[displayTool]) + (mirrored ? `, ${symmetryLabels[mode]} symmetry on` : '') + (guided ? `, ${guideNames[kind]} on` : '');
 
         return html`
           <button
             class=${isActiveGroup ? 'active' : ''}
-            style=${mirrored ? 'position:relative' : ''}
+            style=${mirrored || guided ? 'position:relative' : ''}
             title=${label}
             aria-label=${label}
             aria-expanded=${this._popoverGroup === i}
             aria-controls="mobile-tool-popover"
             @click=${() => this._onMobileToolTap(group, i)}
-          >${isShapeGroup ? shapesIcon : this._toolIcon(displayTool)}${mirrored ? html`<span class="symmetry-badge">${symmetryIcons[mode]}</span>` : ''}</button>
+          >${isShapeGroup ? shapesIcon : this._toolIcon(displayTool)}${mirrored ? html`<span class="symmetry-badge">${symmetryIcons[mode]}</span>` : ''}${guided ? html`<span class="symmetry-badge guide-badge">${guideIcons[kind]}</span>` : ''}</button>
         `;
       })}
 
@@ -995,10 +1032,13 @@ export class AppToolbar extends LitElement {
           if (groupIndex !== -1) this._onMobileToolTap(toolGroups[groupIndex], groupIndex);
         }}>Tool settings</button>
         <div class="popover-divider"></div>
+        <span class="popover-label" id="view-label">View</span>
+        <view-controls place="sheet" role="group" aria-labelledby="view-label"></view-controls>
+        <div class="popover-divider"></div>
         <span class="popover-label" id="image-label">Whole image \u00b7 ${this.ctx.state.documentWidth} \u00d7 ${this.ctx.state.documentHeight}</span>
         <div class="image-commands" role="group" aria-labelledby="image-label">
-          ${IMAGE_COMMANDS.map(({ id, label, shortcut, icon }) => html`
-            <button class="menu-btn" title=${shortcut ? `${label} (${shortcut})` : label} @click=${() => { this._closePopover(); this.ctx.imageCommand(id); }}>${icon} ${label}</button>
+          ${IMAGE_COMMANDS.map(command => html`
+            <button class="menu-btn" title=${titleOf(command)} @click=${() => { this._closePopover(); this.ctx.imageCommand(command.id); }}>${command.icon} ${command.label}</button>
           `)}
         </div>
         <div class="popover-divider"></div>

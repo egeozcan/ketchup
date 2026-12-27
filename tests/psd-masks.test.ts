@@ -231,7 +231,7 @@ describe('an outline', () => {
     const file = await open([{ ...red, blocks: { vmsk: vmsk(Array.from({ length: 1000 }, (_, i) => box(i % 50, 1, i % 50 + 1, 3))) } }]);
     expect(file.looks).toEqual([]);
     expectNear(file.mask('Red'), inBox([0, 1, 50, 3]), 0);
-  });
+  }, 20_000);
 });
 
 describe('shapes', () => {

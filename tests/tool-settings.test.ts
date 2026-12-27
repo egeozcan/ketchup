@@ -18,7 +18,7 @@ function renderBrushSettings(
   (settings as any)._ctx = {
     value: {
       state: makeState({ activeTool, brush: { ...brushOverrides, tip: { shape } } }),
-      isMobile: true,
+      isMobile: true, gestures: { turn: true, snap: true },
       setStrokeColor: vi.fn(),
       setBrushSize: vi.fn(),
       setBrush: vi.fn(),
@@ -81,7 +81,7 @@ describe('ToolSettings brush controls', () => {
     const setBrushScatter = vi.fn();
     const settings = new ToolSettings();
     (settings as any)._brushPage = 'scatter';
-    (settings as any)._ctx = { value: { state: makeState({ activeTool: 'pencil' }), isMobile: true, setBrushScatter } };
+    (settings as any)._ctx = { value: { state: makeState({ activeTool: 'pencil' }), isMobile: true, gestures: { turn: true, snap: true }, setBrushScatter } };
     const container = document.createElement('div');
     render(settings.render(), container);
     for (const [label, key, raw, value] of [['Scatter', 'amount', '250', 2.5], ['Count', 'count', '7', 7], ['Count jitter', 'countJitter', '40', 0.4]] as const) {
@@ -100,38 +100,34 @@ describe('ToolSettings brush controls', () => {
     const setBrushColorDynamics = vi.fn();
     const settings = new ToolSettings();
     (settings as any)._brushPage = 'color';
-    (settings as any)._ctx = { value: { state: makeState({ activeTool: 'pencil' }), isMobile: true, setBrushColorDynamics } };
+    (settings as any)._ctx = { value: { state: makeState({ activeTool: 'pencil' }), isMobile: true, gestures: { turn: true, snap: true }, setBrushColorDynamics } };
     const container = document.createElement('div');
     render(settings.render(), container);
     for (const [label, key, raw, value] of [['Hue', 'hue', '60', 0.6], ['Purity', 'purity', '-40', -0.4], ['FG/BG', 'fgBg', '25', 0.25]] as const) {
-      const input = container.querySelector(`input[aria-label="${label} color"]`) as HTMLInputElement;
+      const input = container.querySelector(`input[aria-label="${label} colour"]`) as HTMLInputElement;
       input.value = raw;
       input.dispatchEvent(new Event('input'));
       expect(setBrushColorDynamics).toHaveBeenLastCalledWith({ [key]: value });
     }
-    const setFillColor = vi.fn();
-    (settings as any)._ctx = { value: { state: makeState({ activeTool: 'pencil' }), isMobile: true, setBrushColorDynamics, setFillColor } };
-    render(settings.render(), container);
-    const fill = container.querySelector('input[aria-label="Fill colour"]') as HTMLInputElement;
-    fill.value = '#00ff00';
-    fill.dispatchEvent(new Event('input'));
-    expect(setFillColor).toHaveBeenCalledWith('#00ff00');
-    const perTip = container.querySelector('input[aria-label="Per tip color"]') as HTMLInputElement;
+    const openColour = vi.spyOn(settings, 'openColour').mockImplementation(() => {});
+    container.querySelector<HTMLButtonElement>('button[aria-label="Fill colour, #ff0000"]')!.click();
+    expect(openColour.mock.calls.map(([of]) => of)).toEqual(['fill']);
+    const perTip = container.querySelector('input[aria-label="Per tip colour"]') as HTMLInputElement;
     perTip.checked = false;
     perTip.dispatchEvent(new Event('change'));
     expect(setBrushColorDynamics).toHaveBeenLastCalledWith({ perTip: false });
 
-    (settings as any)._ctx = { value: { state: makeState({ activeTool: 'eraser' }), isMobile: true, setBrushColorDynamics } };
+    (settings as any)._ctx = { value: { state: makeState({ activeTool: 'eraser' }), isMobile: true, gestures: { turn: true, snap: true }, setBrushColorDynamics } };
     const erased = document.createElement('div');
     render(settings.render(), erased);
-    expect(erased.querySelector('input[aria-label="Hue color"]')).toBeNull();
+    expect(erased.querySelector('input[aria-label="Hue colour"]')).toBeNull();
   });
 
   it('sets jitter from its sliders once the group is opened', () => {
     const setBrushJitter = vi.fn();
     const settings = new ToolSettings();
     (settings as any)._brushPage = 'shape';
-    (settings as any)._ctx = { value: { state: makeState({ activeTool: 'pencil' }), isMobile: true, setBrushJitter } };
+    (settings as any)._ctx = { value: { state: makeState({ activeTool: 'pencil' }), isMobile: true, gestures: { turn: true, snap: true }, setBrushJitter } };
     const container = document.createElement('div');
     render(settings.render(), container);
     for (const [label, key] of [['Size', 'size'], ['Angle', 'angle'], ['Roundness', 'roundness'], ['Flow', 'flow']]) {
@@ -171,7 +167,7 @@ describe('ToolSettings brush controls', () => {
   it('hides paint-only controls from the eraser', () => {
     const eraser = renderBrushSettings('flat', 'eraser', { flow: 0.5 }).textContent ?? '';
 
-    expect(eraser).not.toContain('Color');
+    expect(eraser).not.toContain('Colour');
     expect(eraser).not.toContain('Wetness');
     expect(eraser).toContain('Opacity');
     expect(eraser).toContain('Flow');
@@ -266,7 +262,7 @@ describe('ToolSettings stamp controls', () => {
     (settings as any)._ctx = {
       value: {
         state,
-        isMobile: true,
+        isMobile: true, gestures: { turn: true, snap: true },
         saving: false,
         setBrushSize: vi.fn(),
         setStampSize,
@@ -282,13 +278,13 @@ describe('ToolSettings stamp controls', () => {
     return { settings, container, setStampSize };
   }
 
-  it('shows stamp-specific sizing without an irrelevant color palette', () => {
+  it('shows stamp-specific sizing without an irrelevant colour', () => {
     const { container } = renderStampSettings();
 
     expect(container.textContent).toContain('Stamp size');
     expect(container.querySelector('input[type="range"]')?.getAttribute('aria-label')).toBe('Stamp size');
     expect(container.querySelector<HTMLInputElement>('input[aria-label="Stamp size in pixels"]')?.value).toBe('120');
-    expect(container.textContent).not.toContain('Color');
+    expect(container.textContent).not.toContain('Colour');
   });
 
   it('allows precise stamp sizing with a numeric pixel input', () => {
@@ -332,7 +328,7 @@ describe('ToolSettings stamp controls', () => {
       value: {
         state: makeState({ activeTool: 'stamp' }),
         currentProject: { id: 'project-2' },
-        isMobile: false,
+        isMobile: false, gestures: { turn: true, snap: true },
       },
     };
     const loadStamps = vi.spyOn(settings as any, '_loadStamps').mockResolvedValue(undefined);
@@ -380,7 +376,7 @@ describe('ToolSettings airbrush', () => {
     (settings as any)._ctx = {
       value: {
         state: makeState({ activeTool, brush: { airbrush, airbrushRate } }),
-        isMobile: true,
+        isMobile: true, gestures: { turn: true, snap: true },
         setBrush, setBrushTip: vi.fn(), setBrushInk: vi.fn(), setBrushDynamics: vi.fn(), setBrushJitter: vi.fn(), selectPreset: vi.fn(),
       },
     };
@@ -411,6 +407,33 @@ describe('ToolSettings airbrush', () => {
   });
 });
 
+describe('ToolSettings hold to snap', () => {
+  function box(airbrush: boolean, { snap = true, activeTool = 'pencil' as 'pencil' | 'eraser' } = {}) {
+    const setGestures = vi.fn(), settings = new ToolSettings(), container = document.createElement('div');
+    (settings as any)._ctx = { value: { state: makeState({ activeTool, brush: { airbrush } }), isMobile: true, gestures: { turn: true, snap }, setGestures } };
+    render(settings.render(), container, { host: settings });
+    const label = [...container.querySelectorAll('label')].find(l => l.textContent!.includes('Hold to snap'))!;
+    return { input: label.querySelector('input')!, says: label.textContent!.replace(/\s+/g, ' ').trim(), setGestures };
+  }
+
+  it('is turned off and on for the browser, with the brush and the eraser', () => {
+    for (const activeTool of ['pencil', 'eraser'] as const) {
+      for (const snap of [true, false]) {
+        const { input, says, setGestures } = box(false, { snap, activeTool });
+        expect([says, input.checked]).toEqual(['Hold to snap to a shape', snap]);
+        input.checked = !snap;
+        input.dispatchEvent(new Event('change'));
+        expect(setGestures).toHaveBeenCalledWith({ snap: !snap });
+      }
+    }
+  });
+
+  it('says that airbrushes have none, and can be set all the same', () => {
+    const { input, says } = box(true);
+    expect([says, input.disabled]).toEqual(['Hold to snap to a shape (not with airbrushes)', false]);
+  });
+});
+
 describe('ToolSettings fades', () => {
   function render_(fade = {}) {
     const setBrushFade = vi.fn();
@@ -419,7 +442,7 @@ describe('ToolSettings fades', () => {
     (settings as any)._ctx = {
       value: {
         state: makeState({ activeTool: 'pencil', brush: { fade, pressureSize: false } }),
-        isMobile: true,
+        isMobile: true, gestures: { turn: true, snap: true },
         setBrush: vi.fn(), setBrushTip: vi.fn(), setBrushInk: vi.fn(), setBrushDynamics: vi.fn(), setBrushJitter: vi.fn(), setBrushFade, selectPreset: vi.fn(),
       },
     };
@@ -456,7 +479,7 @@ describe('ToolSettings texture', () => {
     (settings as any)._ctx = {
       value: {
         state: makeState({ activeTool, brush: { texture } }),
-        isMobile: true,
+        isMobile: true, gestures: { turn: true, snap: true },
         setBrush: vi.fn(), setBrushTip: vi.fn(), setBrushInk: vi.fn(), setBrushDynamics: vi.fn(), setBrushJitter: vi.fn(), setBrushTexture, selectPreset: vi.fn(),
       },
     };
@@ -502,7 +525,7 @@ describe('ToolSettings brush pages', () => {
     (settings as any)._ctx = {
       value: {
         state: makeState({ activeTool, brush }),
-        isMobile: true,
+        isMobile: true, gestures: { turn: true, snap: true },
         setBrush: vi.fn(), setBrushTip: vi.fn(), setBrushInk: vi.fn(), setBrushDynamics: vi.fn(), setBrushJitter: vi.fn(), selectPreset: vi.fn(),
       },
     };
@@ -525,9 +548,9 @@ describe('ToolSettings brush pages', () => {
     expect(container.querySelector('input[aria-label="Brush flow"]')).toBeNull();
   });
 
-  it('has no Color page for the eraser, and falls back to Stroke from it', () => {
+  it('has no Colour page for the eraser, and falls back to Stroke from it', () => {
     const { settings, container, draw } = mount('eraser');
-    expect(tabs(container).map(t => t.textContent!.trim())).not.toContain('Color');
+    expect(tabs(container).map(t => t.textContent!.trim())).not.toContain('Colour');
     (settings as any)._brushPage = 'color';
     draw();
     expect(container.querySelector('[role="tab"][aria-selected="true"]')!.textContent).toContain('Stroke');
@@ -538,7 +561,7 @@ describe('ToolSettings brush pages', () => {
     const dotted = tabs(container).filter(t => t.querySelector('.page-dot')).map(t => t.textContent!.trim());
     expect(dotted).toContain('Scatter');
     expect(dotted).not.toContain('Texture');
-    expect(dotted).not.toContain('Color');
+    expect(dotted).not.toContain('Colour');
   });
 
   it('moves between pages with the arrow keys, wrapping around', () => {

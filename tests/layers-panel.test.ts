@@ -271,8 +271,8 @@ describe('LayersPanel blend modes', () => {
     try {
       await panel.updateComplete;
       expect([...list().options].map(o => o.textContent!.trim())).toEqual([
-        'Normal', 'Darken', 'Multiply', 'Color Burn', 'Lighten', 'Screen', 'Color Dodge', 'Overlay', 'Soft Light', 'Hard Light',
-        'Difference', 'Exclusion', 'Hue', 'Saturation', 'Color', 'Luminosity',
+        'Normal', 'Darken', 'Multiply', 'Colour Burn', 'Lighten', 'Screen', 'Colour Dodge', 'Overlay', 'Soft Light', 'Hard Light',
+        'Difference', 'Exclusion', 'Hue', 'Saturation', 'Colour', 'Luminosity',
       ]);
       // From the start, before the list's options were there to choose from.
       expect(list().value).toBe('luminosity');

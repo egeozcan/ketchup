@@ -5,6 +5,7 @@
 
 import { depthOf, itemOf, movesWith, placeAt, type Place } from '../engine/layer-tree.js';
 import type { Layer } from '../types.js';
+import { EdgeScroll } from '../utils/edge-scroll.js';
 
 /** A row of the list as it stands on the screen. */
 export interface RowBox {
@@ -104,9 +105,6 @@ const SLOP = 5;
 const HOLD_SLOP = 8;
 const HOLD_MS = 300;
 const OPEN_MS = 600;
-/** How near the ends of the list it scrolls, and how fast at the most, in pixels a second. */
-const EDGE = 32;
-const SCROLL_SPEED = 600;
 
 /** What in a row is a button only for the keyboard's sake: a press on it is one on the row. */
 export const ROW_BUTTONS = '.layer-name, .pic-btn';
@@ -137,7 +135,9 @@ export class LayerDrag {
   private _openTimer = 0;
   /** The closed group that opens when that timer is up. */
   private _opening: string | null = null;
-  private _frame = 0;
+  private _scroll = new EdgeScroll({
+    scroller: () => (this.moving ? this._host.list() : null), y: () => this._y, scrolled: () => this.aim(),
+  });
   /** A drag has just ended, and the click that a browser makes of it isn't one. */
   private _endedDrag = false;
 
@@ -222,7 +222,7 @@ export class LayerDrag {
     const { moving, _press: press } = this;
     this._forget();
     if (!moving) return;
-    cancelAnimationFrame(this._frame);
+    this._scroll.stop();
     this.moving = this.drop = null;
     this.lifted = false;
     this._endedDrag = true;
@@ -257,7 +257,7 @@ export class LayerDrag {
     if (press.waits) navigator.vibrate?.(10);
     this._host.requestUpdate();
     this.aim();
-    this._scroll();
+    this._scroll.start();
   }
 
   /** Forgets a press nothing has come of. */
@@ -275,20 +275,5 @@ export class LayerDrag {
     clearTimeout(this._openTimer);
     this._opening = closed;
     if (closed !== null) this._openTimer = window.setTimeout(() => this._host.openGroup(closed), OPEN_MS);
-  }
-
-  /** Scrolls while the pointer is near an end of the list, the faster the nearer. */
-  private _scroll(last = performance.now()) {
-    this._frame = requestAnimationFrame(now => {
-      const list = this._host.list();
-      if (!this.moving || !list) return;
-      const { top, bottom } = list.getBoundingClientRect(), before = list.scrollTop;
-      const near = (distance: number) => Math.min(1, Math.max(0, 1 - distance / EDGE));
-      const by = (near(bottom - this._y) - near(this._y - top)) * SCROLL_SPEED * Math.min(50, now - last) / 1000;
-      // Less than a pixel at a time might come to nothing.
-      if (by) list.scrollTop = before + Math.sign(by) * Math.max(1, Math.abs(by));
-      if (list.scrollTop !== before) this.aim();
-      this._scroll(now);
-    });
   }
 }

@@ -27,4 +27,12 @@ describe('IndexedDBHistoryStore.updateEntries', () => {
     expect((await backend.history.getEntries('p1')).map(r => r.index)).toEqual([1, 3]);
     expect((await backend.history.getEntries('p2')).map(r => r.index)).toEqual([0, 1]);
   });
+
+  it('puts a record in the place of the one that had its index', async () => {
+    backend = new IndexedDBBackend({ dbName: `history-replace-${Math.random()}` });
+    await backend.init();
+    await backend.history.replaceAll('p1', [0, 1, 2].map(i => record('p1', i)));
+    await backend.history.updateEntries!('p1', [1, 2], [{ ...record('p1', 1), entry: { type: 'rename', layerId: 'l', before: 'a', after: 'b' } }, record('p1', 3)]);
+    expect((await backend.history.getEntries('p1')).map(({ index, entry }) => [index, (entry as { after: string }).after])).toEqual([[0, '0'], [1, 'b'], [3, '3']]);
+  });
 });

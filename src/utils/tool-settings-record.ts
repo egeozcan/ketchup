@@ -2,6 +2,7 @@
 // them, and as they are read back, from storage or a file.
 
 import { copyDescriptor, getDefaultDescriptor, normalizeBrushDescriptor } from '../engine/brush-presets.js';
+import { NO_GUIDES, normalizeGuides } from '../engine/guides.js';
 import { normalizeStabilizer } from '../engine/stabilizer.js';
 import { NO_SYMMETRY, normalizeSymmetry } from '../engine/symmetry.js';
 import type { BrushDescriptor } from '../engine/types.js';
@@ -17,7 +18,7 @@ import { TOOLS, type DrawingState } from '../types.js';
 export type ToolState = Pick<DrawingState,
   | 'activeTool' | 'strokeColor' | 'fillColor' | 'useFill' | 'brush' | 'activePreset' | 'isPresetModified' | 'stampSize'
   | 'fillTolerance' | 'selectOptions' | 'cropAspectRatio' | 'fontFamily' | 'fontSize' | 'fontBold' | 'fontItalic'
-  | 'eyedropperSampleAll' | 'stabilizer' | 'symmetry' | 'childMode'>;
+  | 'eyedropperSampleAll' | 'stabilizer' | 'symmetry' | 'guides' | 'childMode'>;
 
 /** The tools of a new document. */
 export function freshTools(): ToolState {
@@ -40,6 +41,7 @@ export function freshTools(): ToolState {
     eyedropperSampleAll: true,
     stabilizer: 0,
     symmetry: { ...NO_SYMMETRY },
+    guides: NO_GUIDES,
     childMode: false,
   };
 }
@@ -67,6 +69,7 @@ export function toolSettingsRecord(tools: ToolState): ToolSettings & { brushSize
     eyedropperSampleAll: tools.eyedropperSampleAll,
     stabilizer: tools.stabilizer,
     symmetry: { ...tools.symmetry },
+    guides: structuredClone(tools.guides),
     childMode: tools.childMode,
   };
 }
@@ -109,6 +112,7 @@ export function toolsFromRecord(given: unknown, width: number, height: number): 
     eyedropperSampleAll: isOn(s.eyedropperSampleAll, fresh.eyedropperSampleAll),
     stabilizer: normalizeStabilizer(s.stabilizer),
     symmetry: normalizeSymmetry(s.symmetry, width, height),
+    guides: normalizeGuides(s.guides, width, height),
     childMode: isOn(s.childMode, fresh.childMode),
   };
 }

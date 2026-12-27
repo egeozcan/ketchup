@@ -56,9 +56,61 @@ An adjustment changes the colours of everything below it without touching a pixe
 
 Opacity makes it weaker, and Curves in *Luminosity* change light and dark but not the colours.
 
+## Turning the view
+
+Turn the page as you would a sheet of paper, or mirror it to see mistakes: only what you see changes, never the drawing.
+
+- **With two fingers**, turn them on the canvas while you pinch or drag. The page catches when it is upright or at a quarter turn. The hand tool's bar (on a phone, *View* in the menu) has a tick box to switch this off.
+- **With the keyboard**, `4` and `6` turn it by 15°, `5` puts it upright and `N` mirrors it.
+- **With a mouse or pen**, hold Space and drag to move the page with any tool, or Shift+Space to turn it.
+- **With buttons**, below the navigator, in the hand tool's bar and in a phone's menu; a field there takes any angle.
+
+While the page is turned or mirrored, a badge on the canvas says so; press it to go back. A project opens again as you left it.
+
+## Colours
+
+The colour button in the top bar, or `O`, opens the picker (on a phone, the button beside *Colour* in the tool's settings).
+
+- **Turn the ring** for the hue, and choose how strong and how bright the colour is in the square. The arrow keys work there too, with Shift in steps of 10.
+- **Before and now** are side by side; press *before* to go back to the colour there was as you opened the picker.
+- **Hex** takes three or six digits. *Numbers* has hue, saturation and brightness, and red, green and blue.
+- **Pick** takes the next colour you click or tap in the drawing, with any tool, even while text, a crop or a transform is waiting to be finished, and all of that stays as it is. With the keyboard, the arrow keys move the magnifier and Enter takes the colour.
+- *Recent* has the last twelve colours you painted with, in any drawing on this device.
+
+A filled shape, and a brush whose *FG/BG* mixes in a second colour, have two: *Stroke* and *Fill*.
+
+### Palettes
+
+Below the wheel is the open palette. *Basic* is always there and always the same; the others are your own, for all your drawings, up to 64 of them with up to 1024 colours each. On a phone the first colours of the open one are beside *Colour* in the tool's settings as well.
+
+- **+** adds the colour you have now.
+- **Change the order** by dragging a colour. With a finger or pen hold it for a moment first, until it rises. A longer hold, or a right click, opens a menu to replace, move or remove it. If holding is hard, choose **Edit colours** in ⋯: until you press *Done*, a press on a colour opens that menu.
+- **With the keyboard**, arrow keys go from colour to colour, Enter takes one, `Alt` with an arrow moves it and Delete removes it.
+- **What you removed** comes back by *Put back* below the colours, or by `Ctrl/Cmd+Z` while you are in the picker, until you change something else in the palette or close the picker.
+- **From this drawing** and **From a picture…** in ⋯ make a palette of the colours in it: flat colours exactly as they are, and of soft or shaded paint up to sixteen that stand for it.
+- **Import…** in ⋯ reads `.gpl` (GIMP, Krita, Inkscape), `.ase` (Adobe) and `.aco` (Photoshop) files. The first two can also be dropped on the window. Colours for print and in Lab are converted and may look slightly different.
+- **Export as .gpl** and **Export as .ase** write files that those programs read. New palettes, renaming and deleting are in ⋯ too.
+
+Palettes are kept in this browser, apart from your projects. A backup of all projects (see [Projects as files](#projects-as-files)) has them too.
+
+## Clean shapes
+
+Draw a line, an arc, a circle, a triangle, a rectangle or another figure of straight sides with the brush or the eraser, and **hold still at the end** for a moment: it becomes a clean one, painted with the same brush. Still holding, drag to turn it or change its size; Shift, or a second finger, makes it regular: a circle, a square, a line in steps of 15°. Escape puts back what you drew, and so does *As drawn* on the canvas once you let go. *Hold to snap to a shape* in the brush's settings turns it off; airbrushes never do it.
+
+With the shape tools, Shift makes a square, a circle or another regular shape, and a line in steps of 15°.
+
 ## Symmetry drawing
 
-With the brush, the eraser, a shape or the fill, open **Symmetry** in the top bar (on a phone, in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show guides* hides the lines while the mirroring carries on. The guides are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
+With the brush, the eraser, a shape or the fill, open **Guides** in the top bar (on a phone, *Symmetry* in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show symmetry lines* hides the lines while the mirroring carries on. They are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
+
+## Perspective and grids
+
+Below symmetry, **Guides** also has 1-, 2- and 3-point perspective, a grid and an isometric one. `Shift+Y` turns the one you chose on and off. Their lines are never part of the image, and turning, flipping, cropping or resizing the image takes them along.
+
+- **Strokes follow them.** With the brush or the eraser a stroke runs along the nearest line of the guides from where you begin; so does the line tool. Hold Shift as you begin to draw one freely, or untick *Follow* and hold Shift for those that should follow.
+- **Rectangles and ellipses lie in the scene.** With 2- or 3-point perspective drag about level for one on the floor (above the horizon, on the ceiling) and slanted for one on a wall; with 1-point, along a line to the point for the floor or a side wall, and across it for the wall in front. The canvas names the side while you drag. Shift, pressed after that, makes a square or a circle in a grid, on an isometric side or on the wall in front.
+- **Put the points where you need them.** *Edit points* lets you drag them and the horizon. A point beside the view has a handle at its edge, which says how far off it is; zoom out as far as 2% to reach it. Arrow keys move the handle you used last, and the fields in the panel take exact positions, also far beside the page.
+- Grids have a *Spacing* and an *Angle*. *Show lines* hides the lines while strokes go on following them.
 
 ## Selections
 
@@ -94,7 +146,7 @@ What is selected is undone, redone and saved with the project.
 
 ## Changing the whole image
 
-Click **Image** (the picture and the size) in the top bar (on a phone: More, then "Whole image") to resize the image, resize the canvas around it, or rotate and flip it. *Resize image* stretches or shrinks the drawing, smoothly or pixel by pixel. *Resize canvas* adds or trims space around it, with a preview; the arrows between width and height turn the size on its side. Each applies to every layer and is one undo step. `Shift+H` flips the image left to right, handy for checking a drawing, `Shift+V` flips it upside down, and `Shift+L` and `Shift+R` turn it left and right.
+Click **Image** (the picture and the size) in the top bar (on a phone: More, then "Whole image") to resize the image, resize the canvas around it, or rotate and flip it. *Resize image* stretches or shrinks the drawing, smoothly or pixel by pixel. *Resize canvas* adds or trims space around it, with a preview; the arrows between width and height turn the size on its side. Each applies to every layer and is one undo step. `Shift+H` flips the image left to right, handy for checking a drawing, `Shift+V` flips it upside down, and `Shift+L` and `Shift+R` turn it left and right. On a large drawing this can take a few seconds, as can merging or turning many layers; a sign on the canvas says what is being done.
 
 A new project can be any size, too: "This screen", which is where a phone starts, makes one that fills the space you have to draw in. Its background is white or transparent.
 
@@ -108,7 +160,9 @@ Projects are stored in the browser, on the device they are made on. To take one 
 
 Photoshop files (`.psd` and `.psb`) open the same way, with their layers: names, groups, clipping, opacity, blend modes, masks and the adjustments that Ketchup has. If nothing that shows is lost, the project is simply there. Otherwise you see first what will be different, with the picture that is saved in the file beside what it looks like in Ketchup: effects such as drop shadows are missing, and text, shapes and smart objects become pixels. You can open such a file **with its layers** or **as one picture**, exactly as it was saved. **What differs** in the message after opening shows the comparison again. The way back is PSD in the export dialog (below). A file that is larger than Ketchup or your device can hold is offered at half the size or less. Files in Lab or multichannel colour can't be opened; those for print can, with colours that are near.
 
-**Back up all projects…** in the same menu makes one file of every project, as last saved, and all your brushes, for a new device or for safe keeping: browsers can lose what they store. Opening that file shows what is in it. Tick the projects you want back and press **Restore**; those that aren't in your list are ticked already, and so are your brushes if some are missing. Nothing you have is replaced: a project that is still here comes back beside it as a copy, and one whose name another project has gets a number after it. Time-lapses are in a backup unless you untick them. Where there isn't room for both, a drawing comes back without its own, which is said beside its name. A project that can't be read, when backing up or restoring, is named and doesn't keep the others from it.
+**Back up all projects…** in the same menu makes one file of every project, as last saved, and all your brushes and palettes, for a new device or for safe keeping: browsers can lose what they store. Opening that file shows what is in it. Tick the projects you want back and press **Restore**; those that aren't in your list are ticked already, and so are your brushes and palettes if some are missing. Nothing you have is replaced: a project that is still here comes back beside it as a copy, and one whose name another project has gets a number after it. Time-lapses are in a backup unless you untick them. Where there isn't room for both, a drawing comes back without its own, which is said beside its name. A project that can't be read, when backing up or restoring, is named and doesn't keep the others from it.
+
+**Storage…**, also there, says whether the browser keeps your drawings or may delete them when space runs low, what they take, and when you last made a backup. Chrome and other browsers built like it are asked to keep them without a word, once you have drawn something; others may put a question to you, so there Ketchup asks you first, once, on another day than your first. Safari deletes what a site stores after seven days without a visit, unless Ketchup is on your Home Screen or in your Dock. There it starts empty: back up in Safari first and open the backup in the installed app.
 
 If the browser's storage is full or a project can't be stored for another reason, the message that says so offers a copy in a file, with what is on screen in it.
 
@@ -171,7 +225,7 @@ const file = await app.exportProject({ timeLapse: true }); // `openProject()` ta
 const video = await app.exportTimeLapse({ seconds: 15 }); // an MP4
 ```
 
-A custom `storageBackend` implements the exported `StorageBackend` interface (see `MemoryBackend` for a complete one). Its `blobs.get` should reject with the exported `StorageNotFoundError` (or any error whose `name` is `"StorageNotFoundError"`) for a blob that no longer exists: loading then drops the undo steps that needed it instead of failing. Any other error fails the load and leaves stored data as it is. Store and return records whole, including fields it doesn't know, since newer versions add some: a layer's `kind`, `parent`, `clipped`, `closed`, `adjustment` and `mask` hold the groups, clipping, masks and adjustments, and a layer without `imageBlobRef` is a group or an adjustment. A drawing whose records come back without them opens with its pixel layers in one list, and says so. Reject writes that run out of space with `StorageQuotaError`. Optionally, `addProject(contents, signal)` stores a whole project at once or, if anything fails, nothing of it; without it the editor stores the parts one after another and takes them back. Optionally too, `timeLapses` (a `TimeLapseStore`) keeps the recordings; a backend without it records nothing. `projects.delete` must delete a project's recording with it. A store that gives no answer within 30 seconds counts as one that rejects. Then `exportProject({ timeLapse: true })` still resolves, to a file without what couldn't be read of the recording, while `exportTimeLapse()`, `deleteTimeLapse()` and `openProject()` of a file whose recording can't be stored reject.
+A custom `storageBackend` implements the exported `StorageBackend` interface (see `MemoryBackend` for a complete one). Its `blobs.get` should reject with the exported `StorageNotFoundError` (or any error whose `name` is `"StorageNotFoundError"`) for a blob that no longer exists: loading then drops the undo steps that needed it instead of failing. Any other error fails the load and leaves stored data as it is. Store and return records whole, including fields it doesn't know, since newer versions add some: a layer's `kind`, `parent`, `clipped`, `closed`, `adjustment` and `mask` hold the groups, clipping, masks and adjustments, and a layer without `imageBlobRef` is a group or an adjustment. A drawing whose records come back without them opens with its pixel layers in one list, and says so. Reject writes that run out of space with `StorageQuotaError`. Optionally, `addProject(contents, signal)` stores a whole project at once or, if anything fails, nothing of it; without it the editor stores the parts one after another and takes them back. Optionally too, `timeLapses` (a `TimeLapseStore`) keeps the recordings; a backend without it records nothing. `projects.delete` must delete a project's recording with it. `palettes` (a `PaletteStore`) keeps the person's palettes, which are of no project; without it they last for as long as the editor does. A store that gives no answer within 30 seconds counts as one that rejects. Then `exportProject({ timeLapse: true })` still resolves, to a file without what couldn't be read of the recording, while `exportTimeLapse()`, `deleteTimeLapse()` and `openProject()` of a file whose recording can't be stored reject.
 
 | Member | What it does |
 |--------|--------------|
@@ -187,7 +241,9 @@ A custom `storageBackend` implements the exported `StorageBackend` interface (se
 | `deleteTimeLapse()` | Deletes what was recorded, without asking. With `recordTimeLapse` on, recording goes on from the document as it is. |
 | `modified` | True when the document changed since it was opened or last marked saved, including text still being typed. Undoing back to that point makes it false again, unless the undo history has since dropped it (it keeps 50 steps). |
 | `markSaved(blob?)` | Records the document as saved as the export that produced `blob` (an image or a Ketchup file) has it, so edits made while the host was storing it, and later exports still in flight, still count as modified. Without `blob`, the last export's document, or the document as it is if nothing was exported. A `blob` exported before the document was replaced is ignored; one that no export returned counts as no `blob`. |
+| `palettes` | The person's palettes beside *Basic*, as `{ name, colours }[]` with colours as hex digits (`#12ab34`). Set it, also before the editor is in the page, to offer your own: they take the place of all there are, and what is no colour is left out. In memory unless `storageBackend` has `palettes`. |
+| `palettes-change` event | Somebody has changed `palettes` in the editor. |
 | `save-request` event | Save was asked for (button or Ctrl/Cmd+S). Only fired when embedded. |
 | `modified-change` event | `modified` flipped; `detail.modified` is the new value. |
 
-Both events bubble and cross shadow roots. Documents are limited to 16384 pixels a side.
+All events bubble and cross shadow roots. Documents are limited to 16384 pixels a side.

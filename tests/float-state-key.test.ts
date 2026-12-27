@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { TransformManager } from '../src/transform/transform-manager.ts';
 import { makeCanvas } from './helpers.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 function make() {
-  return new TransformManager(new ImageData(10, 10), { x: 0, y: 0, w: 10, h: 10 }, makeCanvas(100, 100), 1, { x: 0, y: 0 });
+  return new TransformManager(new ImageData(10, 10), { x: 0, y: 0, w: 10, h: 10 }, makeCanvas(100, 100), uprightView(1, 0, 0));
 }
 
 describe('TransformManager.getStateKey', () => {

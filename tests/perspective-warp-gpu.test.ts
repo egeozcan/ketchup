@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TransformManager } from '../src/transform/transform-manager.ts';
 import { makeCanvas } from './helpers.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 // jsdom has no WebGL2; stand in for a GPU that can or can't warp.
 const gpu = vi.hoisted(() => ({ available: true, succeeds: true }));
@@ -13,7 +14,7 @@ const gl = await import('../src/transform/perspective-gl.ts');
 
 function makeLargeManager() {
   const tm = new TransformManager(
-    new ImageData(1500, 1500), { x: 0, y: 0, w: 1500, h: 1500 }, makeCanvas(100, 100), 1, { x: 0, y: 0 },
+    new ImageData(1500, 1500), { x: 0, y: 0, w: 1500, h: 1500 }, makeCanvas(100, 100), uprightView(1, 0, 0),
   );
   (tm as any)._perspectiveActive = true;
   (tm as any)._perspectiveCorners.se = { x: 30, y: 20 };

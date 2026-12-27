@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import { TransformManager } from '../src/transform/transform-manager.ts';
 import { attachCanvasElements, makeCanvas, makeLayer, makeState, makeTransformManagerStub } from './helpers.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 describe('perspective preview and commit', () => {
   function makePerspectiveManager() {
     const tm = new TransformManager(
-      new ImageData(10, 10), { x: 0, y: 0, w: 10, h: 10 }, makeCanvas(100, 100), 1, { x: 0, y: 0 },
+      new ImageData(10, 10), { x: 0, y: 0, w: 10, h: 10 }, makeCanvas(100, 100), uprightView(1, 0, 0),
     );
     (tm as any)._perspectiveActive = true;
     (tm as any)._perspectiveCorners.se = { x: 6, y: 4 };
@@ -85,7 +86,7 @@ describe('perspective preview and commit', () => {
 
   it('drafts a large warp while a handle is dragged, and redoes it in full on release', async () => {
     const tm = new TransformManager(
-      new ImageData(1500, 1500), { x: 0, y: 0, w: 1500, h: 1500 }, makeCanvas(100, 100), 1, { x: 0, y: 0 },
+      new ImageData(1500, 1500), { x: 0, y: 0, w: 1500, h: 1500 }, makeCanvas(100, 100), uprightView(1, 0, 0),
     );
     (tm as any)._perspectiveActive = true;
     (tm as any)._perspectiveCorners.se = { x: 30, y: 20 };
@@ -294,7 +295,7 @@ describe('a pointer cancelled during a transform gesture', () => {
     (canvas as any)._ctx = { value: { state: makeState({ layers: [layer], activeLayerId: layer.id }) } };
     attachCanvasElements(canvas, 100, 100);
     const tm = new TransformManager(
-      new ImageData(1500, 1500), { x: 0, y: 0, w: 1500, h: 1500 }, makeCanvas(100, 100), 1, { x: 0, y: 0 },
+      new ImageData(1500, 1500), { x: 0, y: 0, w: 1500, h: 1500 }, makeCanvas(100, 100), uprightView(1, 0, 0),
     );
     (tm as any)._perspectiveActive = true;
     (tm as any)._perspectiveCorners.se = { x: 30, y: 20 };

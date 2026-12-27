@@ -38,3 +38,13 @@ describe('PathSmoother spacing', () => {
     expect(xs[1]).toBeCloseTo(20, 3);
   });
 });
+
+describe('PathSmoother along a path that is known', () => {
+  it('goes round a corner as it is, in even steps, and leaves nothing for the end', () => {
+    const smoother = new PathSmoother();
+    const points = [[0, 0], [30, 0], [30, 24]].flatMap(([x, y], i) => smoother.addLinear(x, y, 1, 6, i * 10));
+    expect(points.map(({ x, y }) => [Math.round(x), Math.round(y)])).toEqual([[0, 0], [6, 0], [12, 0], [18, 0], [24, 0], [30, 0], [30, 6], [30, 12], [30, 18], [30, 24]]);
+    expect(points.map(p => Math.round(p.pathDist))).toEqual([0, 6, 12, 18, 24, 30, 36, 42, 48, 54]);
+    expect(smoother.flush(6)).toEqual([]);
+  });
+});

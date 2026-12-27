@@ -2,7 +2,7 @@ import { html, css, svg, nothing, type TemplateResult } from 'lit';
 import { live } from 'lit/directives/live.js';
 import type { DrawingContextValue } from '../contexts/drawing-context.js';
 import { NO_SYMMETRY, SYMMETRY_MODES, MIN_SLICES, MAX_SLICES, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
-import { SYMMETRY_SHORTCUT, usesSymmetry } from './symmetry-overlay.js';
+import { usesSymmetry } from './symmetry-overlay.js';
 import './symmetry-preview.js';
 
 const icon = (body: ReturnType<typeof svg>) => svg`
@@ -18,7 +18,7 @@ export const symmetryIcons: Record<SymmetryMode, ReturnType<typeof svg>> = {
   kaleidoscope: icon(svg`${[0, 60, 120, 180, 240, 300].map(a => svg`<ellipse cx="12" cy="6" rx="2.6" ry="4" stroke-width="1.75" transform=${`rotate(${a} 12 12)`}/>`)}`),
 };
 
-const resetIcon = icon(svg`<path d="M4 4v5h5"/><path d="M4.5 9A8 8 0 1 1 4 13"/>`);
+export const resetIcon = icon(svg`<path d="M4 4v5h5"/><path d="M4.5 9A8 8 0 1 1 4 13"/>`);
 
 /** The mirror toggle of the children's bar. */
 export const butterflyIcon = icon(svg`<path d="M12 7v12"/><path d="M12 7c-.5-2-1.5-3.5-3-4M12 7c.5-2 1.5-3.5 3-4"/><path d="M12 12C10 7 6 5 3.5 6.5 1.5 8 3 13 7 13.5 4.5 14.5 4.5 19 7 19.5c2.5.5 4.5-3 5-6"/><path d="M12 12c2-5 6-7 8.5-5.5C22.5 8 21 13 17 13.5c2.5 1 2.5 5.5 0 6-2.5.5-4.5-3-5-6"/>`);
@@ -47,12 +47,6 @@ export function symmetryOf(ctx: DrawingContextValue | undefined): SymmetrySettin
 /** Whether what is drawn now would be repeated. */
 export function symmetryInUse(ctx: DrawingContextValue | undefined): boolean {
   return !!ctx?.state && symmetryOf(ctx).mode !== 'off' && usesSymmetry(ctx.state.activeTool);
-}
-
-/** The bar button's tooltip: the mode, and the shortcut. */
-export function symmetryTitle(s: SymmetrySettings): string {
-  const key = SYMMETRY_SHORTCUT.toUpperCase();
-  return s.mode === 'off' ? `Symmetry (${key} turns it on)` : `Symmetry: ${symmetryLabels[s.mode]} (${key} turns it off)`;
 }
 
 /** How near (degrees) a dragged angle jumps to one of the eighths of a turn. */
@@ -85,7 +79,7 @@ export function renderSymmetryControls(ctx: DrawingContextValue, onPlace: () => 
     </div>
     ${s.mode !== 'off' ? html`
       <div class="symmetry-adjust">
-        ${ctx.isMobile ? html`<symmetry-preview .layers=${ctx.state.layers} .drawSmall=${ctx.drawSmall} .symmetry=${s}
+        ${ctx.isMobile ? html`<symmetry-preview .layers=${ctx.state.layers} .drawSmall=${ctx.drawSmall} .symmetry=${s} .guides=${ctx.state.guides}
           .docWidth=${ctx.state.documentWidth} .docHeight=${ctx.state.documentHeight}></symmetry-preview>` : nothing}
         <div class="symmetry-sliders">
           ${s.mode === 'kaleidoscope' ? html`
@@ -121,7 +115,7 @@ export function renderSymmetryControls(ctx: DrawingContextValue, onPlace: () => 
         <label class="checkbox-label symmetry-check" title="The lines on the drawing (they are never exported)">
           <input type="checkbox" .checked=${s.guides !== false}
             @change=${(e: Event) => ctx.setSymmetry({ guides: (e.target as HTMLInputElement).checked })} />
-          Show guides
+          Show symmetry lines
         </label>
       </div>
       <div class="symmetry-row">
@@ -150,7 +144,6 @@ export const symmetryStyles = css`
 
   .symmetry-panel {
     width: 25rem;
-    max-width: calc(100vw - 1rem);
   }
 
   .symmetry-section {

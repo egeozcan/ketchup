@@ -458,6 +458,14 @@ export interface LayersOptions {
 }
 
 /**
+ * A state record whose page is as large as its layers are, in whole pixels:
+ * Enter in the middle of a crop's drag once left a fraction of one more.
+ */
+export function withWholePage<T extends { canvasWidth: number; canvasHeight: number }>(state: T): T {
+  return { ...state, canvasWidth: Math.trunc(state.canvasWidth), canvasHeight: Math.trunc(state.canvasHeight) };
+}
+
+/**
  * The layers of a project's state, as a sound stack. `missing` says that
  * records of some hold neither pixels nor what they are instead (a backend
  * dropped it): those are left out, and what was in them is at the top level.
@@ -673,6 +681,7 @@ async function serializeDrawingStep(entry: DrawingStep, blobs: BlobStore): Promi
         ...(entry.change ? { change: entry.change } : {}),
         ...(entry.keepView === true ? { keepView: true } : {}),
         ...(entry.symmetry ? { symmetry: entry.symmetry } : {}),
+        ...(entry.guides ? { guides: entry.guides } : {}),
       };
     }
     case 'merge': {
@@ -771,11 +780,13 @@ async function deserializeDrawingStep(entry: SerializedDrawingStep, blobs: BlobS
       ]);
       return {
         type: 'crop', beforeLayers, afterLayers,
-        beforeWidth: entry.beforeWidth, beforeHeight: entry.beforeHeight,
-        afterWidth: entry.afterWidth, afterHeight: entry.afterHeight,
+        // (As in `withWholePage`.)
+        beforeWidth: Math.trunc(entry.beforeWidth), beforeHeight: Math.trunc(entry.beforeHeight),
+        afterWidth: Math.trunc(entry.afterWidth), afterHeight: Math.trunc(entry.afterHeight),
         ...(entry.change ? { change: entry.change } : {}),
         ...(entry.keepView === true ? { keepView: true } : {}),
         ...(entry.symmetry ? { symmetry: entry.symmetry } : {}),
+        ...(entry.guides ? { guides: entry.guides } : {}),
       };
     }
     case 'merge': {

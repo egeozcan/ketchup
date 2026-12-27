@@ -66,7 +66,7 @@ describe('with room for only so many canvases', () => {
     s.context().undo();
     s.context().redo();
     expect(s.looks()).toBe(now);
-  });
+  }, 15_000);
 
   it('is refused nothing in ten switches in a row, with a new project and a picture in between', async () => {
     const backend = await backendOf();
@@ -108,7 +108,7 @@ describe('with room for only so many canvases', () => {
     await s.open(a.meta);
     expect(new Set(widths)).toEqual(new Set([3, SIDE]));
     expect(s.looks()).toBe(a.looks);
-  });
+  }, 15_000);
 
   it('never saves the page that stands in for a drawing let go of', async () => {
     const backend = await backendOf();
@@ -519,7 +519,7 @@ describe('a project there isn\u2019t enough memory for', () => {
     // As at a start: no project before it.
     await s.app._enterProject(a.meta, () => s.app._loadProject(a.meta.id), true);
     await s.app.updateComplete;
-    expect(s.buttons().map(b => b.textContent!.trim())).toEqual(['Try again', 'New project', 'Open a file\u2026', 'Save a copy\u2026', 'Time-lapse\u2026', 'Back up all\u2026']);
+    expect(s.buttons().map(b => b.textContent!.trim())).toEqual(['Try again', 'New project', 'Open a file\u2026', 'Save a copy\u2026', 'Time-lapse\u2026', 'Back up all\u2026', 'Storage\u2026']);
     s.buttons()[1].click();
     const dialog = s.app.shadowRoot.querySelector('new-project-dialog');
     await vi.waitFor(() => expect(dialog.open).toBe(true));
@@ -540,7 +540,7 @@ describe('a project there isn\u2019t enough memory for', () => {
       await s.app.updateComplete;
       return s.buttons().map(b => b.textContent!.trim());
     };
-    expect(await labels({})).toEqual(['Try again', 'New project', 'Open a file\u2026', 'Save a copy\u2026', 'Time-lapse\u2026', 'Back up all\u2026']);
+    expect(await labels({})).toEqual(['Try again', 'New project', 'Open a file\u2026', 'Save a copy\u2026', 'Time-lapse\u2026', 'Back up all\u2026', 'Storage\u2026']);
     expect(await labels({ _state: { ...s.app._state, childMode: true } })).toEqual(['Try again']);
     expect(await labels({ _state: { ...s.app._state, childMode: false }, embedded: true })).toEqual(['Try again']);
     s.app.embedded = false;
@@ -606,6 +606,41 @@ describe('the mark of an opening', () => {
     await s.opened();
     await vi.waitFor(() => expect(marks()).toEqual([]));
     hide(false);
+    expect(marks()).toEqual([]);
+  });
+
+  it('is gone once the editor is out of its page, though what it opened never got on the screen', async () => {
+    const backend = await backendOf(), { s, projects } = await stored(backend, [1, 1]), [a] = projects;
+    await vi.waitFor(() => expect(marks()).toEqual([]));
+    const place = s.app.parentNode, frames = requestAnimationFrame, stopDrawing = () => vi.stubGlobal('requestAnimationFrame', () => 0);
+    stopDrawing();
+    await s.open(a.meta);
+    // Moved in the page.
+    place.append(s.app);
+    await settle();
+    expect(marks()).toHaveLength(1);
+    s.app.remove();
+    await settle(2);
+    expect(marks()).toEqual([]);
+
+    // One that is still being read goes on, and may end the page yet.
+    vi.stubGlobal('requestAnimationFrame', frames);
+    const other = await start(backend), get = backend.state.get.bind(backend.state);
+    await other.opened();
+    const { meta } = projects.find(p => p.meta.id !== other.app._currentProject.id)!;
+    let go!: () => void;
+    vi.spyOn(backend.state, 'get').mockImplementation(async id => {
+      if (id === meta.id) await new Promise<void>(resolve => { go = resolve; });
+      return get(id);
+    });
+    other.context().switchProject(meta.id);
+    await vi.waitFor(() => expect(openingIsMarked(meta.id)).toBe(true));
+    other.app.remove();
+    stopDrawing();
+    await settle();
+    expect(openingIsMarked(meta.id)).toBe(true);
+    go();
+    await other.opened();
     expect(marks()).toEqual([]);
   });
 

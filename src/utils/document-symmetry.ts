@@ -11,7 +11,7 @@ import { transformPoint, transformedSize, untransformPoint, type DocumentTransfo
 /** Where the lines are: what a change of the document moves. */
 export type SymmetryPlacement = Pick<SymmetrySettings, 'mode' | 'angle' | 'centre'>;
 
-/** The placement on both sides of a change, kept on its history entry. */
+/** The placement on both sides of a change, kept on its history entry; once that is undone or done again, what it was just before and after. */
 export interface SymmetryChange { before: SymmetryPlacement; after: SymmetryPlacement }
 
 const placement = ({ mode, angle, centre }: SymmetrySettings): SymmetryPlacement => ({ mode, angle, centre });

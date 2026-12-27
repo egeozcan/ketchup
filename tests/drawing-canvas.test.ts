@@ -75,7 +75,7 @@ describe('DrawingCanvas', () => {
     press('_onPointerDown', 10, 10);
     press('_onPointerMove', 50, 30);
     canvas.finishStroke();
-    expect(shape.mock.calls.at(-1)).toEqual([expect.anything(), 'rectangle', expect.objectContaining({ x: 50, y: 30 })]);
+    expect(shape.mock.calls.at(-1)).toEqual([expect.anything(), { tool: 'rectangle', end: expect.objectContaining({ x: 50, y: 30 }), quad: null }]);
     expect(c._pushDrawHistory).toHaveBeenCalledTimes(2);
 
     const float = c._transformManager = makeTransformManagerStub();
@@ -846,11 +846,18 @@ describe('DrawingCanvas', () => {
     (canvas as any)._zoom = 1;
 
     (canvas as any)._onPointerDown({ button: 0, clientX: 10, clientY: 10, pointerId: 1 } as PointerEvent);
+    const snapshotCtx: CanvasRenderingContext2D = (canvas as any)._beforeDrawCanvas.getContext('2d');
+    vi.spyOn(snapshotCtx, 'getImageData').mockImplementationOnce((_x: number, _y: number, w: number, h: number) => {
+      const img = new ImageData(w, h);
+      img.data[3] = 255;
+      return img;
+    });
     canvas.undo();
 
+    // The stroke is a step of its own, and the one that is taken back.
     expect((canvas as any)._drawing).toBe(false);
-    expect((canvas as any)._history.length).toBeGreaterThanOrEqual(1);
-    expect((canvas as any)._historyIndex).toBe(-1);
+    expect((canvas as any)._history.map((e: { type: string }) => e.type)).toEqual(['draw', 'patch']);
+    expect((canvas as any)._historyIndex).toBe(0);
   });
 
   it('pasteSelection does not overwrite the stroke-owned beforeDrawData', () => {

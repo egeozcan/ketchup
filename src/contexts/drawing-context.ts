@@ -1,17 +1,23 @@
 import { createContext } from '@lit/context';
 import type { DrawingState, ToolType } from '../types.js';
-import type { ProjectMeta, BrushTipMeta } from '../storage/types.js';
+import type { ProjectMeta, BrushTipMeta, Palette } from '../storage/types.js';
+import type { GuideSettings } from '../engine/guides.js';
 import type { SymmetrySettings } from '../engine/symmetry.js';
+import type { ColourUse } from '../components/colour-pick.js';
 import type { ConfirmOptions } from '../components/confirm-dialog.js';
 import type { ImageCommand } from '../components/image-commands.js';
 import type { LayerCommand } from '../components/layer-commands.js';
 import type { ProjectCommand } from '../components/project-commands.js';
 import type { SelectionCommand } from '../components/selection-commands.js';
+import type { ViewCommand } from '../components/view-commands.js';
 import type { Adjustment } from '../engine/adjustments.js';
 import type { Histogram } from '../engine/histogram.js';
 import type { Place } from '../engine/layer-tree.js';
 import type { SelectMode, SelectOptions } from '../tools/selection-options.js';
+import type { ColourSettings } from '../utils/colour-settings.js';
+import type { GestureSettings } from '../utils/gesture-settings.js';
 import type { PixelRect } from '../utils/image-diff.js';
+import type { View } from '../utils/view.js';
 import type { BrushDescriptor, GroupBlendMode, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from '../engine/types.js';
 
 export interface AddLayerOptions {
@@ -41,6 +47,23 @@ export interface DrawingContextValue {
   setTool: (tool: ToolType) => void;
   setStrokeColor: (color: string) => void;
   setFillColor: (color: string) => void;
+  /** What this browser remembers of colours, whatever the drawing. */
+  colours: ColourSettings;
+  setColours: (change: Partial<ColourSettings>) => void;
+  /** The person's palettes, whatever the drawing, beside Basic; null until they have been read, which `loadPalettes` does. */
+  palettes: readonly Palette[] | null;
+  loadPalettes: () => void;
+  /** Adds palettes, or puts them in the place of those with their ids. They are there at once; resolves to why they can't stay, for people, or null. */
+  putPalettes: (palettes: readonly Palette[]) => Promise<string | null>;
+  deletePalette: (id: string) => Promise<string | null>;
+  /** Makes a palette of the colours in the drawing as it is on screen, or in a picture, and opens it. Resolves to what came of it, for people. */
+  paletteFrom: (picture: File | null) => Promise<string>;
+  /** Adds the palettes of a file and opens the first. Resolves to what came of it, for people. */
+  importPalettes: (file: File) => Promise<string>;
+  /** Hands the browser a file of one to download; resolves to why that couldn't be, or null. */
+  exportPalette: (palette: Palette, format: 'gpl' | 'ase') => Promise<string | null>;
+  /** Has the next press on the canvas give the stroke or the fill its colour. Whoever asks closes the panel over the canvas first. */
+  pickFromDrawing: (of: ColourUse) => void;
   setUseFill: (useFill: boolean) => void;
   setBrushSize: (size: number) => void;
   setStampSize: (size: number) => void;
@@ -55,6 +78,13 @@ export interface DrawingContextValue {
   clearCanvas: (allLayers?: boolean) => void;
   /** Turns or flips the whole document (one undo step), or opens the dialog that asks for its new size. */
   imageCommand: (command: ImageCommand) => void;
+  /** Turns, mirrors or fits the page in the view, by a key or a button; nothing of the drawing changes. Ignored mid-gesture and in Child Mode. */
+  viewCommand: (command: ViewCommand) => void;
+  /** Turns it to an angle in degrees; `quiet` where the control tells screen readers itself. */
+  turnView: (angle: number, options?: { quiet?: boolean }) => void;
+  /** What gestures do in this browser, whatever the drawing. */
+  gestures: GestureSettings;
+  setGestures: (change: Partial<GestureSettings>) => void;
   /** Does something to the selection, or with the selected pixels or the float: by the command's key or a button. Ignored mid-gesture. */
   selectionCommand: (command: SelectionCommand) => void;
   /** Has what isn't selected shaded no more, as it is after a change of the selection's edge: the panel for that has been closed. */
@@ -163,6 +193,11 @@ export interface DrawingContextValue {
   toggleSymmetry: () => void;
   /** Lets the next press on the canvas put the symmetry's centre where it lands. */
   placeSymmetryCentre: () => void;
+  setGuides: (guides: Partial<GuideSettings>) => void;
+  /** Perspective or grid off, or on again, of the kind that is chosen. */
+  toggleGuides: () => void;
+  /** Has the vanishing points dragged about on the canvas until that is done or called off. */
+  editGuidePoints: () => void;
   /** Asks a yes/no question in the editor's own modal dialog (not `window.confirm`); resolves true to go ahead. */
   confirm: (options: ConfirmOptions) => Promise<boolean>;
   canUndo: boolean;
@@ -205,14 +240,11 @@ export interface DrawingContextValue {
 export const drawingContext = createContext<DrawingContextValue>('drawing-context');
 
 /**
- * Where the document sits in the view. It changes on every frame of a pan or
- * zoom, so it has a context of its own: only what shows the viewport (the
+ * How the document lies in the view. It changes on every frame of a pan, zoom
+ * or turn, so it has a context of its own: only what shows the viewport (the
  * navigator) re-renders then, not every consumer of the drawing context.
  */
-export interface ViewportValue {
-  zoom: number;
-  panX: number;
-  panY: number;
+export interface ViewportValue extends View {
   viewportWidth: number;
   viewportHeight: number;
 }

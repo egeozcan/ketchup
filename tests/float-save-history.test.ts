@@ -8,6 +8,7 @@ import { TransformManager } from '../src/transform/transform-manager.ts';
 import * as serialization from '../src/utils/storage-serialization.ts';
 import { attachCanvasElements, makeLayer, makeState } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
+import { uprightView } from '../src/utils/view.ts';
 
 // A save with a live float stores it as its commit would leave things: merged
 // into its layer, with the entry that commit pushes on top of history. These
@@ -201,7 +202,7 @@ describe('saving a live float', () => {
     (canvas as any)._floatIsExternalImage = true;
     (canvas as any)._transformContentMode = 'inserted';
     (canvas as any)._transformManager = new TransformManager(
-      rect([0, 255, 0], 6, 6), { x: 8, y: 8, w: 6, h: 6 }, (canvas as any).previewCanvas, 1, { x: 0, y: 0 },
+      rect([0, 255, 0], 6, 6), { x: 8, y: 8, w: 6, h: 6 }, (canvas as any).previewCanvas, uprightView(1, 0, 0),
     );
     (app as any)._markDirty();
     await save();
@@ -236,6 +237,32 @@ describe('saving a live float', () => {
     expect(reloaded.history).toHaveLength(2);
     reloaded.canvas.undo();
     expect(painted(reloaded.layers[0])).toEqual({ count: 16, x: 2, y: 2 });
+  });
+
+  it.each(['lifted', 'pasted'])('has the layer as it was stored, though this canvas would smooth what floats otherwise (%s)', async how => {
+    const { canvas, layer, save, load, draw } = await setup(), pixels = (l: PixelLayer) => l.canvas.getContext('2d')!.getImageData(0, 0, W, H).data.join();
+    draw(2, 2);
+    if (how === 'lifted') canvas.enterTransformMode();
+    else {
+      (canvas as any)._clipboard = rect([0, 255, 0], 4, 4);
+      (canvas as any)._clipboardOrigin = { x: 2, y: 5 };
+      canvas.pasteSelection();
+    }
+    canvas.setTransformValue('x', 5);
+    await save();
+    const stored = pixels((await load()).layers[0]);
+    // As a layer that was read often is drawn on by the processor, and a copy of it by the graphics card.
+    const commit = TransformManager.prototype.commit;
+    vi.spyOn(TransformManager.prototype, 'commit').mockImplementation(function (this: TransformManager, on: HTMLCanvasElement) {
+      commit.call(this, on);
+      on.getContext('2d')!.putImageData(rect([1, 2, 3], 1, 1), 6, 3);
+    });
+    canvas.commitTransform();
+    expect(pixels(layer)).toBe(stored);
+    canvas.undo();
+    expect(painted(layer)).toEqual({ count: 16, x: 2, y: 2 });
+    canvas.redo();
+    expect(pixels(layer)).toBe(stored);
   });
 
   it('replaces the stored entry when the float is moved again before it is committed', async () => {

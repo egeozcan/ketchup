@@ -1,7 +1,8 @@
 // src/engine/mask-shade.ts
 
 import { MASK_TILE, MASK_TILE_SHIFT, type Mask } from './mask.js';
-import type { OutlineView } from './mask-outline.js';
+import { isUpright } from '../utils/view.js';
+import { eachMiddle, type OutlineView } from './mask-outline.js';
 
 /**
  * Colours the view's CSS pixels, of which `pixels` has a word each, by how
@@ -9,7 +10,14 @@ import type { OutlineView } from './mask-outline.js';
  * word for each coverage. What shows nothing of the document, and what has a
  * colour already (the outline), stays as it is.
  */
-export function shade(mask: Mask, { zoom, panX, panY, width, height }: OutlineView, pixels: Uint32Array, colours: Uint32Array) {
+export function shade(mask: Mask, view: OutlineView, pixels: Uint32Array, colours: Uint32Array) {
+  const { zoom, panX, panY, width, height } = view;
+  if (!isUpright(view)) {
+    eachMiddle(mask, view, 0, 0, width, height, (x, y, coverage) => {
+      if (pixels[y * width + x] === 0) pixels[y * width + x] = colours[coverage];
+    });
+    return;
+  }
   const documentAt = (at: number, pan: number) => Math.floor((at + 0.5 - pan) / zoom);
   const within = (length: number, side: number, pan: number) => {
     let from = Math.max(0, Math.floor(pan)), to = Math.min(length, Math.ceil(side * zoom + pan));

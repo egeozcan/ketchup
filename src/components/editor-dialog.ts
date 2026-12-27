@@ -1,7 +1,12 @@
-import { LitElement, html, css, type TemplateResult } from 'lit';
+import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import { focusEditor } from '../utils/focus-editor.js';
+import { unlessDropped } from '../utils/before-long-work.js';
+import { ring, ringStyles } from './busy-sign.js';
+
+/** Why what a form asks for can't be done, or null once it is, which for something long is yet to come. */
+export type Refusal = string | null | Promise<string | null>;
 
 /**
  * A modal form of the editor's own (sizes for the image, the canvas or a new
@@ -13,6 +18,7 @@ import { focusEditor } from '../utils/focus-editor.js';
  */
 export abstract class EditorDialog extends LitElement {
   static dialogStyles = css`
+    ${ringStyles}
     dialog {
       box-sizing: border-box;
       width: var(--dialog-width, 26rem);
@@ -100,6 +106,24 @@ export abstract class EditorDialog extends LitElement {
     footer button[aria-disabled='true'] {
       opacity: 0.5;
       cursor: default;
+    }
+    /* While what it asked for is done it is the sign of that, and nothing in it can be used. */
+    footer button.primary.working {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      opacity: 1;
+    }
+    .body[aria-disabled='true'] {
+      opacity: 0.6;
+    }
+    .said {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
     }
     button:focus-visible,
     input:focus-visible,
@@ -334,6 +358,8 @@ export abstract class EditorDialog extends LitElement {
   @state() private _open = false;
   /** Why applying it failed. */
   @state() protected _failure: string | null = null;
+  /** What it asked for is being done. */
+  @state() private _working = false;
 
   /** Whether it is on screen, waiting for an answer. */
   get open(): boolean {
@@ -353,6 +379,23 @@ export abstract class EditorDialog extends LitElement {
   /** Whether it has a use of its own for a key, wherever in it that was pressed, which it does then. */
   protected _takesKey(_e: KeyboardEvent): boolean {
     return false;
+  }
+
+  /** Closes it, or says why that couldn't be done. If the answer is yet to come it stands as it is until then. */
+  protected async _conclude(answer: Refusal) {
+    if (answer instanceof Promise) {
+      this._working = true;
+      try {
+        answer = await answer;
+      } catch (err) {
+        unlessDropped(err);
+        return;
+      } finally {
+        this._working = false;
+      }
+    }
+    this._failure = answer;
+    if (answer === null) this._close();
   }
 
   protected _show() {
@@ -432,8 +475,13 @@ export abstract class EditorDialog extends LitElement {
     // A button does its own thing, and so does what unfolds a part; a radio's is done by selecting it.
     if (target.localName === 'summary' || (target instanceof HTMLButtonElement && target.getAttribute('role') !== 'radio')) return;
     e.preventDefault();
-    this._apply();
+    this._goAhead();
   };
+
+  /** Not once more while it is being done, nor when that has just closed it. */
+  private _goAhead() {
+    if (this._open && !this._working) this._apply();
+  }
 
   /** White or transparent, under `label`. */
   protected _renderFill(label: string, chosen: 'white' | 'transparent', choose: (fill: 'white' | 'transparent') => void) {
@@ -467,8 +515,9 @@ export abstract class EditorDialog extends LitElement {
     `;
   }
 
-  /** The dialog around `body`; `apply` labels the button that goes ahead, or is all the buttons there are. */
-  protected _renderDialog(title: string, subtitle: string | null, body: TemplateResult, apply: string | TemplateResult) {
+  /** The dialog around `body`; `apply` labels the button that goes ahead, or is all the buttons there are. `doing` is what that button says while it is done. */
+  protected _renderDialog(title: string, subtitle: string | null, body: TemplateResult, apply: string | TemplateResult, doing = '') {
+    const { _working: working } = this;
     return html`
       <dialog
         tabindex="-1"
@@ -483,14 +532,16 @@ export abstract class EditorDialog extends LitElement {
             <h2 id="title">${title}</h2>
             ${subtitle ? html`<p id="subtitle" class="subtitle">${subtitle}</p>` : ''}
           </header>
-          <div class="body">
+          <div class="body" aria-disabled=${working ? 'true' : nothing}>
             ${body}
             ${this._failure ? html`<p class="error" role="alert" style="margin:0">${this._failure}</p>` : ''}
           </div>
           <footer>
             ${typeof apply === 'string' ? html`
-              <button type="button" class="cancel" @click=${() => this._close()}>Cancel</button>
-              <button type="button" class="primary" @click=${() => this._apply()}>${apply}</button>
+              <button type="button" class="cancel" aria-disabled=${working ? 'true' : nothing} @click=${() => this._close()}>Cancel</button>
+              <button type="button" class="primary ${working ? 'working' : ''}" aria-disabled=${working ? 'true' : nothing}
+                @click=${() => this._goAhead()}>${working ? html`${ring}${doing}` : apply}</button>
+              <span class="said" role="status">${working ? doing : ''}</span>
             ` : apply}
           </footer>
         ` : ''}

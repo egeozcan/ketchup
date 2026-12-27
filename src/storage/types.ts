@@ -2,6 +2,7 @@
 import type { LayerProps, StackPlace, ToolType } from '../types.js';
 import type { Adjustment } from '../engine/adjustments.js';
 import type { DocumentTransform } from '../utils/document-transform.js';
+import type { GuideChange } from '../utils/document-guides.js';
 import type { SymmetryChange } from '../utils/document-symmetry.js';
 import type { TipMask } from '../engine/tip-mask.js';
 import type { PixelRect } from '../utils/image-diff.js';
@@ -65,6 +66,8 @@ export interface ToolSettings {
   stabilizer?: number;
   /** A SymmetrySettings, read through normalizeSymmetry; absent in settings stored before symmetry existed: off. */
   symmetry?: unknown;
+  /** A GuideSettings, read through normalizeGuides; absent in settings stored before there were any: off. */
+  guides?: unknown;
   childMode?: boolean;
 }
 
@@ -178,6 +181,7 @@ export type SerializedHistoryEntry = (
       change?: DocumentTransform;
       keepView?: boolean;
       symmetry?: SymmetryChange;
+      guides?: GuideChange;
     }
   | {
       type: 'merge';
@@ -266,6 +270,8 @@ export interface ProjectStateRecord {
   activeLayerId: string;
   /** In Child Mode, the layer to go back to on leaving it, where a child paints on another. */
   activeBeforeChild?: string;
+  /** In Child Mode, symmetry as it was set up before that (a SymmetrySettings, read through normalizeSymmetry): it comes back as Child Mode ends. */
+  symmetryBeforeChild?: unknown;
   /** What is selected; absent when nothing is, and in projects stored before selections existed. */
   selection?: SerializedMask;
   layersPanelOpen: boolean;
@@ -275,9 +281,20 @@ export interface ProjectStateRecord {
   zoom?: number;
   panX?: number;
   panY?: number;
+  /** Only while the page is turned or mirrored; `zoom`, `panX` and `panY` are then an upright view, for builds without it. */
+  viewTurn?: StoredViewTurn;
   /** Display size the viewport was saved at, used to detect a different screen on load. */
   viewportWidth?: number;
   viewportHeight?: number;
+}
+
+/** How the page lies in the view, and where its origin is then. */
+export interface StoredViewTurn {
+  /** Degrees clockwise. */
+  angle: number;
+  mirrored: boolean;
+  panX: number;
+  panY: number;
 }
 
 export interface ProjectHistoryRecord {
@@ -332,7 +349,9 @@ export interface ProjectHistoryStore {
   replaceAll(projectId: string, entries: ProjectHistoryRecord[]): Promise<void>;
   /**
    * In one transaction, delete the entries whose `index` is in `removeIndices`
-   * and add `entries`. Optional: without it, every history save is a replaceAll.
+   * and then add `entries`. In a store of our own one of these may have the
+   * `index` of one that goes, and takes its place. Optional: without it, every
+   * history save is a replaceAll.
    */
   updateEntries?(projectId: string, removeIndices: number[], entries: ProjectHistoryRecord[]): Promise<void>;
   deleteForProject(projectId: string): Promise<void>;
@@ -510,6 +529,35 @@ export interface TimeLapseStore {
 }
 
 // ---------------------------------------------------------------------------
+// Palettes
+// ---------------------------------------------------------------------------
+
+export interface PaletteColour {
+  /** # and six digits. */
+  hex: string;
+  /** What a file that it came in calls it. */
+  name?: string;
+}
+
+/** A named list of colours of the person's own, for all projects. */
+export interface Palette {
+  id: string;
+  name: string;
+  colours: readonly PaletteColour[];
+  /** When it was changed last. */
+  changed: number;
+}
+
+/** The person's palettes. What it gives is read through `normalizePalette`. */
+export interface PaletteStore {
+  list(): Promise<Palette[]>;
+  /** Adds palettes, in place of those with their ids if there are any: all of them or none. Rejects with a `StorageQuotaError` where there is no room. */
+  put(palettes: readonly Palette[]): Promise<void>;
+  /** Ids that aren't stored are ignored. */
+  delete(ids: readonly string[]): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
 // Root interface
 // ---------------------------------------------------------------------------
 
@@ -523,6 +571,8 @@ export interface StorageBackend {
   readonly brushes?: BrushLibraryStore;
   /** How drawings came about; absent on a backend that keeps no recordings: then none are made. */
   readonly timeLapses?: TimeLapseStore;
+  /** The person's palettes; on a backend without them they last for as long as the editor does. */
+  readonly palettes?: PaletteStore;
   init(): Promise<void>;
   dispose(): Promise<void>;
   /**

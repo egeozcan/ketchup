@@ -1,6 +1,7 @@
 import type { Point, ToolType } from '../types.js';
 import { isShapeTool } from '../tools/shapes.js';
-import type { Grip } from '../transform/transform-handles.js';
+import { resizeCursor, type Grip } from '../transform/transform-handles.js';
+import { asSeen, isUpright, onPage, toDocument, toView, type View } from '../utils/view.js';
 import { applyTransform, symmetryCentre, symmetryRays, symmetryTransforms, turn, NO_SYMMETRY, type SymmetrySettings } from '../engine/symmetry.js';
 
 /** Turns symmetry on (as it last was) and off. */
@@ -23,10 +24,7 @@ const HIT_MOUSE = 11;
 const HIT_TOUCH = 22;
 
 /** Where the document is in the view, in the view's CSS pixels. */
-export interface SymmetryView {
-  zoom: number;
-  panX: number;
-  panY: number;
+export interface SymmetryView extends View {
   width: number;
   height: number;
   docWidth: number;
@@ -56,15 +54,19 @@ interface CentreDrag {
   centre: Point | null;
 }
 
-/** The lines of `s` out of a centre at (cx, cy), `far` pixels long: light under dashed dark, which shows on any art. */
-export function drawGuides(ctx: CanvasRenderingContext2D, s: SymmetrySettings, cx: number, cy: number, far: number, dash: number) {
+/** The lines of `s` out of a centre at (cx, cy), `far` pixels long, as the page lies: light under dashed dark, which shows on any art. */
+export function drawGuides(
+  ctx: CanvasRenderingContext2D, s: SymmetrySettings, cx: number, cy: number, far: number, dash: number,
+  page: Pick<View, 'angle' | 'mirrored'> = { angle: 0, mirrored: false },
+) {
   ctx.save();
   for (const strong of [false, true]) {
     ctx.beginPath();
     for (const ray of symmetryRays(s)) {
       if (ray.strong !== strong) continue;
+      const way = asSeen(page, { x: Math.cos(ray.angle), y: Math.sin(ray.angle) });
       ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + Math.cos(ray.angle) * far, cy + Math.sin(ray.angle) * far);
+      ctx.lineTo(cx + way.x * far, cy + way.y * far);
     }
     ctx.globalAlpha = strong ? 1 : 0.55;
     ctx.setLineDash([]);
@@ -119,7 +121,7 @@ export class SymmetryOverlay {
   get key(): string {
     if (!this._showing) return '';
     const v = this._host.view();
-    return [v.zoom, v.panX, v.panY, v.width, v.height, v.docWidth, v.docHeight].join();
+    return [v.zoom, v.panX, v.panY, v.angle, v.mirrored, v.width, v.height, v.docWidth, v.docHeight].join();
   }
 
   startPlacing() {
@@ -171,14 +173,9 @@ export class SymmetryOverlay {
     }
     const handle = this._handleAt(at, touch);
     if (!handle) return false;
-    const p = this._toDocument(at);
+    const p = toDocument(v, at);
     this._drag = { axis: handle.axis, grab: { x: from.x - p.x, y: from.y - p.y }, from, centre: this.settings.centre };
     return true;
-  }
-
-  private _toDocument(at: Point): Point {
-    const v = this._host.view();
-    return { x: (at.x - v.panX) / v.zoom, y: (at.y - v.panY) / v.zoom };
   }
 
   pointerMove(at: Point) {
@@ -187,7 +184,7 @@ export class SymmetryOverlay {
     const v = this._host.view();
     const { mode, angle } = this.settings;
     const mid = { x: v.docWidth / 2, y: v.docHeight / 2 };
-    const p = this._toDocument(at);
+    const p = toDocument(v, at);
     const t = turn(angle || 0);
     // Along the level line, which is how the upright one moves, and across it.
     let level = (p.x + d.grab.x - mid.x) * t.a + (p.y + d.grab.y - mid.y) * t.b;
@@ -243,9 +240,9 @@ export class SymmetryOverlay {
     const handle = this._drag ?? this._handleAt(at, false);
     if (!handle) return null;
     if (handle.axis === 'both') return 'move';
-    // The resize cursor nearest to the way the line moves.
-    const eighth = Math.round(((this.settings.angle || 0) + (handle.axis === 'y' ? 90 : 0)) / 45);
-    return ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'][((eighth % 4) + 4) % 4];
+    // The way the line moves.
+    const t = turn(this.settings.angle || 0);
+    return resizeCursor(this._host.view(), handle.axis === 'y' ? { x: t.c, y: t.d } : { x: t.a, y: t.b });
   }
 
   /** The handles there is room for beside the document, for the lines the mode has. */
@@ -254,23 +251,21 @@ export class SymmetryOverlay {
     if (!this._showing || !this._host.movable()) return [];
     const v = this._host.view();
     const c = symmetryCentre(s, v.docWidth, v.docHeight);
-    const cx = v.panX + c.x * v.zoom, cy = v.panY + c.y * v.zoom;
-    const left = v.panX, top = v.panY, right = left + v.docWidth * v.zoom, bottom = top + v.docHeight * v.zoom;
+    // Along the page's own sides, in the view's pixels: where the page is upright, however it is seen.
+    const { x: left, y: top } = onPage(v, { x: v.panX, y: v.panY }), right = left + v.docWidth * v.zoom, bottom = top + v.docHeight * v.zoom;
+    const cx = left + c.x * v.zoom, cy = top + c.y * v.zoom;
     /** Beside the document's edge where the line from the centre along (dx, dy) leaves it, if there is room in view. */
     const beside = (dx: number, dy: number): Point | null => {
       const tx = dx > 0 ? (right - cx) / dx : dx < 0 ? (left - cx) / dx : Infinity;
       const ty = dy > 0 ? (bottom - cy) / dy : dy < 0 ? (top - cy) / dy : Infinity;
-      const t = Math.min(tx, ty);
-      const x = cx + dx * t, y = cy + dy * t;
-      const out = (room: number) => Math.min(HANDLE_GAP, room / 2);
-      if (ty <= tx) {
-        const room = dy < 0 ? top : v.height - bottom;
-        return room >= HANDLE_ROOM && (dy < 0 ? top <= v.height : bottom >= 0) && x >= 0 && x <= v.width
-          ? { x, y: dy < 0 ? top - out(room) : bottom + out(room) } : null;
-      }
-      const room = dx < 0 ? left : v.width - right;
-      return room >= HANDLE_ROOM && (dx < 0 ? left <= v.width : right >= 0) && y >= 0 && y <= v.height
-        ? { x: dx < 0 ? left - out(room) : right + out(room), y } : null;
+      const byEnd = ty <= tx, t = byEnd ? ty : tx;
+      const at = asSeen(v, byEnd ? { x: cx + dx * t, y: dy < 0 ? top : bottom } : { x: dx < 0 ? left : right, y: cy + dy * t });
+      if (at.x < 0 || at.y < 0 || at.x > v.width || at.y > v.height) return null;
+      // Straight away from the edge, to where the view ends.
+      const away = asSeen(v, byEnd ? { x: 0, y: Math.sign(dy) } : { x: Math.sign(dx), y: 0 });
+      const until = (from: number, by: number, size: number) => (by > 0 ? (size - from) / by : by < 0 ? from / -by : Infinity);
+      const room = Math.min(until(at.x, away.x, v.width), until(at.y, away.y, v.height)), out = Math.min(HANDLE_GAP, room / 2);
+      return room >= HANDLE_ROOM ? { x: at.x + away.x * out, y: at.y + away.y * out } : null;
     };
     const t = turn(s.angle || 0);
     const handles: CentreHandle[] = [];
@@ -291,9 +286,8 @@ export class SymmetryOverlay {
   }
 
   private _handleAt(p: Point, touch: boolean): CentreHandle | null {
-    const v = this._host.view();
-    const inDoc = p.x >= v.panX && p.y >= v.panY && p.x <= v.panX + v.docWidth * v.zoom && p.y <= v.panY + v.docHeight * v.zoom;
-    if (inDoc) return null;
+    const v = this._host.view(), at = toDocument(v, p);
+    if (at.x >= 0 && at.y >= 0 && at.x <= v.docWidth && at.y <= v.docHeight) return null;
     const r = touch ? HIT_TOUCH : HIT_MOUSE;
     return this.handles().find(h => Math.abs(p.x - h.x) <= r && Math.abs(p.y - h.y) <= r) ?? null;
   }
@@ -301,27 +295,29 @@ export class SymmetryOverlay {
   /** Where a point's copies are, itself left out; for showing the brush at each. */
   copiesOf(at: Point): Point[] {
     if (!this.visible || this.placing) return [];
-    const v = this._host.view();
-    const x = (at.x - v.panX) / v.zoom, y = (at.y - v.panY) / v.zoom;
-    return symmetryTransforms(this.settings, v.docWidth, v.docHeight).slice(1).map(t => {
-      const p = applyTransform(t, x, y);
-      return { x: v.panX + p.x * v.zoom, y: v.panY + p.y * v.zoom };
-    });
+    const v = this._host.view(), { x, y } = toDocument(v, at);
+    return symmetryTransforms(this.settings, v.docWidth, v.docHeight).slice(1).map(t => toView(v, applyTransform(t, x, y)));
   }
 
   /** Draws the guides, clipped to the document, and the handles beside it. `ctx` is in view pixels. */
   draw(ctx: CanvasRenderingContext2D) {
     const s = this.settings;
     const v = this._host.view();
-    const c = symmetryCentre(s, v.docWidth, v.docHeight);
-    const cx = v.panX + c.x * v.zoom, cy = v.panY + c.y * v.zoom;
+    const { x: cx, y: cy } = toView(v, symmetryCentre(s, v.docWidth, v.docHeight));
     const far = Math.hypot(v.docWidth, v.docHeight) * v.zoom;
     ctx.save();
     ctx.save();
     ctx.beginPath();
-    ctx.rect(v.panX, v.panY, v.docWidth * v.zoom, v.docHeight * v.zoom);
+    if (isUpright(v)) ctx.rect(v.panX, v.panY, v.docWidth * v.zoom, v.docHeight * v.zoom);
+    else {
+      for (const [x, y] of [[0, 0], [v.docWidth, 0], [v.docWidth, v.docHeight], [0, v.docHeight]]) {
+        const p = toView(v, { x, y });
+        ctx.lineTo(p.x, p.y);
+      }
+      ctx.closePath();
+    }
     ctx.clip();
-    drawGuides(ctx, s, cx, cy, far, 5);
+    drawGuides(ctx, s, cx, cy, far, 5, v);
     ctx.restore();
 
     const moving = this.placing || this._drag !== null;
@@ -347,7 +343,10 @@ export class SymmetryOverlay {
       ctx.fillStyle = '#fff';
       ctx.fill();
     };
-    for (const h of this.handles()) knob(h.x, h.y, HANDLE_RADIUS, ((s.angle || 0) * Math.PI) / 180 + (h.axis === 'x' ? 0 : Math.PI / 2));
+    for (const h of this.handles()) {
+      const lean = ((s.angle || 0) * Math.PI) / 180 + (h.axis === 'x' ? 0 : Math.PI / 2);
+      knob(h.x, h.y, HANDLE_RADIUS, (v.mirrored ? -lean : lean) + (v.angle * Math.PI) / 180);
+    }
     if (this.placing) knob(cx, cy, HANDLE_RADIUS + 5, 0);
     ctx.restore();
   }

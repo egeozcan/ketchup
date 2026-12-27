@@ -1,7 +1,7 @@
-import { html, css, type TemplateResult } from 'lit';
+import { html, css, type SVGTemplateResult, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
-import { brushesAdded, countOf, sizeOfChoice, summaryOf, type RestoreChoice, type Restored } from '../files/backup.js';
+import { countOf, ownAdded, sizeOfChoice, summaryOf, type RestoreChoice, type Restored } from '../files/backup.js';
 import { NO_ROOM_FOR_TIME_LAPSE, brushesNotRestored, cannotBeRestored, mayNotFit, withoutFeatures } from '../files/file-problem.js';
 import type { BackupProject, KetchupBackup } from '../files/ketchup-file.js';
 import type { FileQuestion } from '../files/open-file.js';
@@ -13,7 +13,7 @@ import { EditorDialog } from './editor-dialog.js';
 import {
   drawPsdPictures, psdFacts, psdNews, psdReportStyles, renderPsdReport, renderPsdWays, type PsdLook, type PsdReportHost,
 } from './psd-report.js';
-import { copyIcon, toolIcons } from './tool-icons.js';
+import { copyIcon, paletteIcon, toolIcons } from './tool-icons.js';
 
 /** Nobody needs to be shown the work on a small file. */
 const SHOWN_AFTER_MS = 400;
@@ -27,6 +27,8 @@ export interface BackupOffer {
   here: ReadonlyMap<string, number>;
   /** Whether some of its brushes aren't here. */
   lacksBrushes: boolean;
+  /** Whether some of its palettes aren't. */
+  lacksPalettes?: boolean;
   /** How many bytes there is room for, where the browser says. */
   free: number | null;
 }
@@ -214,6 +216,7 @@ export class OpenFileDialog extends EditorDialog {
   @state() private _offer: BackupOffer | null = null;
   @state() private _ticked: ReadonlySet<BackupProject> = new Set();
   @state() private _withBrushes = false;
+  @state() private _withPalettes = false;
   /** The row of the list that Tab goes to; the arrow keys go to the others. */
   @state() private _row = 0;
   @state() private _isStopping = false;
@@ -350,13 +353,14 @@ export class OpenFileDialog extends EditorDialog {
     return this._offer !== null;
   }
 
-  /** Shows what a backup has, with a box for each project that isn't here ticked. What it gives is to be restored, and `restored` told; null if nothing is. */
+  /** Shows what a backup has, with a box for each project that isn't here ticked, and for brushes and palettes if some aren't. What it gives is to be restored, and `restored` told; null if nothing is. */
   choose(offer: BackupOffer): Promise<RestoreChoice | null> {
     if (!this._reading) return Promise.resolve(null);
-    const { backup, here, lacksBrushes } = offer;
+    const { backup, here, lacksBrushes, lacksPalettes = false } = offer;
     this._offer = offer;
     this._ticked = new Set(this._projects.filter(({ meta: { id } }) => id === undefined || !here.has(id)));
     this._withBrushes = lacksBrushes && backup.brushes.presets.length > 0;
+    this._withPalettes = lacksPalettes;
     this._row = 0;
     this._spoken = this._title = 'Restore from a backup';
     this._subtitle = `${this._fileName}, saved ${dayAndMonth(backup.saved)}`;
@@ -376,7 +380,7 @@ export class OpenFileDialog extends EditorDialog {
   }
 
   private get _choice(): RestoreChoice {
-    return { projects: this._projects.filter(project => this._ticked.has(project)), brushes: this._withBrushes };
+    return { projects: this._projects.filter(project => this._ticked.has(project)), brushes: this._withBrushes, palettes: this._withPalettes };
   }
 
   /** Shows what was restored, each project with a button to `open` it. False if it was closed meanwhile, so nobody has been told. */
@@ -465,14 +469,20 @@ export class OpenFileDialog extends EditorDialog {
   }
 
   private _restore() {
-    const { projects, brushes } = this._choice;
-    if (!projects.length && !brushes) return;
+    const { projects } = this._choice, own = this._ownChosen;
+    if (!projects.length && !own) return;
     this._subtitle = null;
-    this._title = `Restoring ${projects.length ? countOf(projects.length) : 'your brushes'}`;
+    this._title = `Restoring ${projects.length ? countOf(projects.length) : own}`;
     this._step = '';
     this._share = this._spokenAt = 0;
-    this._chosen!({ projects, brushes });
+    this._chosen!(this._choice);
     void this.updateComplete.then(() => this._takeFocus());
+  }
+
+  /** What is chosen beside the projects: "your brushes and palettes". */
+  private get _ownChosen(): string {
+    const chosen = [...(this._withBrushes ? ['brushes'] : []), ...(this._withPalettes ? ['palettes'] : [])];
+    return chosen.length ? `your ${chosen.join(' and ')}` : '';
   }
 
   private _tick(projects: readonly BackupProject[], isOn: boolean) {
@@ -527,23 +537,25 @@ export class OpenFileDialog extends EditorDialog {
     `, html`<button type="button" class="cancel" aria-disabled=${this._isStopping} @click=${() => this._cancel()}>${this._isStopping ? 'Stopping\u2026' : 'Cancel'}</button>`);
   }
 
-  private _renderList({ backup, here, lacksBrushes }: BackupOffer) {
+  private _renderList({ backup, here, lacksBrushes, lacksPalettes }: BackupOffer) {
     const projects = this._projects, damaged = backup.projects.filter(({ isDamaged }) => isDamaged);
     const brushes = backup.brushes.presets.length, ticked = projects.filter(project => this._ticked.has(project)).length;
+    const own = (what: 'brushes' | 'palettes', count: number, isLacking: boolean, icon: SVGTemplateResult, isOn: boolean, tick: (isOn: boolean) => void) => html`
+      <label class="row">
+        <input type="checkbox" class="stop" aria-labelledby=${what} aria-describedby="${what}-facts"
+          .checked=${live(isOn)} @change=${(e: Event) => tick((e.target as HTMLInputElement).checked)} />
+        <span class="picture">${icon}</span>
+        <span>
+          <span class="name" id=${what}>Your ${what} (${count})</span>
+          <span class="facts" id="${what}-facts">${isLacking ? 'Adds those that aren\u2019t here' : 'All of them are here'}</span>
+        </span>
+      </label>`;
     return html`
       ${backup.unknown.length ? html`<p>${withoutFeatures(backup.unknown)}</p>` : ''}
       ${damaged.length ? html`<p class="damaged">${cannotBeRestored(damaged.map(({ meta: { name } }) => name))}</p>` : ''}
       <div @keydown=${this._onListKeydown}>
-        ${brushes ? html`
-          <label class="row">
-            <input type="checkbox" class="stop" aria-labelledby="brushes" aria-describedby="brush-facts"
-              .checked=${live(this._withBrushes)} @change=${(e: Event) => { this._withBrushes = (e.target as HTMLInputElement).checked; }} />
-            <span class="picture">${toolIcons.pencil}</span>
-            <span>
-              <span class="name" id="brushes">Your brushes (${brushes})</span>
-              <span class="facts" id="brush-facts">${lacksBrushes ? 'Adds those that aren\u2019t here' : 'All of them are here'}</span>
-            </span>
-          </label>` : ''}
+        ${brushes ? own('brushes', brushes, lacksBrushes, toolIcons.pencil, this._withBrushes, isOn => { this._withBrushes = isOn; }) : ''}
+        ${backup.palettes.length ? own('palettes', backup.palettes.length, !!lacksPalettes, paletteIcon, this._withPalettes, isOn => { this._withPalettes = isOn; }) : ''}
         ${projects.length > 1 ? html`
           <label class="row all">
             <input type="checkbox" class="stop" aria-labelledby="all" aria-describedby="ticked"
@@ -581,13 +593,14 @@ export class OpenFileDialog extends EditorDialog {
   }
 
   private _renderRestore() {
-    const { projects: { length }, brushes } = this._choice;
-    return html`<button type="button" class="primary" aria-disabled=${!length && !brushes} @click=${() => this._apply()}>
-      ${length ? `Restore ${countOf(length)}` : brushes ? 'Restore your brushes' : 'Restore'}
+    const { projects: { length } } = this._choice, own = this._ownChosen;
+    return html`<button type="button" class="primary" aria-disabled=${!length && !own} @click=${() => this._apply()}>
+      ${length ? `Restore ${countOf(length)}` : `Restore ${own}`.trim()}
     </button>`;
   }
 
-  private _renderRestored({ projects, failed, wanted, brushes, brushesLeftOut, ended }: Restored) {
+  private _renderRestored({ projects, failed, wanted, brushes, brushesLeftOut, palettes, ended }: Restored) {
+    const added = wanted ? ownAdded({ brushes, palettes }) : '';
     const row = (picture: Blob | null, name: string, note: string, button: TemplateResult | '') => html`
       <li class="row done">
         ${this._renderPicture(picture)}
@@ -599,8 +612,9 @@ export class OpenFileDialog extends EditorDialog {
       </li>`;
     return html`
       ${ended ? html`<p class="damaged">${ended}</p>` : ''}
-      ${brushes === null || !wanted ? '' : html`<p>${brushesAdded(brushes)}.</p>`}
+      ${added ? html`<p>${added}.</p>` : ''}
       ${brushesLeftOut.length ? html`<p class="damaged">${brushesNotRestored(brushesLeftOut)}</p>` : ''}
+      ${typeof palettes === 'string' ? html`<p class="damaged">Your palettes were not restored. ${palettes}</p>` : ''}
       ${failed.length || projects.length ? html`<ul @keydown=${this._onListKeydown}>
         ${failed.map(({ thumbnail, name, why }) => row(thumbnail, name, `Not restored. ${why}`, ''))}
         ${projects.map(({ id, thumbnail, name, damage, lacksTimeLapse }) => row(thumbnail, name, [

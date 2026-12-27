@@ -19,6 +19,7 @@ import {
 import { WORKING, type EdgeCommand } from './selection-commands.js';
 import { SelectionJobs } from './selection-jobs.js';
 import { SELECT_CURSORS } from './selection-cursors.js';
+import { applyView, toDocument, toView } from '../utils/view.js';
 
 /** How long a message stays on the chip. */
 const MESSAGE_MS = 5000;
@@ -106,6 +107,14 @@ interface Press {
   dragging: boolean;
 }
 
+/** A button beside a message, for as long as that shows. */
+export interface Offer {
+  /** What it is about, for screen readers. */
+  of: string;
+  label: string;
+  run: () => void;
+}
+
 /** A polygon being set point by point. */
 interface Polygon {
   /** Its corners so far, in the document. */
@@ -148,6 +157,8 @@ export class SelectionController {
   /** What was edited as it was said. */
   private _messageAbout = '';
   private _messageTimer: ReturnType<typeof setTimeout> | undefined;
+  private _offer: Offer | null = null;
+  private _swatch: string | null = null;
   /** What a screen reader is told: the last message, or change of what is selected. */
   status = '';
   /** Work on a selection that can take long. What needs its result waits in line here. */
@@ -164,23 +175,40 @@ export class SelectionController {
 
   get message(): string | null { return this._message; }
 
-  /** Has the chip say `message` for a while. */
-  say(message: string) {
-    clearTimeout(this._messageTimer);
+  /** What the message offers to do. */
+  get offer(): Offer | null { return this._offer; }
+
+  /** The colour the message is about. */
+  get swatch(): string | null { return this._swatch; }
+
+  /** Has the chip say `message` for a while, and with `offer` have that button, or with `swatch` a patch of that colour. */
+  say(message: string, { offer = null, swatch = null, ms = MESSAGE_MS }: { offer?: Offer | null; swatch?: string | null; ms?: number } = {}) {
+    this._forgetMessage();
     this._message = this.status = message;
+    this._offer = offer;
+    this._swatch = swatch;
     this._messageAbout = this._host.edited();
-    this._messageTimer = setTimeout(() => this.hush(), MESSAGE_MS);
+    this._messageTimer = setTimeout(() => this.hush(), ms);
     this._host.changed();
+  }
+
+  private _forgetMessage() {
+    clearTimeout(this._messageTimer);
+    this._message = this._offer = this._swatch = null;
   }
 
   /** Takes a message off before its time: what it was about is over. */
   hush() {
     if (this._message === null) return;
-    clearTimeout(this._messageTimer);
     // Said again later, it is news again.
     if (this.status === this._message) this.status = '';
-    this._message = null;
+    this._forgetMessage();
     this._host.changed();
+  }
+
+  /** Takes off a message with an offer: something else is done now. */
+  dropOffer() {
+    if (this._offer) this.hush();
   }
 
   /** Takes off one that was about something else than what is edited now. */
@@ -190,18 +218,27 @@ export class SelectionController {
 
   /** Something else is selected now. */
   selectionChanged(mask: Mask | null) {
-    clearTimeout(this._messageTimer);
-    this._message = null;
-    this.status = mask?.bounds ? `Selected ${mask.bounds.w} by ${mask.bounds.h} pixels` : 'Nothing selected';
+    this._forgetMessage();
+    const text = mask?.bounds ? `${this._softens ? 'Edge softened. ' : ''}Selected ${mask.bounds.w} by ${mask.bounds.h} pixels` : 'Nothing selected';
+    // Another one of the same size is news too, but to a screen reader the same words aren't.
+    this._ofSelection = this.status = text === this.status ? `${text}\u00a0` : text;
     this._host.changed();
   }
+
+  /** What was told last of what is selected. */
+  private _ofSelection = '';
+  /** It is changing by its edge being blurred, which often leaves its box as it was. */
+  private _softens = false;
+
+  /** Whether what is told is that, which Child Mode has nothing of. */
+  get tellsOfSelection(): boolean { return this.status !== '' && this.status === this._ofSelection; }
 
   /** Forgets everything, for another document. */
   reset() {
     this.jobs.cancel();
     this.drop();
-    clearTimeout(this._messageTimer);
-    this._message = this._press = this._lastClick = null;
+    this._forgetMessage();
+    this._press = this._lastClick = null;
     this.status = '';
     this._host.changed();
   }
@@ -244,8 +281,8 @@ export class SelectionController {
 
   /** The handles that show, for what must keep off them. */
   grips(): Grip[] {
-    const corners = this._corners(), { zoom, panX, panY } = this._host.view();
-    return corners ? gripsOf(corners, this._config(), zoom, { x: panX, y: panY }) : [];
+    const corners = this._corners();
+    return corners ? gripsOf(corners, this._config(), this._host.view()) : [];
   }
 
   /** What is drawn depends on this besides the drag under way, whose moves draw it anyway; '' when nothing is. */
@@ -253,7 +290,7 @@ export class SelectionController {
     const corners = this._corners(), shape = this._press?.dragging && this._press.meaning === 'draw';
     if (!corners && !shape && !this._polygon) return '';
     const v = this._host.view();
-    return [v.zoom, v.panX, v.panY, v.width, v.height, this.touchHandles, corners?.map(c => `${c.x} ${c.y}`)].join();
+    return [v.zoom, v.panX, v.panY, v.angle, v.mirrored, v.width, v.height, this.touchHandles, corners?.map(c => `${c.x} ${c.y}`)].join();
   }
 
   /** Draws the handles, or the shape under way, on `ctx`, which is in view pixels. */
@@ -261,8 +298,7 @@ export class SelectionController {
     const corners = this._corners(), v = this._host.view();
     if (corners) {
       ctx.save();
-      ctx.translate(v.panX, v.panY);
-      ctx.scale(v.zoom, v.zoom);
+      applyView(ctx, v);
       if (!this._host.selection()!.solid) {
         // The box the handles are on, where the outline doesn't run along it.
         ctx.strokeStyle = 'rgba(74, 144, 217, 0.7)';
@@ -280,9 +316,8 @@ export class SelectionController {
     if (p.shape !== 'rectangle' && p.shape !== 'ellipse') return;
     const box = this._box(p);
     if (!box) return;
-    const { x, y } = this._toView(box), shown = { x, y, w: box.w * v.zoom, h: box.h * v.zoom };
-    if (p.shape === 'ellipse') drawSelectionEllipse(ctx, shown);
-    else drawSelectionBox(ctx, shown);
+    if (p.shape === 'ellipse') drawSelectionEllipse(ctx, box, v);
+    else drawSelectionBox(ctx, box, v);
     drawPointerLabel(ctx, `${box.w} \u00d7 ${box.h}`, p.at, p.touch, v.width, v.height);
   }
 
@@ -309,22 +344,16 @@ export class SelectionController {
       case 'rotate': return p ? 'grabbing' : 'grab';
       default: {
         const corners = this._corners();
-        return corners ? getHandleCursor(meaning, corners) : drawing();
+        return corners ? getHandleCursor(meaning, corners, this._host.view()) : drawing();
       }
     }
   }
 
   // ── Presses ───────────────────────────────────────────────
 
-  private _toDocument(at: Point): Point {
-    const v = this._host.view();
-    return { x: (at.x - v.panX) / v.zoom, y: (at.y - v.panY) / v.zoom };
-  }
+  private _toDocument(at: Point): Point { return toDocument(this._host.view(), at); }
 
-  private _toView(at: Point): Point {
-    const v = this._host.view();
-    return { x: at.x * v.zoom + v.panX, y: at.y * v.zoom + v.panY };
-  }
+  private _toView(at: Point): Point { return toView(this._host.view(), at); }
 
   /** What a press here will do when dragged. */
   private _meaningOf(at: Point, modifiers: TransformModifiers): Meaning {
@@ -640,8 +669,8 @@ export class SelectionController {
 
   /** Has the outline of a mask ready with it: it is drawn as soon as that is selected. */
   private *_withOutline(making: Generator<void, Mask>): Generator<void, Mask> {
-    const { zoom } = this._host.view(), mask = yield* making;
-    yield* prepareOutline(mask, zoom);
+    const view = this._host.view(), mask = yield* making;
+    yield* prepareOutline(mask, view);
     return mask;
   }
 
@@ -654,7 +683,11 @@ export class SelectionController {
     const outside = atPageEdge || mask.everything ? 'empty' : 'edge';
     this.jobs.start({
       begin: () => ({ steps: this._withOutline(how === 'grow' ? grow(mask, amount) : (how === 'shrink' ? shrink : soften)(mask, amount, outside)) }),
-      done: changed => this._replace(changed),
+      done: changed => {
+        this._softens = how === 'soften';
+        this._replace(changed);
+        this._softens = false;
+      },
     });
   }
 

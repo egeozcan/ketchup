@@ -47,6 +47,10 @@ export class ByteWriter {
     for (const value of values) this._put(4, (view, at) => view.setInt32(at, value));
   }
 
+  f32(...values: number[]) {
+    for (const value of values) this._put(4, (view, at) => view.setFloat32(at, value));
+  }
+
   bytes(bytes: ArrayLike<number>) {
     const at = this._next(bytes.length);
     this._bytes.set(bytes, at);

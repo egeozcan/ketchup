@@ -59,6 +59,21 @@ export function unionRect(a: PixelRect, b: PixelRect): PixelRect {
 }
 
 /** What two rectangles share, or null if that is nothing. */
+/** `rects` with those made one that together take no more room as one, as where they touch or overlap. */
+export function joined(rects: readonly PixelRect[]): PixelRect[] {
+  const apart: PixelRect[] = [];
+  for (let rect of rects) {
+    for (let i = apart.length - 1; i >= 0; i--) {
+      const both = unionRect(apart[i], rect);
+      if (both.w * both.h > apart[i].w * apart[i].h + rect.w * rect.h) continue;
+      rect = both;
+      apart.splice(i, 1);
+    }
+    apart.push(rect);
+  }
+  return apart;
+}
+
 export function intersectRect(a: PixelRect, b: PixelRect): PixelRect | null {
   const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
   const w = Math.min(a.x + a.w, b.x + b.w) - x, h = Math.min(a.y + a.h, b.y + b.h) - y;

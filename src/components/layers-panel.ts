@@ -11,6 +11,7 @@ import { itemOf, stepPlace, type Place } from '../engine/layer-tree.js';
 import type { Mask } from '../engine/mask.js';
 import { focusEditor, keyIsForEditorOf } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
+import { fitMenu } from '../utils/fit-menu.js';
 import { moveInMenu } from '../utils/menu-keys.js';
 import { IS_MAC } from '../utils/platform.js';
 import { MAX_NAME_LENGTH } from '../utils/project-contents.js';
@@ -851,24 +852,16 @@ export class LayersPanel extends LitElement {
   };
 
 
-  /** Puts the open menu where it belongs, by the pointer or above its button, but inside the window. */
+  /** Puts the open menu where it belongs: by the pointer or above its button. */
   private _fitMenu() {
     const menu = this.shadowRoot?.querySelector<HTMLElement>('.menu');
     if (!menu) return;
-    // Straight onto the element: the menu is already drawn, and this needs no second render.
-    menu.style.left = menu.style.top = '0';
-    // Where that is: inside the phone's sheet, which is transformed, `fixed`
-    // is relative to the sheet, not the window.
-    const { left, top, width, height } = menu.getBoundingClientRect();
-    let x = this._contextMenuX, y = this._contextMenuY;
-    if (!this._contextMenuOpen) {
+    fitMenu(menu, (width, height) => {
+      if (this._contextMenuOpen) return { x: this._contextMenuX, y: this._contextMenuY };
       const bar = this.shadowRoot!.querySelector('.action-bar')!.getBoundingClientRect();
       const button = this.shadowRoot!.querySelector('.action-bar [aria-expanded="true"]')?.getBoundingClientRect();
-      x = this._adjustmentsOpen && button ? (button.left + button.right - width) / 2 : bar.right - width;
-      y = bar.top - 4 - height;
-    }
-    menu.style.left = `${Math.max(0, Math.min(x, window.innerWidth - width)) - left}px`;
-    menu.style.top = `${Math.max(0, Math.min(y, window.innerHeight - height)) - top}px`;
+      return { x: this._adjustmentsOpen && button ? (button.left + button.right - width) / 2 : bar.right - width, y: bar.top - 4 - height };
+    });
   }
 
   /** Does a command, with the marked layers or else the active one, or says why it can't be done. */

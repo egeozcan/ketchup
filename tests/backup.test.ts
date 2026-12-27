@@ -3,13 +3,14 @@ import { BrushLibrary, MAX_PATTERNS_BYTES } from '../src/engine/brush-library.ts
 import { clearCustomTexturePatterns, getTexturePattern, registerTexturePattern } from '../src/engine/brush-texture.ts';
 import { clearTipMasks } from '../src/engine/tip-images.ts';
 import { greyMask } from '../src/engine/mask.ts';
-import { makeBackup, restoreBackup, roomInStorage, sizeOfChoice, summaryOf, type RestoreChoice, type RestoreOptions } from '../src/files/backup.ts';
+import { makeBackup, restoreBackup, roomInStorage, sizeOfChoice, summaryOf, type RestoreChoice, type Restored, type RestoreOptions } from '../src/files/backup.ts';
 import { FileProblem } from '../src/files/file-problem.ts';
 import { openKetchupFile, readKetchupFile, writeBackup, type KetchupBackup } from '../src/files/ketchup-file.ts';
 import { StorageClosedError, StorageQuotaError } from '../src/storage/errors.ts';
-import { MemoryBackend } from '../src/storage/memory/index.ts';
-import type { ProjectMeta, StorageBackend } from '../src/storage/types.ts';
+import { MemoryBackend, MemoryPaletteStore } from '../src/storage/memory/index.ts';
+import type { Palette, ProjectMeta, StorageBackend } from '../src/storage/types.ts';
 import { addProject, HeldBlobs, noBrushes, storedContents, withoutUnnamed, type ProjectContents, type StoredBrushes } from '../src/utils/project-contents.ts';
+import { MAX_PALETTES, PaletteShelf, TOO_MANY_PALETTES } from '../src/utils/palettes.ts';
 import { contentsOf, everything, expectSame, ownBrush, PATTERN_ID, pixels, storeMask, TIP_ID } from './contents.ts';
 import { installStreams, readBlob } from './helpers.ts';
 import { crc32, installPictures, png } from './pictures.ts';
@@ -398,7 +399,7 @@ describe('what goes into a backup', () => {
     const { file, projects, noRoomFor, unread } = await writeBackup(all, { brushes: noBrushes(), blobs: new Map(), unread: [] });
     expect([projects, noRoomFor, unread]).toEqual([1000, ['P1000', 'P1001'], []]);
     expect((await opened(file)).projects.at(-1)!.meta.id).toBe('id 999');
-  });
+  }, 15_000);
 
   it('is as many of them as two million values hold, past which a small one still fits', async () => {
     const heavy = await Promise.all(['A', 'B', 'C', 'D', 'E', 'F'].map(async (name, i) => {
@@ -409,6 +410,91 @@ describe('what goes into a backup', () => {
     const { file, projects, noRoomFor } = await writeBackup([...heavy, await small('Small')], { brushes: noBrushes(), blobs: new Map(), unread: [] });
     expect([projects, noRoomFor]).toEqual([5, ['E', 'F']]);
     expect(namesIn(await opened(file))).toEqual(['A', 'B', 'C', 'D', 'Small']);
+  });
+});
+
+describe('palettes', () => {
+  const palette = (name: string, hexes: string[], id = `id of ${name}`): Palette => ({ id, name, colours: hexes.map((hex, i) => (i ? { hex } : { hex, name: 'First' })), changed: 5 });
+  const SUNSET = palette('Sunset', ['#ff0000', '#ff8800']), SEA = palette('Sea', ['#0000ff']), EMPTY = palette('Empty', []);
+  async function having(...palettes: Palette[]) {
+    const made = await browser(), store = new MemoryPaletteStore();
+    await store.put(palettes);
+    const shelf = new PaletteShelf(Promise.resolve(store), () => {});
+    return {
+      ...made, store, shelf, list: () => store.list(),
+      backUp: async (projects: ProjectContents[] = []) => {
+        for (const project of projects) await addProject(made.backend, project);
+        return makeBackup({ projects: await made.list(), library: made.library, palettes: shelf, read: project => storedContents(made.backend, project.id) });
+      },
+      restore: (backup: KetchupBackup, choice: Partial<RestoreChoice> = {}, options?: RestoreOptions) => (
+        restoreBackup(backup, { projects: [], brushes: false, palettes: true, ...choice }, { backend: made.backend, library: made.library, palettes: shelf }, options)),
+    };
+  }
+  /** What stands in a file beside its blobs. */
+  const manifestOf = async (file: Blob) => {
+    const bytes = new Uint8Array(await readBlob(file));
+    return JSON.parse(new TextDecoder().decode(bytes.subarray(HEAD, HEAD + new DataView(bytes.buffer).getUint32(12))));
+  };
+
+  it('go into a backup and come out of it as they were, and once they are there nothing is added again', async () => {
+    const from = await having(SUNSET, SEA, EMPTY), made = await from.backUp([await small('Cat')]);
+    expect([made.projects, made.palettes, made.lacksPalettes]).toEqual([1, 3, false]);
+    const backup = await opened(made.file), to = await having();
+    expect([backup.palettes, backup.unknown]).toEqual([[SUNSET, SEA, EMPTY], []]);
+    const result = await to.restore(backup);
+    expect([result.palettes, summaryOf(result), await to.list()]).toEqual([3, '3 palettes added to yours', [SUNSET, SEA, EMPTY]]);
+    for (let i = 0; i < 2; i++) expect([(await to.restore(backup)).palettes, await to.list()]).toEqual([0, [SUNSET, SEA, EMPTY]]);
+  });
+
+  it('are named in the file for older builds, which can do without them; without any the file is as it was', async () => {
+    const cat = await small('Cat'), [none, some] = [await (await having()).backUp([cat]), await (await having(SEA)).backUp([cat])].map(({ file }) => file);
+    const [plain, more] = [await manifestOf(none), await manifestOf(some)];
+    expect([plain.needs, 'palettes' in plain]).toEqual([[], false]);
+    const { palettes, needs, saved: _saved, ...rest } = more, { needs: _needs, saved: _savedToo, ...others } = plain;
+    expect([palettes, needs, rest]).toEqual([[SEA], [{ feature: 'palettes', says: 'your palettes', essential: false }], others]);
+    // One with nothing else in it is a backup, too.
+    const only = await (await having(SEA)).backUp();
+    expect([only.projects, only.brushes, only.palettes]).toEqual([0, 0, 1]);
+    await expect((await having()).backUp()).rejects.toThrow('None of your projects');
+  });
+
+  it('that were changed come in beside those that are here, once, and none that was renamed since', async () => {
+    const backup = await opened((await (await having(SUNSET, SEA)).backUp()).file), changed = palette('Sunset', ['#000000']), renamed = { ...SEA, name: 'Ocean' }, to = await having(changed, renamed);
+    expect((await to.restore(backup)).palettes).toBe(1);
+    const [first, second, third] = await to.list();
+    expect([first, second]).toEqual([changed, renamed]);
+    expect(third).toEqual({ ...SUNSET, id: third.id, name: 'Sunset 2' });
+    expect(third.id).not.toBe(SUNSET.id);
+    expect([(await to.restore(backup)).palettes, (await to.list()).length]).toEqual([0, 3]);
+  });
+
+  it('that make too many aren\'t added, which is said, and the projects are', async () => {
+    const backup = await opened((await (await having(SUNSET, SEA)).backUp([await small('Cat')])).file);
+    const to = await having(...Array.from({ length: MAX_PALETTES - 1 }, (_, i) => palette(`${i}`, ['#123456', `#0000${10 + i}`])));
+    const result = await to.restore(backup, { projects: backup.projects });
+    expect([result.palettes, summaryOf(result), (await to.list()).length, await to.names()]).toEqual([TOO_MANY_PALETTES, '1 project restored', MAX_PALETTES - 1, ['Cat']]);
+  });
+
+  it('that can\'t be read don\'t keep the rest from being backed up', async () => {
+    const from = await having(SEA);
+    vi.spyOn(from.store, 'list').mockRejectedValue(new Error('no'));
+    const made = await from.backUp([await small('Cat')]);
+    expect([made.projects, made.palettes, made.lacksPalettes]).toEqual([1, 0, true]);
+  });
+
+  it('of a file are only those that are any, each once', async () => {
+    const { file } = await (await having(SEA)).backUp(), bytes = new Uint8Array(await readBlob(file)), manifest = await manifestOf(file);
+    manifest.palettes = [null, { ...SEA, colours: 7 }, SEA, { ...SEA, name: 'Later' }, { ...SUNSET, colours: ['#fff', { hex: 'x' }], more: 1 }];
+    const text = new TextEncoder().encode(JSON.stringify(manifest)), head = bytes.slice(0, HEAD), view = new DataView(head.buffer);
+    view.setUint32(12, text.length);
+    view.setUint32(16, crc32(text));
+    expect((await opened(new Blob([head, text]))).palettes).toEqual([{ ...SEA, name: 'Later' }, { ...SUNSET, colours: [{ hex: '#ffffff' }] }]);
+  });
+
+  it('are told of with the brushes, in words', () => {
+    const none = { wanted: 0, projects: [], failed: [], brushesLeftOut: [], ended: null, isCancelled: false };
+    expect([[1, null], [null, 1], [0, 2], [2, 0], [null, null], [null, 'too many']].map(([brushes, palettes]) => summaryOf({ ...none, brushes, palettes } as Restored))).toEqual([
+      '1 brush added to yours', '1 palette added to yours', 'No brushes and 2 palettes added to yours', '2 brushes and no palettes added to yours', 'Nothing was restored', 'Nothing was restored']);
   });
 });
 

@@ -3,6 +3,7 @@ import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
+import type { DrawingState, ToolType } from '../types.js';
 import { storageBackendContext, projectServiceContext } from '../storage/storage-context.js';
 import type { StampEntry } from '../storage/types.js';
 import type { PressureCurveName, TipShape, OrientationMode, BrushDescriptor, BrushDynamics, BrushJitter, BrushPreset, BrushBlendMode, BrushTexture, TextureMode } from '../engine/types.js';
@@ -23,7 +24,8 @@ import { FONT_FAMILIES, MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
 import { copyIcon, projectsIcon, toolIcons, toolLabels, toolShortcuts, trashIcon } from './tool-icons.js';
 import { askToDelete, projectCommands, shortcutOf, stateOf, type ProjectCommand, type ProjectCommandInfo } from './project-commands.js';
 import { usesSymmetry } from './symmetry-overlay.js';
-import { renderSymmetryControls, symmetryIcons, symmetryOf, symmetryStyles, symmetryTitle } from './symmetry-panel.js';
+import { guideStyles, linesButton, renderGuideControls } from './guides-panel.js';
+import { renderSymmetryControls, symmetryStyles } from './symmetry-panel.js';
 import { SELECTION_COMMANDS, type SelectionCommand } from './selection-commands.js';
 import { renderSelectionCommands, renderSelectionControls, renderSelectionHint, selectionStyles } from './selection-panel.js';
 import { MAX_STAMP_BYTES, MAX_STAMP_SIDE } from '../files/check-contents.js';
@@ -32,22 +34,29 @@ import { MAX_NAME_LENGTH } from '../utils/project-contents.js';
 import { focusEditor, keyIsForEditorOf, leaveByEnter } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import { moveInMenu } from '../utils/menu-keys.js';
+import { openPalette } from '../utils/palettes.js';
+import { roomBelow, visiblePart } from '../utils/room-below.js';
+import { hasColour } from './color-picker.js';
+import type { ColourUse } from './colour-pick.js';
+import './colour-swatches.js';
 import './image-menu.js';
+import './view-controls.js';
 
 /** How the brush preview's imagined pen leans: toward the viewer, across the mostly level stroke, so tilt shows. */
 const PREVIEW_TILT = { tiltX: 0, tiltY: 50 };
+
+/** How many colours of the open palette the phone's sheet has. */
+const SHEET_SWATCHES = 18;
+
+/** How much room, in CSS pixels, the colour panel takes with a row or two of recent colours and those of Basic all below the wheel, and how wide a sheet has to be for them to go beside it. */
+const PICKER_HEIGHT = 598;
+const PICKER_HEIGHT_TOUCH = 743;
+const PICKER_BESIDE = 560;
 
 const renameIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
 
 /** Icon for the desktop "Brush settings" panel trigger. */
 const slidersIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`;
-
-const presetColors = [
-  '#000000', '#ffffff', '#ff0000', '#ff6600', '#ffcc00',
-  '#33cc33', '#0099ff', '#6633ff', '#cc33cc', '#996633',
-  '#ff9999', '#ffcc99', '#ffff99', '#99ff99', '#99ccff',
-  '#cc99ff', '#cccccc', '#666666',
-];
 
 /** Built-in preset groups, in the order the picker lists them. */
 const PRESET_CATEGORIES: { id: BrushPreset['category']; label: string }[] = [
@@ -67,10 +76,17 @@ const BRUSH_PAGES: { id: BrushPage; label: string }[] = [
   { id: 'stylus', label: 'Stylus' },
   { id: 'shape', label: 'Shape' },
   { id: 'scatter', label: 'Scatter' },
-  { id: 'color', label: 'Color' },
+  { id: 'color', label: 'Colour' },
   { id: 'texture', label: 'Texture' },
   { id: 'ink', label: 'Ink' },
 ];
+
+/** Whether shapes are filled, or the brush varies towards the second colour, so that there are two to choose. */
+function hasTwoColours({ activeTool, useFill, brush }: DrawingState): boolean {
+  return enclosesArea(activeTool) ? useFill : activeTool === 'pencil' && brush.color.fgBg > 0;
+}
+
+const enclosesArea = (tool: ToolType): boolean => isShapeTool(tool) && tool !== 'line';
 
 /** Whether a page has settings that change how the brush paints, so its tab can say so without being opened. */
 function brushPageInUse(page: BrushPage, b: BrushDescriptor): boolean {
@@ -115,41 +131,6 @@ export class ToolSettings extends LitElement {
     label {
       color: #aaa;
       white-space: nowrap;
-    }
-
-    .color-grid {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.1875rem;
-      max-width: 15rem;
-    }
-
-    .color-swatch {
-      width: 1.5rem;
-      height: 1.5rem;
-      border-radius: 0.1875rem;
-      border: 0.125rem solid transparent;
-      cursor: pointer;
-      padding: 0;
-      box-sizing: border-box;
-    }
-
-    .color-swatch:hover {
-      border-color: #888;
-    }
-
-    .color-swatch.active {
-      border-color: #5b8cf7;
-    }
-
-    input[type="color"] {
-      width: 1.75rem;
-      height: 1.75rem;
-      border: none;
-      border-radius: 0.25rem;
-      padding: 0;
-      cursor: pointer;
-      background: none;
     }
 
     input[type="range"] {
@@ -1064,10 +1045,36 @@ export class ToolSettings extends LitElement {
     }
 
     .color-chip {
+      position: relative;
       width: 1.25rem;
       height: 1.25rem;
+    }
+
+    .color-chip span {
+      position: absolute;
+      inset: 0;
       border-radius: 0.1875rem;
       box-shadow: inset 0 0 0 1px rgba(255,255,255,0.25);
+      forced-color-adjust: none;
+    }
+
+    /* Two colours, the fill's behind the stroke's, in the same room. */
+    .color-chip.two span:first-child {
+      inset: 0.375rem 0 0 0.375rem;
+    }
+
+    .color-chip.two span:last-child {
+      inset: 0 0.375rem 0.375rem 0;
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,0.25), 0 0 0 1.5px #2a2a2a;
+    }
+
+    /* A button with nothing but the colour, that opens the panel for it. */
+    .colour-button {
+      flex: none;
+      justify-content: center;
+      width: 1.75rem;
+      height: 1.75rem;
+      padding: 0;
     }
 
     .settings-panel {
@@ -1086,31 +1093,20 @@ export class ToolSettings extends LitElement {
       display: flex;
       flex-direction: column;
       gap: 0.5rem;
+      /* (Once it is there it is told how high it may be: _fitPanels.) */
+      max-width: calc(100vw - 1rem);
+      overflow-y: auto;
+      overscroll-behavior: contain;
     }
 
-    .color-panel .color-grid {
-      /* Nine swatches per row, matching the two-row palette. */
-      width: calc(9 * 1.5rem + 8 * 0.1875rem);
-      max-width: none;
-    }
-
-    .custom-color {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      cursor: pointer;
-    }
-
-    .custom-color:hover {
-      color: #ddd;
+    /* As wide as the picker is. */
+    .color-panel {
+      width: max-content;
+      padding: 12px 15px;
     }
 
     .brush-panel {
       width: 34rem;
-      max-width: calc(100vw - 1rem);
-      max-height: calc(100vh - 6rem);
-      overflow-y: auto;
-      overscroll-behavior: contain;
     }
 
     .panel-heading {
@@ -1365,7 +1361,53 @@ export class ToolSettings extends LitElement {
     :host([mobile]) .stamp-size-input {
       min-height: 2.75rem;
     }
-  `, symmetryStyles, selectionStyles];
+
+    :host([mobile]) .colour-button {
+      width: 2.75rem;
+      height: 2.75rem;
+    }
+
+    :host([mobile]) .colour-button .color-chip {
+      width: 1.75rem;
+      height: 1.75rem;
+    }
+
+    :host([mobile]) colour-swatches {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .page-heading {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      width: 100%;
+      font-size: 0.875rem;
+      font-weight: 600;
+    }
+
+    .page-heading button {
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
+      min-height: 2.75rem;
+      padding: 0 0.75rem 0 0.25rem;
+      border: none;
+      border-radius: 0.375rem;
+      background: none;
+      color: #8fb8ff;
+      font: inherit;
+      font-weight: 400;
+      cursor: pointer;
+    }
+
+    /* Only the wheel is below it then. */
+    .page-heading:has(+ color-picker[wide]) {
+      position: absolute;
+      z-index: 1;
+      width: 264px;
+    }
+  `, symmetryStyles, guideStyles, selectionStyles];
 
   @state() private _aspectLock = false;
   @state() private _recentStamps: StampEntry[] = [];
@@ -1385,7 +1427,20 @@ export class ToolSettings extends LitElement {
   private _tipThumbUrls = new Map<string, string>();
   /** Which desktop settings panel is open, if any. */
   @state() private _openPanel: SettingsPanel | null = null;
-  private _refocusAfterClose = false;
+  /** Whose colour the picker is at, in the panel or on its page of the phone's sheet. */
+  @state() private _colourOf: ColourUse = 'stroke';
+  /** It was opened for the fill, so both can be chosen there whatever the tool does with them. */
+  private _openedAtFill = false;
+  /** The phone's sheet shows the page with the picker. */
+  @state() private _colourPage = false;
+  /** The tool as it was opened. */
+  private _colourTool: ToolType | null = null;
+  /** What gets the focus as Escape closes the panel: the editor after a key, or a button that isn't the panel's own. Null for that one. */
+  private _panelBack: 'editor' | HTMLElement | null = null;
+  /** How far down the sheet was before that page, and whose button opened it. */
+  private _sheetBefore: { scrollTop: number; opener: ColourUse } | null = null;
+  /** What gets the focus once a panel that had it, and what opened it, are gone from the bar. */
+  private _refocusAfterClose: 'editor' | 'bar' | null = null;
   private _previewCache = new Map<string, string>();
   private _tipPreviewCache = new Map<string, string>();
   private _customPreviewKey = '';
@@ -1416,6 +1471,7 @@ export class ToolSettings extends LitElement {
     // Stamps loaded on first willUpdate when projectId is available
     document.addEventListener('keydown', this._onDropdownEscape, true);
     document.addEventListener('pointerdown', this._onDropdownOutsidePointer, true);
+    window.addEventListener('resize', this._fitPanels);
   }
 
   override willUpdate() {
@@ -1426,9 +1482,16 @@ export class ToolSettings extends LitElement {
       // A shortcut pressed inside the panel would otherwise drop focus to
       // <body>, where later shortcuts no longer reach the app.
       const wrap = this._openPanelWrap();
-      this._refocusAfterClose = !!wrap && wrap.contains(this.shadowRoot!.activeElement);
+      if (wrap?.contains(this.shadowRoot!.activeElement)) this._refocusAfterClose = this._panelBack === 'editor' ? 'editor' : 'bar';
       this._closePanel();
     }
+    if (this._ctx.value) {
+      this._followTool(this._ctx.value.state);
+      // The phone's sheet has the first of the open one.
+      const { isMobile, colours, palettes, loadPalettes } = this._ctx.value;
+      if (isMobile && colours?.palette && palettes === null) loadPalettes();
+    }
+    this.toggleAttribute('page', this._colourPage);
     const projectId = this._ctx.value?.currentProject?.id ?? null;
     if (projectId && projectId !== this._lastProjectId) {
       this._lastProjectId = projectId;
@@ -1447,6 +1510,7 @@ export class ToolSettings extends LitElement {
     super.disconnectedCallback();
     document.removeEventListener('keydown', this._onDropdownEscape, true);
     document.removeEventListener('pointerdown', this._onDropdownOutsidePointer, true);
+    window.removeEventListener('resize', this._fitPanels);
     this._closeDropdown();
     document.removeEventListener('click', this._onBrushDropdownOutsideClick);
     this._closePanel();
@@ -1495,12 +1559,14 @@ export class ToolSettings extends LitElement {
     }
   }
 
-  private _onStrokeColor(e: Event) {
-    this.ctx.setStrokeColor((e.target as HTMLInputElement).value);
-  }
-
-  private _onFillColor(e: Event) {
-    this.ctx.setFillColor((e.target as HTMLInputElement).value);
+  /** The picker goes where the tool has no colour, and to the stroke's where another one has no fill. */
+  private _followTool(state: DrawingState) {
+    if (this._colourTool === null || !(this._colourPage || this._openPanel === 'color')) return;
+    if (this._colourPage && (!this.ctx.isMobile || !hasColour(state))) this._leaveColourPage(false);
+    if (state.activeTool === this._colourTool) return;
+    this._colourTool = state.activeTool;
+    this._openedAtFill = false;
+    if (!hasTwoColours(state)) this._colourOf = 'stroke';
   }
 
   private _onBrushSize(e: Event) {
@@ -1765,8 +1831,7 @@ export class ToolSettings extends LitElement {
   };
 
   private _showsShapeOptions(): boolean {
-    const t = this.ctx.state.activeTool;
-    return isShapeTool(t) && t !== 'line';
+    return enclosesArea(this.ctx.state.activeTool);
   }
 
   private _generatePreview(preset: BrushPreset, eraser = false): string {
@@ -1929,28 +1994,67 @@ export class ToolSettings extends LitElement {
   }
 
   override updated() {
-    if (this._refocusAfterClose) {
-      this._refocusAfterClose = false;
-      const next = this.shadowRoot?.querySelector<HTMLElement>('.panel-trigger, .project-name-btn');
+    const refocus = this._refocusAfterClose;
+    if (refocus) {
+      this._refocusAfterClose = null;
+      const next = refocus === 'bar' ? this.shadowRoot?.querySelector<HTMLElement>('.panel-trigger, .project-name-btn') : null;
       if (next) next.focus();
       else focusEditor(this);
     }
-    this._clampOpenPanel();
+    this._fitPanels();
   }
 
-  /** Keep the open panel inside the window; the bar's last item sits near the right edge. */
-  private _clampOpenPanel() {
+  /** Keeps what the bar has open where it can be seen: its last item sits near the right edge, and a host may cut off what stands out of the editor. */
+  private _fitPanels = () => {
+    if (!this._ctx.value) return;
+    this._layPicker();
+    if (this.ctx.isMobile) return;
+    const margin = 8;
+    const height = (list: HTMLElement) => `${Math.max(160, roomBelow(list) - margin)}px`;
+    const brushes = this.shadowRoot!.querySelector<HTMLElement>('.brush-dropdown-panel');
+    if (brushes) brushes.style.maxHeight = `min(30rem, ${height(brushes)})`;
     const panel = this._openPanelWrap()?.querySelector<HTMLElement>('.settings-panel');
     if (!panel) return;
+    const seen = visiblePart(panel);
     panel.style.left = '';
-    const margin = 8;
+    panel.style.maxWidth = `${seen.right - seen.left - 2 * margin}px`;
     const rect = panel.getBoundingClientRect();
-    const overflow = rect.right - (window.innerWidth - margin);
+    const overflow = rect.right - (seen.right - margin);
     if (overflow > 0) {
-      // Shift left, but never past the window's left edge.
-      panel.style.left = `${-Math.min(overflow, Math.max(0, rect.left - margin))}px`;
+      // Shift left, but never past the left edge of what can be seen.
+      panel.style.left = `${-Math.min(overflow, Math.max(0, rect.left - seen.left - margin))}px`;
     }
+    panel.style.maxHeight = height(panel);
+  };
+
+  /**
+   * Has the colour picker put its swatches beside the wheel where they don't
+   * all fit below it. That is settled as it opens and for another width, but
+   * not as the window gets lower: a keyboard on the screen does that, which is
+   * there for a field that must stay where it is.
+   */
+  private _layPicker() {
+    const picker = this.shadowRoot!.querySelector('color-picker'), width = window.innerWidth;
+    if (picker === this._laid.picker && width === this._laid.width) return;
+    this._laid = { picker, width };
+    if (!picker) return;
+    let below: number, beside: number;
+    if (this.ctx.isMobile) {
+      // The sheet goes up from the toolbar to a bit below the editor's top.
+      const sheet = this.parentElement;
+      below = Math.min(window.innerHeight, (sheet?.offsetParent as HTMLElement | null)?.clientHeight ?? Infinity) - 72;
+      beside = sheet?.clientWidth ?? 0;
+    } else {
+      // A panel has an edge around the picker, and stays clear of what would cut it off.
+      const panel = picker.parentElement!, { left, right, bottom } = visiblePart(panel);
+      below = bottom - panel.getBoundingClientRect().top;
+      beside = right - left - 48;
+    }
+    picker.toggleAttribute('wide', beside >= PICKER_BESIDE && below < (window.matchMedia?.('(pointer: coarse)').matches ? PICKER_HEIGHT_TOUCH : PICKER_HEIGHT));
   }
+
+  /** The picker that was last told, and in what width of the window. */
+  private _laid: { picker: Element | null; width: number } = { picker: null, width: 0 };
 
   /** Whether the desktop bar currently renders the given panel's trigger. */
   private _panelAvailable(panel: SettingsPanel): boolean {
@@ -1960,7 +2064,68 @@ export class ToolSettings extends LitElement {
     if (panel === 'symmetry') return usesSymmetry(tool);
     if (panel === 'selection') return tool === 'select' && !ctx.transformActive;
     if (panel === 'brush') return tool === 'pencil' || tool === 'eraser';
-    return tool !== 'select' && tool !== 'eraser' && tool !== 'stamp';
+    return hasColour(ctx.state);
+  }
+
+  /** `O`: opens the picker with the keyboard at its ring, or closes it. False where the tool has no colour. */
+  toggleColour(): boolean {
+    if (!this._ctx.value || !hasColour(this.ctx.state)) return false;
+    if (this._openPanel === 'color') {
+      this._closePanel();
+      focusEditor(this);
+    } else {
+      this.openColour('stroke', { back: 'editor', toRing: true });
+    }
+    return true;
+  }
+
+  /** Whether the phone's sheet shows the page with the picker. */
+  get showsColourPage(): boolean { return this._colourPage; }
+
+  /** Opens the picker for a colour: the bar's panel, or a page of the phone's sheet. `back` has the focus as Escape closes the panel, and `toRing` brings that to the ring now. */
+  openColour(of: ColourUse, { back = null, toRing = false }: { back?: ToolSettings['_panelBack']; toRing?: boolean } = {}) {
+    if (this.ctx.isMobile) {
+      if (!this._colourPage) this._sheetBefore = { scrollTop: this.parentElement?.scrollTop ?? 0, opener: of };
+      this._colourPage = true;
+    } else if (this._openPanel !== 'color') {
+      this._closePanel();
+      this._togglePanel('color');
+    }
+    this._colourOf = of;
+    this._openedAtFill = of === 'fill';
+    this._colourTool = this.ctx.state.activeTool;
+    this._panelBack = back;
+    void this.updateComplete.then(() => {
+      const page = this._colourPage ? this.shadowRoot!.querySelector<HTMLElement>('.page-heading button') : null;
+      if (page && this.parentElement) this.parentElement.scrollTop = 0;
+      if (toRing) this.shadowRoot!.querySelector('color-picker')?.focusRing();
+      // What was pressed has gone.
+      else page?.focus({ preventScroll: true });
+    });
+  }
+
+  /** Back to the tool's settings, as they were left. */
+  private _leaveColourPage(toOpener = true) {
+    this._colourPage = false;
+    const before = this._sheetBefore;
+    this._sheetBefore = null;
+    if (toOpener && before) void this.updateComplete.then(() => {
+      if (this.parentElement) this.parentElement.scrollTop = before.scrollTop;
+      this.shadowRoot!.querySelector<HTMLElement>(`[data-opens="${before.opener}"]`)?.focus({ preventScroll: true });
+    });
+  }
+
+  /** The fill's colour, by the button beside "Fill". Pressed by key it takes the keyboard along, as the panel is elsewhere in the bar. */
+  private _onFillButton = (e: MouseEvent) => {
+    const isKey = e.detail === 0;
+    if (this._openPanel === 'color' && this._colourOf === 'fill') this._closePanel();
+    else this.openColour('fill', { back: e.currentTarget as HTMLElement, toRing: isKey && !this.ctx.isMobile });
+  };
+
+  /** Whether a node belongs to the open panel: it is in it, or of the colours', the button beside "Fill", which opens and closes them too, or a question about a palette. */
+  private _isOfPanel(node: EventTarget | null): boolean {
+    if (this._openPanel === 'color' && node instanceof Element && node.matches('.fill-button, confirm-dialog')) return true;
+    return node instanceof Node && this._openPanelWrap()?.contains(node) === true;
   }
 
   private _togglePanel(panel: SettingsPanel) {
@@ -1973,19 +2138,17 @@ export class ToolSettings extends LitElement {
     if (panel === 'selection') this._showTipMessage(null);
     document.addEventListener('pointerdown', this._onPanelOutsidePointer, true);
     document.addEventListener('keydown', this._onPanelEscape, true);
-    window.addEventListener('resize', this._onPanelResize);
   }
 
   private _closePanel() {
     if (this._openPanel === null) return;
     if (this._openPanel === 'selection') this._ctx.value?.endShading?.();
-    this._openPanel = null;
+    this._openPanel = this._panelBack = null;
+    this._colourOf = 'stroke';
+    this._openedAtFill = false;
     document.removeEventListener('pointerdown', this._onPanelOutsidePointer, true);
     document.removeEventListener('keydown', this._onPanelEscape, true);
-    window.removeEventListener('resize', this._onPanelResize);
   }
-
-  private _onPanelResize = () => this._clampOpenPanel();
 
   private _openPanelWrap(): HTMLElement | null {
     if (this._openPanel === null) return null;
@@ -1993,8 +2156,7 @@ export class ToolSettings extends LitElement {
   }
 
   private _onPanelOutsidePointer = (e: PointerEvent) => {
-    const wrap = this._openPanelWrap();
-    if (!wrap || e.composedPath().includes(wrap)) return;
+    if (!this._openPanelWrap() || e.composedPath().some(node => this._isOfPanel(node))) return;
     markDismissingPress(e);
     this._closePanel();
   };
@@ -2007,10 +2169,12 @@ export class ToolSettings extends LitElement {
     if (e.key !== 'Escape' || this._openPanel === null || !keyIsForEditorOf(this, e)) return;
     e.stopPropagation();
     e.preventDefault();
-    const wrap = this._openPanelWrap();
+    const wrap = this._openPanelWrap(), back = this._panelBack;
     const focusInside = !!wrap && e.composedPath().includes(wrap);
     this._closePanel();
-    if (focusInside) wrap!.querySelector<HTMLButtonElement>('.panel-trigger')?.focus();
+    if (!focusInside) return;
+    if (back === 'editor') focusEditor(this);
+    else (back ?? wrap!.querySelector<HTMLButtonElement>('.panel-trigger'))?.focus();
   };
 
   /**
@@ -2022,38 +2186,89 @@ export class ToolSettings extends LitElement {
     const next = e.relatedTarget as Node | null;
     if (!next) return;
     const wrap = e.currentTarget as HTMLElement;
-    if (!wrap.contains(next)) this._closePanel();
+    if (!wrap.contains(next) && !this._isOfPanel(next)) this._closePanel();
   };
 
-  private _renderColorControls(strokeColor: string) {
-    const picker = html`
-      <input
-        type="color"
-        .value=${strokeColor}
-        @input=${this._onStrokeColor}
-        title="Stroke color"
-        aria-label="Stroke color"
-      />
-    `;
-    const grid = html`
-      <div class="color-grid">
-        ${presetColors.map(
-          (c) => html`
-            <button
-              class="color-swatch ${strokeColor === c ? 'active' : ''}"
-              style="background:${c}"
-              title=${c}
-              aria-label=${`Use ${c}`}
-              @click=${() => this.ctx.setStrokeColor(c)}
-            ></button>
-          `,
-        )}
+  /** The colour a button opens the picker for, or both. */
+  private _renderChip(stroke: string, fill?: string) {
+    return html`<span class="color-chip ${fill ? 'two' : ''}">${fill ? html`<span style="background:${fill}"></span>` : nothing}<span style="background:${stroke}"></span></span>`;
+  }
+
+  /** The fill's colour, which its button opens the picker for. */
+  private _renderFillButton(onClick: (e: MouseEvent) => void, className = '') {
+    const { fillColor } = this.ctx.state, isOpen = this._openPanel === 'color' && this._colourOf === 'fill';
+    return html`
+      <button class="panel-trigger colour-button ${className} ${isOpen ? 'open' : ''}" data-opens="fill" title="Fill colour" aria-label=${`Fill colour, ${fillColor}`}
+        aria-haspopup="dialog" aria-expanded=${String(isOpen)} @click=${onClick}>${this._renderChip(fillColor)}</button>`;
+  }
+
+  private _onPickFromDrawing = () => {
+    // The drawing is what is to be seen now.
+    this._closePanel();
+    if (this.ctx.isMobile) this.dispatchEvent(new CustomEvent('close-popover', { bubbles: true, composed: true }));
+  };
+
+  private _renderPicker() {
+    return html`
+      <color-picker of=${this._colourOf} ?both=${this._openedAtFill || hasTwoColours(this.ctx.state)}
+        @of-change=${(e: CustomEvent<ColourUse>) => { this._colourOf = e.detail; }} @pick-from-drawing=${this._onPickFromDrawing}></color-picker>`;
+  }
+
+  /** On the phone a button that opens the picker, and colours that are only a press away; on the bar a button with its panel. */
+  private _renderColour() {
+    const { state, isMobile } = this.ctx, { strokeColor, fillColor } = state, fill = hasTwoColours(state) ? fillColor : undefined;
+    const label = fill ? `Colour, stroke ${strokeColor}, fill ${fill}` : `Colour, ${strokeColor}`;
+    if (isMobile) {
+      const { colours } = openPalette(this.ctx.palettes, this.ctx.colours?.palette);
+      return html`
+        <div class="section">
+          <label>Colour</label>
+          <button class="panel-trigger colour-button" data-opens="stroke" title="Choose a colour" aria-label=${label} aria-haspopup="true"
+            @click=${() => this.openColour('stroke')}>${this._renderChip(strokeColor, fill)}</button>
+          <colour-swatches role="group" aria-label="Colours" size="small" .colours=${colours.slice(0, SHEET_SWATCHES).map(({ hex }) => hex)} present=${strokeColor}
+            @take=${(e: CustomEvent<string>) => this.ctx.setStrokeColor(e.detail)}></colour-swatches>
+        </div>
+      `;
+    }
+    const open = this._openPanel === 'color';
+    return html`
+      <div class="section panel-wrap" data-panel="color" @focusout=${this._onPanelFocusOut}>
+        <button
+          class="panel-trigger color-trigger ${open ? 'open' : ''}"
+          title="Colour (O)"
+          aria-label=${label}
+          aria-haspopup="dialog"
+          aria-controls="color-panel"
+          aria-expanded=${open ? 'true' : 'false'}
+          @click=${this._onColourTrigger}
+        >
+          ${this._renderChip(strokeColor, fill)}
+          <span class="chevron">&#9660;</span>
+        </button>
+        ${open ? html`
+          <div id="color-panel" class="settings-panel color-panel" role="dialog" tabindex="-1" aria-label="Colour"
+            @keydown=${(e: KeyboardEvent) => this.shadowRoot!.querySelector('color-picker')?.takeUndo(e)}>${this._renderPicker()}</div>
+        ` : nothing}
       </div>
     `;
-    if (this.ctx.isMobile) return html`${picker}${grid}`;
+  }
+
+  private _onColourTrigger = () => {
+    if (this._openPanel === 'color') this._closePanel();
+    else this.openColour('stroke');
+  };
+
+  /** The page of the phone's sheet that has the picker, in place of the tool's settings. */
+  private _renderColourPage() {
     return html`
-      ${grid}
-      <label class="custom-color">${picker} Custom color…</label>
+      <div class="page-heading">
+        <button @click=${() => this._leaveColourPage()}>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+          Back
+        </button>
+        <span>Colour</span>
+      </div>
+      ${this._renderPicker()}
     `;
   }
 
@@ -2078,39 +2293,46 @@ export class ToolSettings extends LitElement {
   }
 
   /**
-   * Symmetry: a button with a panel on the desktop bar; on a phone its tiles,
-   * straight in the tool's sheet, which "Move centre" closes to show the canvas.
+   * Symmetry and guides: a button with a panel on the desktop bar; on a phone
+   * their tiles, straight in the tool's sheet, which "Move centre" and "Edit
+   * points" close to show the canvas.
    */
   private _renderSymmetry() {
-    const s = symmetryOf(this._ctx.value);
     if (this.ctx.isMobile) {
+      const close = () => this.dispatchEvent(new CustomEvent('close-popover', { bubbles: true, composed: true }));
       return html`
         <div class="symmetry-section">
           <label>Symmetry</label>
-          ${renderSymmetryControls(this.ctx, () => this.dispatchEvent(new CustomEvent('close-popover', { bubbles: true, composed: true })))}
+          ${renderSymmetryControls(this.ctx, close)}
+        </div>
+        <div class="symmetry-section">
+          <label>Perspective and grids</label>
+          ${renderGuideControls(this.ctx, close)}
         </div>
       `;
     }
-    const open = this._openPanel === 'symmetry';
+    const open = this._openPanel === 'symmetry', { on, icon, title, label } = linesButton(this._ctx.value);
     return html`
       <div class="section panel-wrap" data-panel="symmetry" @focusout=${this._onPanelFocusOut}>
         <button
-          class="panel-trigger symmetry-trigger ${open ? 'open' : ''} ${s.mode !== 'off' ? 'on' : ''}"
-          title=${symmetryTitle(s)}
-          aria-label=${s.mode === 'off' ? 'Symmetry' : symmetryTitle(s)}
+          class="panel-trigger symmetry-trigger ${open ? 'open' : ''} ${on ? 'on' : ''}"
+          title=${title}
+          aria-label=${label}
           aria-haspopup="dialog"
           aria-controls="symmetry-panel"
           aria-expanded=${open ? 'true' : 'false'}
           @click=${() => this._togglePanel('symmetry')}
         >
-          ${symmetryIcons[s.mode === 'off' ? 'horizontal' : s.mode]}
-          <span class="symmetry-trigger-label">Symmetry</span>
+          ${icon}
+          <span class="symmetry-trigger-label">Guides</span>
           <span class="chevron">&#9660;</span>
         </button>
         ${open ? html`
-          <div id="symmetry-panel" class="settings-panel symmetry-panel" role="dialog" tabindex="-1" aria-label="Symmetry">
+          <div id="symmetry-panel" class="settings-panel symmetry-panel" role="dialog" tabindex="-1" aria-label="Symmetry and guides">
             <div class="panel-heading">Symmetry</div>
             ${renderSymmetryControls(this.ctx, () => this._closePanel())}
+            <div class="panel-heading">Perspective and grids</div>
+            ${renderGuideControls(this.ctx, () => this._closePanel())}
           </div>
         ` : nothing}
       </div>
@@ -2509,7 +2731,7 @@ export class ToolSettings extends LitElement {
    * row; the mobile sheet shows them inline, with the tabs in a strip.
    */
   private _renderBrushDetails() {
-    const { brush, activeTool, stabilizer } = this.ctx.state;
+    const { brush, activeTool, stabilizer, childMode } = this.ctx.state;
     const tipCapabilities = getTipCapabilities(brush.tip.shape);
     const tipDefaults = getDefaultTipDescriptor(brush.tip.shape);
     const speedControl = (label: string, key: keyof BrushDynamics, hint: string) => {
@@ -2556,7 +2778,7 @@ export class ToolSettings extends LitElement {
     const colorSlider = (label: string, key: 'hue' | 'saturation' | 'brightness' | 'purity' | 'fgBg', hint: string, min = 0) => html`
       <div class="section">
         <label title=${hint}>${label}</label>
-        <input type="range" min=${min} max="100" aria-label=${`${label} color`} .value=${String(Math.round(brush.color[key] * 100))}
+        <input type="range" min=${min} max="100" aria-label=${`${label} colour`} .value=${String(Math.round(brush.color[key] * 100))}
           @input=${(e: Event) => this.ctx.setBrushColorDynamics({ [key]: Number((e.target as HTMLInputElement).value) / 100 })} />
         <span class="size-value">${Math.round(brush.color[key] * 100)}%</span>
       </div>
@@ -2564,7 +2786,7 @@ export class ToolSettings extends LitElement {
     const colorSwitch = (label: string, key: 'fgBgPressure' | 'perTip', hint: string) => html`
       <div class="section">
         <label class="checkbox-label" title=${hint}>
-          <input type="checkbox" aria-label=${`${label} color`} .checked=${brush.color[key]}
+          <input type="checkbox" aria-label=${`${label} colour`} .checked=${brush.color[key]}
             @change=${(e: Event) => this.ctx.setBrushColorDynamics({ [key]: (e.target as HTMLInputElement).checked })} />
           ${label}
         </label>
@@ -2625,6 +2847,15 @@ export class ToolSettings extends LitElement {
           @input=${(e: Event) => this.ctx.setStabilizer(Number((e.target as HTMLInputElement).value))} />
         <span class="size-value">${Math.round(stabilizer)}%</span>
       </div>
+      ${childMode ? nothing : html`
+      <div class="section">
+        <label class="checkbox-label" title="Hold still at the end of a stroke, and a line, circle, rectangle or the like becomes a clean one. For this browser, whatever the brush.">
+          <input type="checkbox" .checked=${this.ctx.gestures.snap}
+            @change=${(e: Event) => this.ctx.setGestures({ snap: (e.target as HTMLInputElement).checked })} />
+          Hold to snap to a shape${brush.airbrush ? ' (not with airbrushes)' : nothing}
+        </label>
+      </div>
+      `}
       `,
       tip: () => html`
       <div class="section">
@@ -2773,7 +3004,7 @@ export class ToolSettings extends LitElement {
         ${colorSlider('FG/BG', 'fgBg', 'How far each dab can randomly move from the stroke colour toward the fill colour.')}
         <div class="section">
           <label title="The colour FG/BG moves each dab toward; it is also the fill colour of shapes.">Fill colour</label>
-          <input type="color" aria-label="Fill colour" .value=${this.ctx.state.fillColor} @input=${(e: Event) => this._onFillColor(e)} />
+          ${this._renderFillButton(() => this.openColour('fill', { back: 'editor', toRing: true }))}
         </div>
         ${colorSwitch('Pressure', 'fgBgPressure', 'Let pen pressure set the mix instead of chance: light pressure goes toward the fill colour. A mouse always presses fully.')}
       `}
@@ -2933,7 +3164,7 @@ export class ToolSettings extends LitElement {
     if (!this._ctx.value) return html``;
 
     const state = this.ctx.state;
-    const { strokeColor, fillColor, useFill, activeTool, stampImage, stampSize, brush } = state;
+    const { useFill, activeTool, stampImage, stampSize, brush } = state;
     const userPresets = this.ctx.userPresets ?? [];
     const knownPreset = BRUSH_PRESETS.find(p => p.id === state.activePreset)
       ?? userPresets.find(p => p.id === state.activePreset);
@@ -2941,6 +3172,8 @@ export class ToolSettings extends LitElement {
     // A custom preset deleted (here or in another tab) leaves its settings in use, as a brush of no preset.
     const presetModified = state.isPresetModified || (!knownPreset && state.activePreset !== 'round');
     if (this._brushDropdownOpen) this.ctx.loadUserTips?.(['', ...this._openGroups]);
+
+    if (this._colourPage) return this._renderColourPage();
 
     // Select tool: a float's values, or what to select with
     if (activeTool === 'select') {
@@ -2955,9 +3188,12 @@ export class ToolSettings extends LitElement {
         ${this.ctx.isMobile ? nothing : renderSelectionHint(this.ctx)}
       `;
     }
-    const brushSize = brush.size;
-
     const isMobile = this.ctx.isMobile, onMask = editedMask(state) !== null;
+    // It paints nothing: in place of colour and size, how the page lies in the view.
+    if (activeTool === 'hand') {
+      return html`${isMobile ? nothing : this._renderDocumentMenus()}<view-controls place=${isMobile ? 'sheet' : 'bar'}></view-controls>`;
+    }
+    const brushSize = brush.size;
 
     return html`
       ${!isMobile ? html`
@@ -2984,33 +3220,7 @@ export class ToolSettings extends LitElement {
       ` : nothing}
 
       ${activeTool !== 'eraser' && activeTool !== 'stamp' ? html`
-      ${onMask ? this._renderMaskPaint() : isMobile ? html`
-        <div class="section">
-          <label>Color</label>
-          ${this._renderColorControls(strokeColor)}
-        </div>
-      ` : html`
-        <div class="section panel-wrap" data-panel="color" @focusout=${this._onPanelFocusOut}>
-          <button
-            class="panel-trigger color-trigger ${this._openPanel === 'color' ? 'open' : ''}"
-            title="Color"
-            aria-label="Color"
-            aria-haspopup="dialog"
-            aria-controls="color-panel"
-            aria-expanded=${this._openPanel === 'color' ? 'true' : 'false'}
-            @click=${() => this._togglePanel('color')}
-          >
-            <span class="color-chip" style="background:${strokeColor}"></span>
-            <span class="chevron">&#9660;</span>
-          </button>
-          ${this._openPanel === 'color' ? html`
-            <div id="color-panel" class="settings-panel color-panel" role="dialog" tabindex="-1" aria-label="Color">
-              <div class="panel-heading">Color</div>
-              ${this._renderColorControls(strokeColor)}
-            </div>
-          ` : nothing}
-        </div>
-      `}
+      ${onMask ? this._renderMaskPaint() : this._renderColour()}
 
       <div class="separator"></div>
       ` : nothing}
@@ -3132,16 +3342,7 @@ export class ToolSettings extends LitElement {
                 <input type="checkbox" .checked=${useFill} @change=${this._onUseFill} />
                 Fill
               </label>
-              ${useFill && !onMask
-            ? html`
-                    <input
-                      type="color"
-                      .value=${fillColor}
-                      @input=${this._onFillColor}
-                      title="Fill color"
-                    />
-                  `
-            : ''}
+              ${useFill && !onMask ? this._renderFillButton(this._onFillButton, 'fill-button') : ''}
             </div>
           `
         : ''}

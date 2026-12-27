@@ -34,14 +34,15 @@ export const CHAR = { w: 4, h: 8, step: 5 };
  * a rectangle in a hex colour, clips to a rectangle, text (see CHAR), and
  * drawImage of another such canvas, all at whole-pixel offsets, with the
  * compositing operations above and every blend mode. By a matrix only if asked
- * for (`drawsMatrices`), and then clips are boxes round what they would be. A
- * clip by `evenodd` leaves out the last rectangle of its path.
+ * for (`drawsMatrices`), and then clips are boxes round what they would be, as
+ * many as the path has, and nothing is drawn if that is none. A clip by
+ * `evenodd` leaves out the last rectangle of its path.
  */
 class PixelContext {
   private _data = new Uint8ClampedArray(0);
   private _w = -1;
   private _h = -1;
-  private _stack: { m: number[]; e: number; f: number; scaled: boolean; alpha: number; op: string; clip: Box; hole: Box | null }[] = [];
+  private _stack: { m: number[]; e: number; f: number; scaled: boolean; alpha: number; op: string; clip: Box; hole: Box | null; parts: Box[][] }[] = [];
   /** The matrix but for where it moves things: a, b, c, d. */
   private _m = [1, 0, 0, 1];
   private _e = 0;
@@ -49,6 +50,9 @@ class PixelContext {
   private _scaled = false;
   private _clip: Box = EVERYWHERE;
   private _path: Box = EVERYWHERE;
+  /** With matrices: all of the path's rectangles, and those of each clip of more than one. */
+  private _rects: Box[] = [];
+  private _parts: Box[][] = [];
   private _hole: Box | null = null;
   globalAlpha = 1;
   globalCompositeOperation = 'source-over';
@@ -151,7 +155,7 @@ class PixelContext {
   private _fillBox(x: number, y: number, w: number, h: number) {
     const colour = this._colour();
     if (!colour || this._scaled || ![x, y, w, h].every(Number.isInteger)) return;
-    if (this.globalCompositeOperation !== 'source-over' || this.globalAlpha !== 1 || this._hole) {
+    if (this.globalCompositeOperation !== 'source-over' || this.globalAlpha !== 1 || this._hole || this._parts.length) {
       this._lay(x, y, w, h, colour, () => 0);
       return;
     }
@@ -179,9 +183,10 @@ class PixelContext {
     // Most of a canvas has nothing on it, and most of these leave that as it is.
     const words = new Uint32Array(dst.buffer), emptyStays = ['destination-in', 'source-in', 'destination-out', 'source-atop'].includes(this.globalCompositeOperation);
     const [hx0, hy0, hx1, hy1] = this._hole ?? [0, 0, 0, 0];
+    const clippedOff = (x: number, y: number) => this._parts.some(rects => !rects.some(r => x >= r[0] && y >= r[1] && x < r[2] && y < r[3]));
     for (let y = y0; y < y1; y++) {
       for (let x = x0; x < x1; x++) {
-        if ((emptyStays && words[y * width + x] === 0) || (x >= hx0 && x < hx1 && y >= hy0 && y < hy1)) continue;
+        if ((emptyStays && words[y * width + x] === 0) || (x >= hx0 && x < hx1 && y >= hy0 && y < hy1) || (this._parts.length && clippedOff(x, y))) continue;
         const inside = x >= left && x < left + w && y >= top && y < top + h;
         const at = inside ? pixel((y - top) * w + x - left) * 4 : -4, d = (y * width + x) * 4;
         const a = at < 0 ? 0 : (data[at + 3] / 255) * alpha, da = dst[d + 3] / 255;
@@ -204,9 +209,16 @@ class PixelContext {
       }
     }
   }
-  beginPath() { this._path = EVERYWHERE; }
+  beginPath() {
+    this._path = drawsMatrices ? [0, 0, 0, 0] : EVERYWHERE;
+    this._rects = [];
+  }
+  moveTo() { this._path = EVERYWHERE; }
+  arc() { this._path = EVERYWHERE; }
+  ellipse() { this._path = EVERYWHERE; }
   rect(x: number, y: number, w: number, h: number) {
     this._path = drawsMatrices ? this._boxUnder(x, y, w, h) : [x + this._e, y + this._f, x + w + this._e, y + h + this._f];
+    if (drawsMatrices) this._rects.push(this._path);
   }
   /** A path of one rectangle; nothing is filled of others. */
   fill() {
@@ -221,18 +233,20 @@ class PixelContext {
       this._hole = this._path;
       return;
     }
-    const [a, b, c, d] = this._clip, [e, f, g, h] = this._path;
+    if (this._rects.length > 1) this._parts = [...this._parts, this._rects];
+    const [a, b, c, d] = this._clip;
+    const [e, f, g, h] = this._rects.length > 1 ? [0, 1, 2, 3].map(i => Math[i < 2 ? 'min' : 'max'](...this._rects.map(r => r[i]))) : this._path;
     this._clip = [Math.max(a, e), Math.max(b, f), Math.min(c, g), Math.min(d, h)];
   }
   save() {
     this._stack.push({
       m: this._m, e: this._e, f: this._f, scaled: this._scaled, alpha: this.globalAlpha, op: this.globalCompositeOperation, clip: this._clip,
-      hole: this._hole,
+      hole: this._hole, parts: this._parts,
     });
   }
   restore() {
     const s = this._stack.pop();
-    if (s) ({ m: this._m, e: this._e, f: this._f, scaled: this._scaled, alpha: this.globalAlpha, op: this.globalCompositeOperation, clip: this._clip, hole: this._hole } = s);
+    if (s) ({ m: this._m, e: this._e, f: this._f, scaled: this._scaled, alpha: this.globalAlpha, op: this.globalCompositeOperation, clip: this._clip, hole: this._hole, parts: this._parts } = s);
   }
   setTransform(a: number | DOMMatrix2DInit = 1, b = 0, c = 0, d = 1, e = 0, f = 0) {
     if (typeof a === 'object') ({ a = 1, b = 0, c = 0, d = 1, e = 0, f = 0 } = a);

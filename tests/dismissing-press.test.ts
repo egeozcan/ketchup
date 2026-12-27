@@ -27,7 +27,7 @@ async function editor(activeTool: ToolType, state: object = {}) {
         activeTool, layers: [layer], activeLayerId: layer.id, documentWidth: 400, documentHeight: 300,
         symmetry: { ...NO_SYMMETRY }, stampImage: makeCanvas(20, 20) as unknown as HTMLImageElement, ...state,
       }),
-      isMobile: false, projectList: [], imageCommand: vi.fn(), setStrokeColor, getTransformValues: () => null,
+      isMobile: false, gestures: { turn: true, snap: true }, projectList: [], imageCommand: vi.fn(), setStrokeColor, getTransformValues: () => null,
     } as any,
   });
   const settings = new ToolSettings() as any, canvas = new DrawingCanvas() as any;

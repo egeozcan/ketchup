@@ -7,8 +7,17 @@ export type ImageCommand =
 
 const icon = (paths: SVGTemplateResult) => svg`<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 
+interface ImageCommandInfo {
+  id: ImageCommand;
+  label: string;
+  shortcut?: string;
+  /** What else its tooltip says. */
+  about?: string;
+  icon: SVGTemplateResult;
+}
+
 /** In menu order, for the desktop menu (`image-menu`) and the phone's More menu. */
-export const IMAGE_COMMANDS: { id: ImageCommand; label: string; shortcut?: string; icon: SVGTemplateResult }[] = [
+export const IMAGE_COMMANDS: ImageCommandInfo[] = [
   // A small frame growing into a large one.
   { id: 'resize-image', label: 'Resize image\u2026', icon: icon(svg`<rect x="3" y="13" width="8" height="8" rx="1"/><path d="M3 9V4a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-5"/><path d="M13 11l4-4M13.5 7H17v3.5"/>`) },
   // The drawing within a dashed, larger canvas.
@@ -16,9 +25,13 @@ export const IMAGE_COMMANDS: { id: ImageCommand; label: string; shortcut?: strin
   // A page and the way its top edge turns (not Undo's and Redo's arrows).
   { id: 'rotate-left', label: 'Rotate left', shortcut: 'Shift+L', icon: icon(svg`<rect x="11" y="11" width="10" height="10" rx="1"/><path d="M14 5h-3a6 6 0 0 0-6 6v3"/><path d="M2 11.5l3 3 3-3"/>`) },
   { id: 'rotate-right', label: 'Rotate right', shortcut: 'Shift+R', icon: icon(svg`<rect x="3" y="11" width="10" height="10" rx="1"/><path d="M10 5h3a6 6 0 0 1 6 6v3"/><path d="M16 11.5l3 3 3-3"/>`) },
-  { id: 'flip-horizontal', label: 'Flip horizontally', shortcut: 'Shift+H', icon: icon(svg`<path d="M12 3v18" stroke-dasharray="2 3"/><path d="M8 7v10H3z"/><path d="M16 7v10h5z"/>`) },
+  { id: 'flip-horizontal', label: 'Flip horizontally', shortcut: 'Shift+H', about: 'Flips the image itself. N only mirrors the view', icon: icon(svg`<path d="M12 3v18" stroke-dasharray="2 3"/><path d="M8 7v10H3z"/><path d="M16 7v10h5z"/>`) },
   { id: 'flip-vertical', label: 'Flip vertically', shortcut: 'Shift+V', icon: icon(svg`<path d="M3 12h18" stroke-dasharray="2 3"/><path d="M7 8h10V3z"/><path d="M7 16h10v5z"/>`) },
 ];
+
+export function titleOf({ label, shortcut, about }: ImageCommandInfo): string {
+  return `${label}${shortcut ? ` (${shortcut})` : ''}${about ? `. ${about}` : ''}`;
+}
 
 /** The commands that act at once, without asking anything. */
 export const IMMEDIATE_TRANSFORMS: Partial<Record<ImageCommand, DocumentTransform>> = {
