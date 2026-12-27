@@ -81,7 +81,7 @@ import { heardOfFollowing, heardOfSnapping } from '../utils/gesture-settings.js'
 import { isUnseenStep } from '../utils/unseen-step.js';
 import { focusEditor } from '../utils/focus-editor.js';
 import { HeldPointers } from '../utils/held-pointers.js';
-import { takeDismissingPress } from '../utils/dismissing-press.js';
+import { isDismissingPress, takeDismissingPress } from '../utils/dismissing-press.js';
 import { allocateLayerCanvas, transformPoint, untransformPoint, type DocumentTransform } from '../utils/document-transform.js';
 import { guideChange, transformGuides } from '../utils/document-guides.js';
 import { symmetryChange, transformSymmetry } from '../utils/document-symmetry.js';
@@ -6572,7 +6572,8 @@ export class DrawingCanvas extends LitElement {
     this.longWork?.runSoon();
     this.finishPendingFill();
     this.shadeSelection(false);
-    this._selectionTool.dropOffer();
+    // (One that may come to nothing is no press yet.)
+    if (!isDismissingPress(e)) this._selectionTool.dropOffer();
     // Re-measure once per gesture: panels and toolbars may have shifted the canvas
     // since the last pointer interaction.
     this._invalidateCanvasRect();
