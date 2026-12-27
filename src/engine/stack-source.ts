@@ -194,7 +194,7 @@ export class ReducedCopies implements StackSource {
   private _whole: { id: string; canvas: HTMLCanvasElement } | null = null;
   private _live: LiveContent | null = null;
 
-  constructor(private _docWidth: number, private _docHeight: number, readonly scale: number) {
+  constructor(private _docWidth: number, private _docHeight: number, readonly scale: number, readonly standsIn = false) {
     this.page = { width: _docWidth * scale, height: _docHeight * scale };
     // The last column and row may hold less than a whole pixel (`_mend`).
     this.width = Math.max(1, Math.ceil(this.page.width));

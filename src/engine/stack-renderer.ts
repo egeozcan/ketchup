@@ -59,6 +59,8 @@ export interface StackSource {
   readonly page: { width: number; height: number };
   /** How many of its pixels there are to one of the document's, along a side: 1, or less for a reduced one. */
   readonly scale: number;
+  /** A reduced one is shown in place of the full one for a while: grain is as strong as there, where nothing averages it on its way to the screen, and not as the mean of its pixels would be. */
+  readonly standsIn?: boolean;
   /** A layer's pixels, at least those within `rect`. */
   pixels(layer: PixelLayer, rect: PixelRect): Picture;
   /** What a layer's mask lets through within `rect`, as an image's alpha, or as a number where it is the same all over. */
@@ -424,11 +426,11 @@ class Tile {
 
   /** The only place an adjustment is made. */
   private _adjust(to: Surface, layer: AdjustmentLayer, through: 255 | Picture) {
-    const { adjustment, blendMode, opacity } = layer, { scale } = this._source;
+    const { adjustment, blendMode, opacity } = layer, { scale, standsIn } = this._source;
     const filter = filterOf(adjustment, scale), run = filter ? null : compileAdjustment(adjustment);
     if (filter) return this._filter(to, layer, filter, through);
     if (!run) return;
-    const { x, y, w, h } = this._rect, at = { x, y, w, scale };
+    const { x, y, w, h } = this._rect, at = { x, y, w, scale: standsIn ? 1 : scale };
     inLoops(w * h * workOf(adjustment), () => {
       const below = readPixels(this._picture(to), this._rect);
       if (through === 255 && isWhole(layer)) {

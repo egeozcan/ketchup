@@ -123,6 +123,23 @@ describe('the settings of an adjustment', () => {
     expect(s.types()).toEqual(['stack']);
   });
 
+  it('are the very ones that were shown last as a slider is let go of, so that nothing has to be made again', async () => {
+    const s = await adjusted();
+    s.ctx().setAdjustment(s.id, { ...LIGHTER }, false);
+    const { adjustment } = active(s);
+    s.ctx().setAdjustment(s.id, { ...LIGHTER }, true);
+    expect(active(s).adjustment).toBe(adjustment);
+    expect(s.types()).toEqual(['stack', 'props']);
+  });
+
+  it('are held by a key as by a pointer, for a picture that has to keep up with them', async () => {
+    const s = await adjusted(), isHeld = () => s.c._stackView._host.held();
+    s.ctx().setAdjustment(s.id, LIGHTER, false);
+    expect(isHeld()).toBe(true);
+    s.ctx().setAdjustment(s.id, LIGHTER, true);
+    expect(isHeld()).toBe(false);
+  });
+
   it('are recorded before whatever is done while a slider is held', async () => {
     const s = await adjusted();
     s.ctx().setAdjustment(s.id, LIGHTER, false);

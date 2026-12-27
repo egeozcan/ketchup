@@ -16,7 +16,7 @@ export interface StackViewHost {
   editsSince(id: string, revision: string): PixelRect[] | null;
   /** What is live, as quickly as a preview has to be made, or exactly as it would be committed. */
   live(exact: boolean): LiveContent | null;
-  /** A pointer is down, on the canvas or anywhere else, dragging a slider, say. */
+  /** A pointer is down, on the canvas or anywhere else, dragging a slider, say, or a key holds one. */
   held(): boolean;
   /** What is live is a stroke. */
   stroking(): boolean;
@@ -44,6 +44,8 @@ const FRAME_IN_TIME_MS = 20;
 const FRAME_LATE_MS = 34;
 /** How soon after a pointer that was down it is tried again. */
 const HELD_RETRY_MS = 100;
+/** After so long without a change a slider that is held counts as let go of. */
+const STILL_MS = 150;
 /** How long the reduced picture is kept for another drag. */
 const KEEP_REDUCED_MS = 2000;
 
@@ -223,8 +225,9 @@ class ReducedPicture {
   /** The picture of the lowest `count` items, which aren't changing in this drag. */
   private _below: { count: number; picture: KeptPicture } | null = null;
 
-  constructor(width: number, height: number, scale: number) {
-    this.copies = new ReducedCopies(width, height, scale);
+  /** `standsIn`: it is shown in place of the full one. */
+  constructor(width: number, height: number, scale: number, standsIn: boolean) {
+    this.copies = new ReducedCopies(width, height, scale, standsIn);
     this.picture = this._blank();
     this.cells = new FilterCells(this.copies.page);
   }
@@ -322,7 +325,8 @@ function maskChanges(a: Mask, b: Mask): PixelRect[] {
  * What is out of date is found by comparing the layers with what they were,
  * never reported. Where bringing it up to date takes longer than a frame, a
  * reduced picture made of reduced layers is shown, and the full one follows
- * bit by bit while nothing is held.
+ * bit by bit while nothing is held, or a slider is that rests: what it is set
+ * to is looked at then, and a reduced picture can't show all of that.
  */
 export class StackView {
   private _full: KeptPicture | null = null;
@@ -349,6 +353,8 @@ export class StackView {
   /** The lowest item of the top level that has changed in this drag. */
   private _lowest: number | null = null;
   private _wasHeld = false;
+  /** When something was last set by what is held, a slider or button beside the canvas; null: nothing has been. */
+  private _setAt: number | null = null;
   /** Milliseconds a million pixels in loops took lately. */
   private _pace = MIN_LOOP_PACE;
   /** What the view showed last: device pixels to a document pixel, and which part. */
@@ -394,7 +400,7 @@ export class StackView {
   update(scale: number, visible: PixelRect): PixelRect[] | null {
     this._lookOver();
     this._view = { scale, visible };
-    const held = this._host.held();
+    const held = this._isHeld;
     if (held && !this._wasHeld) {
       this._reduced?.dropBelow();
       this._finer?.dispose();
@@ -419,6 +425,12 @@ export class StackView {
     this._changed = [];
     return changed && changed.map(({ x, y, w, h }) => ({ x: x - reach, y: y - reach, w: w + 2 * reach, h: h + 2 * reach }));
   }
+
+  /** Whether something is held that the picture has to keep up with. */
+  private get _isHeld(): boolean { return this._host.held() && this._restsIn > 0; }
+
+  /** In how many ms a slider that is held will have rested for long enough; never where nothing is set by what is held. */
+  private get _restsIn(): number { return this._setAt === null ? Infinity : this._setAt + STILL_MS - performance.now(); }
 
   /** Whether a filter that looks around sees what is painted. */
   private _isStrokeFiltered(): boolean {
@@ -468,8 +480,8 @@ export class StackView {
     ctx.restore();
   }
 
-  private _newReduced(scale: number): ReducedPicture {
-    const reduced = new ReducedPicture(this._size.width, this._size.height, scale);
+  private _newReduced(scale: number, standsIn = true): ReducedPicture {
+    const reduced = new ReducedPicture(this._size.width, this._size.height, scale, standsIn);
     reduced.copies.live = this._content;
     return reduced;
   }
@@ -562,6 +574,7 @@ export class StackView {
     const live = this._content = this._host.live(false);
     for (const { copies } of this._pictures()) copies.live = live;
 
+    let isSame = true;
     /** The place on the top level of the item a layer is, or is in, or is clipped to. */
     const placeOf = (id: string) => {
       let item = itemOf(layers, id);
@@ -571,6 +584,7 @@ export class StackView {
     /** What of a layer that shows has changed within `rects`; null: anything. `isLook`: how it is laid, not what is on it. */
     const mark = (id: string, rects: readonly PixelRect[] | null, isLook = false) => {
       if (rects?.length === 0) return;
+      isSame = false;
       const at = placeOf(id);
       this._lowest = Math.min(this._lowest ?? Infinity, at);
       this._note(this._grown(id, rects));
@@ -580,6 +594,7 @@ export class StackView {
 
     const order = layers.map(({ id, kind, parent, clipped }) => [id, kind, parent, !!clipped].join(' ')).join('\n');
     if (order !== this._order) {
+      isSame = false;
       this._order = order;
       this._lowest = 0;
       this._note(null);
@@ -654,6 +669,7 @@ export class StackView {
       this._whole = whole;
       for (const item of [before, whole]) if (item) mark(item.id, null);
     }
+    if (!isSame) this._setAt = this._host.held() && !live ? performance.now() : null;
   }
 
   /**
@@ -757,12 +773,12 @@ export class StackView {
     this._frame = 0;
     const full = this._full;
     if (!full) return;
-    if (this._host.held()) {
+    if (this._isHeld) {
       this._lastSlice = 0;
       this._timer = setTimeout(() => {
         this._timer = null;
         this._scheduleSlice();
-      }, HELD_RETRY_MS);
+      }, Math.min(HELD_RETRY_MS, this._restsIn));
       return;
     }
     this._lookOver();
@@ -935,16 +951,16 @@ export class StackView {
         let scale = 0.5;
         while (scale / 2 >= Math.max(width / w, height / h)) scale /= 2;
         if (layers) {
-          const reduced = this._newReduced(scale);
+          const reduced = this._newReduced(scale, false);
           this._makeReduced(reduced, page, null, layers);
           this._drawScaled(ctx, reduced.picture);
           reduced.dispose();
         } else {
           let reduced = this._reduced;
-          if (!reduced || this._cost(page, reduced.scale, reduced.cells) > 1) {
+          if (!reduced || this._isGrainy || this._cost(page, reduced.scale, reduced.cells) > 1) {
             if (this._small?.scale !== scale) {
               this._small?.dispose();
-              this._small = this._newReduced(scale);
+              this._small = this._newReduced(scale, false);
             }
             reduced = this._small;
             this._smallUsed = true;
@@ -957,6 +973,11 @@ export class StackView {
     } finally {
       ctx.restore();
     }
+  }
+
+  /** Whether there is noise in the picture, of which one that stands in for the full one has more than a small one. */
+  private get _isGrainy(): boolean {
+    return this._host.layers().some(layer => layer.kind === 'adjustment' && layer.visible && layer.adjustment.type === 'noise');
   }
 
   /** Lets go of all it keeps; it is made anew when it is drawn again. */
@@ -972,7 +993,7 @@ export class StackView {
     this._seen.clear();
     this._live.clear();
     this._content = null;
-    this._lowest = null;
+    this._lowest = this._setAt = null;
     this._lastSlice = 0;
     if (this._frame) cancelAnimationFrame(this._frame);
     if (this._timer !== null) clearTimeout(this._timer);

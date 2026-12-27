@@ -16,7 +16,7 @@ export interface Adjustment {
 }
 
 export type Settings = Adjustment['settings'];
-/** Which pixels some bytes are: of rows of `w`, the first at (x, y) of a picture that is the page at `scale`. */
+/** Which pixels some bytes are: of rows of `w`, the first at (x, y) of a picture that is the page at `scale`, or at 1 one that is to look like the page itself (`StackSource.standsIn`). */
 export interface PixelsAt { x: number; y: number; w: number; scale: number }
 /** Changes the colours of straight RGBA in place, and leaves its alpha alone. */
 export type Run = (rgba: Uint8ClampedArray, at: PixelsAt) => void;

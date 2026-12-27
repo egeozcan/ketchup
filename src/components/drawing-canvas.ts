@@ -870,7 +870,8 @@ export class DrawingCanvas extends LitElement {
     revision: id => this.getLayerRevision(id),
     editsSince: (id, revision) => this.getEditsSince(id, revision),
     live: exact => this._liveContent(exact),
-    held: () => this.isHeld,
+    // (A slider can also be held by a key.)
+    held: () => this.isHeld || (this._openStep !== null && !this._openWork),
     stroking: () => this._apart !== null || (this._drawing && this._engine.getStrokePreview() !== null),
     changed: () => this.scheduleComposite(false),
     onWhole: () => { this.dispatchEvent(new Event('picture-whole')); },
