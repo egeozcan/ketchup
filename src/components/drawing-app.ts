@@ -52,7 +52,7 @@ import { downloadFile } from '../utils/download.js';
 import { EXPORT_FORMATS, exportFileBaseName, formatFileSize } from '../utils/export-image.js';
 import { Slices, type SliceOptions } from '../utils/slices.js';
 import { freeName, freeProjectName } from '../utils/free-name.js';
-import { ADJUSTMENTS, isFilter, sameAdjustment, type Adjustment } from '../engine/adjustments.js';
+import { ADJUSTMENTS, isFilter, resizedAdjustment, sameAdjustment, type Adjustment } from '../engine/adjustments.js';
 import { descendants, imagePlace, isShown, paintPlace, repairStack, stackTree, whiteAround, type Place } from '../engine/layer-tree.js';
 import { planLayerPatches } from '../utils/layer-patches.js';
 import { hashImageData } from '../utils/image-diff.js';
@@ -3444,7 +3444,7 @@ export class DrawingApp extends LitElement {
         ? this._transformDocument(t)
         : 'The image changed since this was opened. Close it and open it again.';
     if (command === 'resize-image') {
-      this._resizeImageDialog?.show(info, scale => apply({ type: 'scale', ...scale }));
+      this._resizeImageDialog?.show(info, scale => apply({ type: 'scale', ...scale }), layers);
       return;
     }
     const thumbnail = this._documentThumbnail();
@@ -3503,18 +3503,24 @@ export class DrawingApp extends LitElement {
     this._applyDocumentDimensions(width, height, this._linesAfter(t, beforeWidth, beforeHeight));
     if (this._lastSymmetryMode) this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, t);
     const canvases = new Map(layers.map(({ id }, i) => [id, after[i].canvas]));
-    // Groups and adjustments change by their masks alone.
-    const masked = this._state.layers.filter(layer => !isPixelLayer(layer) && layer.mask);
-    const withNewMask = <L extends Layer | LayerSnapshot>(layer: L): L => (layer.mask ? { ...layer, mask: masks.get(layer.id)! } : layer);
+    const by = t.type === 'scale' ? Math.sqrt((width * height) / (beforeWidth * beforeHeight)) : 1;
+    /** With all of it but its pixels as it is on the new page. */
+    const changed = <L extends Layer | LayerSnapshot>(layer: L): L => {
+      const next = layer.mask ? { ...layer, mask: masks.get(layer.id)! } : layer, was = layer.kind === 'adjustment' ? layer.adjustment : null;
+      const adjustment = was && resizedAdjustment(was, by).adjustment;
+      return adjustment === was ? next : { ...next, adjustment } as L;
+    };
+    // Groups change by their masks alone, adjustments by those and by what is a length on the page.
+    const others = this._state.layers.filter(layer => !isPixelLayer(layer) && changed(layer) !== layer);
     this._state = {
       ...this._state,
-      layers: this._state.layers.map(layer => withNewMask(isPixelLayer(layer) ? { ...layer, canvas: canvases.get(layer.id)! } : layer)),
+      layers: this._state.layers.map(layer => changed(isPixelLayer(layer) ? { ...layer, canvas: canvases.get(layer.id)! } : layer)),
     };
     this.canvas.pushLayerOperation({
       type: 'crop',
-      beforeLayers: [...beforeLayers, ...masked.map(layer => snapshotLayer(layer))],
+      beforeLayers: [...beforeLayers, ...others.map(layer => snapshotLayer(layer))],
       afterLayers: [
-        ...beforeLayers.map((l, i) => withNewMask({ ...l, imageData: after[i].imageData })), ...masked.map(layer => withNewMask(snapshotLayer(layer))),
+        ...beforeLayers.map((l, i) => changed({ ...l, imageData: after[i].imageData })), ...others.map(layer => changed(snapshotLayer(layer))),
       ],
       beforeWidth,
       beforeHeight,

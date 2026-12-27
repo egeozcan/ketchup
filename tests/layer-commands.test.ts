@@ -668,6 +668,33 @@ describe('the whole image, with groups', () => {
     expect(drawing(next)).toEqual(before);
   });
 
+  it('has its filters grow and shrink along, as far as they can', async () => {
+    const wide = { adjustment: { type: 'blur', settings: { radius: 60, keepOutline: true } }, mask: newLayerMask(W, H, null, false) } as Partial<Layer>;
+    const s = await stackEditor('a+blur g[b cells] adj blur2', { active: 'a', change: { blur2: wide } });
+    const lengths = () => s.app._state.layers.flatMap((l: Layer) => (l.kind === 'adjustment' ? [l.adjustment.settings.radius ?? l.adjustment.settings.size ?? null] : []));
+    expect(lengths()).toEqual([4, 6, null, 60]);
+    const before = drawing(s);
+    // By the area: twice as wide and half as high, or a turn, is as large as before.
+    s.app._transformDocument({ type: 'scale', width: 2 * W, height: H / 2, smooth: false });
+    expect(lengths()).toEqual([4, 6, null, 60]);
+    s.canvas.undo();
+    s.app._transformDocument({ type: 'rotate', clockwise: true });
+    expect(lengths()).toEqual([4, 6, null, 60]);
+    s.canvas.undo();
+    s.app._transformDocument({ type: 'scale', width: 2 * W, height: 2 * H, smooth: true });
+    expect(lengths()).toEqual([8, 12, null, 100]);
+    const after = drawing(s);
+    s.canvas.undo();
+    expect(drawing(s)).toEqual(before);
+    s.canvas.redo();
+    expect(drawing(s)).toEqual(after);
+    await s.save();
+    const next = await s.reload();
+    expect(drawing(next)).toEqual(after);
+    next.canvas.undo();
+    expect(drawing(next)).toEqual(before);
+  });
+
   it('gets the white on its lowest layer with pixels, and is told if that doesn\'t show', async () => {
     const s = await stackEditor('g[a b] c', { change: { g: { visible: false } } });
     const show = vi.fn();

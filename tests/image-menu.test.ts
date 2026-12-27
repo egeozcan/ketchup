@@ -11,7 +11,7 @@ import type { NewProjectDialog } from '../src/components/new-project-dialog.ts';
 import { drawingContext, type DrawingContextValue } from '../src/contexts/drawing-context.ts';
 import { screenSize } from '../src/components/document-presets.ts';
 import { freeProjectName } from '../src/utils/free-name.ts';
-import { makeAppCanvasStub, makeCanvas, makeState, polyfillModalDialogs } from './helpers.ts';
+import { makeAdjustment, makeAppCanvasStub, makeCanvas, makeState, polyfillModalDialogs } from './helpers.ts';
 
 beforeAll(async () => {
   polyfillModalDialogs();
@@ -243,6 +243,19 @@ describe('Resize image dialog', () => {
     expect(d.text('.result')).not.toContain('slow');
     await d.type('#width', '12000');
     expect(d.text('.result')).toContain('Very large images can be slow to draw on and save.');
+  });
+
+  it('says which filters can\'t grow or shrink along, and where they end', async () => {
+    const blur = (id: string, name: string, radius: number) => makeAdjustment(id, { type: 'blur', settings: { radius, keepOutline: false } }, { name });
+    const layers = [blur('a', 'Blur', 60), blur('b', 'Soft', 70), blur('c', 'Blur 3', 40), makeAdjustment('d', { type: 'pixelate', settings: { size: 3, keepOutline: false } }, { name: 'Pixelate' })];
+    const d = await dialogOf<ResizeImageDialog>('resize-image-dialog', el => el.show({ width: 800, height: 600, layers: 1 }, vi.fn(() => null), layers));
+    expect(d.text('.result')).toBe('800 \u00d7 600, the same as now');
+    d.chip('200%').click();
+    await d.el.updateComplete;
+    expect(d.text('.result')).toMatch(/“Blur” and “Soft” can't grow along: their radius ends at 100 px\.$/);
+    d.chip('50%').click();
+    await d.el.updateComplete;
+    expect(d.text('.result')).toMatch(/“Pixelate” can't shrink along: its size ends at 2 px\.$/);
   });
 
   it('says what is wrong as it is typed, and applies nothing until it is right', async () => {
