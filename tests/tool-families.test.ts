@@ -78,6 +78,20 @@ describe('the families of tools', () => {
     expect(shared().innerHTML).not.toBe(icon);
   });
 
+  it('are in one group of the phone’s bar, whose button shows the tool that a tap on it gives', async () => {
+    const { root, set, ctx } = await show(new AppToolbar(), { activeTool: 'pencil' }, { isMobile: true });
+    const first = root.querySelector<HTMLButtonElement>('button[aria-controls=mobile-tool-popover][aria-label=Pencil]')!, icon = first.innerHTML;
+    const all = [...root.querySelectorAll<HTMLButtonElement>('button[aria-controls=mobile-tool-popover]')];
+    await set({ activeTool: 'liquify' });
+    const liquify = first.innerHTML;
+    expect(liquify).not.toBe(icon);
+    await set({ activeTool: 'gradient' });
+    expect(all.map(b => b.getAttribute('aria-label'))).toEqual(['Select', 'Liquify', 'Shapes', 'Gradient']);
+    expect([first.innerHTML, first.title, first.classList.contains('active')]).toEqual([liquify, 'Liquify', false]);
+    first.click();
+    expect(ctx.setTool).toHaveBeenLastCalledWith('liquify');
+  });
+
   it('are chosen between in the bar, by pointer and arrow keys', async () => {
     const { root, ctx, set } = await show(new ToolSettings(), { activeTool: 'smudge' });
     const group = root.querySelector('[role=radiogroup]')!, radios = () => [...group.querySelectorAll<HTMLButtonElement>('[role=radio]')];

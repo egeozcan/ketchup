@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { GRADIENT_KINDS, layGradient } from '../src/engine/gradient.ts';
 import { gradientOf } from '../src/tools/gradient-tool.ts';
 import { DEFAULT_GRADIENT, GRADIENTS } from '../src/utils/gradients.ts';
+import { FocusOrigin, isForFocused } from '../src/utils/focus-origin.ts';
 import { placed, toDocument, toView } from '../src/utils/view.ts';
 import { gradientEditor, off, WAY, type GradientEditor } from './gradient-editor.ts';
 import { differ, installLiquify, machine, paint, type Point } from './liquify-editor.ts';
@@ -459,6 +460,27 @@ describe('a gradient by keyboard', () => {
     key('keydown', 'ArrowRight');
     key('keyup', 'ArrowRight');
     expect(s.line()).toEqual([20, 14, 97, 80]);
+  });
+
+  it('is kept by Enter on one of its ends too, which has no use for that itself, and is on a button that has', async () => {
+    const s = await gradientEditor(), button = document.body.appendChild(document.createElement('button'));
+    const origin = new FocusOrigin(document.body, () => true, () => {});
+    Object.assign(button.dataset, { end: 'to', name: 'End' });
+    origin.listen();
+    button.focus();
+    s.lay();
+    for (const isEnd of [false, true]) {
+      const e = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+      button.dispatchEvent(e);
+      expect(isForFocused(e)).toBe(true);
+      Object.defineProperty(e, 'currentTarget', { value: button });
+      if (isEnd) s.c._onEndKey(e);
+      s.app._onKeyDown(e);
+      s.hear();
+      expect([s.open()[0], s.steps()]).toEqual(isEnd ? [false, 1] : [true, 0]);
+    }
+    origin.unlisten();
+    button.remove();
   });
 
   it('has no size for the brackets to change, nor hardness', async () => {

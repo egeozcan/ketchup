@@ -925,8 +925,8 @@ export class AppToolbar extends LitElement {
 
       <!-- Tool groups: show one representative button per group -->
       ${groupTools().map((group, i) => {
-        const activeToolInGroup = group.find(t => t === activeTool);
-        const displayTool = activeToolInGroup ?? group[0];
+        // The one that a tap gives, which is the active one in its group.
+        const displayTool = this._lastToolPerGroup.get(i) ?? group[0];
         const isActiveGroup = group.includes(activeTool);
         const isShapeGroup = isShapeTool(group[0]);
         const mirrored = isActiveGroup && symmetryInUse(this.ctx);

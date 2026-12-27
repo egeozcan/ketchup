@@ -10,6 +10,9 @@ const forFocused = new WeakSet<Event>();
  */
 export const isForFocused = (e: Event): boolean => forFocused.has(e);
 
+/** The control has no use for the key, which then goes where it would without the focus there. */
+export const passOn = (e: Event) => { forFocused.delete(e); };
+
 /** What has keys of its own. (A panel that was given the focus as it opened hasn't.) */
 const CONTROLS = 'button, input, select, summary, a[href], [role=button], [role=slider], [role=tab], [role=option]';
 

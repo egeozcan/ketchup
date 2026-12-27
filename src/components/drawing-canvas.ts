@@ -76,7 +76,7 @@ import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, intersec
 import { historyByteBudget, historyCost, historyThatFits } from '../utils/history-size.js';
 import { hexOf, oppositeGrey } from '../utils/colour.js';
 import { GRADIENTS, changedStop, gradientPaint, hexOfStop, sameStops, uses } from '../utils/gradients.js';
-import { isForFocused } from '../utils/focus-origin.js';
+import { isForFocused, passOn } from '../utils/focus-origin.js';
 import { heardOfFollowing, heardOfSnapping } from '../utils/gesture-settings.js';
 import { isUnseenStep } from '../utils/unseen-step.js';
 import { focusEditor } from '../utils/focus-editor.js';
@@ -4588,6 +4588,8 @@ export class DrawingCanvas extends LitElement {
 
   /** The arrow keys move the end whose button has the focus, for as long as one is held as one change. */
   private _onEndKey = (e: KeyboardEvent) => {
+    // Pressing one does nothing, so Enter keeps the gradient, as Done says it does.
+    if (e.key === 'Enter') passOn(e);
     const work = this._gradient, by = nudgeForKey(e, this._view), { end } = (e.currentTarget as HTMLElement).dataset as { end: 'from' | 'to' };
     if (!work?.shown || !by) return;
     e.preventDefault();
