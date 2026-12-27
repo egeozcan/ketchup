@@ -9687,6 +9687,7 @@ export class DrawingCanvas extends LitElement {
         @pointerleave=${(e: PointerEvent) => { this._onPointerLeave(e); this._pointersChanged(); }}
         @pointercancel=${(e: PointerEvent) => { this._onPointerCancel(e); this._pointersChanged(); }}
         @contextmenu=${this._onContextMenu}
+        @dragstart=${(e: Event) => e.preventDefault()}
       ></canvas>
       ${this._showsGuides ? html`<canvas id="guides"></canvas>` : nothing}
       ${this._shownSelection ? html`<canvas id="ants"></canvas>` : nothing}

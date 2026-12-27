@@ -327,6 +327,18 @@ export class DrawingApp extends LitElement {
       width: 100%;
       height: 100%;
       min-height: 0;
+      /* A stroke begun a little beside the canvas would select the text of bar
+         and rail, and from then on each press on the canvas drag that about. */
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    /* What is there to be read can still be copied. */
+    .read-only,
+    .notices span,
+    .app > :is(confirm-dialog, new-project-dialog, resize-image-dialog, resize-canvas-dialog, export-dialog, save-file-dialog, open-file-dialog, storage-dialog, time-lapse-dialog) {
+      user-select: text;
+      -webkit-user-select: text;
     }
 
     .main-area {
