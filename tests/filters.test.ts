@@ -610,6 +610,6 @@ it('a group with a filter in it isn’t shown moved as one image, as grain lies 
 it('nothing shows of a filter whose layer is hidden, or the base of that, and people are told which', () => {
   const why = (hidden: string, id = 'f') => whatHidesLayer(stack('a+b+f g[c+f2]', { [hidden]: { visible: false } }), id);
   expect([why('f'), why('b'), why('a'), why('c'), why('g', 'f2')]).toEqual([
-    'This filter is hidden', 'This filter works on "b", which is hidden', '"b" is clipped to "a", which is hidden', null, 'This filter is in "g", which is hidden',
+    'This filter is hidden', 'This filter works on “b”, which is hidden', '“b” is clipped to “a”, which is hidden', null, 'This filter is in “g”, which is hidden',
   ]);
 });

@@ -20,11 +20,11 @@ export function whatHidesLayer(layers: readonly Layer[], id: string): string | n
   const what = item.layer.kind === 'group' ? 'group' : isFilter(item.layer) ? 'filter' : 'layer';
   if (!item.layer.visible) return `This ${what} is hidden`;
   for (let at: StackItem | null = item; at; at = at.parent) {
-    if (at !== item && !at.layer.visible) return `This ${what} is in "${at.layer.name}", which is hidden`;
+    if (at !== item && !at.layer.visible) return `This ${what} is in ${quoted(at.layer.name)}, which is hidden`;
     // (A filter may be for one that is clipped itself.)
     for (let over = at; over.base; over = over.base) {
       if (over.base.layer.visible) continue;
-      return `${over === item ? `This ${what}` : `"${over.layer.name}"`} ${isFilter(over.layer) ? 'works on' : 'is clipped to'} "${over.base.layer.name}", which is hidden`;
+      return `${over === item ? `This ${what}` : quoted(over.layer.name)} ${isFilter(over.layer) ? 'works on' : 'is clipped to'} ${quoted(over.base.layer.name)}, which is hidden`;
     }
   }
   return null;
@@ -124,11 +124,11 @@ function sievesOver(layers: readonly Layer[], layer: PixelLayer, patches: readon
   for (let at = itemOf(layers, layer.id) ?? null; at; at = at.parent) {
     const { mask, name } = at.layer, { base, parent } = at;
     if (mask?.enabled) {
-      sieves.push({ says: at.layer === layer ? `The mask hides ${paint}` : `The mask of "${name}" hides ${paint}`, read: byMask(mask.mask) });
+      sieves.push({ says: at.layer === layer ? `The mask hides ${paint}` : `The mask of ${quoted(name)} hides ${paint}`, read: byMask(mask.mask) });
     }
     throughFilters(item => item.base === at);
     if (base) {
-      const says = `"${name}" is clipped to "${base.layer.name}", which has nothing here`;
+      const says = `${quoted(name)} is clipped to ${quoted(base.layer.name)}, which has nothing here`;
       const pixels = isPixelLayer(base.layer) ? layerPixels(base.layer.canvas.getContext('2d')!)
         : flattenedPixels(insideOf(layers, base.layer.id), page.width, page.height);
       sieves.push({ says, read: part => alphaOf(pixels, part) });

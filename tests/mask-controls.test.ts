@@ -257,8 +257,8 @@ describe('the canvas\'s chip', () => {
   it('shows whatever the tool, cuts a long name short, and takes two lines on a phone for two buttons', () => {
     const name = 'A layer with a name nobody can remember';
     expect(chip(stateOf('a', 'a', { a: { mask: mask(), name } }, { editMask: true, activeTool: 'hand' }))).toEqual({
-      shown: true, long: false, says: 'Mask of "A layer with a name nob…"' });
-    expect(chip(stateOf('a', 'a', { a: { mask: mask({ enabled: false }) } }, { editMask: true }))).toEqual({ shown: true, long: true, says: 'Mask of "a" is off' });
+      shown: true, long: false, says: 'Mask of “A layer with a name nob…”' });
+    expect(chip(stateOf('a', 'a', { a: { mask: mask({ enabled: false }) } }, { editMask: true }))).toEqual({ shown: true, long: true, says: 'Mask of “a” is off' });
     expect(chip(stateOf('a', 'a', { a: { mask: mask() } }))).toEqual({ shown: false, long: false, says: undefined });
   });
 });

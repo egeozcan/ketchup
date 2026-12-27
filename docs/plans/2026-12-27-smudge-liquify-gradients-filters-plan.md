@@ -441,6 +441,8 @@ What the walk itself found, settled with it:
 - **A phone on its side** got the desktop's layout from 768 px on, with a rail that showed five of its tools and a bar of three rows, so that at 844×390 a third of the drawing was in view. By touch with a side of at most 500 px it is the phone's layout now, as upright.
 - In the phone's sheets what a tool is about comes first, and *Symmetry* and the guides last; the smaller tools of a group have their names under them; a crop's *Apply* and *Cancel* are there only while there is a crop; *More* has its commands in pairs.
 - The navigator laid a red veil over a drawing that was all in view, which looked like a fault. The frame alone says the same.
+- On a mask the bar took a second row for the pencil and the shapes in windows up to 1600 px, where the project's name was long or, for the shapes, whatever it was. There that name is cut short sooner, and in narrower ones a folder takes its place.
+- What the canvas's chip says of a layer had its name in straight quotes, where all else has “these”.
 
 What the random sessions found, all of it but the first two in the live build too:
 

@@ -623,7 +623,7 @@ describe('what takes pixels, with a group active', () => {
   it('is as with a hidden layer where its group is hidden', async () => {
     const s = await stackEditor('a g[b]', { active: 'b', tool: 'pencil', change: { g: { visible: false } } });
     s.drag(20, 20, 10, 10);
-    expect([s.message(), s.steps()]).toEqual(['This layer is in "g", which is hidden', 0]);
+    expect([s.message(), s.steps()]).toEqual(['This layer is in “g”, which is hidden', 0]);
   });
 });
 

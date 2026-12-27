@@ -3642,13 +3642,13 @@ export class DrawingCanvas extends LitElement {
     if (!edited) return null;
     const { layer, mask, taken } = edited, off = !mask.enabled, name = inShort(layer.name);
     // First of all why the drawing isn't there.
-    if (state.maskAlone && taken) return { alone: true, text: this._shownSelection ? 'Mask alone \u00b7 Selection' : `Only the mask of "${name}"`, off: false, back: null };
+    if (state.maskAlone && taken) return { alone: true, text: this._shownSelection ? 'Mask alone \u00b7 Selection' : `Only the mask of \u201c${name}\u201d`, off: false, back: null };
     return {
       off,
       text: this._shownSelection ? `${off ? 'Mask is off' : 'Mask'} \u00b7 Selection`
-        : off ? `Mask of "${name}" is off`
+        : off ? `Mask of \u201c${name}\u201d is off`
         : layer.kind === 'group' && !taken ? `${name}: paint goes on its mask`
-        : `Mask of "${name}"`,
+        : `Mask of \u201c${name}\u201d`,
       // An adjustment has nothing else to edit, and of a group it is edited all the same.
       back: layer.kind === 'adjustment' || !taken ? null : layer.kind === 'group' ? 'Whole group' : 'Edit layer',
     };

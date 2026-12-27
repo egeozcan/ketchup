@@ -112,7 +112,7 @@ describe('paint under a filter that spreads it', () => {
   it('is what the last thing on its way outwards that lets none through is said to do', () => {
     const none = { mask: { ...newLayerMask(W, H, null, true) } };
     expect(said([filled('a', null, none), blur(100)], 'a', DOT)).toBe('The mask hides what you painted here');
-    expect(said([filled('a', null, { parent: 'g' }), makeGroup('g', { ...none, name: 'g' }), blur(100)], 'a', DOT)).toBe('The mask of "g" hides what you painted here');
+    expect(said([filled('a', null, { parent: 'g' }), makeGroup('g', { ...none, name: 'g' }), blur(100)], 'a', DOT)).toBe('The mask of “g” hides what you painted here');
     expect(said([filled('a', null, { parent: 'g' }), makeGroup('g', { name: 'g' }), blur(100)], 'a', DOT)).toBe(FAINT);
     expect(said([filled('a', null, { parent: 'g' }), makeGroup('g', { name: 'g' }), blur(100, { clipped: false })], 'a', DOT)).toBe(FAINT);
     // What is for its base alone has nothing to do with it.
