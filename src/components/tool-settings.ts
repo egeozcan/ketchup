@@ -35,7 +35,7 @@ import { focusEditor, keyIsForEditorOf, leaveByEnter } from '../utils/focus-edit
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import { moveInMenu } from '../utils/menu-keys.js';
 import { openPalette } from '../utils/palettes.js';
-import { roomBelow } from '../utils/room-below.js';
+import { roomBelow, visiblePart } from '../utils/room-below.js';
 import { hasColour } from './color-picker.js';
 import type { ColourUse } from './colour-pick.js';
 import './colour-swatches.js';
@@ -2004,7 +2004,7 @@ export class ToolSettings extends LitElement {
     this._fitPanels();
   }
 
-  /** Keeps what the bar has open where it can be seen: its last item sits near the window's right edge, and a host may cut off what stands out of the editor. */
+  /** Keeps what the bar has open where it can be seen: its last item sits near the right edge, and a host may cut off what stands out of the editor. */
   private _fitPanels = () => {
     if (!this._ctx.value) return;
     this._layPicker();
@@ -2015,12 +2015,14 @@ export class ToolSettings extends LitElement {
     if (brushes) brushes.style.maxHeight = `min(30rem, ${height(brushes)})`;
     const panel = this._openPanelWrap()?.querySelector<HTMLElement>('.settings-panel');
     if (!panel) return;
+    const seen = visiblePart(panel);
     panel.style.left = '';
+    panel.style.maxWidth = `${seen.right - seen.left - 2 * margin}px`;
     const rect = panel.getBoundingClientRect();
-    const overflow = rect.right - (window.innerWidth - margin);
+    const overflow = rect.right - (seen.right - margin);
     if (overflow > 0) {
-      // Shift left, but never past the window's left edge.
-      panel.style.left = `${-Math.min(overflow, Math.max(0, rect.left - margin))}px`;
+      // Shift left, but never past the left edge of what can be seen.
+      panel.style.left = `${-Math.min(overflow, Math.max(0, rect.left - seen.left - margin))}px`;
     }
     panel.style.maxHeight = height(panel);
   };
@@ -2036,11 +2038,19 @@ export class ToolSettings extends LitElement {
     if (picker === this._laid.picker && width === this._laid.width) return;
     this._laid = { picker, width };
     if (!picker) return;
-    const { isMobile } = this.ctx, sheet = this.parentElement;
-    // The sheet goes up from the toolbar to a bit below the editor's top.
-    const height = isMobile ? Math.min(window.innerHeight, (sheet?.offsetParent as HTMLElement | null)?.clientHeight ?? Infinity) - 72 : roomBelow(picker.parentElement!);
-    const isWide = !isMobile || (sheet?.clientWidth ?? 0) >= PICKER_BESIDE;
-    picker.toggleAttribute('wide', isWide && height < (window.matchMedia?.('(pointer: coarse)').matches ? PICKER_HEIGHT_TOUCH : PICKER_HEIGHT));
+    let below: number, beside: number;
+    if (this.ctx.isMobile) {
+      // The sheet goes up from the toolbar to a bit below the editor's top.
+      const sheet = this.parentElement;
+      below = Math.min(window.innerHeight, (sheet?.offsetParent as HTMLElement | null)?.clientHeight ?? Infinity) - 72;
+      beside = sheet?.clientWidth ?? 0;
+    } else {
+      // A panel has an edge around the picker, and stays clear of what would cut it off.
+      const panel = picker.parentElement!, { left, right, bottom } = visiblePart(panel);
+      below = bottom - panel.getBoundingClientRect().top;
+      beside = right - left - 48;
+    }
+    picker.toggleAttribute('wide', beside >= PICKER_BESIDE && below < (window.matchMedia?.('(pointer: coarse)').matches ? PICKER_HEIGHT_TOUCH : PICKER_HEIGHT));
   }
 
   /** The picker that was last told, and in what width of the window. */
@@ -2236,7 +2246,8 @@ export class ToolSettings extends LitElement {
           <span class="chevron">&#9660;</span>
         </button>
         ${open ? html`
-          <div id="color-panel" class="settings-panel color-panel" role="dialog" tabindex="-1" aria-label="Colour">${this._renderPicker()}</div>
+          <div id="color-panel" class="settings-panel color-panel" role="dialog" tabindex="-1" aria-label="Colour"
+            @keydown=${(e: KeyboardEvent) => this.shadowRoot!.querySelector('color-picker')?.takeUndo(e)}>${this._renderPicker()}</div>
         ` : nothing}
       </div>
     `;

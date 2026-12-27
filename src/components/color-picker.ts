@@ -584,7 +584,12 @@ export class ColorPicker extends LitElement {
 
   constructor() {
     super();
-    this.addEventListener('keydown', e => this.renderRoot.querySelector('palette-view')?.takeUndo(e));
+    this.addEventListener('keydown', e => this.takeUndo(e));
+  }
+
+  /** Ctrl/Cmd+Z in it, or on what is around it in its panel, where a press beside its controls leaves the focus. */
+  takeUndo(e: KeyboardEvent) {
+    this.renderRoot.querySelector('palette-view')?.takeUndo(e);
   }
 
   override connectedCallback() {

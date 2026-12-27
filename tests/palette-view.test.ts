@@ -411,6 +411,11 @@ describe('by keyboard', () => {
       await p.key('z', undo);
       expect([p.hexes(), p.looks()]).toEqual([[RED, GREEN, BLUE], drawn]);
     }
+    // A press beside its controls leaves the focus on the panel around the picker.
+    await remove(0);
+    p.picker()!.closest<HTMLElement>('.settings-panel')!.focus();
+    expect((await p.key('z', undo)).defaultPrevented).toBe(true);
+    expect([p.hexes(), p.looks()]).toEqual([[RED, GREEN, BLUE], drawn]);
     await remove(0);
     inPicker('input[type=text]').focus();
     expect((await p.key('z', undo)).defaultPrevented).toBe(false);
