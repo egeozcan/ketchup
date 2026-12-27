@@ -5725,8 +5725,11 @@ export class DrawingCanvas extends LitElement {
         this._endPinch();
       }
       // A primary pointer means no other of its kind is down: any still
-      // listed lost its release (lifted off the canvas, say).
+      // listed lost its release (lifted off the canvas, say). What it drew or
+      // moved ends where it was, as a step of its own, or that could never be
+      // undone, or would be gone.
       if (e.isPrimary) {
+        if ([...this._pointers.values()].some(({ type }) => type === e.pointerType)) this.finishStroke();
         for (const [id, p] of this._pointers) {
           if (id !== e.pointerId && p.type === e.pointerType) this._pointers.delete(id);
         }
