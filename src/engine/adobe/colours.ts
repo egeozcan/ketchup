@@ -1,5 +1,7 @@
 // Colours that Adobe's files have by other numbers than sRGB's, as sRGB's.
 
+import { rgbOfHsv } from '../../utils/colour.js';
+
 export type Rgb = [number, number, number];
 
 /** From light to sRGB's number, 0 to 1. */
@@ -40,4 +42,27 @@ export function fromInks(c: number, m: number, y: number, k: number): Rgb {
     + y * (0.03296041114873217 * y + 115.60384449646641 * k - 193.58209356861505)
     + k * (-22.33816807309886 * k - 180.12613974708367);
   return [r / 255, g / 255, b / 255];
+}
+
+/** Of 16 bits. Photoshop writes 257 times a byte, others 256 times; each comes back. */
+const byteOf = (n: number): number => (n % 256 ? Math.round(n / 257) : n / 256);
+const signed = (n: number): number => (n > 32767 ? n - 65536 : n);
+
+/**
+ * A colour as swatches and the stops of gradients have it, by the number of a
+ * space and four of 16 bits, 0 to 1; null for a space that can't be read.
+ * `isOwn`: they are the numbers of RGB, or of a grey, and not converted.
+ */
+export function colourOf16(space: number, [w, x, y, z]: readonly number[]): { rgb: Rgb; isOwn: boolean } | null {
+  const own = (bytes: readonly number[]) => ({ rgb: bytes.map(v => v / 255) as Rgb, isOwn: true });
+  switch (space) {
+    case 0: return own([w, x, y].map(byteOf));
+    case 1: return own(rgbOfHsv({ h: w / 65535 * 360, s: x / 65535, v: y / 65535 }));
+    // The highest number is no ink.
+    case 2: return { rgb: fromInks(1 - w / 65535, 1 - x / 65535, 1 - y / 65535, 1 - z / 65535), isOwn: false };
+    case 7: return { rgb: fromLab(w / 100, signed(x) / 100, signed(y) / 100), isOwn: false };
+    // Of black ink, in hundredths of a per cent.
+    case 8: return { rgb: Array(3).fill(1 - w / 10000) as Rgb, isOwn: true };
+    default: return null;
+  }
 }

@@ -2,12 +2,12 @@
 // Inkscape have too, Adobe's .ase and Photoshop's .aco. To be loaded only by
 // `loadPart`, so nothing outside may import more than types from here.
 
-import { fromInks, fromLab } from '../engine/adobe/colours.js';
+import { colourOf16, fromInks, fromLab } from '../engine/adobe/colours.js';
 import { AdobeParseError } from '../engine/adobe/errors.js';
 import { ByteReader } from '../engine/adobe/reader.js';
 import { ByteWriter } from '../engine/adobe/writer.js';
 import type { Palette, PaletteColour } from '../storage/types.js';
-import { hexOf, parseHex, rgbOf, rgbOfHsv, type Rgb } from '../utils/colour.js';
+import { hexOf, parseHex, rgbOf, type Rgb } from '../utils/colour.js';
 import { MAX_COLOURS, cleanName } from '../utils/palettes.js';
 import { DAMAGED, FileProblem, quoted } from './file-problem.js';
 
@@ -245,9 +245,6 @@ function readAcoColours(reader: ByteReader, version: number): { colours: AcoColo
   return { colours, isWhole: colours.length === count };
 }
 
-/** Of 16 bits. Photoshop writes 257 times a byte, others 256 times; each comes back. */
-const byteOf = (n: number): number => (n % 256 ? Math.round(n / 257) : n / 256);
-
 /** It has all colours without names first, for older programs, and then once more with them. */
 function readAco(reader: ByteReader, found: Found) {
   if (reader.remaining < 4) throw new FileProblem(NO_PALETTE);
@@ -263,16 +260,10 @@ function readAco(reader: ByteReader, found: Found) {
     if (named.colours.length >= colours.length) ({ colours } = named);
     else colours = colours.map((colour, i) => ({ ...colour, name: named.colours[i]?.name ?? '' }));
   }
-  for (const { space, numbers: [w, x, y, z], name } of colours) {
-    if (space === 0) found.add([byteOf(w), byteOf(x), byteOf(y)], name);
-    else if (space === 1) found.add(rgbOfHsv({ h: w / 65535 * 360, s: x / 65535, v: y / 65535 }), name);
-    // The highest number is no ink.
-    else if (space === 2) found.addConverted(fromInks(1 - w / 65535, 1 - x / 65535, 1 - y / 65535, 1 - z / 65535), name);
-    else if (space === 7) found.addConverted(fromLab(w / 100, signed(x) / 100, signed(y) / 100), name);
-    // Of black ink, in hundredths of a per cent.
-    else if (space === 8) found.add(Array(3).fill(levelOf(1 - w / 10000)) as unknown as Rgb, name);
-    else found.unread++;
+  for (const { space, numbers, name } of colours) {
+    const colour = colourOf16(space, numbers);
+    if (!colour) found.unread++;
+    else if (colour.isOwn) found.add(colour.rgb.map(levelOf) as unknown as Rgb, name);
+    else found.addConverted(colour.rgb, name);
   }
 }
-
-const signed = (n: number): number => (n > 32767 ? n - 65536 : n);
