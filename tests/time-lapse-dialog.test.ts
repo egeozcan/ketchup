@@ -534,6 +534,13 @@ describe('Make video', () => {
   };
   beforeEach(() => { vi.stubGlobal('VideoEncoder', class {}); });
 
+  it('has the place for what is said of it from the start, or the phone’s sheet would grow by a line', async () => {
+    const s = await opened(await drawn(3), { videos: maker().videos }), styles = (s.dialog.constructor as any).styles.map(String).join('');
+    expect([s.$('footer .video')?.textContent!.trim(), s.foot()]).toEqual(['', ['', 'Close', 'Make video']]);
+    // Two lines of 1.125rem.
+    expect(styles).toMatch(/\.video \{\s*flex-basis: 100%;[^}]*min-height: 2\.25rem;/);
+  });
+
   it('makes one of what plays, says how far it is, and has it to download', async () => {
     const { calls, videos } = maker(), last = { width: 20, height: 16, data: new Uint8ClampedArray(20 * 16 * 4).fill(255) }, s = await opened(await drawn(40), { videos, last });
     expect(s.foot()).toEqual(['', 'Close', 'Make video']);

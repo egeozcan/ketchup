@@ -432,8 +432,8 @@ Go through it as somebody who opens it for the first time, on each of the five s
 | Eyedropper on *this layer* where that is see-through says nothing | "No colour there on this layer", and the same while a colour is picked for the picker, which then goes on waiting |
 | Text typed ahead while a selection is worked out can't be seen | the chip shows its last 20 characters after "Working…" |
 | The view's badge is covered by an adjustment's sheet on the phone | it stands above the sheet, by `--covered` |
-| A drawing's own recording can lose frames unsaid while it is shortened over quota | delete the oldest record whole in that case and say so, as for others' |
-| The viewer's sheet grows by a line on the phone | room for that line is there from the start |
+| A drawing's own recording can lose frames unsaid while it is shortened over quota | delete the oldest record whole in that case, further ones only if the browser still refuses, and say so; as for others', which nothing said either while it was the upkeep that deleted them |
+| The viewer's sheet grows by a line on the phone | room for two lines is there from the start, and what has become of the file takes the place of its size |
 
 **Not to be touched**: what the browser does with taps after a fling; sizes under 0.5 s once at an opening; a faint rest after subtracting a soft selection; a PSD's colour balance noted although it matches; what plan *Smaller gaps* §7 gives reasons for.
 

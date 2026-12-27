@@ -5690,6 +5690,7 @@ export class DrawingApp extends LitElement {
     get openProject() { return app._currentProject?.id ?? null; },
     get recorder() { return app._recorder; },
     isBusy: () => !!app.canvas?.isHeld || !!app._timeLapseDialog?.open,
+    lost: (taken: Taken) => app._sayTaken(taken, null),
   }))(this));
 
   /** The copy that a drawing is kept as while that is done, and what recordings gave for it: at last that of the drawing itself. */
@@ -5702,7 +5703,7 @@ export class DrawingApp extends LitElement {
   };
 
   /** Says what recordings gave to make room, if they did, until it is dismissed: there is less to watch now. */
-  private _sayTaken(taken: Taken, purpose: string, own?: string) {
+  private _sayTaken(taken: Taken, purpose: string | null, own?: string) {
     const said = taken.say(purpose, own);
     if (said) this._notice = said;
   }

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Rng } from '../src/engine/rng.ts';
+import { StorageQuotaError } from '../src/storage/errors.ts';
 import type { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import { Film } from '../src/time-lapse/film.ts';
 import type { Choice, Way } from '../src/time-lapse/shorten.ts';
@@ -183,7 +184,7 @@ describe('records of the drawing that is recorded', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     // Another tab gives room: as `RecordingKeeper` does with the recordings of others.
     const { RecordingKeeper, Taken } = await import('../src/time-lapse/keeper.ts');
-    const other = new RecordingKeeper({ store: s.backend.timeLapses, projects: () => s.backend.projects.list(), openProject: null, recorder: null, isBusy: () => false }), taken = new Taken();
+    const other = new RecordingKeeper({ store: s.backend.timeLapses, projects: () => s.backend.projects.list(), openProject: null, recorder: null, isBusy: () => false, lost: () => {} }), taken = new Taken();
     expect(await other.giveRoom(1, null, taken)).toBe(true);
     expect((await header(s))!.records[0].detail).toBe('picture');
     step(s, 6);
@@ -225,6 +226,31 @@ describe('records of the drawing that is recorded', () => {
     // What comes next is stored as ever.
     await draw(s, 5, 6);
     expect(await shown(s)).toEqual(upTo(6));
+  });
+
+  it('are lost whole, the oldest first, where storage is too full for a smaller one, which is said, and all others stay', async () => {
+    const s = await begun(), recorder = recorderOf(s), store = s.backend.timeLapses!, write = store.write.bind(store);
+    await draw(s, 0, 5);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // As Chromium does it where the browser allows less than there is by now: what is to go goes, and nothing can be put in its place.
+    vi.spyOn(store, 'write').mockImplementation(async change => {
+      if (change.add.length === 0) return write(change);
+      await write({ ...change, header: (await header(s))!, add: [] });
+      throw new StorageQuotaError('full');
+    });
+    // It takes more than one may.
+    recorder._records[0].bytes = 200e6;
+    await s.app._keeper._keep();
+    expect(kinds(s)).toEqual(['2 full start', '3 full on']);
+    expect(await header(s)).toMatchObject({ records: recorder._records });
+    expect(s.app._notice).toBe('Storage is full, so this drawing\'s time-lapse was shortened.');
+    vi.mocked(store.write).mockRestore();
+    await draw(s, 5, 6);
+    expect(lastIsOff(s)).toBeLessThanOrEqual(4);
+    const film = new Film(recorder.source(), { seconds: 15, background: 255, last: null, show: () => {} });
+    await film.seek(film.length);
+    expect(film.isDamaged).toBe(false);
+    film.close();
   });
 
   it.each(Array.from({ length: 12 }, (_, i) => i + 1))('end with the drawing, and have nothing that is undone, whatever comes when (%i)', async seed => {

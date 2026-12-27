@@ -68,7 +68,7 @@ const VIDEO_TOO_LONG = 'Choose a shorter length to make a video.';
 
 /** The video of the film as it is now: how far it is, what came of it, or why there is none. */
 type Video =
-  | { is: 'made'; file: File; facts: string; note: string }
+  | { is: 'made'; file: File; facts: string; note: string; /** The note says what has become of the file. */ isNews?: boolean }
   | { is: 'making'; percent: number }
   | { is: 'missing'; problem: FileProblem };
 
@@ -389,10 +389,14 @@ export class TimeLapseDialog extends EditorDialog {
     @media (max-width: 600px) {
       .video {
         flex-basis: 100%;
-        /* As high while it is made as once it is there: the picture above goes up and down with it. */
-        min-height: 1.875rem;
+        /* Two lines from the start, whatever there is to say by then: the picture above goes up and down with it. */
+        min-height: 2.25rem;
         margin-right: 0;
         align-content: center;
+      }
+      /* What has become of the file can be two lines by itself. */
+      .video.news .facts {
+        display: none;
       }
       .choice-row {
         display: block;
@@ -900,7 +904,7 @@ export class TimeLapseDialog extends EditorDialog {
   private _note(video: Video & { is: 'made' }, note: string) {
     // (Another one may be here by now, or none.)
     if (this._video !== video) return;
-    this._video = { ...video, note };
+    this._video = { ...video, note, isNews: true };
     this._said = note;
   }
 
@@ -1030,7 +1034,7 @@ export class TimeLapseDialog extends EditorDialog {
     }
     if (video?.is === 'made') {
       return html`
-        <div class="video"><p class="facts">${video.facts}</p>${video.note ? html`<p>${video.note}</p>` : ''}</div>
+        <div class="video ${video.isNews ? 'news' : ''}"><p class="facts">${video.facts}</p>${video.note ? html`<p>${video.note}</p>` : ''}</div>
         ${close}
         ${canShareFile(video.file) ? html`<button type="button" class="share" @click=${() => this._share(video)}>Share…</button>` : ''}
         <button type="button" class="primary" @click=${() => this._download(video)}>Download</button>
@@ -1045,7 +1049,7 @@ export class TimeLapseDialog extends EditorDialog {
           ? html`<button type="button" class="primary" @click=${() => this._viewing!.reload()}>Reload</button>` : make('Try again')}
       `;
     }
-    return html`${this._isTooLong ? html`<div class="video"><p>${VIDEO_TOO_LONG}</p></div>` : ''}${close}${make('Make video')}`;
+    return html`<div class="video">${this._isTooLong ? html`<p>${VIDEO_TOO_LONG}</p>` : ''}</div>${close}${make('Make video')}`;
   }
 
   override render() {

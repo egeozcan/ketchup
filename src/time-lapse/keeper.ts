@@ -10,7 +10,7 @@ import { StorageQuotaError } from '../storage/errors.js';
 import type { ProjectMeta, TimeLapseHeader, TimeLapseStore } from '../storage/types.js';
 import { Slices } from '../utils/slices.js';
 import type { TimeLapseRecorder } from './recorder.js';
-import { allowance, bytesIn, isTooLong, nextOfAll, nextOfOne, smallerHeader, smallerOf, toPictures, type Smaller } from './shorten.js';
+import { allowance, bytesIn, isTooLong, nextOfAll, nextOfOne, smallerHeader, smallerOf, toPictures, type Choice, type Smaller } from './shorten.js';
 
 export interface KeeperHost {
   readonly store: TimeLapseStore | undefined;
@@ -22,6 +22,8 @@ export interface KeeperHost {
   readonly recorder: TimeLapseRecorder | null;
   /** Whether somebody draws, or watches a recording: what nobody waits for waits. */
   isBusy(): boolean;
+  /** Recordings were only to be made smaller, but storage is so full that more of them was lost than that. */
+  lost(taken: Taken): void;
 }
 
 /** How long after something was stored it looks whether that is too much. */
@@ -42,8 +44,8 @@ export class Taken {
   /** What became of the one that was given last. */
   own: 'shortened' | 'deleted' | null = null;
 
-  /** Says so: `purpose` is what the room was for, `own` that recording in words; null if nothing was taken. */
-  say(purpose: string, own = "this drawing's time-lapse"): string | null {
+  /** Says so: `purpose` is what the room was for, null where it was only lacking, `own` that recording in words; null if nothing was taken. */
+  say(purpose: string | null, own = "this drawing's time-lapse"): string | null {
     const { shortened: { size: shorter }, deleted: { size: gone } } = this, parts: string[] = [];
     if (shorter > 0) parts.push(`the ${shorter === 1 ? 'time-lapse of an older drawing was' : `time-lapses of ${shorter} older drawings were`} shortened`);
     if (gone > 0) {
@@ -51,7 +53,8 @@ export class Taken {
         : `the ${gone === 1 ? 'time-lapse of an older drawing was' : `time-lapses of ${gone} older drawings were`} deleted`);
     }
     if (this.own) parts.push(`${own} was ${this.own}`);
-    return parts.length > 0 ? `Storage is full. To make room for ${purpose}, ${listed(parts)}.` : null;
+    if (parts.length === 0) return null;
+    return purpose === null ? `Storage is full, so ${listed(parts)}.` : `Storage is full. To make room for ${purpose}, ${listed(parts)}.`;
   }
 }
 
@@ -102,14 +105,16 @@ export class RecordingKeeper {
       }
       await slices.pause();
     };
+    const taken = new Taken();
     try {
       await pause();
       if (!this._hasTidied) await this._tidy();
-      await this._keepOne(pause);
-      await this._keepAll(pause);
+      await this._keepOne(pause, taken);
+      await this._keepAll(pause, taken);
     } catch (error) {
       if (!signal.aborted) console.warn('Time-lapses can\'t be kept within what they may take:', error);
     } finally {
+      this._host.lost(taken);
       if (this._job === job) this._job = null;
     }
   }
@@ -128,18 +133,48 @@ export class RecordingKeeper {
   }
 
   /** Has the open drawing's recording take no more than one may. */
-  private async _keepOne(pause: () => Promise<void>) {
+  private async _keepOne(pause: () => Promise<void>, taken: Taken) {
     const { recorder } = this._host;
     if (!recorder || !isTooLong(recorder.heads)) return;
     for (let next; (next = nextOfOne(recorder.heads));) {
       await pause();
       // (Something came between: the next time that something is stored it looks again.)
-      if (await recorder.shorten([next], pause) === null) return;
+      try {
+        if (await recorder.shorten([next], pause) === null) return;
+      } catch (error) {
+        if (!(error instanceof StorageQuotaError)) throw error;
+        await this._dropOldest(recorder, next.n, taken);
+        return;
+      }
     }
   }
 
+  /**
+   * For the open drawing's recording, where storage is so full that not even
+   * what is left of record `n` could be put: its frames may be gone by now,
+   * though nothing says so (see `_toPictures`). It goes whole, with as many
+   * others as it takes until the browser lets that be stored, the oldest first,
+   * and all of them if none is enough.
+   */
+  private async _dropOldest(recorder: TimeLapseRecorder, n: number, taken: Taken) {
+    taken.own = 'shortened';
+    const older = recorder.heads.slice(0, -1).map(head => head.n).filter(other => other !== n), slices = new Slices();
+    for (let more = 0; more <= older.length; more++) {
+      const gone = [n, ...older.slice(0, more)].sort((a, b) => a - b).map((n): Choice => ({ n, way: 'gone' }));
+      try {
+        await recorder.shorten(gone, () => slices.pause());
+        return;
+      } catch (error) {
+        if (!(error instanceof StorageQuotaError)) throw error;
+      }
+    }
+    await recorder.deleteAll();
+    await recorder.store();
+    taken.own = 'deleted';
+  }
+
   /** Has all recordings together take no more than they may, at the cost of drawings that aren't open. */
-  private async _keepAll(pause: () => Promise<void>) {
+  private async _keepAll(pause: () => Promise<void>, taken: Taken) {
     const { recorder } = this._host, store = this._host.store!;
     if (recorder) this._counted = { projectId: recorder.projectId, bytes: bytesIn(recorder.heads) };
     const headers = await store.headers(), quota = await Promise.resolve(navigator.storage?.estimate?.()).then(found => found?.quota, () => undefined);
@@ -161,7 +196,10 @@ export class RecordingKeeper {
           isRefused = true;
         }
       }
-      if (isRefused && await this._empty(of)) bytes -= of.bytes;
+      if (isRefused && await this._empty(of)) {
+        bytes -= of.bytes;
+        taken.deleted.add(of.projectId);
+      }
       // One that another tab has changed meanwhile is left for the next time.
       others = is ? others.map(header => (header === of ? is : header)) : others.filter(header => header !== of);
       if (is) bytes += is.bytes - of.bytes;
