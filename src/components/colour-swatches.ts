@@ -140,9 +140,11 @@ export class ColourSwatches extends LitElement {
       }
     }
 
+    /* (What is touched here gets the rest of that touch, and the tick goes as its colour is picked up.) */
     svg {
       width: 14px;
       height: 14px;
+      pointer-events: none;
     }
 
     @media (pointer: coarse) {
@@ -331,6 +333,7 @@ export class ColourSwatches extends LitElement {
   override firstUpdated() {
     this._grid.addEventListener('click', this._drag.onClick, true);
     this._grid.addEventListener('touchmove', this._drag.onTouchMove, { passive: false });
+    this._grid.addEventListener('touchend', this._drag.onTouchEnd, { passive: false });
   }
 }
 

@@ -283,6 +283,16 @@ describe('the order of the colours', () => {
       expect(e.defaultPrevented).toBe(true);
     });
 
+    it('that release isn\'t a tap as well, which would be on the menu that has come up under the finger', async () => {
+      const p = await hold(510), lift = () => p.buttons()[0].dispatchEvent(new Event('touchend', { bubbles: true, composed: true, cancelable: true }));
+      await p.release();
+      expect([p.items().length, lift()]).toEqual([3, false]);
+      // One that takes the colour is.
+      await p.point('pointerdown', 15, 15, touch);
+      await p.point('pointerup', 15, 15, touch);
+      expect(lift()).toBe(true);
+    });
+
     it('it goes where the finger takes it, also from the menu\'s time on, and the panel doesn\'t scroll with it', async () => {
       const p = await hold(510), scrolls = () => p.buttons()[0].dispatchEvent(new Event('touchmove', { bubbles: true, composed: true, cancelable: true }));
       await p.point('pointermove', 75, 15, touch);

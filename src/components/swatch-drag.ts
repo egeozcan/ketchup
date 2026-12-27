@@ -120,6 +120,11 @@ export class SwatchDrag {
     if (this.held && e.cancelable) e.preventDefault();
   };
 
+  /** Nor is what was held tapped as it is let go of: that would be on what lies there by then, the menu it has just opened. */
+  onTouchEnd = (e: TouchEvent) => {
+    if (this._ended && e.cancelable) e.preventDefault();
+  };
+
   /** Ends it with everything where it was. */
   cancel() {
     const { held, _press: press } = this;
