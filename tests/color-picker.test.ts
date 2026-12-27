@@ -425,6 +425,26 @@ describe('beside the wheel', () => {
   });
 });
 
+describe('with the swatches beside the wheel', () => {
+  it('has the numbers after them, for the eye and the keyboard alike, and brings them into view as they open', async () => {
+    const p = await open({ colours: { recent: ['#12ab34'], numbers: false } });
+    const order = () => [...p.find('.below').children].map(e => e.id || e.className || e.localName);
+    expect(order()).toEqual(['numbers-button', 'recent', 'colour-swatches', 'palette-view']);
+    p.picker.toggleAttribute('wide', true);
+    await p.drawn();
+    expect(order()).toEqual(['recent', 'colour-swatches', 'palette-view', 'numbers-button']);
+    const shown = vi.fn();
+    Element.prototype.scrollIntoView = shown;
+    p.find('.numbers-button').click();
+    await vi.waitFor(() => expect(shown).toHaveBeenCalledOnce());
+    expect([order(), shown.mock.contexts[0]]).toEqual([['recent', 'colour-swatches', 'palette-view', 'numbers-button', 'numbers'], p.find('#numbers')]);
+    p.find('.numbers-button').click();
+    await p.drawn();
+    expect(order()).toHaveLength(4);
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+});
+
 describe('a swatch', () => {
   async function reached(how: 'by key' | 'by press') {
     const p = await open({ stroke: '#ff0000' }), [basic] = p.swatches();

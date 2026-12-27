@@ -339,12 +339,12 @@ export class ColorPicker extends LitElement {
     }
 
     @media (max-height: 560px) {
-      .below {
+      :host(:not([wide])) .below {
         flex: none;
         overflow: visible;
       }
 
-      palette-view {
+      :host(:not([wide])) palette-view {
         --above: 8px;
         --below: 12px;
         margin-top: 2px;
@@ -469,12 +469,84 @@ export class ColorPicker extends LitElement {
     :host([sheet]) .numbers {
       grid-template-columns: auto minmax(0, 1fr) 3.75rem;
     }
+
+    /* Beside the wheel stands all else, tabs too, for nine swatches in a row as below it. */
+    :host([wide]) {
+      position: relative;
+      width: calc(264px + 16px + var(--beside, 264px));
+      max-width: 100%;
+      /* As high as the wheel is with its note. */
+      min-height: 302px;
+    }
+
+    :host([wide]) .body {
+      display: grid;
+      grid-template: auto minmax(0, 1fr) 18px / 264px minmax(0, 1fr);
+      flex: 1 1 auto;
+      gap: 8px 16px;
+    }
+
+    :host([wide]) .wheel {
+      grid-area: 1 / 1 / 3 / 2;
+      align-self: start;
+      justify-self: center;
+    }
+
+    :host([wide]) .note {
+      grid-area: 3 / 1;
+    }
+
+    :host([wide]) .row {
+      grid-area: 1 / 2;
+    }
+
+    :host([wide]) .below {
+      grid-area: 2 / 2 / 4 / 3;
+      /* The panel scrolls too, where it is lower than the wheel. */
+      overscroll-behavior: auto;
+    }
+
+    :host([wide]) [role='tablist'] {
+      position: absolute;
+      top: 0;
+      left: 280px;
+      right: 0;
+    }
+
+    :host([wide][both]) .row {
+      margin-top: 40px;
+    }
+
+    @media (pointer: coarse) {
+      :host([wide]) {
+        --beside: 396px;
+      }
+
+      :host([wide][both]) .row {
+        margin-top: 52px;
+      }
+    }
+
+    /* There the heading of the page stands above the wheel. */
+    :host([sheet][wide]) {
+      width: 100%;
+    }
+
+    :host([sheet][wide]) .wheel {
+      margin-top: 40px;
+    }
+
+    :host([sheet][wide][both]) .row {
+      margin-top: 56px;
+    }
   `;
 
   /** Which colour is chosen. */
   @property() of: ColourUse = 'stroke';
   /** Whether it can be switched to the other. */
   @property({ type: Boolean }) both = false;
+  /** The swatches go beside the wheel, as there isn't the room for them below it. The numbers are the last thing then, so that they are in nobody's way. */
+  @property({ type: Boolean }) wide = false;
 
   @query('.wheel') private _wheel!: HTMLElement | null;
   @query('.ring') private _ring!: HTMLCanvasElement | null;
@@ -734,7 +806,20 @@ export class ColorPicker extends LitElement {
         }} />`;
   }
 
-  private _renderNumbers() {
+  private _renderNumbers(open: boolean) {
+    return html`
+      <button type="button" class="numbers-button" aria-expanded=${String(open)} aria-controls="numbers" @click=${this._onNumbersButton}>${chevron}Numbers</button>
+      ${open ? this._renderNumberFields() : nothing}`;
+  }
+
+  private _onNumbersButton = () => {
+    const open = !this.ctx.colours?.numbers;
+    this.ctx.setColours({ numbers: open });
+    // Beside the wheel they open below a palette that may be long.
+    if (open && this.wide) requestAnimationFrame(() => this.renderRoot.querySelector('#numbers')?.scrollIntoView({ block: 'nearest' }));
+  };
+
+  private _renderNumberFields() {
     const { hex, hsv } = this._now, rgb = rgbOf(hex);
     const row = (label: string, shown: number, most: number, unit: string, change: (n: number) => void, typed = most) => html`
       <span class="label" aria-hidden="true">${label}</span>
@@ -819,14 +904,13 @@ export class ColorPicker extends LitElement {
           <button type="button" class="pick" title="Pick from the drawing" aria-label="Pick from the drawing" @click=${this._onPick}>${toolIcons.eyedropper}Pick</button>
         </div>
         <div class="below">
-          <button type="button" class="numbers-button" aria-expanded=${String(numbers)} aria-controls="numbers"
-            @click=${() => this.ctx.setColours({ numbers: !numbers })}>${chevron}Numbers</button>
-          ${numbers ? this._renderNumbers() : nothing}
+          ${this.wide ? nothing : this._renderNumbers(numbers)}
           ${recent.length ? html`
             <h3 id="recent">Recent</h3>
             <colour-swatches role="group" aria-labelledby="recent" .colours=${recent} present=${hex} @take=${this._onTake}></colour-swatches>
           ` : nothing}
           <palette-view present=${hex} @take=${this._onTake}></palette-view>
+          ${this.wide ? this._renderNumbers(numbers) : nothing}
         </div>
       </div>
     `;

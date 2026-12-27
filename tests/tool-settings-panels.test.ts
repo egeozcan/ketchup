@@ -79,6 +79,29 @@ describe('Desktop settings bar panels', () => {
     vi.restoreAllMocks();
   });
 
+  it('has the picker put its swatches beside the wheel in a low window, which is settled as it opens and for another width', async () => {
+    const { root, click } = await renderDesktopSettings();
+    let width = 1024, height = 600;
+    vi.spyOn(window, 'innerWidth', 'get').mockImplementation(() => width);
+    vi.spyOn(window, 'innerHeight', 'get').mockImplementation(() => height);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ top: 48, left: 0, right: 100 } as DOMRect);
+    const isWide = () => root.querySelector('color-picker')!.hasAttribute('wide');
+    const resize = (w: number, h: number) => {
+      [width, height] = [w, h];
+      window.dispatchEvent(new Event('resize'));
+      return isWide();
+    };
+    await click('.color-trigger');
+    expect(isWide()).toBe(true);
+    expect(resize(1280, 800)).toBe(false);
+    // A keyboard on the screen: what is typed in stays where it is.
+    expect(resize(1280, 400)).toBe(false);
+    await click('.color-trigger');
+    await click('.color-trigger');
+    expect(isWide()).toBe(true);
+    vi.restoreAllMocks();
+  });
+
   it('opens the colour panel with the picker for the stroke', async () => {
     const setStrokeColor = vi.fn();
     const { root, click } = await renderDesktopSettings({ setStrokeColor });

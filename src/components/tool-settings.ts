@@ -48,6 +48,11 @@ const PREVIEW_TILT = { tiltX: 0, tiltY: 50 };
 /** How many colours of the open palette the phone's sheet has. */
 const SHEET_SWATCHES = 18;
 
+/** How much room, in CSS pixels, the colour panel takes with a row or two of recent colours and those of Basic all below the wheel, and how wide a sheet has to be for them to go beside it. */
+const PICKER_HEIGHT = 598;
+const PICKER_HEIGHT_TOUCH = 743;
+const PICKER_BESIDE = 560;
+
 const renameIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
 
 /** Icon for the desktop "Brush settings" panel trigger. */
@@ -1094,8 +1099,9 @@ export class ToolSettings extends LitElement {
       overscroll-behavior: contain;
     }
 
+    /* As wide as the picker is. */
     .color-panel {
-      width: 296px;
+      width: max-content;
       padding: 12px 15px;
     }
 
@@ -1393,6 +1399,13 @@ export class ToolSettings extends LitElement {
       font: inherit;
       font-weight: 400;
       cursor: pointer;
+    }
+
+    /* Only the wheel is below it then. */
+    .page-heading:has(+ color-picker[wide]) {
+      position: absolute;
+      z-index: 1;
+      width: 264px;
     }
   `, symmetryStyles, guideStyles, selectionStyles];
 
@@ -1993,7 +2006,9 @@ export class ToolSettings extends LitElement {
 
   /** Keeps what the bar has open where it can be seen: its last item sits near the window's right edge, and a host may cut off what stands out of the editor. */
   private _fitPanels = () => {
-    if (!this._ctx.value || this.ctx.isMobile) return;
+    if (!this._ctx.value) return;
+    this._layPicker();
+    if (this.ctx.isMobile) return;
     const margin = 8;
     const height = (list: HTMLElement) => `${Math.max(160, roomBelow(list) - margin)}px`;
     const brushes = this.shadowRoot!.querySelector<HTMLElement>('.brush-dropdown-panel');
@@ -2009,6 +2024,27 @@ export class ToolSettings extends LitElement {
     }
     panel.style.maxHeight = height(panel);
   };
+
+  /**
+   * Has the colour picker put its swatches beside the wheel where they don't
+   * all fit below it. That is settled as it opens and for another width, but
+   * not as the window gets lower: a keyboard on the screen does that, which is
+   * there for a field that must stay where it is.
+   */
+  private _layPicker() {
+    const picker = this.shadowRoot!.querySelector('color-picker'), width = window.innerWidth;
+    if (picker === this._laid.picker && width === this._laid.width) return;
+    this._laid = { picker, width };
+    if (!picker) return;
+    const { isMobile } = this.ctx, sheet = this.parentElement;
+    // The sheet goes up from the toolbar to a bit below the editor's top.
+    const height = isMobile ? Math.min(window.innerHeight, (sheet?.offsetParent as HTMLElement | null)?.clientHeight ?? Infinity) - 72 : roomBelow(picker.parentElement!);
+    const isWide = !isMobile || (sheet?.clientWidth ?? 0) >= PICKER_BESIDE;
+    picker.toggleAttribute('wide', isWide && height < (window.matchMedia?.('(pointer: coarse)').matches ? PICKER_HEIGHT_TOUCH : PICKER_HEIGHT));
+  }
+
+  /** The picker that was last told, and in what width of the window. */
+  private _laid: { picker: Element | null; width: number } = { picker: null, width: 0 };
 
   /** Whether the desktop bar currently renders the given panel's trigger. */
   private _panelAvailable(panel: SettingsPanel): boolean {
