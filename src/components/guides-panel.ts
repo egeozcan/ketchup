@@ -112,7 +112,62 @@ export function renderGuideControls(ctx: DrawingContextValue, onEdit: () => void
         else change(typed);
       }} />`;
   const far = [-MAX_GUIDE_POINT, MAX_GUIDE_POINT] as const;
+  const preview = () => html`<symmetry-preview .layers=${ctx.state.layers} .drawSmall=${ctx.drawSmall} .symmetry=${ctx.state.symmetry} .guides=${s}
+    .docWidth=${ctx.state.documentWidth} .docHeight=${ctx.state.documentHeight}></symmetry-preview>`;
+  const spacingAndAngle = (placement: Placement) => html`
+    <div class="symmetry-row">
+      <label for="guide-spacing">Spacing</label>
+      <input id="guide-spacing" type="range" min="0" max=${SPACING_STEPS} step="1" .value=${live(String(stepAt(placement.spacing)))}
+        aria-valuetext=${`${toTenth(placement.spacing)} pixels`}
+        @input=${(e: Event) => place({ spacing: spacingAt(Number((e.target as HTMLInputElement).value)) })} />
+      ${field('Spacing', placement.spacing, 'pixels', [MIN_GUIDE_SPACING, MAX_GUIDE_SPACING], spacing => place({ spacing }))}
+    </div>
+    <div class="symmetry-row">
+      <label for="guide-angle">Angle</label>
+      <input id="guide-angle" type="range" min=${-maxGuideAngle(s.kind)} max=${maxGuideAngle(s.kind)} step="1" .value=${live(String(Math.round(placement.angle)))}
+        title="Turns the lines"
+        aria-valuetext=${`${Math.round(placement.angle)} degrees`}
+        @pointerdown=${(e: Event) => { (e.target as HTMLElement).dataset.dragged = ''; }}
+        @keydown=${(e: Event) => { delete (e.target as HTMLElement).dataset.dragged; }}
+        @input=${(e: Event) => place({ angle: angleFrom(e.target as HTMLInputElement) })} />
+      <span class="size-value">${Math.round(placement.angle)}\u00b0</span>
+      <button class="symmetry-reset" title="Straight again (0\u00b0)" aria-label="Reset the angle of the lines"
+        ?disabled=${!placement.angle} @click=${() => place({ angle: 0 })}>${resetIcon}</button>
+    </div>`;
+  const points = (placement: Placement) => html`
+    ${placement.points.map(({ x, y }, i) => {
+      const name = placement.points.length === 1 ? 'Point' : `Point ${i + 1}`;
+      return html`
+        <div class="symmetry-row guide-point">
+          <span class="guide-label">${name}</span>
+          <span class="guide-field">X ${field(`${name}, X`, x, 'pixels', far, n => movePoint(i, { x: n }))}</span>
+          <span class="guide-field">Y ${field(`${name}, Y`, y, 'pixels', far, n => movePoint(i, { y: n }))}</span>
+        </div>
+      `;
+    })}
+    ${s.kind === 'one' ? html`
+      <div class="symmetry-row guide-point">
+        <span class="guide-label">Horizon</span>
+        <span class="guide-field">${field('Lean of the horizon', placement.angle, 'degrees', [-90, 90], angle => place({ angle }))}\u00b0</span>
+      </div>
+    ` : nothing}`;
+  const edit = () => html`
+    <div class="symmetry-row">
+      <button class="symmetry-btn" title="Drag the points on the drawing, and far beside it" @click=${() => { onEdit(); ctx.editGuidePoints(); }}>Edit points</button>
+    </div>`;
+  const checks = () => html`
+    <div class="symmetry-row symmetry-checks">
+      <label class="checkbox-label symmetry-check" title="The lines on the drawing (they are never exported)">
+        <input type="checkbox" .checked=${live(s.lines)} @change=${(e: Event) => ctx.setGuides({ lines: (e.target as HTMLInputElement).checked })} />
+        Show lines
+      </label>
+      <label class="checkbox-label symmetry-check" title="Strokes, lines, rectangles and ellipses go along the lines, shown or not. Hold Shift as you begin for the other way round">
+        <input type="checkbox" .checked=${live(s.follow)} @change=${(e: Event) => ctx.setGuides({ follow: (e.target as HTMLInputElement).checked })} />
+        Follow
+      </label>
+    </div>`;
 
+  // On the phone the points' numbers, which can be long, have the sheet's width, and what is short goes beside the picture.
   return html`
     <div class="symmetry-tiles guide-tiles" role="group" aria-label="Perspective and grids">
       ${(['off', ...GUIDE_KINDS] as const).map(kind => {
@@ -128,65 +183,17 @@ export function renderGuideControls(ctx: DrawingContextValue, onEdit: () => void
       })}
     </div>
     ${placement ? html`
-      <div class="symmetry-adjust">
-        ${ctx.isMobile ? html`<symmetry-preview .layers=${ctx.state.layers} .drawSmall=${ctx.drawSmall} .symmetry=${ctx.state.symmetry} .guides=${s}
-          .docWidth=${ctx.state.documentWidth} .docHeight=${ctx.state.documentHeight}></symmetry-preview>` : nothing}
-        <div class="symmetry-sliders">
-          ${isGrid(s.kind) ? html`
-            <div class="symmetry-row">
-              <label for="guide-spacing">Spacing</label>
-              <input id="guide-spacing" type="range" min="0" max=${SPACING_STEPS} step="1" .value=${live(String(stepAt(placement.spacing)))}
-                aria-valuetext=${`${toTenth(placement.spacing)} pixels`}
-                @input=${(e: Event) => place({ spacing: spacingAt(Number((e.target as HTMLInputElement).value)) })} />
-              ${field('Spacing', placement.spacing, 'pixels', [MIN_GUIDE_SPACING, MAX_GUIDE_SPACING], spacing => place({ spacing }))}
-            </div>
-            <div class="symmetry-row">
-              <label for="guide-angle">Angle</label>
-              <input id="guide-angle" type="range" min=${-maxGuideAngle(s.kind)} max=${maxGuideAngle(s.kind)} step="1" .value=${live(String(Math.round(placement.angle)))}
-                title="Turns the lines"
-                aria-valuetext=${`${Math.round(placement.angle)} degrees`}
-                @pointerdown=${(e: Event) => { (e.target as HTMLElement).dataset.dragged = ''; }}
-                @keydown=${(e: Event) => { delete (e.target as HTMLElement).dataset.dragged; }}
-                @input=${(e: Event) => place({ angle: angleFrom(e.target as HTMLInputElement) })} />
-              <span class="size-value">${Math.round(placement.angle)}\u00b0</span>
-              <button class="symmetry-reset" title="Straight again (0\u00b0)" aria-label="Reset the angle of the lines"
-                ?disabled=${!placement.angle} @click=${() => place({ angle: 0 })}>${resetIcon}</button>
-            </div>
-          ` : html`
-            ${placement.points.map(({ x, y }, i) => {
-              const name = placement.points.length === 1 ? 'Point' : `Point ${i + 1}`;
-              return html`
-                <div class="symmetry-row guide-point">
-                  <span class="guide-label">${name}</span>
-                  <span class="guide-field">X ${field(`${name}, X`, x, 'pixels', far, n => movePoint(i, { x: n }))}</span>
-                  <span class="guide-field">Y ${field(`${name}, Y`, y, 'pixels', far, n => movePoint(i, { y: n }))}</span>
-                </div>
-              `;
-            })}
-            ${s.kind === 'one' ? html`
-              <div class="symmetry-row guide-point">
-                <span class="guide-label">Horizon</span>
-                <span class="guide-field">${field('Lean of the horizon', placement.angle, 'degrees', [-90, 90], angle => place({ angle }))}\u00b0</span>
-              </div>
-            ` : nothing}
-          `}
+      ${ctx.isMobile && !isGrid(s.kind) ? html`
+        <div class="symmetry-adjust">${preview()}<div class="symmetry-sliders guide-beside">${edit()}${checks()}</div></div>
+        <div class="symmetry-sliders">${points(placement)}</div>
+      ` : html`
+        <div class="symmetry-adjust">
+          ${ctx.isMobile ? preview() : nothing}
+          <div class="symmetry-sliders">${isGrid(s.kind) ? spacingAndAngle(placement) : points(placement)}</div>
         </div>
-      </div>
-      ${isGrid(s.kind) ? nothing : html`
-        <div class="symmetry-row">
-          <button class="symmetry-btn" title="Drag the points on the drawing, and far beside it" @click=${() => { onEdit(); ctx.editGuidePoints(); }}>Edit points</button>
-        </div>
+        ${isGrid(s.kind) ? nothing : edit()}
+        ${checks()}
       `}
-      <div class="symmetry-row symmetry-checks">
-        <label class="checkbox-label symmetry-check" title="The lines on the drawing (they are never exported)">
-          <input type="checkbox" .checked=${live(s.lines)} @change=${(e: Event) => ctx.setGuides({ lines: (e.target as HTMLInputElement).checked })} />
-          Show lines
-        </label>
-        <label class="checkbox-label symmetry-check" title="Strokes, lines, rectangles and ellipses go along the lines, shown or not. Hold Shift as you begin for the other way round">
-          <input type="checkbox" .checked=${live(s.follow)} @change=${(e: Event) => ctx.setGuides({ follow: (e.target as HTMLInputElement).checked })} />
-          Follow
-        </label>
-      </div>
       ${s.follow && hint ? html`<p class="guide-hint">${hint}</p>` : nothing}
     ` : nothing}
   `;
@@ -194,7 +201,7 @@ export function renderGuideControls(ctx: DrawingContextValue, onEdit: () => void
 
 export const guideStyles = css`
   .guide-tiles {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(0, 1.3fr);
   }
 
   .guide-label {
@@ -241,9 +248,17 @@ export const guideStyles = css`
     line-height: 1.4;
   }
 
+  .symmetry-sliders.guide-beside .symmetry-row {
+    flex-wrap: wrap;
+  }
+
   :host([mobile]) .guide-number {
     width: 4.75rem;
     min-height: 2.75rem;
     font-size: 1rem;
+  }
+
+  :host([mobile]) .guide-point .guide-number {
+    width: 5.5rem;
   }
 `;

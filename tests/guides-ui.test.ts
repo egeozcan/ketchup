@@ -88,6 +88,13 @@ describe('the panel', () => {
     expect(at.guides().placed.three!.points[2].y).toBe(1e6);
   });
 
+  it('on the phone gives the numbers of the points the width of the sheet, and has only what is short beside the picture', async () => {
+    const beside = (at: Awaited<ReturnType<typeof mount>>) => [...at.find('symmetry-preview')!.parentElement!.querySelectorAll('button, input')].map(e => e.id || e.getAttribute('aria-label') || (e.closest('label') ?? e).textContent!.trim());
+    expect(beside(await mount(ToolSettings, { on: true, kind: 'three' }, { isMobile: true }))).toEqual(['Edit points', 'Show lines', 'Follow']);
+    // (Those of a grid are short.)
+    expect(beside(await mount(ToolSettings, { on: true, kind: 'grid' }, { isMobile: true }))).toEqual(['guide-spacing', 'Spacing', 'guide-angle', 'Reset the angle of the lines']);
+  });
+
   it.each([false, true])('keeps the keyboard in a field after Enter, as the panel would close without it, but not on the phone (phone: %s)', async isMobile => {
     const at = await mount(ToolSettings, { on: true, kind: 'two' }, { isMobile });
     await at.open();
