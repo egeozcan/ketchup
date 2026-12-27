@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import type { ViewControls } from '../src/components/view-controls.ts';
+import { heardOfFollowing, heardOfSnapping } from '../src/utils/gesture-settings.ts';
 import type { View } from '../src/utils/view.ts';
 import { installWholeApp, settle, start } from './whole-app.ts';
 
@@ -230,5 +231,38 @@ describe('Space', () => {
     s.press(bold);
     s.key('Enter');
     expect(s.focused()).toBe(text);
+  });
+});
+
+describe('what gestures do', () => {
+  const stored = () => JSON.parse(localStorage.getItem('ketchup-gestures')!), news = () => window.dispatchEvent(new StorageEvent('storage', { key: 'ketchup-gestures' }));
+
+  it('is kept by this browser, for other tabs too', async () => {
+    const s = await open({ backend: true });
+    s.context().setGestures({ turn: false });
+    expect(stored()).toEqual({ turn: false, snap: true });
+    expect((await open({ backend: true })).context().gestures).toEqual({ turn: false, snap: true });
+    // As stored before there was anything to snap.
+    localStorage.setItem('ketchup-gestures', '{"turn":false}');
+    news();
+    expect(s.context().gestures).toEqual({ turn: false, snap: true });
+    s.context().setGestures({ snap: false });
+    expect((await open({ backend: true })).context().gestures).toEqual({ turn: false, snap: false });
+    localStorage.setItem('ketchup-gestures', '{"turn":');
+    news();
+    expect(s.context().gestures).toEqual({ turn: true, snap: true });
+  });
+
+  it('is nothing that an embedded editor reads or stores, nor what it has told of', async () => {
+    localStorage.setItem('ketchup-gestures', '{"turn":false,"snap":false}');
+    const s = await open(), before = Object.entries(localStorage);
+    expect(s.context().gestures).toEqual({ turn: true, snap: true });
+    s.context().setGestures({ snap: false });
+    news();
+    expect(s.context().gestures).toEqual({ turn: true, snap: false });
+    // That is said once for as long as the page is open.
+    expect([heardOfSnapping(true), heardOfSnapping(true), heardOfFollowing(true), heardOfFollowing(true)]).toEqual([false, true, false, true]);
+    expect(Object.entries(localStorage)).toEqual(before);
+    expect([heardOfSnapping(false), heardOfSnapping(false)]).toEqual([false, true]);
   });
 });

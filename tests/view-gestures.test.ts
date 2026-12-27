@@ -343,19 +343,3 @@ describe('the badge', () => {
     expect(at()).toBe('0 -49px');
   });
 });
-
-it('holds what gestures do for this browser, for other tabs too', async () => {
-  const s = await editor();
-  s.app._buildContextValue().setGestures({ turn: false });
-  expect(JSON.parse(localStorage.getItem('ketchup-gestures')!)).toEqual({ turn: false, snap: true });
-  expect((await editor()).app._buildContextValue().gestures).toEqual({ turn: false, snap: true });
-  // As stored before there was anything to snap.
-  localStorage.setItem('ketchup-gestures', '{"turn":false}');
-  s.app._onGestureSettings({ key: 'ketchup-gestures' });
-  expect(s.app._buildContextValue().gestures).toEqual({ turn: false, snap: true });
-  s.app._buildContextValue().setGestures({ snap: false });
-  expect((await editor()).app._buildContextValue().gestures).toEqual({ turn: false, snap: false });
-  localStorage.setItem('ketchup-gestures', '{"turn":');
-  s.app._onGestureSettings({ key: 'ketchup-gestures' });
-  expect(s.app._buildContextValue().gestures).toEqual({ turn: true, snap: true });
-});

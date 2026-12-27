@@ -529,7 +529,7 @@ Checked against the code. **Settled in packages 6 and 7:**
 
 New in stored things: `viewTurn`, `guides`, `symmetryBeforeChild` in state records, and so in files and backups; `guides` in `crop` entries; `palettes` in backups. All are optional; older builds drop them. IndexedDB stays at 12, `.ketchup` at version 1. The fixtures of `version-1.test.ts` open as before.
 
-For hosts: `palettes`, `palettes-change`, `StorageBackend.palettes`; everything else works embedded without being asked for, and nothing new is stored there.
+For hosts: `palettes`, `palettes-change`, `StorageBackend.palettes`; everything else works embedded without being asked for, and nothing new is stored there: what is kept in localStorage otherwise (the gestures, the recent colours, what was told once) lasts for as long as the page is open.
 
 ## 9. Left out, and why
 

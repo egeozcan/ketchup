@@ -386,9 +386,12 @@ export class DrawingCanvas extends LitElement {
       padding-right: 0.625rem;
     }
 
+    /* What it says breaks before a button's label does. */
     .selection-chip .buttons {
       display: flex;
+      flex: none;
       align-self: stretch;
+      max-width: calc(100% - 4.5rem);
     }
 
     .selection-chip .swatch {
@@ -465,6 +468,7 @@ export class DrawingCanvas extends LitElement {
 
     .selection-chip.top.long .buttons {
       grid-column: 1 / -1;
+      max-width: none;
       min-height: 40px;
       border-top: 1px solid #555;
     }
@@ -3832,13 +3836,13 @@ export class DrawingCanvas extends LitElement {
   private _offerAsDrawn(shape: CleanShape, stroke: StrokeStart, samples: readonly PathPoint[]) {
     const { article, name } = describeShape(shape), step = this._history[this._historyIndex], is = `Snapped to ${article} ${name}`;
     const offer = { of: 'Shape', label: 'As drawn', run: () => this._drawAgain(step, stroke, samples) };
-    if (heardOfSnapping()) this._selectionTool.say(is, { offer });
+    if (heardOfSnapping(this.ctx.embedded)) this._selectionTool.say(is, { offer });
     else this._selectionTool.say(`${is}. Hold at the end of a stroke to snap it. You can turn this off in the brush\u2019s settings.`, { offer, ms: FIRST_TOLD_MS });
   }
 
   /** Says once why strokes are straight all of a sudden: somebody may only have wanted lines to look at. */
   private _tellOfFollowing() {
-    if (!this.ctx.state.guides.follow || heardOfFollowing()) return;
+    if (!this.ctx.state.guides.follow || heardOfFollowing(this.ctx.embedded)) return;
     const run = () => {
       this._selectionTool.hush();
       this._selectionTool.status = 'Strokes don\u2019t follow the guides any more';

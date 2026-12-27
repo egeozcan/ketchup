@@ -86,7 +86,7 @@ import { containsAcrossShadows, deepActiveElement, focusEditor } from '../utils/
 import { FocusOrigin, isForFocused } from '../utils/focus-origin.js';
 import { COLOUR_SETTINGS_KEY, loadColourSettings, NO_COLOUR_SETTINGS, storeColourSettings, withPainted, type ColourSettings } from '../utils/colour-settings.js';
 import { PaletteShelf, countColours, missingPalettes, newPalette } from '../utils/palettes.js';
-import { GESTURES_KEY, loadGestures, storeGestures, type GestureSettings } from '../utils/gesture-settings.js';
+import { ALL_GESTURES, GESTURES_KEY, loadGestures, storeGestures, type GestureSettings } from '../utils/gesture-settings.js';
 import './drawing-canvas.js';
 import './layers-panel.js';
 import type { LayersPanel } from './layers-panel.js';
@@ -3175,19 +3175,19 @@ export class DrawingApp extends LitElement {
     return !!this.canvas && this._imageEditable && !this._state.childMode;
   }
 
-  @state() private _gestures = loadGestures();
+  /** These, and the colours painted with, are kept embedded for as long as the page is open: what this site stores is the host's to say. */
+  @state() private _gestures = ALL_GESTURES;
 
   private _setGestures(change: Partial<GestureSettings>) {
     this._gestures = { ...this._gestures, ...change };
-    storeGestures(this._gestures);
+    if (!this.embedded) storeGestures(this._gestures);
   }
 
   /** Another tab has set something. (No key: all of it was cleared.) */
   private _onGestureSettings = (e: StorageEvent) => {
-    if (e.key === null || e.key === GESTURES_KEY) this._gestures = loadGestures();
+    if (!this.embedded && (e.key === null || e.key === GESTURES_KEY)) this._gestures = loadGestures();
   };
 
-  /** Embedded they are kept for as long as the page is open: what this site stores is the host's to say. */
   @state() private _colours = NO_COLOUR_SETTINGS;
 
   private _setColours(change: Partial<ColourSettings>) {
@@ -6919,8 +6919,11 @@ export class DrawingApp extends LitElement {
     window.addEventListener('storage', this._onKeepingNoted);
     void this._palettes.reread();
     // (Where nothing can be stored they are what they were as it was moved in the page.)
-    const colours = this.embedded ? NO_COLOUR_SETTINGS : loadColourSettings();
-    if (colours !== NO_COLOUR_SETTINGS) this._colours = colours;
+    if (!this.embedded) {
+      const colours = loadColourSettings(), gestures = loadGestures();
+      if (colours !== NO_COLOUR_SETTINGS) this._colours = colours;
+      if (gestures !== ALL_GESTURES) this._gestures = gestures;
+    }
     // (A screen reader presses without a pointer.)
     for (const type of ['pointerdown', 'click']) this.addEventListener(type, this._onPressWhilePicking, true);
     this._focusOrigin.listen();
