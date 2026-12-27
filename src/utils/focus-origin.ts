@@ -16,6 +16,9 @@ const CONTROLS = 'button, input, select, summary, a[href], [role=button], [role=
 /** For how long after a press what the editor moves the focus to counts as where the press left it, in milliseconds. */
 const SETTLED = 500;
 
+/** What says whether Cmd is down. */
+const WITH_CMD = ['keydown', 'keyup', 'pointerdown', 'pointermove'];
+
 const isSpace = (e: KeyboardEvent) => e.code === 'Space' || e.key === ' ';
 
 /**
@@ -34,6 +37,8 @@ export class FocusOrigin {
   private _spaceHeld = false;
   /** Space was kept from the browser as it went down, so it is as it comes up: one browser presses a button then, another before. */
   private _spaceTaken = false;
+  /** Cmd was down when last heard of, and Space with it. */
+  private _isWithCmd = false;
 
   /**
    * @param _editor whose presses count
@@ -43,6 +48,7 @@ export class FocusOrigin {
   constructor(private _editor: HTMLElement, private _isForCanvas: (e: KeyboardEvent) => boolean, private _onSpace: (held: boolean) => void) {}
 
   listen() {
+    for (const type of WITH_CMD) window.addEventListener(type, this._heedCmd, true);
     this._editor.addEventListener('pointerdown', this._onPress, true);
     // Let go of anywhere.
     for (const type of ['pointerup', 'pointercancel', 'click']) window.addEventListener(type, this._onRelease, true);
@@ -52,6 +58,7 @@ export class FocusOrigin {
   }
 
   unlisten() {
+    for (const type of WITH_CMD) window.removeEventListener(type, this._heedCmd, true);
     this._editor.removeEventListener('pointerdown', this._onPress, true);
     for (const type of ['pointerup', 'pointercancel', 'click']) window.removeEventListener(type, this._onRelease, true);
     window.removeEventListener('keydown', this._onKeyDown, true);
@@ -61,6 +68,17 @@ export class FocusOrigin {
     this._given = null;
     this._letGo();
   }
+
+  /**
+   * A Mac tells nobody of a key that comes up while Cmd is down. So once Cmd is
+   * up again Space counts as let go of, or every press would pan from then on;
+   * if it is still down, its next repeat says so.
+   */
+  private _heedCmd = (e: Event) => {
+    const { metaKey } = e as KeyboardEvent | PointerEvent;
+    if (this._isWithCmd && !metaKey) this._setHeld(false);
+    this._isWithCmd = metaKey && this._spaceHeld;
+  };
 
   private _onPress = () => {
     if (this._timer !== null) clearTimeout(this._timer);
@@ -83,6 +101,7 @@ export class FocusOrigin {
     if (e.key === 'Tab' || this._given !== focused) this._given = null;
     // (What another editor on the page has the focus on is for that one to say.)
     if (this._given === null && focused?.matches(CONTROLS) && containsAcrossShadows(this._editor, focused)) forFocused.add(e);
+    if (isSpace(e) && !e.repeat) this._spaceTaken = false;
     if (!isSpace(e) || e.ctrlKey || e.metaKey || e.altKey || !this._isForCanvas(e)) return;
     if (!isForFocused(e)) {
       e.preventDefault();

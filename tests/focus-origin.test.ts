@@ -113,6 +113,45 @@ describe('Space', () => {
     expect(held).toEqual([true, false, true, false, true, false]);
     expect(key('Space').defaultPrevented).toBe(false);
   });
+
+  // A Mac sends no keyup for a key that is let go of while Cmd is down.
+  it.each([
+    ['Cmd coming up', () => key('Meta', 'keyup')],
+    ['another key', () => key('KeyB')],
+    ['the pointer', () => editor.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, composed: true }))],
+    ['a press', () => editor.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true }))],
+  ])('is let go of, when nobody told of it under Cmd, as %s says that Cmd is up', (_what, says) => {
+    press(buttons[0]);
+    key('Space');
+    key('Meta', 'keydown', { metaKey: true });
+    key('KeyZ', 'keydown', { metaKey: true });
+    editor.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, composed: true, metaKey: true }));
+    // As long as Cmd is down nothing says that Space isn't.
+    expect(held).toEqual([true]);
+    says();
+    expect(held).toEqual([true, false]);
+  });
+
+  it('stays the canvas\'s through a press of Cmd if it is still down, and keeps from what was clicked', () => {
+    press(buttons[0]);
+    key('Space');
+    key('Meta', 'keydown', { metaKey: true });
+    key('Meta', 'keyup');
+    expect(key('Space', 'keydown', { repeat: true }).defaultPrevented).toBe(true);
+    expect(held).toEqual([true, false, true]);
+    // Other keys, and a pointer without Cmd, say nothing about it.
+    key('KeyB');
+    editor.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, composed: true }));
+    expect(held).toEqual([true, false, true]);
+    key('Meta', 'keydown', { metaKey: true });
+    key('Meta', 'keyup');
+    // Let go of before it repeats: a button that was clicked still isn't pressed.
+    expect(key('Space', 'keyup').defaultPrevented).toBe(true);
+    key('Tab');
+    buttons[1].focus();
+    key('Space');
+    expect(key('Space', 'keyup').defaultPrevented).toBe(false);
+  });
 });
 
 it('another editor on the page has no say in it', () => {

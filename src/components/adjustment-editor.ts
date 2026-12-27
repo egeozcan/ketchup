@@ -395,6 +395,8 @@ export class AdjustmentEditor extends LitElement {
   }
 
   private _onCompareKey = (e: KeyboardEvent) => {
+    // A Mac doesn't tell of a key that comes up while Cmd is down, only of Cmd then.
+    if (e.key === 'Meta' && e.type === 'keyup') this._compare(false);
     if (e.key !== ' ' && e.key !== 'Enter') return;
     e.preventDefault();
     e.stopPropagation();

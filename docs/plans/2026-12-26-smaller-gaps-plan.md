@@ -61,7 +61,7 @@ Every new one against what is there. "—" means it had no meaning in that place
 - **Focus that came any other way is the control's**: by Tab or another key, by a screen reader or another aid, by a script, and all of it before the first press. So nothing is out of reach.
 - **While text is being typed on the canvas Space is a character**, whatever has been pressed since: it goes back into the text as every other character does, and a press on the canvas sets the caret or ends the text. In fields, dialogs and menus, too, it types or presses as now.
 - Otherwise, with Space down, wherever it was pressed in the editor, a press on the canvas pans and never reaches a tool, so Shift and Alt of selection modes, floats and crops don't meet it.
-- Space pressed while a press is down does nothing to that press. The window losing the focus lets go of it. In Child Mode Space is as it is today.
+- Space pressed while a press is down does nothing to that press. The window losing the focus lets go of it. So does Cmd as it comes up, by whatever key or pointer event says so: a Mac sends browsers no `keyup` for a key that is let go of while Cmd is down, and every press would pan from then on. If Space is still down, its next repeat brings it back. In Child Mode Space is as it is today.
 
 **A control that got the focus in such another way has its keys**, a swatch those of the table and a button Enter and Space, also while text is being typed: today they go into the text, and Bold can't be pressed by key at all. (With a float or a crop Enter on a button commits that, as now.) After a press everything goes where it goes now, or somebody who has just clicked a colour for his text would lose a line break or a swatch.
 

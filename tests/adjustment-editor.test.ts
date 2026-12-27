@@ -500,6 +500,10 @@ describe('the fields', () => {
     expect(comparing()).toBe(true);
     button.dispatchEvent(new KeyboardEvent('keyup', { key: ' ' }));
     expect(comparing()).toBe(false);
+    // Let go of while Cmd is down, of which a Mac doesn't tell.
+    await s.key(' ');
+    button.dispatchEvent(new KeyboardEvent('keyup', { key: 'Meta' }));
+    expect(comparing()).toBe(false);
     await s.key('Enter');
     expect(comparing()).toBe(true);
     await s.key('Escape');
