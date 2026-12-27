@@ -6156,10 +6156,10 @@ export class DrawingCanvas extends LitElement {
     // What is typed stays in the field, which may be in the middle of a composition.
     this._playedText = this._typingFor === press ? this._typed() : press.typed ?? null;
     this._asAsked(press.context, () => {
-      const { _view, _pointers, _panning, _dragTurn, _pinching, _lastPointerScreenX, _lastPointerScreenY } = this;
+      const { _view, _pointers, _panning, _dragTurn, _pinching, _lastPointerScreenX, _lastPointerScreenY, _heldPress } = this;
       this._playingBack = true;
-      // Whatever pointers do at the moment (they may pan) is nothing to it.
-      Object.assign(this, { _pointers: new Map(), _panning: false, _dragTurn: null, _pinching: false });
+      // Whatever pointers do at the moment (they may pan, or hold the next press, which a mouse makes under the same id) is nothing to it.
+      Object.assign(this, { _pointers: new Map(), _panning: false, _dragTurn: null, _pinching: false, _heldPress: null });
       let clock = press.events[0].event.timeStamp;
       // An airbrush builds up while it is held, too.
       const passTime = (until: number) => {
@@ -6178,7 +6178,7 @@ export class DrawingCanvas extends LitElement {
         if (!released) passTime(performance.now());
       } finally {
         this._playingBack = false;
-        Object.assign(this, { _view, _pointers, _panning, _dragTurn, _pinching, _lastPointerScreenX, _lastPointerScreenY });
+        Object.assign(this, { _view, _pointers, _panning, _dragTurn, _pinching, _lastPointerScreenX, _lastPointerScreenY, _heldPress });
         // A float it made is where the view was then.
         this._transformManager?.updateViewport(_view);
       }

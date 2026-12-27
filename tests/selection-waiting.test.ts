@@ -84,6 +84,20 @@ describe('a press while a selection is worked out', () => {
     expect(s.c._drawing).toBe(false);
   });
 
+  it('knows nothing of the next one, which a mouse makes under the same id and which may still be held', async () => {
+    const s = await setup({ tool: 'pencil' });
+    const drawn = vi.spyOn(s.c._engine, 'stroke');
+    s.begin();
+    s.drag(42, 30, 10, 0);
+    s.send('Down', 45, 40);
+    s.send('Move', 50, 40);
+    await s.finish();
+    s.send('Move', 60, 40);
+    s.send('Up', 60, 40);
+    expect(drawn.mock.calls.map(([x, y]) => [x, y])).toEqual([[42, 30], [47, 30], [52, 30], [45, 40], [50, 40], [60, 40]]);
+    expect(s.c._drawing).toBe(false);
+  });
+
   it('of an airbrush builds up for as long as it was held', async () => {
     const s = await setup({ tool: 'pencil' });
     s.app._state = { ...s.app._state, brush: { ...s.app._state.brush, airbrush: true, flow: 0.1 } };
