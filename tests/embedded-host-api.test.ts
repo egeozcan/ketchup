@@ -79,6 +79,15 @@ describe('embedded host API', () => {
     expect((app as any)._backend).toBe(backend);
   });
 
+  it('has the layout of its width before a host can open anything, which would be fitted into the other one', async () => {
+    const app = new DrawingApp();
+    app.embedded = true;
+    Object.defineProperty(app, 'clientWidth', { value: 390 });
+    // (No size observer says anything here, as a browser's doesn't until the page is laid out.)
+    await connected(app);
+    expect((app as any)._isMobile).toBe(true);
+  });
+
   it('whenReady resolves once storage is open and the first document is shown', async () => {
     const app = new DrawingApp();
     app.embedded = true;

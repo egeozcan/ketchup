@@ -6895,6 +6895,8 @@ export class DrawingApp extends LitElement {
     // Back after letting go of its project: edit it again, as now stored
     // (another tab may have changed it), if it's free.
     if (this._readOnly && !this._projectLock && this._projectLoads === 0) void this._editHere(false);
+    // At once, as the observer tells of it only after a host's first document is there, which would be fitted into the other layout.
+    if (this.clientWidth) this._updateMobileLayout(this.clientWidth);
     this._mobileObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         this._updateMobileLayout(entry.contentRect.width);
