@@ -235,9 +235,9 @@ const groupName = (layers: readonly Layer[]): string => `Group ${numberPast(laye
 const topOf = (marked: readonly Draft[], all: readonly Draft[]) => marked.filter(draft => all.includes(draft)).at(-1);
 
 /** What goes into a group made of these, and the topmost of them, whose place it takes. A filter stands for its layer, without which it would be nothing there. */
-function toGroup(draft: StackDraft, ids: readonly string[]): { top: Draft; inside: Draft[] } | null {
+function toGroup(draft: StackDraft, ids: readonly string[]): { top: Draft; inside: Draft[]; alone: boolean } | null {
   const marked = draft.topmost(ids.map(id => draft.get(id)?.of?.layer.id ?? id)), inside = draft.withClipped(marked), top = topOf(marked, inside);
-  return top && draft.fits(inside, top.group, 1) ? { top, inside } : null;
+  return top && draft.fits(inside, top.group, 1) ? { top, inside, alone: marked.length === 1 } : null;
 }
 
 /** Whether they can go into a new group: groups can only be nested so deep. */
@@ -247,10 +247,15 @@ export const canGroup = (layers: readonly Layer[], ids: readonly string[]) => to
 export function groupLayers(layers: readonly Layer[], activeId: string, ids: readonly string[]): StackChange | null {
   const draft = new StackDraft(layers), found = toGroup(draft, ids);
   if (!found) return null;
-  const { top, inside } = found, around = top.group, siblings = draft.siblings(around);
+  const { top, inside, alone } = found, around = top.group, siblings = draft.siblings(around);
   const below = siblings.slice(0, siblings.indexOf(top)).filter(other => !inside.includes(other)).at(-1) ?? null;
-  const base = draft.baseOf(top);
-  const group = draft.make({ id: generateUUID(), kind: 'group', name: groupName(layers), visible: true, opacity: 1, blendMode: 'pass-through' });
+  const base = draft.baseOf(top), { blendMode } = top.layer;
+  // One that is clipped can't let anything pass through. But with a single
+  // layer in it, it is laid as that was if it has its blend mode.
+  const group = draft.make({
+    id: generateUUID(), kind: 'group', name: groupName(layers), visible: true, opacity: 1,
+    blendMode: base && alone && blendMode !== 'normal' ? blendMode : 'pass-through',
+  });
   draft.move(inside, group, null);
   draft.put([group], around, below, new Map([[group, base]]));
   const after = draft.layers();

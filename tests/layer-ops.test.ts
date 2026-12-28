@@ -252,6 +252,19 @@ describe('grouping', () => {
     }
   });
 
+  it('of a single clipped layer changes nothing in it either, nor does taking that apart', () => {
+    const change = { b: { blendMode: 'multiply', opacity: 0.6 }, c: { blendMode: 'screen', mask: coverage() }, g: { blendMode: 'multiply' }, adj: { adjustment: { type: 'noise', settings: { amount: 50 } } } } as Record<string, Partial<Layer>>;
+    for (const [text, id, mode] of [['a+b+c d', 'b', 'multiply'], ['a+b+c d', 'c', 'screen'], ['a+b+adj+c d', 'b', 'multiply'], ['a+g[b c] d', 'g', 'multiply'], ['g[a+b] d', 'b', 'multiply']]) {
+      const layers = stack(text, change), before = picture(layers), made = groupLayers(layers, 'a', [id])!, group = made.layers.find(layer => layer.id === made.activeLayerId)!;
+      expect(group, text).toMatchObject({ clipped: true, blendMode: mode });
+      expect(apart(before, picture(made.layers)), text).toBeLessThanOrEqual(1);
+      expect(apart(before, picture(ungroupLayers(made.layers, group.id, [group.id])!.layers)), text).toBeLessThanOrEqual(1);
+    }
+    // Of several each has its own, and in the group they are on their own.
+    const several = groupLayers(stack('a+b+c d', change), 'a', ['b', 'c'])!;
+    expect(several.layers.find(layer => layer.id === several.activeLayerId)).toMatchObject({ clipped: true, blendMode: 'pass-through' });
+  });
+
   it('stops at ten deep, as does moving one in', () => {
     const deep = (depth: number) => stack(Array.from({ length: depth }).reduce<string>((text, _, i) => `g${depth - i}[${text}]`, 'a'));
     expect(canGroup(deep(9), ['a'])).toBe(true);
