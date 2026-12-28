@@ -12,7 +12,7 @@ import { SmudgeSurface, brushTip, roundTip, smudgeBrush } from '../engine/smudge
 import { WorkTiles } from '../engine/work-tiles.js';
 import { LiquifyWork } from '../tools/liquify-tool.js';
 import { GradientWork, MIN_LENGTH, gradientOf, lengthOf, sameLaid, type LaidGradient } from '../tools/gradient-tool.js';
-import { oppositeWay } from '../tools/liquify-settings.js';
+import { wayOfPress } from '../tools/liquify-settings.js';
 import { freshSeed } from '../engine/rng.js';
 import { describeShape, type CleanShape } from '../engine/clean-shape.js';
 import { blendsInMemory, paintStroke } from '../engine/stroke-buffer-pool.js';
@@ -4279,7 +4279,7 @@ export class DrawingCanvas extends LitElement {
         width: this._docWidth, height: this._docHeight, read: (...rect) => this._target()!.ctx.getImageData(...rect),
         selection: this._limit?.mask ?? null, alphaLocked: target.alphaLocked,
       });
-      work.begin({ way: e.altKey ? oppositeWay(way) : way, size, strength: strength / 100, symmetry: this._strokeSymmetry }, { x, y, pressure: normalizePointerPressure(e) });
+      work.begin({ way: wayOfPress(way, { altKey: e.altKey, mirrored: this._view.mirrored }), size, strength: strength / 100, symmetry: this._strokeSymmetry }, { x, y, pressure: normalizePointerPressure(e) });
       if (work !== open) {
         this._openWork = work;
         this._openMask = target.mask;

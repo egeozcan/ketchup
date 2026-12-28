@@ -20,7 +20,14 @@ const OPPOSITES: Partial<Record<LiquifyWay, LiquifyWay>> = {
   'twirl-right': 'twirl-left', 'twirl-left': 'twirl-right', pinch: 'bloat', bloat: 'pinch',
 };
 
-export const oppositeWay = (way: LiquifyWay): LiquifyWay => OPPOSITES[way] ?? way;
+/**
+ * What a press does to the page. In a view that is mirrored what turns there
+ * is seen to turn the other way, and has to look as its button says.
+ */
+export function wayOfPress(way: LiquifyWay, { altKey, mirrored }: { altKey: boolean; mirrored: boolean }): LiquifyWay {
+  const turns = way === 'twirl-right' || way === 'twirl-left';
+  return altKey !== (turns && mirrored) ? OPPOSITES[way] ?? way : way;
+}
 
 /** Settings that may come from storage or a file, or a change of some; `fallback` for what is missing or makes no sense. */
 export function normalizeLiquify(value: unknown, fallback: Readonly<LiquifySettings> = DEFAULT_LIQUIFY): LiquifySettings {

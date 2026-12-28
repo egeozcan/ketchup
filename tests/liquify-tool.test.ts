@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { LIQUIFY_WAYS } from '../src/engine/liquify.ts';
-import { DEFAULT_LIQUIFY } from '../src/tools/liquify-settings.ts';
+import { DEFAULT_LIQUIFY, type LiquifySettings } from '../src/tools/liquify-settings.ts';
 import { placed, toView } from '../src/utils/view.ts';
 import { differ, framesDue, installLiquify, liquifyEditor, machine, paint, WAY, type LiquifyEditor, type Point } from './liquify-editor.ts';
 import { failCanvas } from './pixel-canvas.ts';
@@ -119,6 +119,26 @@ describe('a press with the Liquify tool', () => {
       }, 'a', { liquify: { way: alt ? way : opposite } });
       expect(await work(true)).toEqual(await work(false));
     }
+  });
+
+  it('turns as its button shows it in a mirrored view, too', async () => {
+    const hold = (way: LiquifySettings['way'], mirrored: boolean, altKey = false) => bent(s => {
+      const middle = { x: W / 2, y: H / 2 }, view = placed({ zoom: 1, panX: 0, panY: 0, angle: 0, mirrored }, middle, middle), at = toView(view, { x: 20, y: 18 });
+      s.c._view = view;
+      s.press([[at.x, at.y]], { altKey });
+      s.wait(200);
+      // (Settled as it began.)
+      s.c._view = { ...view, mirrored: false };
+      s.wait(200);
+      s.c._view = view;
+      s.send('Up', at.x, at.y);
+    }, 'a', { liquify: { way } });
+    const [right, left, pinch] = [await hold('twirl-right', false), await hold('twirl-left', false), await hold('pinch', false)];
+    expect(right).not.toEqual(left);
+    expect(await hold('twirl-right', true)).toEqual(left);
+    expect(await hold('twirl-left', true)).toEqual(right);
+    expect(await hold('twirl-right', true, true)).toEqual(right);
+    expect(await hold('pinch', true)).toEqual(pinch);
   });
 
   it('is the same however many frames it takes, and is laid to its end under a sign', async () => {
