@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ADJUSTMENTS, compileAdjustment, type Adjustment } from '../src/engine/adjustments.ts';
+import { ADJUSTMENTS, compileAdjustment, filterOf, type Adjustment } from '../src/engine/adjustments.ts';
 import { newLayerMask } from '../src/engine/layer-mask.ts';
 import { Mask } from '../src/engine/mask.ts';
 import type { AdjustmentLayer, Layer, LayerMask, PixelLayer } from '../src/types.ts';
@@ -121,6 +121,23 @@ describe('the settings of an adjustment', () => {
     expect(active(s).adjustment).toBe(layers.at(-1).adjustment);
     s.ctx().setAdjustment(s.id, { brightness: 0, contrast: 0 }, true);
     expect(s.types()).toEqual(['stack']);
+  });
+
+  it('are the very ones that were shown last as a slider is let go of, so that nothing has to be made again', async () => {
+    const s = await adjusted();
+    s.ctx().setAdjustment(s.id, { ...LIGHTER }, false);
+    const { adjustment } = active(s);
+    s.ctx().setAdjustment(s.id, { ...LIGHTER }, true);
+    expect(active(s).adjustment).toBe(adjustment);
+    expect(s.types()).toEqual(['stack', 'props']);
+  });
+
+  it('are held by a key as by a pointer, for a picture that has to keep up with them', async () => {
+    const s = await adjusted(), isHeld = () => s.c._stackView._host.held();
+    s.ctx().setAdjustment(s.id, LIGHTER, false);
+    expect(isHeld()).toBe(true);
+    s.ctx().setAdjustment(s.id, LIGHTER, true);
+    expect(isHeld()).toBe(false);
   });
 
   it('are recorded before whatever is done while a slider is held', async () => {
@@ -305,11 +322,11 @@ describe('the histogram of what is below an adjustment', () => {
   });
 });
 
-describe('every kind', () => {
-  it.each([...ADJUSTMENTS.keys()])('of adjustment (%s) changes nothing outside its mask or in how see-through anything is', async type => {
+describe('every kind that goes by single pixels', () => {
+  it.each([...ADJUSTMENTS.keys()].filter(type => !filterOf({ type, settings: ADJUSTMENTS.get(type)!.start }, 1)))('of adjustment (%s) changes nothing outside its mask or in how see-through anything is', async type => {
     const some: Record<string, Adjustment['settings']> = {
       'brightness-contrast': LIGHTER, levels: { rgb: { black: 40 } }, curves: { red: [[0, 90], [255, 255]] }, 'hue-saturation': { hue: 90 },
-      'color-balance': { midtones: [80, 0, 0] }, invert: {},
+      'color-balance': { midtones: [80, 0, 0] }, invert: {}, posterize: { levels: 2 }, threshold: { level: 200 }, 'gradient-map': { reverse: true }, noise: { amount: 90 },
     };
     const half: LayerMask = { ...newLayerMask(W, H, null, false), mask: Mask.rect(W, H, { x: 0, y: 0, w: 30, h: H }) };
     const s = await stackEditor('a b', { active: 'a' }), before = picture(s), adjustment = { type, settings: some[type] };
@@ -322,7 +339,7 @@ describe('every kind', () => {
     }
     expect([outside, alpha]).toEqual([0, 0]);
     wanted.set(before.slice(at, at + 4));
-    compileAdjustment(adjustment)!(wanted);
+    compileAdjustment(adjustment)!(wanted, { x: 20, y: 20, w: 1, scale: 1 });
     expect([...after.slice(at, at + 4)]).toEqual([...wanted]);
     expect([...after.slice(at, at + 4)]).not.toEqual([...before.slice(at, at + 4)]);
   });

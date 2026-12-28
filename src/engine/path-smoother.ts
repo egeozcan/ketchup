@@ -28,12 +28,12 @@ const DEFAULT_SPEED_PX_PER_MS = 1;
 export type PathTarget = PathChannels & { pressure: number };
 
 /**
- * Distance from a stamp to the next: fixed, or what a stamp at `at`,
- * heading `heading` (radians, null before the path has a direction) from
- * the stamp before, would want. Asked of many points along the way, so it
- * must not change anything.
+ * Distance from a stamp to the next: fixed, or by how many there were before
+ * that one alone, or what a stamp at `at`, heading `heading` (radians, null
+ * before the path has a direction) from the stamp before, would want. Asked of
+ * many points along the way, so it must not change anything.
  */
-export type Spacing = number | ((at: StampPoint, heading: number | null) => number);
+export type Spacing = number | { spacingAfter(dab: number): number } | ((at: StampPoint, heading: number | null) => number);
 // A stamp's `pathDist` is the path length from the path's start (the smoother's reset) to it.
 
 /** Shortest spacing honoured, so a careless one can't stall a walk. */
@@ -49,7 +49,7 @@ const SEARCH_STEP = 1;
 const SEARCH_REFINE = 16;
 
 function spacingOf(spacing: Spacing, at: StampPoint, heading: number | null): number {
-  return Math.max(MIN_SPACING, typeof spacing === 'number' ? spacing : spacing(at, heading));
+  return Math.max(MIN_SPACING, typeof spacing === 'number' ? spacing : typeof spacing === 'function' ? spacing(at, heading) : spacing.spacingAfter(at.dab));
 }
 
 /**
@@ -300,7 +300,7 @@ export class PathSmoother {
       // The last stamp's own spacing runs out here; a narrower stamp ahead may be due sooner.
       const latest = start + owed;
       let at = -1;
-      if (typeof spacing === 'number') {
+      if (typeof spacing !== 'function') {
         if (latest <= length) at = latest;
       } else {
         const due = (d: number) => {

@@ -354,4 +354,20 @@ describe('the layer Child Mode paints on', () => {
     expect(place('a+b', 'b')).toBeNull();
     for (const change of [{ visible: false }, { mask: mask() }, { alphaLocked: true }]) expect(place('g[a] b', 'g', { b: change as Partial<Layer> })).toBeNull();
   });
+
+  it.each([
+    { type: 'blur', settings: { radius: 6 } }, { type: 'sharpen', settings: {} }, { type: 'pixelate', settings: { size: 4 } },
+  ])('is none that a filter sees which looks around, as paint would come out as something else there: %o', filter => {
+    const under = (text: string, active: string, change: Record<string, object> = {}) => place(text, active, { f: { ...makeAdjustment('f', filter), ...(text.includes('+f') ? { clipped: true } : {}) }, ...change });
+    expect(under('a b+f', 'b')).toBeNull();
+    expect(under('a b+f c', 'b')).toBe('c');
+    expect(under('a b+f', 'a')).toBe('a');
+    expect(under('a b f', 'a')).toBeNull();
+    expect(under('g[a]+f', 'a')).toBeNull();
+    expect(under('g[a f] b', 'a')).toBe('b');
+    expect(under('g[a f] b', 'b')).toBe('b');
+    // One that does nothing, or that nobody sees.
+    expect(under('a b f', 'a', { f: makeAdjustment('f', filter, { visible: false }) })).toBe('a');
+    expect(under('a b f', 'a', { f: makeAdjustment('f', { type: 'noise', settings: {} }) })).toBe('a');
+  });
 });

@@ -8,10 +8,11 @@ import { KETCHUP_TYPE, readKetchupFile, writeKetchupFile } from '../src/files/ke
 import { stateBlobRefs, type BlobRef, type ProjectStateRecord } from '../src/storage/types.ts';
 import * as canvasHelpers from '../src/utils/canvas-helpers.ts';
 import { imageDataToBlob } from '../src/utils/canvas-helpers.ts';
+import { DEFAULT_GRADIENT } from '../src/utils/gradients.ts';
 import * as historySize from '../src/utils/history-size.ts';
 import { HeldBlobs, mapBlobRefs, newProjectState, type ProjectContents } from '../src/utils/project-contents.ts';
 import { deserializeLayers } from '../src/utils/storage-serialization.ts';
-import { contentsOf, everything, expectSame, GUIDES, H, image, ownBrush, PATTERN_ID, pixels, storeMask, TIP_ID, W } from './contents.ts';
+import { contentsOf, everything, expectSame, GRADIENT, GUIDES, H, image, ownBrush, PATTERN_ID, pixels, storeMask, TIP_ID, W } from './contents.ts';
 import { HEAD, put, takeApart, type Json } from './file-parts.ts';
 import { installStreams, readBlob } from './helpers.ts';
 import { installPictures, crc32, png } from './pictures.ts';
@@ -56,6 +57,10 @@ async function simple(width = W, height = H) {
   return contentsOf([await pixels('a', blobs, 1, width, height), await pixels('b', blobs, 2, width, height)], blobs, width, height);
 }
 
+/** The lines for what `everything` has beside the older kinds of adjustment. */
+const MORE_ADJUSTMENTS = { feature: 'more-adjustments', says: 'noise and newer adjustments', essential: false }, FILTERS = { feature: 'filters', says: 'filters', essential: false };
+const NEWER_KINDS = [MORE_ADJUSTMENTS, FILTERS];
+
 describe('a project with everything there is', () => {
   it('comes out of a file as it went in, and gives the same file again', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(1_766_000_000_000);
@@ -82,7 +87,7 @@ describe('a project with everything there is', () => {
     const contents = await everything(), file = await writeKetchupFile(contents);
     const { manifest, blobs } = await takeApart(file);
     expect(Object.keys(manifest)).toEqual(['app', 'saved', 'kind', 'needs', 'blobs', 'projects', 'brushes']);
-    expect([manifest.app, manifest.kind, manifest.needs, manifest.projects.length]).toEqual(['Ketchup', 'project', [], 1]);
+    expect([manifest.app, manifest.kind, manifest.needs, manifest.projects.length]).toEqual(['Ketchup', 'project', NEWER_KINDS, 1]);
     expect(new Date(manifest.saved).toISOString()).toBe(manifest.saved);
     const [project] = manifest.projects;
     expect(Object.keys(project)).toEqual(['id', 'name', 'createdAt', 'updatedAt', 'state', 'stamps', 'thumbnail']);
@@ -356,6 +361,23 @@ describe('what stands in a manifest', () => {
   });
 });
 
+describe('newer adjustments in a file', () => {
+  it('are there as they were, and it is said what an older build shows without', async () => {
+    const contents = await everything(), { layers } = contents.state, known = ['brightness-contrast', 'levels', 'curves', 'hue-saturation', 'color-balance', 'invert'];
+    const needs = async (kinds: (type: string) => boolean) => {
+      const some = layers.filter(({ adjustment }) => !adjustment || kinds(adjustment.type));
+      const file = await writeKetchupFile({ ...contents, state: { ...contents.state, layers: some } }), { contents: got, unknown } = await open(file);
+      expect(unknown).toEqual([]);
+      expect(got.state.layers.map(({ adjustment }) => adjustment)).toEqual(some.map(({ adjustment }) => adjustment));
+      return (await takeApart(file)).manifest.needs;
+    };
+    expect(await needs(type => known.includes(type))).toEqual([]);
+    for (const [kind] of [...ADJUSTMENTS].filter(([type]) => !known.includes(type))) {
+      expect(await needs(type => type === kind)).toEqual([['blur', 'sharpen', 'pixelate'].includes(kind) ? FILTERS : MORE_ADJUSTMENTS]);
+    }
+  });
+});
+
 describe('guides in a file', () => {
   it('are where they were, and only while they are on is it said what an older build goes without', async () => {
     const contents = await everything(), tools = contents.state.toolSettings;
@@ -366,14 +388,28 @@ describe('guides in a file', () => {
       expect(unknown).toEqual([]);
       return [(await takeApart(file)).manifest.needs, got.state.toolSettings.guides];
     };
-    expect(await needs(GUIDES)).toEqual([[], GUIDES]);
+    expect(await needs(GUIDES)).toEqual([NEWER_KINDS, GUIDES]);
     const on = { ...GUIDES, on: true };
-    expect(await needs(on)).toEqual([[{ feature: 'guides', says: 'the perspective guides or grid', essential: false }], on]);
+    expect(await needs(on)).toEqual([[{ feature: 'guides', says: 'the perspective guides or grid', essential: false }, ...NEWER_KINDS], on]);
     // One from before there were any.
-    expect(await needs(undefined)).toEqual([[], NO_GUIDES]);
+    expect(await needs(undefined)).toEqual([NEWER_KINDS, NO_GUIDES]);
     // From anywhere: whatever isn't one is as if it had never been placed.
     expect((await needs({ on: true, kind: 'five', lines: 'x', placed: { one: { points: [{ x: 1e300, y: null }] }, grid: { points: [{ x: 1, y: 2 }], angle: 500, spacing: 1e9 }, __proto__: 5 } }))[1])
       .toMatchObject({ on: true, kind: 'one', lines: true, follow: true, placed: { one: firstPlacement('one', W, H), grid: { points: [{ x: 1, y: 2 }], spacing: 1024 } } });
+  });
+});
+
+describe('the gradient in a file', () => {
+  it('is the one that was in use, or the usual one, and nothing that an older build has to be told of', async () => {
+    const contents = await everything(), tools = contents.state.toolSettings;
+    const comesBack = async (gradient: unknown) => {
+      const file = await writeKetchupFile({ ...contents, state: { ...contents.state, toolSettings: { ...tools, gradient } } });
+      expect((await takeApart(file)).manifest.needs).toEqual(NEWER_KINDS);
+      return (await open(file)).contents.state.toolSettings.gradient;
+    };
+    expect([tools.gradient, await comesBack(GRADIENT)]).toEqual([GRADIENT, GRADIENT]);
+    expect(await comesBack(undefined)).toEqual(DEFAULT_GRADIENT);
+    expect(await comesBack({ ...GRADIENT, kind: 'spiral', stops: [{ at: 0.5, colour: 'url(x)' }], opacity: 1e9 })).toEqual({ ...DEFAULT_GRADIENT, reverse: true });
   });
 });
 

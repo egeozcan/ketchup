@@ -368,4 +368,16 @@ describe('a page that goes', () => {
     await s.save();
     expect(await film(backend, id)).toEqual([[], [1], [1, 2]]);
   });
+
+  it('while an editor is out of its page none begins, which nobody would end', async () => {
+    const backend = await backendOf(), s = await start(backend);
+    s.app.remove();
+    await settle();
+    s.app._endRecorder();
+    s.app.requestUpdate();
+    await s.app.updateComplete;
+    expect(s.app._recorder).toBeNull();
+    document.body.append(s.app);
+    await vi.waitFor(() => expect(s.app._recorder).toBeTruthy());
+  });
 });

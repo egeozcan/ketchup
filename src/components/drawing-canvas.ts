@@ -3,11 +3,16 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue, type TransformValues } from '../contexts/drawing-context.js';
 import {
-  isPixelLayer, type GroupLayer, type HistoryEntry, type Layer, type LayerMask, type LayerSnapshot, type MaskChange, type PatchStep, type PixelLayer, type Point,
+  isPixelLayer, type GroupLayer, type HistoryEntry, type Layer, type LayerMask, type LayerSnapshot, type MaskChange, type MaskStep, type PatchStep, type PixelLayer, type Point,
   type SelectionChange, type ShapeType, type ToolType,
 } from '../types.js';
 import { isShapeTool, regularEnd } from '../tools/shapes.js';
 import { StampStrokeEngine, type PathPoint, type StrokeOptions } from '../engine/stamp-stroke.js';
+import { SmudgeSurface, brushTip, roundTip, smudgeBrush } from '../engine/smudge.js';
+import { WorkTiles } from '../engine/work-tiles.js';
+import { LiquifyWork } from '../tools/liquify-tool.js';
+import { ASKS_FOR_DRAG, GradientWork, MIN_LENGTH, gradientOf, lengthOf, sameLaid, type LaidGradient } from '../tools/gradient-tool.js';
+import { wayOfPress } from '../tools/liquify-settings.js';
 import { freshSeed } from '../engine/rng.js';
 import { describeShape, type CleanShape } from '../engine/clean-shape.js';
 import { blendsInMemory, paintStroke } from '../engine/stroke-buffer-pool.js';
@@ -15,37 +20,43 @@ import { stabilizerTimeConstant } from '../engine/stabilizer.js';
 import { symmetryTransforms, NO_SYMMETRY, type SymmetryTransform } from '../engine/symmetry.js';
 import { guideOf, NO_GUIDES, type Guide, type Quad } from '../engine/guides.js';
 import { drawGuidedShape, drawSymmetricShape, guidedShapeBoxes, shapeRegion, symmetricShapeBoxes, type GuidedShape } from '../tools/symmetric-shapes.js';
-import { ColourPick, type ColourUse } from './colour-pick.js';
+import { ColourPick, type ColourUse, type PickEnded } from './colour-pick.js';
 import { drawLoupe, loupeBeside, loupePixels, LOUPE_HEIGHT, LOUPE_SIZE } from './loupe.js';
 import { GuideOverlay } from './guide-overlay.js';
 import { GuidePoints } from './guide-points.js';
 import { GuidedFigure, GuidedStroke, PlaneName, followsGuides } from './guide-following.js';
 import { SymmetryOverlay, usesSymmetry, type SymmetryView } from './symmetry-overlay.js';
-import { WORKING, type EdgeCommand } from './selection-commands.js';
+import { TRANSFORMING, WORKING, nudgeForKey, type EdgeCommand, type SelectionCommand } from './selection-commands.js';
 import { SelectionController, type SelectionPixels } from './selection-controller.js';
 import { SelectionAnts } from './selection-ants.js';
 import { HoldToSnap, Regularity } from './hold-to-snap.js';
+import { noteStep, undoneStep, type OpenChange, type OpenWork } from './open-work.js';
+import { GradientDrag, drawGradientHandles, gradientGrips, handlesKey, partAt, type GradientSize } from './gradient-handles.js';
+import { GradientPreview } from './gradient-preview.js';
+import { toolLabels } from './tool-icons.js';
 import type { BrushDescriptor, GroupBlendMode } from '../engine/types.js';
 import { tintAlphaMask, type AnyCanvas, type Ctx2D } from '../engine/canvas-pool.js';
 import { createThrottledScheduler } from '../utils/raf-throttle.js';
-import { copied, type LongWork } from '../utils/before-long-work.js';
+import { copied, shifted, type LongWork } from '../utils/before-long-work.js';
 import { normalizePointerPressure, penOnPage } from '../utils/pointer-pressure.js';
 import { getDefaultDescriptor } from '../engine/brush-presets.js';
+import { toolSize } from '../utils/tool-settings-record.js';
 import { Mask } from '../engine/mask.js';
 import { fromImageAt, greyCoverage, invert, transformSelection, translate, type PixelSource } from '../engine/mask-ops.js';
 import { MaskLimit, drawLimited, lands, paintLimited, removePixels, takenPixels, type Painted } from '../engine/mask-limit.js';
-import { editedMask, maskBox, maskContent, patchMask, sameMask, transformLayerMask, translateMask, uniformMask, withMask } from '../engine/layer-mask.js';
+import { editedMask, maskBox, maskContent, patchMask, transformLayerMask, translateMask, uniformMask, withMask } from '../engine/layer-mask.js';
 import { MaskSurface, takeMask } from '../engine/mask-surface.js';
 import { histogramOf, type Histogram } from '../engine/histogram.js';
+import { FilterCells } from '../engine/filter-cells.js';
 import { flatLayers, insideOf, isShown, itemOf, layersBelow, lookOf, numberOf, paintPlace } from '../engine/layer-tree.js';
 import { pixelsBroughtBack, remakeLayers, restoreStack, withProps } from '../utils/layer-ops.js';
-import { goingWith, movedLive, prepareMove, shiftLayers } from '../utils/move-layers.js';
-import { contentBox } from '../utils/content-box.js';
+import { goingWith, movedLive, movedMasks, oneStep, prepareMove, shiftLayers } from '../utils/move-layers.js';
+import { contentBox, knowsContentBox } from '../utils/content-box.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
 import type { LiveContent, LivePart } from '../engine/stack-source.js';
 import type { PsdDrawing } from '../engine/psd/index.js';
 import { StackView } from './stack-view.js';
-import { STACK_TILE, partOfLayer, tilesOf } from '../engine/stack-renderer.js';
+import { STACK_TILE, giveSurface, partOfLayer, takeSurface, tilesOf } from '../engine/stack-renderer.js';
 import { strokePaths, type StrokePath, type StrokeTrace } from '../time-lapse/stroke-path.js';
 import { DEFAULT_FILL_TOLERANCE, layerPixels } from '../tools/fill.js';
 import type { SelectMode } from '../tools/selection-options.js';
@@ -55,7 +66,7 @@ import { planSymmetricFill } from '../tools/symmetric-fill.js';
 import { cropGrips, drawCropOverlay, hitTestCropHandle, parseAspectRatio, constrainCropToRatio, type CropRect, type CropHandle } from '../tools/crop.js';
 import { drawText, isBlankText, measureTextBlock, buildFontString, textBounds, textLineBoxes, LINE_HEIGHT } from '../tools/text.js';
 import { TransformManager } from '../transform/transform-manager.js';
-import { MaskCompanion, Together } from '../transform/companions.js';
+import { committedMasks, maskCompanions, Together, type MaskCompanion } from '../transform/companions.js';
 import { HANDLE_SIDES, resizeCursor } from '../transform/transform-handles.js';
 import { HANDLE_CONFIG_TOUCH, clickSlop, keepsFloat, type TransformModifiers, type TransformRect } from '../transform/transform-types.js';
 import { detectContentBounds } from '../transform/transform-math.js';
@@ -63,13 +74,14 @@ import { MAX_LAYER_PATCHES } from '../utils/layer-patches.js';
 import { contextOf, createLayerCanvas, freeCanvas, loadImage } from '../utils/canvas-helpers.js';
 import { readTileChanges, changedPixelPatch, diffBounds, cropImageData, intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
 import { historyByteBudget, historyCost, historyThatFits } from '../utils/history-size.js';
-import { hexOf } from '../utils/colour.js';
-import { isForFocused } from '../utils/focus-origin.js';
+import { hexOf, oppositeGrey } from '../utils/colour.js';
+import { GRADIENTS, changedStop, gradientPaint, hexOfStop, sameStops, uses } from '../utils/gradients.js';
+import { isForFocused, passOn } from '../utils/focus-origin.js';
 import { heardOfFollowing, heardOfSnapping } from '../utils/gesture-settings.js';
 import { isUnseenStep } from '../utils/unseen-step.js';
 import { focusEditor } from '../utils/focus-editor.js';
 import { HeldPointers } from '../utils/held-pointers.js';
-import { takeDismissingPress } from '../utils/dismissing-press.js';
+import { isDismissingPress, takeDismissingPress } from '../utils/dismissing-press.js';
 import { allocateLayerCanvas, transformPoint, untransformPoint, type DocumentTransform } from '../utils/document-transform.js';
 import { guideChange, transformGuides } from '../utils/document-guides.js';
 import { symmetryChange, transformSymmetry } from '../utils/document-symmetry.js';
@@ -144,8 +156,12 @@ interface Target {
   alphaLocked: boolean;
 }
 
-/** The mask that goes along when a layer's pixels are moved or transformed as a whole. */
-const linkedMask = ({ layer, mask }: Pick<Target, 'layer' | 'mask'>): LayerMask | null => (!mask && layer.mask?.linked ? layer.mask : null);
+/** The step that these changes of what a target shows are, of which there is one at least. */
+const patchStep = ({ layer, mask }: Pick<Target, 'layer' | 'mask'>, [first, ...parts]: readonly Pick<PatchStep, 'x' | 'y' | 'before' | 'after'>[]): PatchStep => ({
+  type: 'patch', layerId: layer.id, ...first, ...(mask ? { onMask: true } : {}), ...(parts.length ? { parts } : {}),
+});
+
+const NO_MASKS: ReadonlyMap<string, MaskCompanion> = new Map();
 
 /** A drag of the Move tool. */
 interface Move {
@@ -166,6 +182,27 @@ interface StrokeStart {
   options: StrokeOptions;
 }
 
+/** A smudge under way. Its layer or mask is as it was until it ends; `_workCopy` shows what comes of it. */
+interface Smudging {
+  surface: SmudgeSurface;
+  /** What is selected, or null. */
+  mask: Mask | null;
+  /** As its press had them: others may be set while it is still being laid. */
+  finger: boolean;
+  allLayers: boolean;
+}
+
+/** The tools that paint, take off, pull along or bend where the pointer goes. */
+const isStrokeTool = (tool: ToolType): boolean => tool === 'pencil' || tool === 'eraser' || tool === 'smudge' || tool === 'liquify';
+
+/** So many ms of a frame may go into the dabs of a smudge, or into bending, as the picture is still to be drawn; and so many into the last of it as it is let go of. */
+const DABS_MS = 10, LET_GO_MS = 30;
+/** How often one that goes on after that is shown: to draw it may take as long as a frame's dabs. */
+const GROWS_MS = 100;
+
+/** The most pixels of one turn of the wheel that count for the zoom, which makes a notch a fifth larger or smaller; and those of a line, where a browser counts in these. */
+const WHEEL_NOTCH = 20, WHEEL_LINE = 16;
+
 /** The colours a stroke has painted, if it has. */
 const coloursOf = ({ brush, color, eraser, options }: StrokeStart): string[] =>
   (eraser || brush.blendMode === 'clear' ? [] : [color, ...(brush.color.fgBg > 0 && options.secondaryColor ? [options.secondaryColor] : [])]);
@@ -175,12 +212,6 @@ function greyOf(r: number, g: number, b: number): string {
   const [grey] = greyCoverage({ data: new Uint8ClampedArray([r, g, b, 255]) } as ImageData);
   return hexOf(grey, grey, grey);
 }
-
-/** What the eraser paints on a mask in place of a grey: that shows as much as it hides. */
-const oppositeGrey = (grey: string) => {
-  const opposite = 255 - parseInt(grey.slice(1, 3), 16);
-  return hexOf(opposite, opposite, opposite);
-};
 
 /** A layer's name as the chip has room for it. */
 const inShort = (name: string) => (name.length > 24 ? `${name.slice(0, 23).trimEnd()}\u2026` : name);
@@ -192,6 +223,8 @@ const NO_PIXELS_TO_MOVE = 'Choose one layer to move its pixels';
 const NO_PIXELS_TO_PAINT = 'Choose a layer to paint on';
 /** The name of a layer that something pasted comes on. */
 const PASTED = 'Pasted Image';
+/** So many characters of text that is typed ahead are shown. */
+const TYPED_SHOWN = 20;
 const EMPTY_AREA = 'The selected area of this layer is empty';
 /** How much of a stamp shows at the pointer. */
 const STAMP_CURSOR_ALPHA = 0.55;
@@ -199,6 +232,8 @@ const ONLY_SELECTED = 'Only the selected area can be painted';
 const HIDDEN_ALREADY = 'The mask hides all of this already';
 const NOTHING_ON_MASK = 'There is nothing on this mask to move';
 const NOTHING_TO_TRANSFORM = 'There is nothing here to transform';
+const NOTHING_TO_BEND = 'There is nothing here to bend';
+const NOTHING_TO_SMUDGE = 'There is nothing here to smudge';
 const NO_MEMORY = "There isn't enough memory for this";
 
 /** What the chip says for as long as it is so: text or a stamp stands where nothing is selected, or text was put away (`_textAway`). */
@@ -223,9 +258,11 @@ const CUT_OFF_ALPHA = 0.25;
 
 /** For how long the chip offers a snapped stroke as it was drawn the first time, when it says what that was, in ms. */
 const FIRST_TOLD_MS = 10_000;
+/** And for how long open work that was called off can be brought back. */
+const BRING_BACK_MS = 15_000;
 
 /** What is said while a stroke is laid that takes long, and how much work it counts as then: more than any there is no sign for. */
-const DRAWING = 'Drawing\u2026', LONG = Number.MAX_SAFE_INTEGER;
+const DRAWING = 'Drawing\u2026', BENDING = 'Bending\u2026', LAYING = 'Drawing the gradient\u2026', LONG = Number.MAX_SAFE_INTEGER;
 
 /** A shape that is dragged, as it is drawn: from where it began to `end`, or, on a plane of the guides, between four corners. */
 interface DrawnShape {
@@ -295,10 +332,18 @@ function coalescedSamples(e: PointerEvent): PointerEvent[] {
   return samples.length > 0 ? samples : [e];
 }
 
+/** Where the canvas is on the screen, and its size in the view. */
+interface CanvasPlace {
+  rect: DOMRect;
+  w: number;
+  h: number;
+}
+
 /** A press that has to wait for a selection still being worked out, with all that came of it so far, to be played back then. */
 interface HeldPress {
   pointerId: number;
-  events: { type: 'down' | 'move' | 'up'; event: PointerEvent; view: View }[];
+  /** Each with where the canvas was on the screen, which another tool's bar may have moved since. */
+  events: { type: 'down' | 'move' | 'up'; event: PointerEvent; view: View; place: CanvasPlace }[];
   /** The tool, colours and settings it was made with. */
   context: DrawingContextValue;
   /** The document as a whole hasn't been changed since as long as this is its epoch. */
@@ -401,6 +446,12 @@ export class DrawingCanvas extends LitElement {
       flex: none;
       align-self: stretch;
       max-width: calc(100% - 4.5rem);
+    }
+
+    /* What is typed for a box that opens after it. */
+    .selection-chip .typed {
+      color: #fff;
+      overflow-wrap: anywhere;
     }
 
     .selection-chip .swatch {
@@ -521,7 +572,7 @@ export class DrawingCanvas extends LitElement {
 
     view-badge.bottom {
       top: auto;
-      bottom: 12px;
+      bottom: calc(12px + var(--covered-below, 0px));
     }
 
     /* (It says the angle meanwhile, so it doesn't fade.) */
@@ -543,7 +594,7 @@ export class DrawingCanvas extends LitElement {
     .crop-actions {
       position: absolute;
       left: calc(50% - var(--covered, 0px) / 2);
-      bottom: 1rem;
+      bottom: calc(16px + var(--covered-below, 0px));
       transform: translateX(-50%);
       display: flex;
       gap: 0.5rem;
@@ -552,6 +603,12 @@ export class DrawingCanvas extends LitElement {
       background: rgba(30, 30, 30, 0.92);
       border: 1px solid #555;
       box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+    }
+
+    /* What is under it may be what somebody bends. */
+    :host(.pressed) .crop-actions.open {
+      opacity: 0.35;
+      pointer-events: none;
     }
 
     .crop-actions .hint {
@@ -579,6 +636,18 @@ export class DrawingCanvas extends LitElement {
       touch-action: manipulation;
     }
 
+    /* An end of a gradient, for whom comes to it by key. */
+    .crop-actions button.end:not(:focus) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      min-height: 0;
+      padding: 0;
+      border: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
     .crop-actions button.apply {
       background: #2f7d32;
       border-color: #3f9e43;
@@ -595,6 +664,8 @@ export class DrawingCanvas extends LitElement {
   @property({ attribute: false }) covered = 0;
   /** How far down that reaches, just now. */
   @property({ attribute: false }) coveredTo: () => number = () => 0;
+  /** How far that reaches over the view from below, where it is a sheet. */
+  @property({ attribute: false }) coveredBelow = 0;
 
   private get ctx(): DrawingContextValue {
     return this._ctx.value!;
@@ -663,8 +734,8 @@ export class DrawingCanvas extends LitElement {
   private _transformManager: TransformManager | null = null;
   /** A group, or an empty layer's mask, that goes by that box without having been lifted. */
   private _together: Together | null = null;
-  /** The mask linked to the layer whose pixels float. */
-  private _maskAlong: MaskCompanion | null = null;
+  /** The masks linked to the layer whose pixels float and to its filters, by whose they are. */
+  private _masksAlong = NO_MASKS;
   /** Inserted content is not present on the layer until commit; lifted content is. */
   private _transformContentMode: 'lifted' | 'inserted' = 'lifted';
   /**
@@ -702,6 +773,7 @@ export class DrawingCanvas extends LitElement {
   private _regular = new Regularity(() => {
     if (!this._drawing) return;
     this._hold?.update();
+    this._followDrag();
     const { activeTool } = this.ctx.state;
     if (this._shapeTo && isShapeTool(activeTool)) this._renderShapePreview(activeTool, this._shapeTo);
   });
@@ -733,7 +805,7 @@ export class DrawingCanvas extends LitElement {
     settings: () => this.ctx.state.guides,
     view: () => this._pageInView,
     right: () => this._vw - this.covered,
-    taken: () => [this._actionsBox].filter(box => box !== null),
+    taken: () => [this._placeActions()].filter(box => box !== null),
     set: change => this.ctx.setGuides(change),
     changed: () => { this._renderPreview(); this._guideOverlay.update(); this.requestUpdate(); },
     ended: () => this._guidePointsEnded(),
@@ -785,8 +857,11 @@ export class DrawingCanvas extends LitElement {
     centreOn: p => this.centreOn(p),
     taken: (of, colour) => {
       const name = this._pickFor(of);
-      if (of === 'fill') this.ctx.setFillColor(colour);
-      else this.ctx.setStrokeColor(colour);
+      if (of === 'stop') {
+        const { gradient: { stops }, gradientStop } = this.ctx.state;
+        this.ctx.setGradient({ stops: changedStop(stops, gradientStop, { colour }) });
+      } else if (of === 'fill') this.ctx.setFillColor(colour);
+      else if (of === 'stroke') this.ctx.setStrokeColor(colour);
       this._selectionTool.say(`${name[0].toUpperCase()}${name.slice(1)}: ${colour}`, { swatch: colour });
       // The keyboard goes back to where it was.
       if (!this.focusText()) focusEditor(this);
@@ -810,8 +885,9 @@ export class DrawingCanvas extends LitElement {
     revision: id => this.getLayerRevision(id),
     editsSince: (id, revision) => this.getEditsSince(id, revision),
     live: exact => this._liveContent(exact),
-    held: () => this.isHeld,
-    stroking: () => this._drawing && this._engine.getStrokePreview() !== null,
+    // (A slider can also be held by a key.)
+    held: () => this.isHeld || (this._openStep !== null && !this._openWork),
+    stroking: () => this._apart !== null || (this._drawing && this._engine.getStrokePreview() !== null),
     changed: () => this.scheduleComposite(false),
     onWhole: () => { this.dispatchEvent(new Event('picture-whole')); },
   });
@@ -821,7 +897,10 @@ export class DrawingCanvas extends LitElement {
   private _livePainted: { key: string; scale: number; painted: Painted | null; canvas?: AnyCanvas } | null = null;
   /** The `key` of what was live in that picture last. */
   private _liveShown = '';
-  private _tintPreviewCanvas: HTMLCanvasElement | null = null;
+  /** The layer, or the mask, that is worked on, of the document's size, with what is under way in it: erasing, say, which can't be drawn after it, or smudging. */
+  private _workCopy: HTMLCanvasElement | null = null;
+  /** The open work whose layer or mask that shows, from one press to the next, or for a gradient what was there before it. */
+  private _workHolds: OpenWork | null = null;
   /** Viewport-size scratch for compositing the active layer with its float merged in. */
   private _transformViewCanvas: HTMLCanvasElement | null = null;
   private _strokeTintCanvas: HTMLCanvasElement | null = null;
@@ -829,7 +908,15 @@ export class DrawingCanvas extends LitElement {
   private _limitedViewCanvas: HTMLCanvasElement | null = null;
   private _samplingDirty = true;
   /** Coalesces gesture-driven composites into at most one per animation frame. */
-  private _compositeScheduler = createThrottledScheduler(() => this._composite(this._compositeContentPending));
+  private _compositeScheduler = createThrottledScheduler(() => {
+    let isLeft = false;
+    if (this._apart && !this.laysOn) {
+      const goesOn = this._passTime(performance.now());
+      isLeft = this._layDabs(DABS_MS) || (goesOn && this._apart !== null);
+    }
+    this._composite(this._compositeContentPending);
+    if (isLeft) this.scheduleComposite(false);
+  });
   /**
    * Wheel and pinch deliver many events per frame on some devices, and each
    * viewport-change re-renders the navigator and schedules a save; coalesce
@@ -845,8 +932,8 @@ export class DrawingCanvas extends LitElement {
   private _canvasRectBefore: DOMRect | null = null;
   /** Set when a new stroke starts so the stroke tint scratch canvas is fully cleared once. */
   private _strokeTintNeedsClear = true;
-  /** `_tintPreviewCanvas` needs a full copy of the layer before this stroke's first merged frame. */
-  private _tintPreviewNeedsCopy = true;
+  /** That needs all of the layer copied anew before this stroke's first frame. */
+  private _workIsStale = true;
   private _samplingBuffer: HTMLCanvasElement | null = null;
   /** The few pixels round the pointer, where the picture is the stack's. */
   private _loupe: HTMLCanvasElement | null = null;
@@ -885,6 +972,8 @@ export class DrawingCanvas extends LitElement {
   private _heldPress: HeldPress | null = null;
   /** A press that waited is being played back now, */
   private _playingBack = false;
+  /** Where the canvas was as the event that is played back was made. */
+  private _placeThen: CanvasPlace | null = null;
   /** with this for the text box it opens. */
   private _playedText: Typed | null = null;
   /** The press that waits whose text box what is typed now is for: the text field takes it already. */
@@ -968,7 +1057,8 @@ export class DrawingCanvas extends LitElement {
   public invalidateSamplingBuffer() { this._samplingDirty = true; }
   private _fill: { plan: ReturnType<typeof planSymmetricFill>; target: Target; colour: string } | null = null;
   private _fillTimer?: ReturnType<typeof setTimeout>;
-  get fillPending() { return this._fill !== null; }
+  /** Whether paint is still being worked out that isn't on its layer yet, and is no pointer's any more: a fill, or a stroke that was let go of. */
+  get paintPending() { return this._fill !== null || this.laysOn; }
 
   /**
    * Where Child Mode's bucket looks for its area, if not on the layer it
@@ -993,16 +1083,7 @@ export class DrawingCanvas extends LitElement {
         if (step.done) {
           this._fill = null;
           if (step.value.length) {
-            const put = (side: 'before' | 'after') => { for (const patch of step.value) job.target.ctx.putImageData(patch[side], patch.x, patch.y); };
-            put('after');
-            try {
-              this._takeDrawn(job.target, step.value.map(({ x, y, after }) => ({ x, y, w: after.width, h: after.height })));
-            } catch (err) {
-              put('before');
-              this._maskSurface?.restored();
-              throw err;
-            }
-            this._pushPatches(job.target, step.value);
+            this._layPatches(job.target, step.value);
             this.composite();
             this._hasPainted(job.target, job.colour);
           } else {
@@ -1074,6 +1155,12 @@ export class DrawingCanvas extends LitElement {
 
   /** Whether what is typed is for a text box that is still to open. */
   get isTypingAhead(): boolean { return this._typingFor !== null; }
+
+  /** The end of what was typed for it, which the chip shows, as there is no box to see it in yet. */
+  private get _typedAhead(): string {
+    const typed = this._typingFor ? [...this._textAreaEl!.value.replace(/\s+/g, ' ')] : [];
+    return typed.length > TYPED_SHOWN ? `\u2026${typed.slice(-TYPED_SHOWN).join('')}` : typed.join('');
+  }
 
   /** Puts text still being typed onto its layer (before an export, say). */
   commitPendingText() {
@@ -1182,7 +1269,7 @@ export class DrawingCanvas extends LitElement {
       image = ctx.getImageData(rect.x, rect.y, rect.w, rect.h);
       ctx.clearRect(0, 0, width, height);
     }
-    this._startFloat(image, rect, 'lifted', after, this._takeMaskAlong(target));
+    this._startFloat(image, rect, 'lifted', after, this._takeMasksAlong(target));
   }
 
   /** Keeps the layer as it is before something floats over it; false, after saying so, where there is no memory for that. */
@@ -1197,10 +1284,11 @@ export class DrawingCanvas extends LitElement {
     }
   }
 
-  /** For `_startFloat`: has the mask linked to a layer go along, if there is one. */
-  private _takeMaskAlong(target: Target) {
-    const mask = linkedMask(target);
-    return mask ? (float: TransformManager) => { this._maskAlong = new MaskCompanion(mask, float); } : undefined;
+  /** For `_startFloat`: has the masks that go with a layer as a whole go along, where it isn't its mask that floats. */
+  private _takeMasksAlong({ layer, mask }: Target) {
+    return (float: TransformManager) => {
+      if (!mask) this._masksAlong = maskCompanions(goingWith(this.ctx.state.layers, layer.id).masks, float);
+    };
   }
 
   /** The active group, if it is that which moving and transforming mean, and not its mask. */
@@ -1370,7 +1458,7 @@ export class DrawingCanvas extends LitElement {
     });
     if (!isTaken) return false;
     // With everything selected it is the layer that is lifted, and not a part of it.
-    this._startFloat(image, selection.bounds!, 'lifted', 'follow', selection.everything ? this._takeMaskAlong(target) : undefined);
+    this._startFloat(image, selection.bounds!, 'lifted', 'follow', selection.everything ? this._takeMasksAlong(target) : undefined);
     return this._transformManager !== null;
   }
 
@@ -1454,7 +1542,7 @@ export class DrawingCanvas extends LitElement {
 
   /** Commits it because somebody said so, by ✓, Enter or a press beside it, rather than on the way to something else. */
   public acceptTransform(options?: { deselect: boolean }) {
-    this._soon('Transforming\u2026', () => this.commitTransform(options), this.unfinishedPixels);
+    this._soon(TRANSFORMING, () => this.commitTransform(options), this.unfinishedPixels);
   }
 
   /** How many pixels are gone through as what is being transformed is put down, as `finishWork` does. */
@@ -1464,10 +1552,35 @@ export class DrawingCanvas extends LitElement {
     return region ? region.w * region.h : 0;
   }
 
+  /** How many pixels a selection command goes through, with those that it finishes on its way, by `LongWork`'s measure. */
+  public pixelsFor(command: SelectionCommand): number {
+    const selection = this._shownSelection, page = this._docWidth * this._docHeight;
+    const area = (box: PixelRect | null | undefined) => (box ? box.w * box.h : 0), selected = area(selection?.bounds);
+    switch (command) {
+      // A browser lets something be copied only within the press itself, so none of these can wait for a sign.
+      case 'copy':
+      case 'cut':
+      case 'duplicate':
+        return 0;
+      case 'delete':
+        return this._transformManager ? area(this._float?.getSourceRect()) : selected;
+      case 'fill':
+        return this.unfinishedPixels + selected;
+      case 'transform': {
+        if (this._transformManager) return 0;
+        if (selection && !selection.everything) return selected;
+        const group = this._groupToTake();
+        return group ? copied(goingWith(this.ctx.state.layers, group.id).layers.filter(layer => !knowsContentBox(layer.canvas, this._holds(layer))).length * page) : page;
+      }
+      default:
+        return this.unfinishedPixels;
+    }
+  }
+
   /** `LongWork.soon`, where there is one. */
-  private _soon(label: string, work: () => void, size: number) {
-    if (this.longWork) void this.longWork.soon(label, work, size);
-    else work();
+  private _soon(label: string, work: () => void, size: number): void | Promise<void> {
+    if (this.longWork) return this.longWork.soon(label, work, size);
+    work();
   }
 
   /** Commits the transform, or calls it off if there is no memory for that: what is done next wants it ended. */
@@ -1491,7 +1604,7 @@ export class DrawingCanvas extends LitElement {
     if (!target) return null;
     const { ctx, layer } = target;
     // Before a pixel is laid, as there may be no memory for it.
-    const along = this._maskAlong?.committed();
+    const along = committedMasks(this._masksAlong);
     // Worked out already (a save stored the float merged): the same entry,
     // so the stack matches what is stored.
     const cached = this._floatCommitCache && this._floatCommitCache.key === this._floatCommitKey() ? this._floatCommitCache : null;
@@ -1510,7 +1623,8 @@ export class DrawingCanvas extends LitElement {
       // this one would, and Redo or a reload would bring others back.
       if (this._transformContentMode === 'lifted') this._restoreBeforeDraw(ctx);
       ({ entry } = cached);
-      if (entry?.type === 'patch') ctx.putImageData(entry.after, entry.x, entry.y);
+      const laid = entry?.type === 'several' ? entry.steps.find(step => step.type === 'patch') : entry;
+      if (laid?.type === 'patch') ctx.putImageData(laid.after, laid.x, laid.y);
     } else {
       const region = this._floatRegion();
       const before = region && this._readUnderFloat(ctx, region);
@@ -1524,7 +1638,7 @@ export class DrawingCanvas extends LitElement {
       }
       this._keepMask(target);
     }
-    if (along) layer.mask = along;
+    for (const other of this.ctx.state.layers) if (along.has(other.id)) other.mask = along.get(other.id)!;
     const limit = entry ? null : this._floatLimit;
     return { entry, cached: cached !== null, missed: limit !== null && !lands(tm.getBounds(), limit, this._drawWholeFloat) };
   }
@@ -1546,11 +1660,11 @@ export class DrawingCanvas extends LitElement {
 
   /** Lets go of the float, wherever its pixels are now. */
   private _endFloat() {
-    this._maskAlong?.dispose();
+    for (const mask of this._masksAlong.values()) mask.dispose();
     this._together?.dispose();
     this._transformManager?.dispose();
     this._transformManager = null;
-    this._maskAlong = null;
+    this._masksAlong = NO_MASKS;
     this._together = null;
     this._transformContentMode = 'lifted';
     this._floatSelection = 'stay';
@@ -1746,14 +1860,27 @@ export class DrawingCanvas extends LitElement {
   }
 
   /** Records what has been drawn on a target, and has the layer keep its mask as that leaves it. */
-  private _pushPatches(target: Target, [first, ...parts]: Pick<PatchStep, 'x' | 'y' | 'before' | 'after'>[], selection?: SelectionChange, mask?: MaskChange) {
+  private _pushPatches(
+    target: Target, patches: Pick<PatchStep, 'x' | 'y' | 'before' | 'after'>[], selection?: SelectionChange, masks: readonly Omit<MaskStep, 'type'>[] = [],
+  ) {
     this._keepMask(target);
-    const entry: HistoryEntry = {
-      type: 'patch', layerId: target.layer.id, ...first,
-      ...(target.mask ? { onMask: true } : {}), ...(parts.length ? { parts } : {}), ...(mask ? { mask } : {}), ...(selection ? { selection } : {}),
-    };
+    const entry: HistoryEntry = { ...oneStep([patchStep(target, patches)], masks)!, ...(selection ? { selection } : {}) };
     if (this._strokePath) strokePaths.set(entry, this._strokePath);
     this._pushHistoryEntry(entry);
+  }
+
+  /** Puts what was worked out apart on a target, and records it. Without the memory for that it throws, and all is as it was. */
+  private _layPatches(target: Target, patches: { x: number; y: number; before: ImageData; after: ImageData }[]) {
+    const put = (side: 'before' | 'after') => { for (const patch of patches) target.ctx.putImageData(patch[side], patch.x, patch.y); };
+    put('after');
+    try {
+      this._takeDrawn(target, patches.map(({ x, y, after }) => ({ x, y, w: after.width, h: after.height })));
+    } catch (err) {
+      put('before');
+      this._maskSurface?.restored();
+      throw err;
+    }
+    this._pushPatches(target, patches);
   }
 
   /** Has the picture take over what was live on the target as just committed (`StackView.settle`). */
@@ -1772,20 +1899,24 @@ export class DrawingCanvas extends LitElement {
    * `placed` there, as masks or its base hide all of it.
    */
   private _sayIfUnseen({ layer, mask }: Pick<Target, 'layer' | 'mask'>, placed: PaintedPatch | boolean = false) {
-    const entry = this._history[this._historyIndex];
+    const entry = this._openStep ?? this._history[this._historyIndex];
     if (mask || this.ctx.state.childMode) return;
     const patches = typeof placed === 'object' ? [placed] : entry?.type === 'patch' ? [entry, ...(entry.parts ?? [])] : [];
     const { layers } = this.ctx.state;
     const why = (placed ? whatHidesLayer(layers, layer.id) : null)
-      ?? whatHidesPaint(layers, layer, patches, this._docWidth, this._docHeight, placed ? 'placed' : 'painted');
+      ?? (isPixelLayer(layer) ? whatHidesPaint(layers, layer, patches, this._docWidth, this._docHeight, placed ? 'placed' : 'painted') : null);
     if (why) this._selectionTool.say(why);
   }
 
   /** Paint of these colours has just got onto a target. */
   private _hasPainted(target: Pick<Target, 'layer' | 'mask'>, ...colours: string[]) {
     this._sayIfUnseen(target);
+    if (!target.mask) this._tellPainted(colours);
+  }
+
+  private _tellPainted(colours: readonly string[]) {
     // Heard by drawing-app on this element; not part of the host API.
-    if (!target.mask && !this.ctx.state.childMode && colours.length) this.dispatchEvent(new CustomEvent('painted', { detail: colours }));
+    if (!this.ctx.state.childMode && colours.length) this.dispatchEvent(new CustomEvent('painted', { detail: colours }));
   }
 
   /**
@@ -1919,11 +2050,12 @@ export class DrawingCanvas extends LitElement {
 
   private _composite(contentChanged: boolean) {
     if (!this.mainCanvas || this._isAway) return;
-    this._compositeScheduler.cancel();
+    // (The frame that was due would have done more than this: gone on with a stroke that is laid bit by bit, or bent for as long as it is held.)
+    const isDue = this._compositeScheduler.cancel() && this._apart !== null && !this.laysOn;
     this._compositeContentPending = false;
     const displayCtx = this.mainCanvas.getContext('2d', OPAQUE_VIEW)!;
-    if (!this._transformManager && this._transformViewCanvas) {
-      // Free the scratch canvas once the transform has ended.
+    if (!this._transformManager && !this._gradient?.held && this._transformViewCanvas) {
+      // Free the scratch canvas once the transform, or what is held of a gradient, has ended.
       this._transformViewCanvas.width = this._transformViewCanvas.height = 0;
       this._transformViewCanvas = null;
     }
@@ -1940,6 +2072,7 @@ export class DrawingCanvas extends LitElement {
       detail: { contentChanged },
     }));
     if (contentChanged) this.invalidateSamplingBuffer();
+    if (isDue) this.scheduleComposite(false);
   }
 
   /** On which a view at a quarter turn, or only mirrored, is painted upright; there only in such a view. */
@@ -2063,7 +2196,9 @@ export class DrawingCanvas extends LitElement {
       const { x, y } = move.by, box = this._boxOfMoved(move.from);
       return { what: move, at: box ? [{ ...box, x: box.x + x, y: box.y + y }] : [], from: box ? [box] : [] };
     }
-    const bounds = this._drawing ? this._engine.getStrokePreview()?.bounds : null;
+    const held = this._gradient?.held;
+    if (held) return { what: held, at: [this._limit?.bounds ?? this._page], fresh: [] };
+    const bounds = this._apart ? this._apartBounds : this._drawing ? this._engine.getStrokePreview()?.bounds : null;
     return bounds ? { what: this._stamped, at: [bounds], fresh: this._takeStamped('display') } : null;
   }
 
@@ -2104,7 +2239,7 @@ export class DrawingCanvas extends LitElement {
     if (layers !== this._aloneLayer) this._stackView.free();
     this._layMove();
     const { layers: all, activeLayerId } = this._ctx.value?.state ?? { layers: [], activeLayerId: null };
-    const dynamic = this._drawing || this._float;
+    const held = this._gradient?.held ?? null, dynamic = this._drawing || this._float || held;
     // One that isn't among them (a group, say) has them all under it.
     let activeIndex = layers.findIndex(l => l.id === activeLayerId);
     if (activeIndex < 0 && all.some(l => l.id === activeLayerId)) activeIndex = layers.length;
@@ -2146,7 +2281,13 @@ export class DrawingCanvas extends LitElement {
 
       if (mergeTransform) {
         const isDrawn = this._ifRoom(() => {
-          this._drawLayerWithTransformInView(displayCtx, layer, transform);
+          this._drawMergedInView(displayCtx, layer.canvas, ctx => this._drawFloatInView(ctx, transform));
+          return true;
+        });
+        if (!isDrawn) displayCtx.drawImage(layer.canvas, 0, 0);
+      } else if (held && layer.id === activeLayerId) {
+        const isDrawn = this._ifRoom(() => {
+          this._drawMergedInView(displayCtx, this._beforeGradient(), ctx => this._drawHeldInView(ctx, held));
           return true;
         });
         if (!isDrawn) displayCtx.drawImage(layer.canvas, 0, 0);
@@ -2163,7 +2304,7 @@ export class DrawingCanvas extends LitElement {
         if (canDrawDirect) {
           displayCtx.drawImage(layer.canvas, 0, 0);
           const strokeSrc = this._ifRoom(() => this._strokeToLay(preview, b, regions));
-          if (regions) this._tintPreviewNeedsCopy = true;
+          if (regions) this._workIsStale = true;
           if (strokeSrc) {
             displayCtx.globalAlpha = preview.opacity;
             displayCtx.drawImage(strokeSrc, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
@@ -2174,7 +2315,8 @@ export class DrawingCanvas extends LitElement {
           displayCtx.drawImage(this._ifRoom(() => this._layerWithStroke(layer, preview, b, regions)) ?? layer.canvas, 0, 0);
         }
       } else {
-        displayCtx.drawImage(asBefore ? this._beforeDrawCanvas! : layer.canvas, 0, 0);
+        const apart = layer.id === activeLayerId ? this._workedApart() : null;
+        displayCtx.drawImage(asBefore ? this._beforeDrawCanvas! : apart ?? layer.canvas, 0, 0);
       }
 
       if (transform) {
@@ -2201,7 +2343,7 @@ export class DrawingCanvas extends LitElement {
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
       this._strokeTintCanvas = null;
-      this._tintPreviewNeedsCopy = true;
+      this._workIsStale = true;
       this._turnedFrames.forget();
       return null;
     }
@@ -2219,13 +2361,7 @@ export class DrawingCanvas extends LitElement {
 
   /** The layer with the stroke under way merged onto it, as the commit will do that. */
   private _layerWithStroke(layer: PixelLayer, preview: StrokePreview, b: PixelRect, regions: readonly PixelRect[] | null): HTMLCanvasElement {
-    if (!this._tintPreviewCanvas || this._tintPreviewCanvas.width !== this._docWidth || this._tintPreviewCanvas.height !== this._docHeight) {
-      this._tintPreviewCanvas = document.createElement('canvas');
-      this._tintPreviewCanvas.width = this._docWidth;
-      this._tintPreviewCanvas.height = this._docHeight;
-      this._tintPreviewNeedsCopy = true;
-    }
-    const tintCtx = contextOf(this._tintPreviewCanvas), { limit } = preview;
+    const tintCtx = this._workOn(), { limit } = preview;
     tintCtx.globalCompositeOperation = 'source-over';
 
     // Start with the layer content. The layer doesn't change until the
@@ -2235,11 +2371,11 @@ export class DrawingCanvas extends LitElement {
     // latest dabs touched is redone: the buffer is as the last frame saw
     // it everywhere else, and the copy already holds that frame's result.
     let stale: readonly PixelRect[] = regions ?? (blendsInMemory(preview) ? this._takeStamped('merged') : [b]);
-    const fresh = this._tintPreviewNeedsCopy;
+    const fresh = this._workIsStale;
     if (fresh) {
       tintCtx.clearRect(0, 0, this._docWidth, this._docHeight);
       tintCtx.drawImage(layer.canvas, 0, 0);
-      this._tintPreviewNeedsCopy = false;
+      this._workIsStale = false;
       stale = [b];
     }
 
@@ -2260,7 +2396,18 @@ export class DrawingCanvas extends LitElement {
 
     tintCtx.globalAlpha = 1;
     tintCtx.globalCompositeOperation = 'source-over';
-    return this._tintPreviewCanvas;
+    return tintCtx.canvas;
+  }
+
+  /** What draws on `_workCopy`, which is made here if need be; throws where there is no memory for it. */
+  private _workOn(): CanvasRenderingContext2D {
+    if (this._workCopy?.width !== this._docWidth || this._workCopy.height !== this._docHeight) {
+      this._workCopy = document.createElement('canvas');
+      this._workCopy.width = this._docWidth;
+      this._workCopy.height = this._docHeight;
+      this._workIsStale = true;
+    }
+    return contextOf(this._workCopy);
   }
 
   /** Draws any other stack by the picture its view keeps, in which what isn't on its layer yet is in that layer's place. */
@@ -2310,7 +2457,7 @@ export class DrawingCanvas extends LitElement {
   /** Whether the layers hold all there is to see of the drawing, and nobody is about to change them: nothing is held, floats, is being filled or set. */
   public get isSettled(): boolean {
     return !this.isHeld && !this._drawing && !this._move
-      && !this._transformManager && !this._openStep && !this._fill && !(this._textEditing && this.hasPendingText() && !this._flat());
+      && !this._transformManager && !this._openStep && !this._gradient?.held && !this._fill && !(this._textEditing && this.hasPendingText() && !this._flat());
   }
 
   /** Whether there is no picture for `drawCommitted` to take from, and it makes what it draws each time. */
@@ -2380,14 +2527,14 @@ export class DrawingCanvas extends LitElement {
   public drawnAsShown(): { draw(ctx: CanvasRenderingContext2D, rect: PixelRect): void; isCurrent(): boolean; done(): void } {
     this.finishPendingFill();
     const { layers, activeLayerId } = this.ctx.state, flat = this._flat();
-    const state = () => [this.ctx.state.layers, this._beforeDrawCanvas, this._transformManager?.getStateKey(), ...layers.flatMap(({ id, mask }) => [this.getLayerRevision(id), mask?.mask])];
-    const was = state(), isCurrent = () => state().every((part, i) => part === was[i]);
+    const state = () => [this.ctx.state.layers, this._beforeDrawCanvas, this._apart, this._transformManager?.getStateKey(), ...layers.flatMap(({ id, mask }) => [this.getLayerRevision(id), mask?.mask])];
+    const was = state(), isCurrent = () => state().every((part, i) => part === was[i]), cells = new FilterCells({ width: this._docWidth, height: this._docHeight });
     if (!flat) return {
       draw: (ctx, rect) => {
         if (this._stackView.drawMade(ctx, rect)) return;
         ctx.save();
         ctx.translate(-rect.x, -rect.y);
-        this._stackView.drawPart(ctx, rect);
+        this._stackView.drawPart(ctx, rect, undefined, undefined, cells);
         ctx.restore();
       },
       isCurrent, done: () => {},
@@ -2403,9 +2550,12 @@ export class DrawingCanvas extends LitElement {
   /** Lets go of the canvases that only drawing flat layers takes. */
   private _freeFlat() {
     this._releaseLayerStacks();
-    for (const canvas of [this._baseCache, this._tintPreviewCanvas, this._samplingBuffer]) if (canvas) canvas.width = canvas.height = 0;
-    this._baseCache = this._tintPreviewCanvas = this._samplingBuffer = null;
+    for (const canvas of [this._baseCache, this._samplingBuffer]) if (canvas) canvas.width = canvas.height = 0;
+    this._baseCache = this._samplingBuffer = null;
     this._baseCacheKey = '';
+    if (this._apart || this._openWork || !this._workCopy) return;
+    this._workCopy.width = this._workCopy.height = 0;
+    this._workCopy = null;
   }
 
   // --- What is live in the stack's picture ---
@@ -2419,9 +2569,13 @@ export class DrawingCanvas extends LitElement {
     if (!part) return null;
     const { layer: { id }, mask } = edited;
     if (mask) return { of: layer => (layer.id === id ? { mask: part } : null) };
-    // With the mask that goes along, of which nothing is touched on the way.
-    const along = this._move ? linkedMask(edited) && { key: part.key, region: null, offset: this._move.by } : this._maskAlong?.live(exact);
-    return { of: layer => (layer.id === id ? { pixels: part, ...(along ? { mask: along } : {}) } : null) };
+    // With the masks that go along, of which nothing is touched on the way.
+    const parts = new Map<string, { pixels?: LivePart; mask?: LivePart }>([[id, { pixels: part }]]);
+    const along: Iterable<readonly [string, LivePart | null]> = this._move
+      ? goingWith(this.ctx.state.layers, id).masks.map(layer => [layer.id, { key: part.key, region: null, offset: this._move!.by }] as const)
+      : [...this._masksAlong].map(([id, companion]) => [id, companion.live(exact)] as const);
+    for (const [id, mask] of along) if (mask) parts.set(id, { ...parts.get(id), mask });
+    return { of: layer => parts.get(layer.id) ?? null };
   }
 
   private _livePart(exact = false): LivePart | null {
@@ -2429,6 +2583,8 @@ export class DrawingCanvas extends LitElement {
     if (this._move) return this._move.from && this._liveMove(this._move, this._move.from);
     if (this._transformManager) return this._liveFloat(this._transformManager, exact);
     if (this._textEditing) return this.hasPendingText() ? this._liveText() : null;
+    if (this._apart) return this._liveApart();
+    if (this._gradient) return this._gradient.held && this._liveGradient(this._gradient, this._gradient.held);
     if (!this._drawing) return null;
     const { activeTool } = this.ctx.state;
     return isShapeTool(activeTool) && this._shapeDrawn ? this._liveShape(this._shapeDrawn) : this._liveStroke();
@@ -2450,6 +2606,43 @@ export class DrawingCanvas extends LitElement {
     };
   }
 
+  private _liveApart(): LivePart | null {
+    const bounds = this._apartBounds;
+    return bounds && {
+      key: 'stroke', region: [bounds], fresh: () => this._takeStamped('picture'), replaces: true,
+      draw: ctx => ctx.drawImage(this._workedApart() ?? this._target()!.ctx.canvas, 0, 0),
+    };
+  }
+
+  /** The gradient that is held, on what was there before the one that is laid. */
+  private _liveGradient(work: GradientWork, held: LaidGradient): LivePart {
+    const limit = this._limit, page = this._page, isLaid = work.now !== null, { alphaLocked } = this._target()!;
+    return {
+      key: `gradient ${numberOf(held)}`, region: [limit?.bounds ?? page], replaces: isLaid,
+      draw: (ctx, rect, scale) => {
+        const at = intersectRect(rect, limit?.bounds ?? page);
+        if (isLaid) ctx.drawImage(this._beforeGradient(), 0, 0);
+        if (!at) return;
+        const last = this._livePainted?.canvas, painted = limit && paintLimited(at, { width: page.w, height: page.h }, limit, on => this._drawHeld(on, held, at), scale, last);
+        ctx.save();
+        if (alphaLocked) ctx.globalCompositeOperation = 'source-atop';
+        if (!limit) this._drawHeld(ctx, held, at);
+        else if (painted) {
+          // (The canvas is there for the next tile.)
+          this._livePainted = { key: '', scale, painted: null, canvas: painted.canvas };
+          ctx.drawImage(painted.canvas as HTMLCanvasElement, painted.x, painted.y, painted.canvas.width / scale, painted.canvas.height / scale);
+        }
+        ctx.restore();
+      },
+    };
+  }
+
+  /** The box round all that has been laid of a stroke that is worked out apart. */
+  private get _apartBounds(): PixelRect | null {
+    const bending = this._bending;
+    return bending ? bending.box : this._engine.getDirtyBounds();
+  }
+
   /** Where the stroke's dabs have been laid that each of those who redo no more than that hasn't been told of yet; another for each stroke. */
   private _stamped = noStamps();
 
@@ -2457,10 +2650,11 @@ export class DrawingCanvas extends LitElement {
    * Where the stroke's dabs have been laid since `reader` last asked, but for
    * copies that may overlap in one box: the display, the layer's copy that it
    * is merged on, or the picture of the stack. The engine forgets what it has
-   * told, so nothing else may ask it.
+   * told, as does Liquify, so nothing else may ask them.
    */
   private _takeStamped(reader: keyof Stamps): PixelRect[] {
-    const laid = this._engine.takePreviewRegions() ?? [this._engine.takePreviewDelta()].filter(r => r !== null), stamped = this._stamped;
+    const stamped = this._stamped;
+    const laid = this._bending?.takeFresh() ?? this._engine.takePreviewRegions() ?? [this._engine.takePreviewDelta()].filter(r => r !== null);
     for (const key of ['display', 'merged', 'picture'] as const) {
       const all = [...stamped[key], ...laid];
       // One that nobody asks for mustn't grow with the stroke.
@@ -2529,6 +2723,10 @@ export class DrawingCanvas extends LitElement {
         }
         const painted = this._livePainted!.painted;
         if (painted) ctx.drawImage(painted.canvas as HTMLCanvasElement, painted.x, painted.y, painted.canvas.width / scale, painted.canvas.height / scale);
+      },
+      drawStrip: (ctx, rect) => {
+        const at = intersectRect(rect, box), painted = at && paintLimited(at, { width: this._docWidth, height: this._docHeight }, limit, draw);
+        if (painted) ctx.drawImage(painted.canvas as HTMLCanvasElement, painted.x, painted.y);
       },
     };
   }
@@ -2718,7 +2916,8 @@ export class DrawingCanvas extends LitElement {
 
   /** What the guides and the selection's handles on the preview canvas depend on. */
   private get _overlayKey(): string {
-    const keys = [this._symmetryOverlay.key, this._selectionTool.key, this._guidePoints.key];
+    const gradient = this._shownGradient;
+    const keys = [this._symmetryOverlay.key, this._selectionTool.key, this._guidePoints.key, gradient ? handlesKey(gradient, this._view, this._gradientSize) : ''];
     return keys.some(key => key) ? keys.join('|') : '';
   }
 
@@ -2738,6 +2937,8 @@ export class DrawingCanvas extends LitElement {
     if (this._symmetryOverlay.key) this._symmetryOverlay.draw(ctx);
     if (this._selectionTool.key) this._selectionTool.draw(ctx);
     if (this._guidePoints.editing) this._guidePoints.draw(ctx);
+    const gradient = this._shownGradient;
+    if (gradient) drawGradientHandles(ctx, gradient, this._view, this._gradientSize);
   }
 
   /** Every pan, zoom and resize composites, so this keeps guides, handles and outline on the document through them all. */
@@ -2890,6 +3091,7 @@ export class DrawingCanvas extends LitElement {
 
   override willUpdate(changed: Map<string, unknown>) {
     if (changed.has('covered')) this.style.setProperty('--covered', `${this.covered}px`);
+    if (changed.has('coveredBelow')) this.style.setProperty('--covered-below', `${this.coveredBelow}px`);
     const layers = this._ctx.value?.state.layers ?? null;
     if (layers && layers !== this._lastLayers) {
       this._lastLayers = layers;
@@ -2904,6 +3106,7 @@ export class DrawingCanvas extends LitElement {
 
     this._syncText();
     this._syncMask();
+    this._syncGradient();
 
     // Update cursor based on active tool. A transform sets its own on pointer
     // moves; ending it requests an update, which restores the tool's.
@@ -2965,24 +3168,25 @@ export class DrawingCanvas extends LitElement {
     const badge = this.shadowRoot?.querySelector('view-badge');
     if (badge?.show(this._view)) void badge.updateComplete.then(() => this._placeOnView());
     if (this._pointers.size > 0) return;
-    const chip = this._placeChip();
-    if (badge && !isUpright(this._view)) this._placeBadge(badge, chip);
+    const buttons = this._placeActions(), chip = this._placeChip(buttons);
+    if (badge && !isUpright(this._view)) this._placeBadge(badge, chip, buttons);
   }
 
   /** What can be pressed on the canvas. */
   private _grips(): PixelRect[] {
     const crop = this._cropRect ? cropGrips(this._cropRect, this._view, this._selectionTool.touchHandles ? HANDLE_CONFIG_TOUCH.hitRadius : undefined) : [];
+    const gradient = this._shownGradient;
     return [...this._selectionTool.grips(), ...this._symmetryOverlay.grips(), ...(this._transformManager?.grips() ?? []), ...crop]
-      .map(({ x, y, r }) => ({ x: x - r, y: y - r, w: 2 * r, h: 2 * r })).concat(this._guidePoints.boxes());
+      .map(({ x, y, r }) => ({ x: x - r, y: y - r, w: 2 * r, h: 2 * r })).concat(this._guidePoints.boxes(), gradient ? gradientGrips(gradient, this._view, this._gradientSize) : []);
   }
 
   /**
    * Has something at a side of the view cover none of `grips`: it goes on from
-   * its place at the top, or without `down` at the bottom, along that side as
-   * far as that takes, or stays there where there is no room. Returns where it is.
+   * its place at the top, or without `down` at the bottom (`last`), along that side
+   * as far as that takes, or stays there where there is no room. Returns where it is.
    */
-  private _placeAlong(el: HTMLElement, x: number, down: boolean, grips: readonly PixelRect[]): PixelRect {
-    const { offsetWidth: w, offsetHeight: h } = el, last = this._vh - CHIP_MARGIN - h, home = down ? CHIP_MARGIN : last;
+  private _placeAlong(el: HTMLElement, x: number, down: boolean, grips: readonly PixelRect[], last = this._vh - this.coveredBelow - CHIP_MARGIN - el.offsetHeight): PixelRect {
+    const { offsetWidth: w, offsetHeight: h } = el, home = down ? CHIP_MARGIN : last;
     const beside = grips.filter(at => at.x < x + w && at.x + at.w > x);
     let y = home;
     for (let at; (at = beside.find(at => at.y < y + h && at.y + at.h > y)); ) y = down ? at.y + at.h + 1 : at.y - h - 1;
@@ -2992,10 +3196,10 @@ export class DrawingCanvas extends LitElement {
   }
 
   /** On a phone from the top down, else from the bottom up. */
-  private _placeChip(): PixelRect | null {
+  private _placeChip(buttons: PixelRect | null): PixelRect | null {
     const chip = this.shadowRoot?.querySelector<HTMLElement>('.selection-chip'), down = this.ctx.isMobile;
     // (The buttons of a crop are there with it only as a colour is picked.)
-    const room = () => this._grips().concat(this._actionsBox ?? []);
+    const room = () => this._grips().concat(buttons ?? []);
     const place = (x: number, maxWidth = '') => {
       if (chip!.style.maxWidth !== maxWidth) chip!.style.maxWidth = maxWidth;
       return this._placeAlong(chip!, x, down, room());
@@ -3007,8 +3211,7 @@ export class DrawingCanvas extends LitElement {
     // One that had to go most of the way up leaves room below it.
     let taken = !at ? 0 : down ? at.y + at.h : at.y > this._vh / 2 ? this._vh - at.y : 0;
     // On a phone these are at the other side.
-    const buttons = down ? null : this._actions;
-    if (buttons) taken = Math.max(taken, this._vh - buttons.offsetTop);
+    if (!down && buttons && buttons.y > this._vh / 2) taken = Math.max(taken, this._vh - buttons.y);
     if (taken !== this._edgeTaken) {
       this._edgeTaken = taken;
       // Heard by drawing-app, whose notices stand clear of it; not part of the host API.
@@ -3018,23 +3221,23 @@ export class DrawingCanvas extends LitElement {
   }
 
   /** At the other end of that side, clear of the chip and a crop's buttons as well. */
-  private _placeBadge(badge: HTMLElement, chip: PixelRect | null) {
-    const grips = this._grips(), buttons = this._actionsBox;
+  private _placeBadge(badge: HTMLElement, chip: PixelRect | null, buttons: PixelRect | null) {
+    const grips = this._grips();
     if (chip) grips.push(chip);
     if (buttons) grips.push(buttons);
     this._placeAlong(badge, CHIP_MARGIN, !this.ctx.isMobile, grips);
   }
 
-  /** The buttons of a crop, of "Move centre" or of "Edit points". */
-  private get _actions(): HTMLElement | null {
-    return this.shadowRoot?.querySelector<HTMLElement>('.crop-actions') ?? null;
-  }
-
-  private get _actionsBox(): PixelRect | null {
-    const buttons = this._actions;
+  /**
+   * The buttons of a crop, of "Move centre", of "Edit points" or of what is
+   * open, at the lower edge of the view; those of a gradient above a handle
+   * of it that is there, or nobody could take hold of one at the end of a page.
+   */
+  private _placeActions(): PixelRect | null {
+    const buttons = this.shadowRoot?.querySelector<HTMLElement>('.crop-actions');
     if (!buttons) return null;
-    const { offsetWidth: w, offsetHeight: h, offsetTop: y } = buttons;
-    return { x: (this._vw - this.covered - w) / 2, y, w, h };
+    const gradient = this._shownGradient, grips = gradient ? gradientGrips(gradient, this._view, this._gradientSize) : [];
+    return this._placeAlong(buttons, (this._vw - this.covered - buttons.offsetWidth) / 2, false, grips, buttons.offsetTop);
   }
 
   /** The cursor of the tool in use, where the pointer is, without a float. */
@@ -3048,6 +3251,10 @@ export class DrawingCanvas extends LitElement {
       case 'move': return 'move';
       case 'text': return 'text';
       case 'select': return this._selectionTool.cursorAt({ x: this._lastPointerScreenX, y: this._lastPointerScreenY }, this._modifiers);
+      case 'gradient': {
+        const laid = this._shownGradient, at = { x: this._lastPointerScreenX, y: this._lastPointerScreenY };
+        return this._gradientDrag ? (this._gradientDrag.part === null ? 'crosshair' : 'move') : laid && partAt(laid, this._view, at, this._gradientSize) !== null ? 'move' : 'crosshair';
+      }
       default: return 'crosshair';
     }
   }
@@ -3308,6 +3515,16 @@ export class DrawingCanvas extends LitElement {
   public getLayerRevision(layerId: string): string {
     return `${this._revisionEpoch}:${this._layerRevisions.get(layerId) ?? 0}`;
   }
+
+  /** Another revision for a layer whose pixels are others within these regions. */
+  private _noteEdits(id: string, regions: PixelRect[]) {
+    const from = this.getLayerRevision(id), edits = this._recentEdits.get(id) ?? [];
+    this._layerRevisions.set(id, (this._layerRevisions.get(id) ?? 0) + 1);
+    edits.push({ from, to: this.getLayerRevision(id), regions });
+    if (edits.length > MAX_LAYER_PATCHES) edits.shift();
+    this._recentEdits.set(id, edits);
+  }
+
   private _bumpLayerRevisions(entry: HistoryEntry) {
     /** Another revision for a layer all of whose pixels may be others. */
     const bump = (id: string) => {
@@ -3318,14 +3535,7 @@ export class DrawingCanvas extends LitElement {
       case 'patch': {
         // A mask is known by itself: it is another one for each change.
         if (entry.onMask) break;
-        const id = entry.layerId;
-        const from = this.getLayerRevision(id);
-        this._layerRevisions.set(id, (this._layerRevisions.get(id) ?? 0) + 1);
-        const edits = this._recentEdits.get(id) ?? [];
-        const regions = [entry, ...(entry.parts ?? [])].map(p => ({ x: p.x, y: p.y, w: p.after.width, h: p.after.height }));
-        edits.push({ from, to: this.getLayerRevision(id), regions });
-        if (edits.length > MAX_LAYER_PATCHES) edits.shift();
-        this._recentEdits.set(id, edits);
+        this._noteEdits(entry.layerId, [entry, ...(entry.parts ?? [])].map(p => ({ x: p.x, y: p.y, w: p.after.width, h: p.after.height })));
         break;
       }
       case 'draw':
@@ -3452,13 +3662,13 @@ export class DrawingCanvas extends LitElement {
     if (!edited) return null;
     const { layer, mask, taken } = edited, off = !mask.enabled, name = inShort(layer.name);
     // First of all why the drawing isn't there.
-    if (state.maskAlone && taken) return { alone: true, text: this._shownSelection ? 'Mask alone \u00b7 Selection' : `Only the mask of "${name}"`, off: false, back: null };
+    if (state.maskAlone && taken) return { alone: true, text: this._shownSelection ? 'Mask alone \u00b7 Selection' : `Only the mask of \u201c${name}\u201d`, off: false, back: null };
     return {
       off,
       text: this._shownSelection ? `${off ? 'Mask is off' : 'Mask'} \u00b7 Selection`
-        : off ? `Mask of "${name}" is off`
+        : off ? `Mask of \u201c${name}\u201d is off`
         : layer.kind === 'group' && !taken ? `${name}: paint goes on its mask`
-        : `Mask of "${name}"`,
+        : `Mask of \u201c${name}\u201d`,
       // An adjustment has nothing else to edit, and of a group it is edited all the same.
       back: layer.kind === 'adjustment' || !taken ? null : layer.kind === 'group' ? 'Whole group' : 'Edit layer',
     };
@@ -3581,7 +3791,7 @@ export class DrawingCanvas extends LitElement {
     this._layerRevisions.clear();
     this._releaseLayerStacks();
     this._engine.releaseBuffer();
-    for (const surface of [this._beforeDrawBuffer, this._samplingBuffer, this._tintPreviewCanvas, this._strokeTintCanvas]) {
+    for (const surface of [this._beforeDrawBuffer, this._samplingBuffer, this._workCopy, this._strokeTintCanvas]) {
       if (surface && surface !== this._beforeDrawCanvas) surface.width = surface.height = 0;
     }
     // Text that found no place in the other document has none in this one.
@@ -3592,6 +3802,7 @@ export class DrawingCanvas extends LitElement {
     this._maskLimit?.release();
     this._limitPreparedFor = null;
     this._openStep = null;
+    this._endOpen();
     this._histogram = null;
     // The view that was before isn't one of this document.
     this._beforeGuidePoints = null;
@@ -3678,11 +3889,13 @@ export class DrawingCanvas extends LitElement {
    * rectangle that changed, not the whole layer. `region` bounds where the
    * operation can have drawn, when the caller knows it, so only that much of
    * the document is read back and compared. `selection` is what the operation
-   * did to what is selected, for the same step, and `mask` what it does to the
-   * layer's mask, which that gets here. Returns whether there is one. Without
+   * did to what is selected, for the same step, and `along` what it does to
+   * layers' masks, which they get here. Returns whether there is one. Without
    * the memory for it it throws, with nothing recorded: see `_orPutBack`.
    */
-  private _pushDrawHistory(force = false, region?: PixelRect | PixelRect[], selection?: SelectionChange, mask?: MaskChange): boolean {
+  private _pushDrawHistory(
+    force = false, region?: PixelRect | PixelRect[], selection?: SelectionChange, along: ReturnType<typeof movedMasks> = [],
+  ): boolean {
     const target = this._beforeDrawCanvas && this._target();
     if (!target || !this._beforeDrawCanvas) return false;
     const { ctx } = target;
@@ -3692,17 +3905,16 @@ export class DrawingCanvas extends LitElement {
       : [this._readChangedPatch(ctx, region, false)].filter(p => p !== null);
     const [first, ...parts] = patches;
     if (selection?.before === selection?.after) selection = undefined;
-    const patch = first ?? (force && !selection && !mask ? this._readChangedPatch(ctx, { x: 0, y: 0, w: 1, h: 1 }, true) : null);
+    const patch = first ?? (force && !selection && !along.length ? this._readChangedPatch(ctx, { x: 0, y: 0, w: 1, h: 1 }, true) : null);
     this._beforeDrawCanvas = null;
-    if (patch) {
-      if (mask) target.layer.mask = mask.after!;
-      this._pushPatches(target, [patch, ...parts], selection, mask);
-    } else if (mask) {
-      this._pushMask(target.layer, mask.after!);
-    } else if (selection) {
-      this._pushHistoryEntry({ type: 'selection', selection });
-    }
-    return patch !== null || mask !== undefined || selection !== undefined;
+    const masks = along.map(({ layer, before, after }) => {
+      layer.mask = after;
+      return { layerId: layer.id, before, after };
+    });
+    if (patch) this._pushPatches(target, [patch, ...parts], selection, masks);
+    else if (masks.length) this._pushHistoryEntry({ ...oneStep([], masks)!, ...(selection ? { selection } : {}) });
+    else if (selection) this._pushHistoryEntry({ type: 'selection', selection });
+    return patch !== null || masks.length > 0 || selection !== undefined;
   }
 
   /**
@@ -3769,6 +3981,18 @@ export class DrawingCanvas extends LitElement {
    * a stroke.
    */
   private _endStroke(force = false): boolean {
+    if (this._smudging) {
+      this._endSmudge(this._smudging);
+      return true;
+    }
+    if (this._bending) {
+      this._endBending(this._bending);
+      return true;
+    }
+    if (this._gradientDrag) {
+      this._endDrag();
+      return true;
+    }
     const target = this._target(), { _hold: hold, _stroke: stroke } = this;
     const snapped = hold?.finish() ?? null;
     this._dropHold();
@@ -3794,18 +4018,24 @@ export class DrawingCanvas extends LitElement {
 
   /** Nothing is being drawn any more. */
   private _dropStroke() {
-    this._drawing = false;
+    this._drawing = this._laysOn = false;
     this._lastPoint = this._startPoint = null;
-    this._strokeLimit = this._stroke = null;
+    this._strokeLimit = this._stroke = this._smudging = null;
     this._guided = this._guidedFigure = null;
     this._planeName.end();
   }
 
   /** Begins a stroke of the brush, that of a press or the very one there was; false, after saying so, where there is no memory for it. */
   private _beginStroke(stroke: StrokeStart): boolean {
-    const begun = this._orPutBack(() => {
-      this._stroke = stroke;
+    return this._begin(() => {
       this._captureBeforeDraw();
+      return stroke;
+    });
+  }
+
+  private _begin(start: () => StrokeStart): boolean {
+    const begun = this._orPutBack(() => {
+      const stroke = this._stroke = start();
       this._trace = this.newTrace?.() ?? null;
       this._engine.begin(stroke.brush, stroke.color, stroke.eraser, this._docWidth, this._docHeight, { ...stroke.options, trace: this._trace });
       return true;
@@ -3818,9 +4048,671 @@ export class DrawingCanvas extends LitElement {
     // The tint scratch canvas is only cleared inside the previous stroke's bounds,
     // so wipe it once per stroke before reusing it.
     this._strokeTintNeedsClear = true;
-    this._tintPreviewNeedsCopy = true;
+    this._workIsStale = true;
     this._stamped = noStamps();
     return true;
+  }
+
+  // --- Smudging and Liquify: a stroke that is worked out apart from its layer, which gets it as it ends ---
+
+  private _smudging: Smudging | null = null;
+  /** The presses made while one that was let go of is still being laid; they are played back after that. */
+  private _pressesAfter: HeldPress[] = [];
+  private _laysOn = false;
+
+  /** Whether one that was let go of is still being laid, a slice a frame. */
+  public get laysOn(): boolean { return this._laysOn; }
+
+  /** Whether that goes on as this tool is chosen, which is for the presses to come: one whose presses go the same way. */
+  public laysOnWith(tool: ToolType): boolean { return this.laysOn && isStrokeTool(tool); }
+
+  /** The press of Liquify under way. */
+  private get _bending(): LiquifyWork | null {
+    const work = this._openWork;
+    return work instanceof LiquifyWork && work.isPressed ? work : null;
+  }
+
+  /** What is under way of that kind, `_workCopy` showing what has come of it. */
+  private get _apart(): Smudging | LiquifyWork | null { return this._smudging ?? this._bending; }
+
+  /** Begins one; false, after saying so, where there is no memory for it. */
+  private _beginSmudge(target: Target): boolean {
+    const { smudge: { size, strength, softness, brushTip: takesTip, finger, allLayers }, brush, stabilizer } = this.ctx.state;
+    const soft = softness / 100, mask = this._limit?.mask ?? null, { width, height } = target.ctx.canvas, color = this._paint.stroke;
+    const cells = new FilterCells({ width, height });
+    return this._begin(() => {
+      this._workOn();
+      const tiles = new WorkTiles(width, height, (x, y, w, h) => target.ctx.getImageData(x, y, w, h));
+      const surface = new SmudgeSurface(tiles, {
+        tip: takesTip ? brushTip(brush.tip, size, soft) : roundTip(size, soft), size, strength: strength / 100, finger: finger ? color : null,
+        // (A mask is smudged in its own greys: the drawing is something else.)
+        seen: allLayers && !target.mask ? new WorkTiles(width, height, (x, y, w, h) => this._readSeen({ x, y, w, h }, cells)) : null,
+        mask, alphaLocked: target.alphaLocked,
+      });
+      this._smudging = { surface, mask, finger, allLayers };
+      return {
+        brush: smudgeBrush(size, soft, takesTip ? brush.tip : getDefaultDescriptor().tip), color, eraser: false,
+        options: { surface, stabilizerMs: stabilizerTimeConstant(stabilizer), symmetry: this._strokeSymmetry, viewScale: this._screenScale() },
+      };
+    });
+  }
+
+  /** Part of a tile of the drawing as it is seen, without what is under way. `cells`: what far filters see of that. */
+  private _readSeen(rect: PixelRect, cells: FilterCells): ImageData {
+    const made = takeSurface(rect, 'read'), { ctx } = made, flat = this._flat();
+    ctx.save();
+    try {
+      if (flat) this._drawFlat(ctx, rect, flat);
+      else {
+        ctx.translate(-rect.x, -rect.y);
+        this._stackView.drawPart(ctx, rect, this.ctx.state.layers, null, cells);
+      }
+      return ctx.getImageData(0, 0, rect.w, rect.h);
+    } finally {
+      ctx.restore();
+      giveSurface(made);
+    }
+  }
+
+  /** Lays what waits of the stroke for about `ms`, and gives whether any is left. Without the memory for it the stroke is off. */
+  private _layDabs(ms: number): boolean {
+    try {
+      return this._bending ? this._bending.lay(ms) : this._engine.layWaiting(ms);
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      this._callOffStroke();
+      this._noMemory(err);
+      return false;
+    }
+  }
+
+  /** The layer or mask as such a stroke has it by now; null without one, or where a frame has no memory for that. */
+  private _workedApart(): HTMLCanvasElement | null {
+    const { _smudging: smudging, _bending: bending } = this;
+    if (!smudging && !bending) return null;
+    return this._ifRoom(() => {
+      const ctx = this._workOn(), isStale = this._workIsStale;
+      let parts = this._takeStamped('merged');
+      if (isStale) {
+        ctx.clearRect(0, 0, this._docWidth, this._docHeight);
+        ctx.drawImage(this._target()!.ctx.canvas, 0, 0);
+        this._workIsStale = false;
+        this._workHolds = bending;
+        parts = bending ? [bending.box].filter(box => box !== null) : this._engine.touched();
+      }
+      if (bending) bending.put(ctx, parts);
+      else smudging!.surface.tiles.put(ctx, parts, smudging!.mask);
+      return ctx.canvas;
+    });
+  }
+
+  /**
+   * The pointer is let go of: what still waits is laid, at once if that is
+   * soon done, else a slice a frame under a sign. Until then the stroke counts
+   * as under way, though it belongs to no pointer any more.
+   */
+  private _letGoOfApart(apart: Smudging | LiquifyWork) {
+    if (this._smudging) this._engine.endPath();
+    // (From here on a pointer only passes over it.)
+    this._lastPoint = null;
+    const isLeft = this._layDabs(LET_GO_MS);
+    if (this._apart !== apart) return;
+    if (!isLeft || !this.longWork) {
+      this._endStroke();
+      this.composite();
+      return;
+    }
+    this._laysOn = true;
+    // There is something for Undo to call off, and that isn't saved.
+    this._notifyHistory(false);
+    let shown = performance.now();
+    this.longWork.goOn(this._bending ? BENDING : DRAWING, {
+      go: ms => {
+        const isLeft = this._layDabs(ms), now = performance.now();
+        if (ms !== Infinity && now - shown >= GROWS_MS) {
+          this._composite(false);
+          shown = now;
+        }
+        return isLeft;
+      },
+      end: isCut => {
+        // (There may have been no memory for the rest.)
+        if (this._apart === apart) {
+          if (isCut) this._dropWaiting();
+          this._endStroke();
+          this.composite();
+        }
+        this._endOfToolBefore();
+        if (isCut) this._dropPressesAfter();
+        // One of them may be a stroke that goes on in turn.
+        while (this._pressesAfter.length && !this.laysOn) this._playBack(this._pressesAfter.shift()!);
+      },
+    });
+  }
+
+  /** What Liquify has open ends where another tool was chosen while its last press was being laid. */
+  private _endOfToolBefore() {
+    if (!this.laysOn && this._openWork && !this.keepsOpen(this.ctx.state.activeTool)) this.recordOpenStep();
+  }
+
+  private _dropPressesAfter() {
+    for (const press of this._pressesAfter) this._dropHeld(press);
+    this._pressesAfter = [];
+  }
+
+  /** The page is going away: what isn't laid yet of a stroke that is still held, isn't any more. */
+  public cutStroke() {
+    if (this._apart) this._dropWaiting();
+  }
+
+  private _dropWaiting() {
+    if (this._bending) this._bending.dropWaiting();
+    else this._engine.dropWaiting();
+  }
+
+  /** Calls off a stroke that is still being laid, with the presses that wait for it; false where there is none. */
+  public callOffLaying(): boolean {
+    if (!this.laysOn) return false;
+    this.longWork!.callOff();
+    this._dropPressesAfter();
+    this._callOffStroke();
+    this._endOfToolBefore();
+    return true;
+  }
+
+  /** Puts what the smudge has come to on its layer or mask, with what still waits of it, and records it. */
+  private _endSmudge({ surface, mask, finger, allLayers }: Smudging) {
+    const { laysOn } = this, target = this._target(), stroke = this._stroke!, followed = this._guided?.chosen === true;
+    const changes = target && this._orPutBack(() => {
+      this._engine.commit(target.ctx);
+      return surface.tiles.changes(mask);
+    });
+    if (!changes) this._engine.cancel();
+    this._strokePath = this._trace?.end(this._strokeSymmetry) ?? null;
+    this._trace = null;
+    this._dropStroke();
+    const recorded = changes?.length ? this._orPutBack(() => {
+      this._layPatches(target!, changes);
+      return true;
+    }) : null;
+    this._strokePath = null;
+    if (recorded) {
+      // The picture has all of it but the last dabs.
+      this._settle(target!, { redo: this._takeStamped('picture') });
+      this._hasPainted(target!, ...(finger ? [stroke.color] : []));
+      if (followed && this._selectionTool.message === null) this._tellOfFollowing();
+      return;
+    }
+    if (laysOn) this._notifyHistory(false);
+    if (changes?.length !== 0) return;
+    if (surface.landed === false) this._selectionTool.say(ONLY_SELECTED);
+    else if (surface.hasMoved) this._sayNothingToSmudge(target!, surface.tiles.laid(), allLayers);
+  }
+
+  /** Says that there was nothing to smear in `parts`, and where that is because the paint is on other layers, offers to pick it up from those. */
+  private _sayNothingToSmudge(target: Target, parts: readonly PixelRect[], allLayers: boolean) {
+    if (!parts.length) return;
+    const cells = new FilterCells(target.ctx.canvas), isOneColour = ({ data }: ImageData) => {
+      const pixels = new Uint32Array(data.buffer);
+      return pixels.every(pixel => pixel === pixels[0]);
+    };
+    const isElsewhere = !target.mask && !target.alphaLocked && !allLayers && this._ifRoom(() => (
+      parts.every(({ x, y, w, h }) => new Uint32Array(target.ctx.getImageData(x, y, w, h).data.buffer).every(pixel => pixel === 0))
+        && parts.some(part => !isOneColour(this._readSeen(part, cells)))
+    ));
+    const run = () => {
+      this._selectionTool.say('Smudge picks up from all layers now');
+      this.ctx.setSmudge({ allLayers: true });
+    };
+    this._selectionTool.say(NOTHING_TO_SMUDGE, isElsewhere ? { offer: { of: 'Smudge', label: 'All layers', run } } : {});
+  }
+
+  /** The stroke or shape under way is gone, and its layer as it was. */
+  private _callOffStroke() {
+    const { laysOn } = this;
+    this._stopAirbrush();
+    this._dropHold();
+    this._engine.cancel();
+    this._trace = null;
+    if (!this._drawing) return;
+    this._dropBending();
+    this._dropDrag();
+    this._dropStroke();
+    this._putBack();
+    // Clear shape preview
+    this._clearPreview();
+    if (laysOn) this._notifyHistory(false);
+    this.composite();
+  }
+
+  // --- Liquify ---
+
+  /** Up to when a press that time bends for has done that; null while it doesn't, as another window has the keyboard. */
+  private _bentUntil: number | null = null;
+
+  /** Begins a press, in the work that is open or with it; false, after saying so, where there is no memory for it. */
+  private _beginBending(target: Target, e: PointerEvent, { x, y }: Point): boolean {
+    const { way, size, strength } = this.ctx.state.liquify;
+    const begun = this._orPutBack(() => {
+      this._workOn();
+      // (Of a slider that another finger holds, say, whose step this one would take the place of.)
+      if (!(this._openWork instanceof LiquifyWork)) this.recordOpenStep();
+      // Whatever it is on is what is edited: another layer would have ended it.
+      const open = this._openWork, work = open instanceof LiquifyWork ? open : new LiquifyWork({
+        width: this._docWidth, height: this._docHeight, read: (...rect) => this._target()!.ctx.getImageData(...rect),
+        selection: this._limit?.mask ?? null, alphaLocked: target.alphaLocked,
+      });
+      work.begin({ way: wayOfPress(way, { altKey: e.altKey, mirrored: this._view.mirrored }), size, strength: strength / 100, symmetry: this._strokeSymmetry }, { x, y, pressure: normalizePointerPressure(e) });
+      if (work !== open) {
+        this._openWork = work;
+        this._openMask = target.mask;
+      }
+      return true;
+    });
+    if (!begun) {
+      this._dropStroke();
+      return false;
+    }
+    this._workIsStale ||= this._workHolds !== this._openWork;
+    this._stamped = noStamps();
+    this._bentUntil = e.timeStamp;
+    return true;
+  }
+
+  /** Lets time go by for the press under way, and says whether it bends for that. */
+  private _passTime(now: number): boolean {
+    const bending = this._bending;
+    if (!bending?.goesByTime || this._bentUntil === null) return false;
+    bending.pass(now - this._bentUntil);
+    this._bentUntil = now;
+    return true;
+  }
+
+  /** The press is let go of: what has come of it goes on the layer or mask. */
+  private _endBending(work: LiquifyWork) {
+    const { laysOn } = this, isDone = this._changeOpen(work, () => work.release());
+    if (isDone) {
+      if (this._openStep) this._sayIfUnseen(this._edited()!);
+      return;
+    }
+    // (Null: there wasn't the memory for it.)
+    const missed = isDone === false ? this._orPutBack(() => work.missed) : null;
+    this._dropBending();
+    this._dropStroke();
+    if (missed) this._selectionTool.say(missed === 'unselected' ? ONLY_SELECTED : NOTHING_TO_BEND);
+    if (laysOn) this._notifyHistory(false);
+  }
+
+  /** A press of which nothing is kept, and what was open for that alone. */
+  private _dropBending() {
+    const work = this._bending;
+    if (!work) return;
+    work.drop();
+    this._workHolds = null;
+    if (!work.canUndo && !work.canRedo) this._openWork = this._openMask = null;
+  }
+
+  // --- Open work: what a tool leaves open on a layer or a mask, to be gone on with ---
+
+  /** That, whose result is on the layer, and `_openStep` with it; it may have come to nothing, or been undone. */
+  private _openWork: OpenWork | null = null;
+  /** The mask that it is on, as that was before. */
+  private _openMask: LayerMask | null = null;
+
+  /** What is left open, but for a press that has only begun it. */
+  private get _isOpen(): boolean { return this._openWork !== null && (this._openWork.canUndo || this._openWork.canRedo); }
+
+  /** Whether there is work left open that can be gone on with after a while with this tool. */
+  public keepsOpen(tool: ToolType): boolean { return this._openWork !== null && (tool === 'hand' || tool === this._openWork.tool); }
+
+  /**
+   * The one way in which its result changes: what `make` gives goes on the
+   * layer or mask, and the held step is another. Returns whether there is such
+   * a change; null where there isn't the memory for it, which is said, with
+   * everything as it was.
+   */
+  private _changeOpen(work: OpenWork, make: () => OpenChange | null): boolean | null {
+    const target = this._target();
+    if (!target) return null;
+    const { layer, mask, ctx } = target;
+    let change: OpenChange | null = null;
+    const put = (on: CanvasRenderingContext2D, side: 'before' | 'after') => {
+      for (const { x, y, rect, ...images } of change!.parts) on.putImageData(images[side], x, y, rect.x - x, rect.y - y, rect.w, rect.h);
+    };
+    try {
+      change = make();
+      if (!change) return false;
+      put(ctx, 'after');
+      this._takeDrawn(target, change.parts.map(({ rect }) => rect));
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      if (change) {
+        put(ctx, 'before');
+        this._maskSurface?.restored();
+      }
+      this._noMemory(err);
+      return null;
+    }
+    // (What was shown of a gradient was hardly more than a sketch of it.)
+    const redo = this._bending ? this._takeStamped('picture') : this._gradient?.held ? [this._limit?.bounds ?? this._page] : [], { parts, patches } = change;
+    if (this._workHolds === work && !this._workIsStale && work !== this._gradient) put(contextOf(this._workCopy!), 'after');
+    change.done();
+    this._dropStroke();
+    if (!mask) this._noteEdits(layer.id, parts.map(({ rect }) => rect));
+    else if (patches.length) this._keepMask(target);
+    else {
+      // The very one again, which may be stored.
+      this._maskSurface!.sync(this._openMask!.mask);
+      layer.mask = this._openMask!;
+    }
+    const step = this._openStep = patches.length ? patchStep(target, patches) : null;
+    if (step) noteStep(step, work);
+    if (!work.canRedo) work.newest = step;
+    this._settle(target, { redo });
+    this._selectionTool.hush();
+    // Heard by drawing-app on this element, which stores it; not part of the host API.
+    this.dispatchEvent(new Event('open-step'));
+    this._notifyHistory(false);
+    this.requestUpdate();
+    this.composite();
+    return true;
+  }
+
+  /** Has Undo or Redo go through its single changes. False where Undo is for the drawing's last step. */
+  private _stepOpen(way: 'undo' | 'redo'): boolean {
+    const work = this._openWork;
+    if (!work) return false;
+    if (this._bending || this._gradientDrag) {
+      if (way === 'undo') this._callOffStroke();
+      else this._endStroke();
+      return true;
+    }
+    this._layHeld();
+    // (There is nothing that Redo could do but end it, and with it the steps it is for.)
+    if (!(way === 'undo' ? work.canUndo : work.canRedo)) return way === 'redo';
+    this._soon(way === 'undo' ? 'Undoing\u2026' : 'Redoing\u2026', () => {
+      if (this._changeOpen(work, () => work[way]())) this._tellOfGradient();
+    }, work.pixels(way));
+    return true;
+  }
+
+  public get hasOpenWork(): boolean { return this._openWork !== null; }
+
+  /** Keeps it, as one step. */
+  public acceptOpenWork() {
+    this.longWork?.runWaiting();
+    const work = this._openWork, before = this._history[this._historyIndex];
+    this.recordOpenStep();
+    if (!work || this._history[this._historyIndex] === before) return;
+    // The row that spoke of it is gone, and the page looks as it did. (Said twice in a row, it has to be another text.)
+    const said = `${toolLabels[work.tool]} kept`;
+    this.announce(this._selectionTool.status === said ? `${said}\u00a0` : said);
+  }
+
+  /** Calls it off, or no more than the press under way. For a while it can be brought back. */
+  public cancelOpenWork() {
+    this.longWork?.runWaiting();
+    const work = this._openWork, wasDragged = this._bending !== null || this._gradientDrag !== null;
+    if (wasDragged) this._callOffStroke();
+    else if (work) {
+      if (!this._changeOpen(work, () => work.cancel())) return;
+      this._endOpen();
+      this._notifyHistory(false);
+      const label = toolLabels[work.tool];
+      this._selectionTool.say(`${label} called off`, { offer: { of: label, label: 'Bring back', run: () => this._bringBack(work) }, ms: BRING_BACK_MS });
+    }
+  }
+
+  private _bringBack(work: OpenWork) {
+    // (Of a slider that is still held by a key.)
+    this.recordOpenStep();
+    if (this.ctx.state.activeTool !== work.tool) this.ctx.setTool(work.tool);
+    this._openWork = work;
+    this._openMask = this._edited()?.mask ?? null;
+    if (this._changeOpen(work, () => work.resume())) this._tellOfGradient();
+    else this._endOpen();
+  }
+
+  private _resetOpenWork() {
+    this.longWork?.runWaiting();
+    const work = this._openWork;
+    if (work?.reset) this._changeOpen(work, () => work.reset!());
+  }
+
+  /** It is over, and nothing is held of it. */
+  private _endOpen() {
+    this._openWork = this._openMask = this._workHolds = this._gradientDrag = this._gradientSet = null;
+    this._gradientPreview.free();
+    this.requestUpdate();
+  }
+
+  // --- Gradients ---
+
+  /** Whether a control is held that sets the gradient. */
+  @property({ attribute: false }) setsGradient = false;
+  /** An arrow key is, that moves one of its ends. */
+  private _nudgesGradient = false;
+  private _gradientDrag: GradientDrag | null = null;
+  /** What the bar had it set to when that was looked at last. */
+  private _gradientSet: Omit<LaidGradient, 'line'> | null = null;
+  /** Its handles are for what pressed last. */
+  private _gradientSize: GradientSize = 'mouse';
+  private _gradientPreview = new GradientPreview();
+
+  private get _gradient(): GradientWork | null {
+    return this._openWork instanceof GradientWork ? this._openWork : null;
+  }
+
+  /** The one whose handles are on the canvas. */
+  private get _shownGradient(): LaidGradient | null {
+    return this._ctx.value?.state.activeTool === 'gradient' && !this._pick.on ? this._gradient?.shown ?? null : null;
+  }
+
+  private get _page(): PixelRect { return { x: 0, y: 0, w: this._docWidth, h: this._docHeight }; }
+
+  /** All that a gradient is but its line, as it is set. */
+  private get _gradientSettings(): Omit<LaidGradient, 'line'> {
+    const { state } = this.ctx;
+    return { ...state.gradient, paint: gradientPaint(state) };
+  }
+
+  /** Nothing is laid yet, but it is open from here on. */
+  private _openGradient(target: Target): GradientWork {
+    // (As with Liquify, a slider's.)
+    if (!this._gradient) this.recordOpenStep();
+    const work = this._gradient ?? new GradientWork({
+      width: this._docWidth, height: this._docHeight, read: (...rect) => this._target()!.ctx.getImageData(...rect),
+      selection: this._limit?.mask ?? null, alphaLocked: target.alphaLocked, isMask: target.mask !== null,
+    });
+    if (work !== this._openWork) {
+      this._openWork = work;
+      this._openMask = target.mask;
+    }
+    this._gradientSet = this._gradientSettings;
+    return work;
+  }
+
+  /** A press takes hold of a part of the gradient that is there, or begins another. */
+  private _takeHold(target: Target, e: PointerEvent, p: Point) {
+    this._layHeld();
+    const { now } = this._openGradient(target), size = this._gradientSize = e.pointerType === 'touch' ? 'touch' : 'mouse';
+    const part = now && partAt(now, this._view, this._clientToView(e.clientX, e.clientY), size);
+    this._gradientDrag = new GradientDrag(part, p, now, this._gradientSettings, clickSlop(e.pointerType));
+    if (typeof part === 'number') this.ctx.setGradient({}, part);
+    this._renderPreview();
+  }
+
+  /** Shows the gradient as the drag has it by now. */
+  private _followDrag() {
+    const drag = this._gradientDrag, work = this._gradient;
+    if (!drag || !work) return;
+    const { laid = null, stop } = drag.shown(this._regular.on, this._view) ?? {};
+    if (laid === work.held) return;
+    work.held = laid;
+    // The bar has its stops, too.
+    if (laid && stop !== undefined) this.ctx.setGradient({ stops: laid.stops }, stop);
+    this._renderPreview();
+    this.scheduleComposite(false);
+  }
+
+  /** The drag is let go of: what has come of it is laid. */
+  private _endDrag() {
+    const isClick = this._gradientDrag?.part === null && !this._gradient?.held;
+    this._gradientDrag = null;
+    if (!this._layHeld()) this._dropStroke();
+    this._dropNothing();
+    if (isClick && !this._gradient) this._selectionTool.say(ASKS_FOR_DRAG);
+  }
+
+  /** The drag is taken back. */
+  private _dropDrag() {
+    const drag = this._gradientDrag, work = this._gradient;
+    this._gradientDrag = null;
+    if (!drag || !work) return;
+    work.held = null;
+    if (typeof drag.part === 'number') this.ctx.setGradient({ stops: drag.was!.stops }, drag.part);
+    this._dropNothing();
+  }
+
+  /** What was opened for a press of which nothing came is open no more. */
+  private _dropNothing() {
+    const work = this._gradient;
+    if (work && !work.canUndo && !work.canRedo) this._endOpen();
+  }
+
+  /** Lays the gradient as it is shown, if anything of it is held. Returns whether there was such a change. */
+  private _layHeld(): boolean {
+    const work = this._gradient, held = work?.held;
+    if (!work || !held || this._gradientDrag) return false;
+    this._nudgesGradient = false;
+    const isLaid = this._changeOpen(work, () => work.lay(held));
+    if (isLaid) {
+      const { layer, alphaLocked } = this._target()!;
+      if (this._openStep) this._sayIfUnseen(this._edited()!);
+      else if (alphaLocked && work.wasEmpty) this._selectionTool.say(`The transparent pixels of \u201c${layer.name}\u201d are locked, and there are no others here`);
+      return true;
+    }
+    // It lies like that already, or there wasn't the memory for it.
+    work.held = null;
+    if (isLaid === null) this._tellOfGradient();
+    this._renderPreview();
+    this.scheduleComposite(false);
+    return false;
+  }
+
+  /** Has the bar set to the gradient that is laid by now, after Undo, say. */
+  private _tellOfGradient() {
+    const now = this._gradient?.now;
+    if (!now) return;
+    const { kind, stops, reverse, opacity, paint: { stroke, fill } } = now, set = this._gradientSettings.paint;
+    this.ctx.setGradient({ kind, stops, reverse, opacity });
+    const [isStroke, isFill] = [uses(stops, 'stroke') && set.stroke !== stroke, uses(stops, 'fill') && set.fill !== fill];
+    if (this._edited()?.mask) {
+      if (isStroke || isFill) this.ctx.setMaskColor(isStroke ? stroke : oppositeGrey(fill));
+      return;
+    }
+    if (isStroke) this.ctx.setStrokeColor(stroke);
+    if (isFill) this.ctx.setFillColor(fill);
+  }
+
+  /** What is set otherwise by now shows on the gradient that is open, and is laid once no control is held any more. */
+  private _syncGradient() {
+    const work = this._gradient, was = this._gradientSet;
+    // (After a drag it is looked at again.)
+    if (!work || this._gradientDrag || !this._ctx.value) return;
+    const set = this._gradientSettings, { shown } = work;
+    this._gradientSet = set;
+    if (shown && was) {
+      const { line } = shown, to = { ...set, line };
+      if (!sameLaid(to, { ...was, line }) && !sameLaid(to, shown)) {
+        work.held = to;
+        this.scheduleComposite(false);
+      }
+    }
+    if (work.held && !this.setsGradient && !this._nudgesGradient && !this.longWork?.waiting) this._soon(LAYING, () => { this._layHeld(); }, work.size);
+  }
+
+  /** Lays one from the top to the bottom of what is selected, or of the page. */
+  public layGradient() {
+    if (this._openWork || this.isGestureActive()) return;
+    const target = this._targetToChange({ paints: true });
+    if (!target) return;
+    const { x, y, w, h } = this._limit?.bounds ?? this._page, middle = x + w / 2, work = this._openGradient(target);
+    // (What is that low has it from side to side.)
+    const line = h >= MIN_LENGTH ? { from: { x: middle, y }, to: { x: middle, y: y + h } } : { from: { x, y: y + h / 2 }, to: { x: x + Math.max(w, MIN_LENGTH), y: y + h / 2 } };
+    work.held = { ...this._gradientSettings, line };
+    this.composite();
+    this._soon(LAYING, () => {
+      this._layHeld();
+      this._dropNothing();
+    }, work.size);
+  }
+
+  /** The arrow keys move the end whose button has the focus, for as long as one is held as one change. */
+  private _onEndKey = (e: KeyboardEvent) => {
+    // Pressing one does nothing, so Enter keeps the gradient, as Done says it does.
+    if (e.key === 'Enter') passOn(e);
+    const work = this._gradient, by = nudgeForKey(e, this._view), { end } = (e.currentTarget as HTMLElement).dataset as { end: 'from' | 'to' };
+    if (!work?.shown || !by) return;
+    e.preventDefault();
+    // Nor is it to move what is selected.
+    e.stopPropagation();
+    this.longWork?.runWaiting();
+    if (this.isGestureActive()) return;
+    const { line } = work.shown, { x, y } = line[end], moved = { ...line, [end]: { x: x + by.x, y: y + by.y } };
+    if (lengthOf(moved) < MIN_LENGTH) return;
+    this._nudgesGradient = true;
+    work.held = { ...work.shown, line: moved };
+    this._renderPreview();
+    this.scheduleComposite(false);
+  };
+
+  private _onEndKeyUp = (e: Event) => {
+    const work = this._gradient, { end, name } = (e.currentTarget as HTMLElement).dataset as { end: 'from' | 'to'; name: string };
+    if (!this._nudgesGradient || !work?.held) return;
+    const { x, y } = work.held.line[end];
+    this.announce(`${name} at ${Math.round(x)}, ${Math.round(y)}`);
+    this._soon(LAYING, () => { this._layHeld(); }, work.size);
+  };
+
+  /** The layer or mask as it was before the gradient that is laid, if one is. */
+  private _beforeGradient(): HTMLCanvasElement {
+    const work = this._gradient!, { canvas } = this._target()!.ctx;
+    if (!work.now) return canvas;
+    const ctx = this._workOn();
+    if (this._workIsStale || this._workHolds !== work) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(canvas, 0, 0);
+      work.putBefore(ctx);
+      this._workIsStale = false;
+      this._workHolds = work;
+    }
+    return ctx.canvas;
+  }
+
+  /** Draws the gradient that is held within a part of the page, without anything that limits it. */
+  private _drawHeld(ctx: Ctx2D, held: LaidGradient, rect: PixelRect) {
+    this._gradientPreview.draw(ctx, () => gradientOf(held, this._edited()?.mask !== null), held, rect, {
+      all: this._limit?.bounds ?? this._page, seen: this._pageShown(this._painted), finest: 1 / (this._zoom * this._density),
+    });
+  }
+
+  /** The same on the display, right after its layer, as it will be laid there. */
+  private _drawHeldInView(ctx: CanvasRenderingContext2D, held: LaidGradient) {
+    const limit = this._limit, seen = this._pageShown(this._painted), rect = limit ? intersectRect(seen, limit.bounds) : seen;
+    if (!rect) return;
+    ctx.save();
+    if (this._target()!.alphaLocked) ctx.globalCompositeOperation = 'source-atop';
+    if (limit) this._drawLimitedInView(ctx, rect, limit, on => this._drawHeld(on, held, rect));
+    else this._drawHeld(ctx, held, rect);
+    ctx.restore();
+  }
+
+  /** Its colours count as painted with once it is kept, but for those that come with a gradient that is always there. */
+  private _hasLaid({ stops, paint }: LaidGradient) {
+    const isOurs = GRADIENTS.some(preset => sameStops(preset.stops, stops));
+    const own = stops.filter(({ colour, alpha }) => alpha > 0 && (!isOurs || colour === 'stroke' || colour === 'fill'));
+    this._tellPainted([...new Set(own.map(stop => hexOfStop(stop, paint)))]);
   }
 
   /** Where the pen is on the page, and how it is held. */
@@ -3967,27 +4859,66 @@ export class DrawingCanvas extends LitElement {
 
   /**
    * The step that something still being set, by a slider that is held, will be
-   * once it is let go of. Whatever comes before that records it first: another
-   * step, Undo, the end of all work.
+   * once it is let go of, or what a tool leaves open (`_openWork`) once that is
+   * kept. Whatever comes before that records it first: another step, the end
+   * of all work, Undo but for open work, which has its own.
    */
   private _openStep: HistoryEntry | null = null;
 
   public get openStep(): HistoryEntry | null { return this._openStep; }
 
   /** Says what that step is by now; null: nothing has changed after all. */
-  public holdStep(entry: HistoryEntry | null) { this._openStep = entry; }
-
-  public recordOpenStep() {
-    const entry = this._openStep;
-    this._openStep = null;
-    if (entry) this.pushLayerOperation(entry);
+  public holdStep(entry: HistoryEntry | null) {
+    // (Open work of which there is anything has been recorded by now.)
+    if (this._openWork) this.recordOpenStep();
+    this._openStep = entry;
   }
 
-  private _pushHistoryEntry(entry: HistoryEntry) {
+  public recordOpenStep() {
+    // A press is let go of, whatever comes of it.
+    if (this._bending || this._gradientDrag) this._endStroke();
+    this._layHeld();
+    const entry = this._openStep, work = this._openWork, laid = this._openMask ? null : this._gradient?.now;
+    // (Open work has no other steps than of pixels.)
+    const undone = work && undoneStep(entry as PatchStep | null, work.newest);
+    this._openStep = null;
+    if (work) this._endOpen();
+    if (!entry && !work) return;
+    // What was open is on its layer as a save may have stored it, step and all.
+    this._committingAsPreviewed = work !== null;
+    try {
+      if (entry) {
+        this.finishPendingFill();
+        this._pushHistoryEntry(entry, work !== null);
+      }
+      if (undone) this._keepUndone(undone);
+      if (undone || !entry) this._notifyHistory(undone !== null);
+    } finally {
+      this._committingAsPreviewed = false;
+    }
+    if (entry && laid) this._hasLaid(laid);
+  }
+
+  /**
+   * What was undone of open work that has ended is a step for Redo: history is
+   * as if it had been recorded, and undone after that. For room it may cost the
+   * oldest step, as any other does, but no more than that, and never the one
+   * that has just been kept: rather there is no Redo.
+   */
+  private _keepUndone(step: PatchStep) {
+    const { history, trimmed } = this._historyWith(step);
+    if (trimmed > 1 || history.at(-2) !== this._history[this._historyIndex]) return;
+    this._history = history;
+    this._historyIndex = history.length - 2;
+    this._historyTrimmed += trimmed;
+  }
+
+  /** `isNoted`: the layers' revisions have counted it already. */
+  private _pushHistoryEntry(entry: HistoryEntry, isNoted = false) {
     this.recordOpenStep();
     const { history, trimmed } = this._historyWith(entry);
     this._history = history;
-    this._bumpLayerRevisions(entry);
+    if (!isNoted) this._bumpLayerRevisions(entry);
     this._historyIndex = history.length - 1;
     this._historyTrimmed += trimmed;
     if (entry.selection) this._replaceSelection(entry.selection.after);
@@ -4036,7 +4967,7 @@ export class DrawingCanvas extends LitElement {
   /**
    * The history entry committing the float pushes, null for none: `before`
    * and `after` are the layer within `region`, all it can change, on either
-   * side of the commit; the mask that goes along is in the same entry. A lifted
+   * side of the commit; the masks that go along are in the same entry. A lifted
    * float that was changed always makes one.
    */
   private _floatCommitEntry(
@@ -4046,10 +4977,10 @@ export class DrawingCanvas extends LitElement {
     const patch = region && before && after ? changedPixelPatch(before, after, region.x, region.y) : null;
     const selected = { before: this._selection, after: this._selectionAfterFloat() };
     const selection = selected.before === selected.after ? null : selected;
-    const along = this._maskAlong, masks = along && { before: along.before, after: along.committed() };
-    const mask = masks && masks.after !== masks.before ? masks : null;
-    if (patch) return { ...at, ...patch, ...(mask ? { mask } : {}), ...(selection ? { selection } : {}) };
-    if (mask) return { type: 'mask', layerId: layer.id, ...mask, ...(selection ? { selection } : {}) };
+    const masks = [...this._masksAlong].map(([layerId, along]) => ({ layerId, before: along.before, after: along.committed() }))
+      .filter(({ before, after }) => before !== after);
+    const step = oneStep(patch ? [{ ...at, ...patch }] : [], masks);
+    if (step) return { ...step, ...(selection ? { selection } : {}) };
     if (selection) return { type: 'selection', selection };
     if (this._transformContentMode === 'inserted' || !region || !before || !after) return null;
     const pixel = { x: 0, y: 0, w: 1, h: 1 };
@@ -4099,10 +5030,10 @@ export class DrawingCanvas extends LitElement {
     }
   }
 
-  /** The mask that committing the float leaves its layer with, if the float is on that or it goes along; null if not. Throws like `previewFloatCommit`. */
-  public previewFloatMask(): { layerId: string; mask: LayerMask } | null {
-    const edited = this._float && this._edited(), mask = edited?.mask ? this.previewFloatCommit()!.mask : this._maskAlong?.committed();
-    return edited && mask ? { layerId: edited.layer.id, mask } : null;
+  /** The masks that committing the float leaves layers with, by these: the one it is on, or those that go along. Throws like `previewFloatCommit`. */
+  public previewFloatMasks(): ReadonlyMap<string, LayerMask> {
+    const edited = this._float && this._edited();
+    return edited?.mask ? new Map([[edited.layer.id, this.previewFloatCommit()!.mask!]]) : committedMasks(this._masksAlong);
   }
 
   /**
@@ -4114,12 +5045,12 @@ export class DrawingCanvas extends LitElement {
    * are asked for, so that only one layer's need be in memory at a time.
    */
   public committedLayers(): CommittedLayer[] {
-    const floatMask = this.previewFloatMask(), revisionOf = (id: string) => {
+    const floatMasks = this.previewFloatMasks(), revisionOf = (id: string) => {
       const float = this.getFloatKey();
       return `${this.getLayerRevision(id)}|${float?.layerId === id && !float.onMask ? float.key : ''}`;
     };
     return this.ctx.state.layers.map((layer): CommittedLayer => {
-      const { id } = layer, mask = floatMask?.layerId === id ? floatMask.mask : layer.mask;
+      const { id } = layer, mask = floatMasks.get(id) ?? layer.mask;
       const committed = { ...layer, mask };
       if (!isPixelLayer(layer)) return { layer: committed, pixels: null };
       const { canvas } = layer, revision = revisionOf(id);
@@ -4142,8 +5073,8 @@ export class DrawingCanvas extends LitElement {
    */
   public drawingAsShown(): PsdDrawing {
     this.finishPendingFill();
-    const { layers } = this.ctx.state, tm = this._transformManager, edited = this._edited(), floatMask = this.previewFloatMask();
-    const masks = this._together?.committedMasks() ?? new Map(floatMask && [[floatMask.layerId, floatMask.mask]]);
+    const { layers } = this.ctx.state, tm = this._transformManager, edited = this._edited();
+    const masks = this._together?.committedMasks() ?? this.previewFloatMasks();
     let live = this._together?.live(true) ?? null;
     // (A drag that is under way isn't done: then the layer is what it was before.)
     const before = this._beforeDrawCanvas, id = edited && !edited.mask ? edited.layer.id : null;
@@ -4252,12 +5183,12 @@ export class DrawingCanvas extends LitElement {
         bubbles: true,
         composed: true,
         detail: {
-          canUndo: this._nextStep(false).length > 0 || this._transformManager !== null || this._selectionTool.unfinished,
-          canRedo: this._nextStep(true).length > 0 && !this.hasPendingText() && !this._floatHoldsWork() && !this._selectionTool.unfinished,
+          canUndo: this._nextStep(false).length > 0 || this._openWork?.canUndo === true || this._transformManager !== null || this._selectionTool.unfinished || this.laysOn,
+          canRedo: this._openWork ? this._openWork.canRedo : this._nextStep(true).length > 0 && !this.hasPendingText() && !this._floatHoldsWork() && !this._selectionTool.unfinished,
           stackChanged,
           selectionOnly,
           // The float was committed exactly as previewFloatCommit merged it,
-          // its entry (if any) the one getHistoryAsCommitted gave.
+          // or open work as it is: its entry (if any) the one getHistoryAsCommitted gave.
           committedAsPreviewed: this._committingAsPreviewed,
         },
       }),
@@ -4310,8 +5241,10 @@ export class DrawingCanvas extends LitElement {
   }
 
   public undo() {
+    if (this.callOffLaying()) return;
     this.longWork?.runWaiting();
     this.finishPendingFill();
+    if (this._stepOpen('undo')) return;
     this.recordOpenStep();
     // What is under way is what it takes back.
     if (this._selectionTool.jobs.cancel() || this._selectionTool.cancel()) return;
@@ -4329,6 +5262,11 @@ export class DrawingCanvas extends LitElement {
     // If nothing came of it (a shape, which only its release draws, paint all
     // of it outside the selection, or no memory), it is gone, and the step
     // before it isn't meant.
+    if (this._smudging && this._layDabs(LET_GO_MS)) {
+      // To lay all of it only to take it back would be to wait for nothing.
+      this._callOffStroke();
+      return;
+    }
     if (this._drawing || this._move) {
       const before = this._history, moves = !this._move || this._move.by.x !== 0 || this._move.by.y !== 0;
       if (this._drawing) {
@@ -4365,6 +5303,7 @@ export class DrawingCanvas extends LitElement {
   public redo() {
     this.longWork?.runWaiting();
     this.finishPendingFill();
+    if (this._stepOpen('redo')) return;
     this.recordOpenStep();
     // Committing typed text would be a new step, which ends the redo stack:
     // Redo waits until the text is done. So for a float holding work (see
@@ -4602,13 +5541,13 @@ export class DrawingCanvas extends LitElement {
   }
 
   /**
-   * Draws `layer` with the floating transform merged in by source-over, as
-   * commit will, through `ctx`'s current blend mode and alpha. The merge
+   * Draws a layer with what `draw` lays on it, the float by source-over, say,
+   * as commit will, through `ctx`'s current blend mode and alpha. The merge
    * happens at viewport resolution in a scratch canvas sharing `ctx`'s
    * transform, so a drag costs no more than drawing the two separately, and
    * the merged result is clipped to the document, as the layer is.
    */
-  private _drawLayerWithTransformInView(ctx: CanvasRenderingContext2D, layer: PixelLayer, tm: TransformManager): void {
+  private _drawMergedInView(ctx: CanvasRenderingContext2D, layer: HTMLCanvasElement, draw: (ctx: CanvasRenderingContext2D) => void): void {
     const { width, height } = ctx.canvas;
     let scratch = this._transformViewCanvas;
     if (!scratch) scratch = this._transformViewCanvas = document.createElement('canvas');
@@ -4619,7 +5558,7 @@ export class DrawingCanvas extends LitElement {
     // Only the document's on-screen rectangle is ever drawn in, so only it is
     // cleared and copied.
     const m = ctx.getTransform();
-    const lw = layer.canvas.width, lh = layer.canvas.height;
+    const lw = layer.width, lh = layer.height;
     const shown = intersectRect(roundOut(boxUnder(m, { x: 0, y: 0, w: lw, h: lh })), this._painted.clip ?? { x: 0, y: 0, w: width, h: height });
     if (!shown) return;
     const { x: rx, y: ry, w: rw, h: rh } = shown;
@@ -4632,8 +5571,8 @@ export class DrawingCanvas extends LitElement {
     sctx.rect(0, 0, lw, lh);
     sctx.clip();
     try {
-      sctx.drawImage(layer.canvas, 0, 0);
-      this._drawFloatInView(sctx, tm);
+      sctx.drawImage(layer, 0, 0);
+      draw(sctx);
     } finally {
       sctx.restore();
     }
@@ -4740,6 +5679,8 @@ export class DrawingCanvas extends LitElement {
     return this._canvasRect;
   }
 
+  private get _place(): CanvasPlace { return { rect: this._getCanvasRect(), w: this._vw, h: this._vh }; }
+
   private _invalidateCanvasRect = () => {
     if (this._canvasRect) this._canvasRectBefore = this._canvasRect;
     this._canvasRect = null;
@@ -4755,8 +5696,7 @@ export class DrawingCanvas extends LitElement {
    * transform) scales the editor, when the canvas is shown at another size
    * than its own CSS size.
    */
-  private _clientScale(rect: DOMRect): Point {
-    const w = this._vw, h = this._vh;
+  private _clientScale(rect: DOMRect, w = this._vw, h = this._vh): Point {
     return {
       x: rect.width > 0 && w > 0 ? w / rect.width : 1,
       y: rect.height > 0 && h > 0 ? h / rect.height : 1,
@@ -4765,8 +5705,8 @@ export class DrawingCanvas extends LitElement {
 
   /** Client position as a position in the display canvas's own pixels. */
   private _clientToView(clientX: number, clientY: number): Point {
-    const rect = this._getCanvasRect();
-    const k = this._clientScale(rect);
+    const { rect, w, h } = this._placeThen ?? this._place;
+    const k = this._clientScale(rect, w, h);
     return { x: (clientX - rect.left) * k.x, y: (clientY - rect.top) * k.y };
   }
 
@@ -4909,16 +5849,11 @@ export class DrawingCanvas extends LitElement {
       // Zoom anchored to cursor position
       e.preventDefault();
       if (e.deltaY === 0) return; // Pure horizontal scroll — don't zoom
-      // Scale zoom factor by delta magnitude for smooth pinch-to-zoom.
-      // Clamp delta to avoid huge jumps from mouse wheel acceleration.
-      const delta = Math.max(-5, Math.min(5, -e.deltaY * 0.01));
-      const newZoom = Math.min(
-        MAX_ZOOM,
-        Math.max(
-          this._minZoom,
-          this._zoom * (1 + delta),
-        ),
-      );
+      // A pinch on a trackpad comes as many small steps, but a notch of a
+      // mouse's wheel as one of 100 pixels or more. As a power, one in and one
+      // out come to nothing.
+      const pixels = e.deltaMode ? e.deltaY * WHEEL_LINE : e.deltaY, by = Math.exp(-Math.max(-WHEEL_NOTCH, Math.min(WHEEL_NOTCH, pixels)) / 100);
+      const newZoom = Math.min(MAX_ZOOM, Math.max(this._minZoom, this._zoom * by));
       if (newZoom === this._zoom) return;
 
       this._view = zoomAbout(this._view, this._clientToView(e.clientX, e.clientY), newZoom);
@@ -5151,6 +6086,7 @@ export class DrawingCanvas extends LitElement {
   /** What a colour that is being picked is for, as whoever paints with it calls it. */
   private _pickFor(of: ColourUse): string {
     const { activeTool } = this.ctx.state;
+    if (of === 'stop' || of === 'map') return 'stop';
     return of === 'fill' || activeTool === 'fill' ? 'fill' : activeTool === 'text' ? 'text' : 'stroke';
   }
 
@@ -5159,13 +6095,16 @@ export class DrawingCanvas extends LitElement {
     const { of, missed } = this._pick;
     if (!of) return null;
     const asks = `${this._selectionTool.touchHandles ? 'Tap' : 'Click'} the colour for the ${this._pickFor(of)}`;
-    return missed ? `No colour there${this._samplesPicture ? '' : ' on this layer'}. ${asks}` : asks;
+    return missed ? `${this._noColour}. ${asks}` : asks;
   }
 
-  /** The next press on the canvas gives the stroke or the fill its colour, whatever is under way. */
-  public pickColour(of: ColourUse) {
-    if (this.isGestureActive() || this.ctx.state.childMode || this.ctx.imageEditable === false) return;
-    this._pick.start(of);
+  /** The next press on the canvas gives the stroke or the fill its colour, or `ended` one, whatever is under way. */
+  public pickColour(of: ColourUse, ended?: PickEnded) {
+    if (this.isGestureActive() || this.ctx.state.childMode || this.ctx.imageEditable === false) {
+      ended?.(null);
+      return;
+    }
+    this._pick.start(of, ended);
     // Its keys are heard there, and the button that asked is going away.
     focusEditor(this);
   }
@@ -5258,10 +6197,17 @@ export class DrawingCanvas extends LitElement {
     return !edited || (eyedropperSampleAll && !(maskAlone && edited.mask));
   }
 
-  /** Paints on with a colour picked from the drawing. */
+  /** What there is to say where there is no colour to pick. */
+  private get _noColour(): string { return `No colour there${this._samplesPicture ? '' : ' on this layer'}`; }
+
+  /** Paints on with a colour picked from the drawing, or says that there is none, once in a drag. */
   private _pickColor(p: Point) {
-    const color = this._sampleColor(p.x, p.y);
-    if (!color) return;
+    const color = this._sampleColor(p.x, p.y), nothing = this._noColour, isSaid = this._selectionTool.message === nothing;
+    if (!color) {
+      if (!isSaid) this._selectionTool.say(nothing);
+      return;
+    }
+    if (isSaid) this._selectionTool.hush();
     if (this._edited()?.mask) this.ctx.setMaskColor(color);
     else this.ctx.setStrokeColor(color);
   }
@@ -5367,6 +6313,7 @@ export class DrawingCanvas extends LitElement {
 
   private _onWindowBlur = () => {
     this._stopAirbrush();
+    this._bentUntil = null;
     this._engine.suspendAirbrush();
     this._sampleByAlt(false);
     this._modifiers = { shift: false, ctrl: false, alt: false };
@@ -5386,11 +6333,9 @@ export class DrawingCanvas extends LitElement {
   private _renderBrushCursor() {
     if (!this._pointerOnCanvas) return;
     if (this._altSampling) return;
-    const { activeTool } = this.ctx.state;
-    const brush = this._brushDescriptor;
-    const brushSize = brush.size;
-    const hardness = brush.hardness;
-    if (activeTool !== 'pencil' && activeTool !== 'eraser') return;
+    const { activeTool, smudge } = this.ctx.state, brush = this._brushDescriptor, smudges = activeTool === 'smudge';
+    if (!isStrokeTool(activeTool)) return;
+    const brushSize = toolSize(this.ctx.state), hardness = smudges ? 1 - smudge.softness / 100 : activeTool === 'liquify' ? 1 : brush.hardness;
 
     const previewCtx = this.previewCanvas.getContext('2d')!;
 
@@ -5419,7 +6364,7 @@ export class DrawingCanvas extends LitElement {
 
     // Inner dashed ring for hardness
     // A sampled tip has its own edge, which the hardness doesn't shape.
-    if (hardness < 1 && brush.tip.shape !== 'image') {
+    if (hardness < 1 && (brush.tip.shape !== 'image' || (smudges && !smudge.brushTip))) {
       const innerRadius = outerRadius * hardness;
       previewCtx.beginPath();
       previewCtx.arc(cx, cy, innerRadius, 0, Math.PI * 2);
@@ -5508,17 +6453,19 @@ export class DrawingCanvas extends LitElement {
 
     const { activeTool } = this.ctx.state;
 
-    if (activeTool === 'pencil' || activeTool === 'eraser' || activeTool === 'eyedropper' || activeTool === 'stamp') {
+    if (isStrokeTool(activeTool) || activeTool === 'eyedropper' || activeTool === 'stamp') {
       this._clearPreview();
 
       if (this._altSampling || this._spaceHeld || this._pick.on || activeTool === 'eyedropper') {
         return;
       }
 
-      this._cursorDrawn = !this._drawing;
+      // (One that is still being laid has nothing to do with the pointer.)
+      const isDrawn = this._drawing && !this.laysOn;
+      this._cursorDrawn = !isDrawn;
       if (activeTool === 'stamp') {
         this._renderStampCursor();
-      } else if (!this._drawing) {
+      } else if (!isDrawn) {
         this._renderBrushCursor();
       } else if (this._hold?.line) {
         this._renderFigure(previewCtx, this._hold.line);
@@ -5694,10 +6641,11 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _onPointerDown(e: PointerEvent) {
-    this.longWork?.runWaiting();
+    this.longWork?.runSoon();
     this.finishPendingFill();
     this.shadeSelection(false);
-    this._selectionTool.dropOffer();
+    // (One that may come to nothing is no press yet.)
+    if (!isDismissingPress(e)) this._selectionTool.dropOffer();
     // Re-measure once per gesture: panels and toolbars may have shifted the canvas
     // since the last pointer interaction.
     this._invalidateCanvasRect();
@@ -5813,7 +6761,7 @@ export class DrawingCanvas extends LitElement {
       return;
     }
 
-    if (this._waitsForSelection(e)) {
+    if (this.laysOn || this._waitsForSelection(e)) {
       this._holdPress(e);
       return;
     }
@@ -5884,7 +6832,7 @@ export class DrawingCanvas extends LitElement {
     }
 
     // Alt-hold eyedropper modifier for drawing tools
-    if (e.altKey && (activeTool === 'pencil' || activeTool === 'eraser')) {
+    if (this._picksByAlt(e)) {
       this._sampleByAlt(true);
       this._pickColor(this._getDocPoint(e));
       return;
@@ -5987,6 +6935,8 @@ export class DrawingCanvas extends LitElement {
           p.y,
           this.ctx.state.stampSize,
         );
+      } else {
+        this._selectionTool.say('Choose an image to stamp with first');
       }
       return;
     }
@@ -6033,12 +6983,23 @@ export class DrawingCanvas extends LitElement {
     this._strokeLimit = this._limit;
     // Shift that says whether this follows the guides counts for nothing else until it is pressed anew.
     const { guides = NO_GUIDES } = this.ctx.state, guide = followsGuides(activeTool) ? this._guide : null;
-    const follows = guide && guides.follow !== e.shiftKey ? guide : null, isStroke = activeTool === 'pencil' || activeTool === 'eraser', scale = () => this._screenScale();
+    const follows = guide && guides.follow !== e.shiftKey ? guide : null, isStroke = isStrokeTool(activeTool), scale = () => this._screenScale();
     this._guided = follows && isStroke ? new GuidedStroke(follows, p, scale) : null;
     this._guidedFigure = follows && !isStroke ? new GuidedFigure(follows, p, scale) : null;
     this._regular.begin(e.shiftKey, guide !== null);
 
-    if (activeTool === 'pencil' || activeTool === 'eraser') {
+    if (activeTool === 'smudge') {
+      this._clearPreview();
+      if (!this._beginSmudge(target)) return;
+      this._strokeTo(this._sampleOf(e, p));
+      if (this._layDabs(DABS_MS)) this.scheduleComposite(false);
+      this.composite();
+    } else if (activeTool === 'gradient') {
+      this._takeHold(target, e, p);
+    } else if (activeTool === 'liquify') {
+      this._clearPreview();
+      if (this._beginBending(target, e, p)) this.scheduleComposite(false);
+    } else if (isStroke) {
       // Clear the brush cursor ring from the preview canvas before drawing starts
       this._clearPreview();
       const { stroke, fill } = this._paint;
@@ -6079,8 +7040,13 @@ export class DrawingCanvas extends LitElement {
   private _waitsForSelection(e: PointerEvent): boolean {
     if (!this._selectionTool.jobs.running || this._playingBack || this._replayingTap) return false;
     const { activeTool } = this.ctx.state;
-    return activeTool !== 'hand' && activeTool !== 'crop' && activeTool !== 'eyedropper'
-      && !(e.altKey && (activeTool === 'pencil' || activeTool === 'eraser'));
+    return activeTool !== 'hand' && activeTool !== 'crop' && activeTool !== 'eyedropper' && !this._picksByAlt(e);
+  }
+
+  /** Whether Alt has the pointer pick a colour, as it has with a tool that paints in one. */
+  private _picksByAlt({ altKey }: PointerEvent): boolean {
+    const { activeTool, smudge } = this.ctx.state;
+    return altKey && activeTool !== 'liquify' && (activeTool === 'smudge' ? smudge.finger : isStrokeTool(activeTool));
   }
 
   private _holdPress(e: PointerEvent) {
@@ -6092,15 +7058,19 @@ export class DrawingCanvas extends LitElement {
     this._recordHeld('down', e);
     // (A finger's box opens as that lifts.)
     if (e.pointerType !== 'touch') this._typeAhead(press);
+    if (this.laysOn) {
+      this._pressesAfter.push(press);
+      return;
+    }
     this._selectionTool.jobs.whenSettled(() => {
       this.longWork?.runWaiting();
       this._playBack(press);
     }, () => this._dropHeld(press));
   }
 
-  /** Adds an event to the press that waits, with the view it was made in. */
+  /** Adds an event to the press that waits, with the view it was made in and where that was. */
   private _recordHeld(type: 'down' | 'move' | 'up', event: PointerEvent) {
-    this._heldPress!.events.push({ type, event, view: this._view });
+    this._heldPress!.events.push({ type, event, view: this._view, place: this._place });
   }
 
   private _dropHeld(press: HeldPress | null) {
@@ -6132,6 +7102,7 @@ export class DrawingCanvas extends LitElement {
     this._typingFor.typed = this._typed();
     this._typingFor = null;
     this._emptyTextField();
+    this.requestUpdate();
   }
 
   /** What is in the text field. */
@@ -6156,19 +7127,23 @@ export class DrawingCanvas extends LitElement {
     // What is typed stays in the field, which may be in the middle of a composition.
     this._playedText = this._typingFor === press ? this._typed() : press.typed ?? null;
     this._asAsked(press.context, () => {
-      const { _view, _pointers, _panning, _dragTurn, _pinching, _lastPointerScreenX, _lastPointerScreenY } = this;
+      const { _view, _pointers, _panning, _dragTurn, _pinching, _lastPointerScreenX, _lastPointerScreenY, _heldPress } = this;
       this._playingBack = true;
-      // Whatever pointers do at the moment (they may pan) is nothing to it.
-      Object.assign(this, { _pointers: new Map(), _panning: false, _dragTurn: null, _pinching: false });
+      // Whatever pointers do at the moment (they may pan, or hold the next press, which a mouse makes under the same id) is nothing to it.
+      Object.assign(this, { _pointers: new Map(), _panning: false, _dragTurn: null, _pinching: false, _heldPress: null });
       let clock = press.events[0].event.timeStamp;
-      // An airbrush builds up while it is held, too.
+      // An airbrush builds up while it is held, too, and Liquify may bend on.
       const passTime = (until: number) => {
-        for (; clock < until; clock += 16) if (this._drawing && this._engine.airbrushActive) this._engine.tick(clock);
+        for (; clock < until; clock += 16) {
+          if (this._drawing && this._engine.airbrushActive) this._engine.tick(clock);
+          if (this._passTime(clock)) this._layDabs(Infinity);
+        }
         clock = until;
       };
       try {
-        for (const { type, event, view } of press.events) {
+        for (const { type, event, view, place } of press.events) {
           this._view = view;
+          this._placeThen = place;
           passTime(event.timeStamp);
           this._regular.passTime(event.timeStamp);
           if (type === 'down') this._onPointerDown(event);
@@ -6178,7 +7153,8 @@ export class DrawingCanvas extends LitElement {
         if (!released) passTime(performance.now());
       } finally {
         this._playingBack = false;
-        Object.assign(this, { _view, _pointers, _panning, _dragTurn, _pinching, _lastPointerScreenX, _lastPointerScreenY });
+        this._placeThen = null;
+        Object.assign(this, { _view, _pointers, _panning, _dragTurn, _pinching, _lastPointerScreenX, _lastPointerScreenY, _heldPress });
         // A float it made is where the view was then.
         this._transformManager?.updateViewport(_view);
       }
@@ -6207,7 +7183,7 @@ export class DrawingCanvas extends LitElement {
     const goTo = (to: DrawingContextValue) => {
       const { activeLayerId, activeTool, editMask } = this._ctx.value!.state, { state } = to;
       if (state.activeLayerId !== activeLayerId || state.editMask !== editMask
-        || (state.activeTool !== activeTool && !(keepsFloat(state.activeTool) && this._transformManager))) {
+        || (state.activeTool !== activeTool && !(keepsFloat(state.activeTool) && this._transformManager) && !this.laysOnWith(state.activeTool))) {
         this._selectionTool.finish();
         // A crop being set up meanwhile is nothing to it.
         this.finishWork({ keepCrop: true });
@@ -6246,7 +7222,7 @@ export class DrawingCanvas extends LitElement {
       return;
     }
     // A stroke that is being put back as it was drawn goes on from there.
-    if (tracked && this._drawing) this.longWork?.runWaiting();
+    if (tracked && this._drawing) this.longWork?.runSoon();
 
     // While another pointer is down, a pen or mouse merely hovering moves
     // nothing (the gesture under way would follow it).
@@ -6368,7 +7344,9 @@ export class DrawingCanvas extends LitElement {
         return;
       }
 
-      if (this._altSampling || (e.altKey && (activeTool === 'pencil' || activeTool === 'eraser'))) {
+      if (this._altSampling || this._picksByAlt(e)) {
+        // What is picked from has to be there.
+        if (this.laysOn) this.longWork!.runWaiting();
         this._sampleByAlt(e.altKey);
         if (!e.altKey) {
           this._clearEyedropperPreview();
@@ -6400,6 +7378,8 @@ export class DrawingCanvas extends LitElement {
     }
 
     if (activeTool === 'move' && this._move) {
+      // (Let go of, it only waits to be put down.)
+      if (!tracked) return;
       const p = this._getDocPoint(e);
       let dx = p.x - this._move.start.x;
       let dy = p.y - this._move.start.y;
@@ -6430,18 +7410,28 @@ export class DrawingCanvas extends LitElement {
     }
 
     // Render brush cursor when hovering (not drawing)
-    if (!this._drawing && (activeTool === 'pencil' || activeTool === 'eraser' || activeTool === 'fill')) {
+    if ((!this._drawing || this.laysOn) && (isStrokeTool(activeTool) || activeTool === 'fill')) {
       this._renderPreview();
     }
     if (!this._drawing && usesSymmetry(activeTool)) {
       this.mainCanvas.style.cursor = this._symmetryOverlay.cursorAt(view) ?? this._toolCursor();
-    }
+    } else if (activeTool === 'gradient') this.mainCanvas.style.cursor = this._toolCursor();
 
     if (!this._drawing || !this._lastPoint) return;
     const p = this._getDocPoint(e);
     this._regular.shift(e.shiftKey, e.timeStamp);
 
-    if (activeTool === 'pencil' || activeTool === 'eraser') {
+    if (this._gradientDrag) {
+      this._gradientDrag.moveTo(p, this._view);
+      this._followDrag();
+    } else if (this._bending) {
+      for (const sample of coalescedSamples(e)) {
+        this._bending.moveTo({ ...(sample === e ? p : this._getDocPoint(sample)), pressure: normalizePointerPressure(sample) });
+      }
+      this._bentUntil ??= e.timeStamp;
+      this._lastPoint = p;
+      this.scheduleComposite(false);
+    } else if (isStrokeTool(activeTool)) {
       let drawn = false;
       // A fast pen reports several samples per frame; feed the brush each one
       // rather than letting the spline guess the curve between frames.
@@ -6504,7 +7494,7 @@ export class DrawingCanvas extends LitElement {
 
   private _onPointerUp(e: PointerEvent) {
     if (this._endPalm(e)) return;
-    if (this._drawing) this.longWork?.runWaiting();
+    if (this._drawing) this.longWork?.runSoon();
     // Remove pointer from tracking
     this._pointers.delete(e.pointerId);
     this._refitIfReleased();
@@ -6550,7 +7540,7 @@ export class DrawingCanvas extends LitElement {
       // off into a drag.
       const tool = this.ctx.state.activeTool;
       const slid = Math.hypot(e.clientX - tap.down.clientX, e.clientY - tap.down.clientY) > 10;
-      const r = this._getCanvasRect();
+      const { rect: r } = this._placeThen ?? this._place;
       const onCanvas = e.clientX >= r.left && e.clientX <= r.left + r.width && e.clientY >= r.top && e.clientY <= r.top + r.height;
       const act = tool === 'eyedropper' || tool === 'stamp' ? (onCanvas ? e : null) : slid ? null : tap.down;
       if (act) {
@@ -6626,12 +7616,26 @@ export class DrawingCanvas extends LitElement {
       return;
     }
 
+    if (this._gradientDrag) {
+      // (Nor does it matter to one that is being laid that a pointer lifts.)
+      if (!this._lastPoint) return;
+      this._gradientDrag.moveTo(this._getDocPoint(e), this._view);
+      this._followDrag();
+      this._lastPoint = null;
+      const work = this._gradient;
+      this._soon(LAYING, () => {
+        this._endStroke();
+        this.composite();
+      }, work?.held ? work.size : 0);
+      this.mainCanvas.style.cursor = this._toolCursor();
+      return;
+    }
+
     // If a brush/shape stroke was in progress but the tool changed mid-stroke
     // (e.g. via keyboard shortcut), finalize the orphaned stroke now.
     // Select, stamp, move, hand, and fill never set _drawing, so _drawing
     // being true here means the tool switched away from a brush/shape tool.
-    if (this._drawing && activeTool !== 'pencil' &&
-        activeTool !== 'eraser' && !isShapeTool(activeTool)) {
+    if (this._drawing && !isStrokeTool(activeTool) && !isShapeTool(activeTool)) {
       this._endStroke(true);
       this.composite();
       return;
@@ -6640,7 +7644,7 @@ export class DrawingCanvas extends LitElement {
     // Same for a move drag. A click without one (or a drag back to the start)
     // changes nothing and records nothing.
     if (this._move) {
-      this._endMove(activeTool !== 'move');
+      this._soon('Moving\u2026', () => this._endMove(activeTool !== 'move'), this._movedPixels);
       return;
     }
 
@@ -6648,6 +7652,14 @@ export class DrawingCanvas extends LitElement {
 
     if (!this._drawing) return;
 
+    if (this._apart) {
+      // (Nor does it matter to one that is being laid that a pointer lifts.)
+      if (this.laysOn) return;
+      // Time owed since the last frame is still owed.
+      this._passTime(e.timeStamp);
+      this._letGoOfApart(this._apart);
+      return;
+    }
     if (isShapeTool(activeTool)) this._commitShape(activeTool, this._getDocPoint(e));
     else {
       // Time owed since the last frame is still owed: density follows the clock, not the frames.
@@ -6675,6 +7687,13 @@ export class DrawingCanvas extends LitElement {
     else target.ctx.clearRect(0, 0, page.w, page.h);
     target.ctx.drawImage(move.from!, move.by.x, move.by.y);
     move.shown = move.by;
+  }
+
+  /** How many pixels are gone through as that is let go of. */
+  private get _movedPixels(): number {
+    const { by, from } = this._move!, { layers, activeLayerId } = this.ctx.state, page = this._docWidth * this._docHeight;
+    if (!by.x && !by.y) return 0;
+    return from ? page : shifted(goingWith(layers, activeLayerId).layers.length * page);
   }
 
   /**
@@ -6712,9 +7731,9 @@ export class DrawingCanvas extends LitElement {
       return;
     }
     // Before a pixel is laid, as there may be no memory for it.
-    const before = linkedMask(target), after = before && translateMask(before, x, y);
+    const along = movedMasks(goingWith(this.ctx.state.layers, target.layer.id), { x, y });
     this._layMove();
-    this._pushDrawHistory(force, undefined, undefined, before && after && !sameMask(before, after) ? { before, after } : undefined);
+    this._pushDrawHistory(force, undefined, undefined, along);
   }
 
   private _endGroupMove(by: Point) {
@@ -6757,6 +7776,8 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _onPointerEnter = (e: PointerEvent) => {
+    // (The first move of one that is there comes right after this.)
+    if (e.pointerType === 'mouse' && !this._heldPointers.hasMouse) return;
     this._pointerOnCanvas = true;
     const view = this._clientToView(e.clientX, e.clientY);
     this._lastPointerScreenX = view.x;
@@ -6819,18 +7840,8 @@ export class DrawingCanvas extends LitElement {
     this._pick.letGo();
     if (this._heldPress?.pointerId === pointerId) this._dropHeld(this._heldPress);
 
-    // Cancel brush/shape strokes
-    this._stopAirbrush();
-    this._dropHold();
-    this._engine.cancel();
-    this._trace = null;
-    if (this._drawing) {
-      this._dropStroke();
-      this._putBack();
-      // Clear shape preview
-      this._clearPreview();
-      this.composite();
-    }
+    // Cancel brush/shape strokes, but for one that was let go of
+    if (!this.laysOn) this._callOffStroke();
 
     this._symmetryOverlay.cancel();
     this._guidePoints.cancelDrag();
@@ -7277,6 +8288,7 @@ export class DrawingCanvas extends LitElement {
     this.longWork?.runWaiting();
     // A press that has only closed a popover so far doesn't start one either.
     this._undecidedPress = null;
+    this._layHeld();
     if (!this._drawing && !this._move) return;
     const [held] = this._pointers;
     if (!held) return;
@@ -7356,11 +8368,11 @@ export class DrawingCanvas extends LitElement {
    * Whether the user is in the middle of something a reload would cut short
    * though nothing of it is in history yet: a crop being set up, a selection
    * being drawn, moved or worked out, typed text, a resize dialog asking about
-   * a dropped image, or a group that has been transformed.
+   * a dropped image, a group that has been transformed, or what a tool has left open.
    */
   public hasInteractionInProgress(): boolean {
     return !!this.longWork?.waiting || this._cropRect !== null || this._guidePoints.editing || this._selectionTool.pressed || this._selectionTool.unfinished
-      || this.hasUnplacedText() || this.isAsking
+      || this.hasUnplacedText() || this.isAsking || this._openWork !== null
       // (What was done to a float is stored with it.)
       || (this._together !== null && this._floatHoldsWork());
   }
@@ -7399,7 +8411,7 @@ export class DrawingCanvas extends LitElement {
     }
     this._selectionTool.finish();
     // Commit any active transform first
-    if (this._transformManager) this._endTransform();
+    if (this._transformManager) await this._soon(TRANSFORMING, () => this._endTransform(), this.unfinishedPixels);
 
     let w = img.naturalWidth;
     let h = img.naturalHeight;
@@ -7593,7 +8605,7 @@ export class DrawingCanvas extends LitElement {
 
   /** Makes the copied pixels a float where they were copied from. The selection ends when that is committed. */
   public pasteSelection() {
-    this.whenSettled(() => this._pasteCopied(), { onLayer: true });
+    this._soon(TRANSFORMING, () => this.whenSettled(() => this._pasteCopied(), { onLayer: true }), this.unfinishedPixels);
   }
 
   private _pasteCopied() {
@@ -8029,12 +9041,15 @@ export class DrawingCanvas extends LitElement {
    * `keepCrop`, for a save that isn't the end of the work, those four are kept as they are. A selection being worked out goes
    * on. What is selected stays, and so does text of which nothing could land,
    * all of it outside the selection, unless this is `final`: the project is
-   * going away from here.
+   * going away from here. What a tool has left open is recorded, but with
+   * `keepOpen`, for what only stores the drawing or looks at it, it is no more
+   * than let go of.
    */
-  public finishWork({ keepCrop = false, final = false } = {}) {
+  public finishWork({ keepCrop = false, keepOpen = false, final = false } = {}) {
     this.longWork?.runWaiting();
     this.finishPendingFill();
-    this.recordOpenStep();
+    if (!keepOpen || !this._openWork) this.recordOpenStep();
+    else this._layHeld();
     this._symmetryOverlay.cancel(true);
     if (!keepCrop || final) {
       this._pick.callOff();
@@ -8174,7 +9189,7 @@ export class DrawingCanvas extends LitElement {
         this._startTextCursorBlink();
         this._renderTextPreview();
         this._dispatchPendingTextChange();
-      }
+      } else if (this._typingFor) this.requestUpdate();
     });
     ta.addEventListener('keydown', (e) => this._onTextKeydown(e));
     ta.addEventListener('selectionchange', () => {
@@ -8647,7 +9662,7 @@ export class DrawingCanvas extends LitElement {
     const held = this._heldText ?? this._planeName.text, { offer, swatch, corners, moving, jobs: { busy } } = this._selectionTool, message = held ?? this._selectionTool.message;
     const unplaced = message || corners || moving || busy ? null : this._unplaced;
     const mask = message || corners || moving || busy || unplaced ? null : this._maskChip;
-    const text = busy ? WORKING
+    const text = busy ? html`${WORKING}${this._typedAhead ? html` <bdi class="typed">${this._typedAhead}</bdi>` : nothing}`
       : message ?? (corners ? 'Polygon' : moving ? 'Drag to move the outline' : unplaced ? UNPLACED[unplaced] : mask?.text ?? 'Selection');
     const button = (label: string, title: string, onClick: (e: Event) => void, close = false, disabled = false) => html`
       <button type="button" title=${title || nothing} ?disabled=${disabled} @mousedown=${this._keepFocus} @click=${onClick}>
@@ -8698,6 +9713,12 @@ export class DrawingCanvas extends LitElement {
 
   private _onChipDone = (e: Event) => this._fromChip(e, () => this._selectionTool.finish());
 
+  private _onOpenDone = (e: Event) => this._fromChip(e, () => this.acceptOpenWork());
+
+  private _onOpenCancel = (e: Event) => this._fromChip(e, () => this.cancelOpenWork());
+
+  private _onOpenReset = () => this._resetOpenWork();
+
   private _onPointsDone = (e: Event) => this._fromChip(e, () => this._guidePoints.finish());
 
   private _onPointsCancel = (e: Event) => this._fromChip(e, () => this._guidePoints.cancel());
@@ -8738,11 +9759,12 @@ export class DrawingCanvas extends LitElement {
         id="main"
         @pointerenter=${this._onPointerEnter}
         @pointerdown=${(e: PointerEvent) => { this._onPointerDown(e); this._pointersChanged(); }}
-        @pointermove=${this._onPointerMove}
+        @pointermove=${(e: PointerEvent) => { this._pointerOnCanvas = true; this._onPointerMove(e); }}
         @pointerup=${(e: PointerEvent) => { this._onPointerUp(e); this._pointersChanged(); }}
         @pointerleave=${(e: PointerEvent) => { this._onPointerLeave(e); this._pointersChanged(); }}
         @pointercancel=${(e: PointerEvent) => { this._onPointerCancel(e); this._pointersChanged(); }}
         @contextmenu=${this._onContextMenu}
+        @dragstart=${(e: Event) => e.preventDefault()}
       ></canvas>
       ${this._showsGuides ? html`<canvas id="guides"></canvas>` : nothing}
       ${this._shownSelection ? html`<canvas id="ants"></canvas>` : nothing}
@@ -8780,6 +9802,17 @@ export class DrawingCanvas extends LitElement {
           <button type="button" title="Where they were at first" @click=${this._onPointsReset}>Reset</button>
         </div>
       ` : ''}
+      ${this._isOpen && !this._symmetryOverlay.placing ? html`
+        <div class="crop-actions open" role="group" aria-label=${toolLabels[this._openWork!.tool]}>
+          ${this._gradient ? ([['from', 'Start'], ['to', 'End']] as const).map(([end, name]) => html`
+            <button type="button" class="end" data-end=${end} data-name=${name} title="Move it with the arrow keys" aria-label="${name} of the gradient, moved by the arrow keys"
+              @keydown=${this._onEndKey} @keyup=${this._onEndKeyUp} @blur=${this._onEndKeyUp}>${name}</button>`) : nothing}
+          <span class=${this.ctx.isMobile ? 'visually-hidden' : 'hint'} role="status">${this._openWork!.hint}</span>
+          <button class="apply" type="button" title="Keep it as one step (Enter)" @click=${this._onOpenDone}>Done</button>
+          <button type="button" title="Call all of it off (Esc)" @click=${this._onOpenCancel}>Cancel</button>
+          ${this._openWork!.reset ? html`<button type="button" title="Take all of it back and go on" @click=${this._onOpenReset}>Reset</button>` : nothing}
+        </div>
+      ` : nothing}
       ${this._pick.on ? html`<canvas id="loupe" hidden></canvas>` : nothing}
       ${this._chipShown ? this._renderChip() : nothing}
       <view-badge class=${this._ctx.value?.isMobile ? 'bottom' : ''} @upright=${this._onBadge}></view-badge>

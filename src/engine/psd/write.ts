@@ -11,6 +11,7 @@ import { Slices, type SliceOptions } from '../../utils/slices.js';
 import type { Layer, LayerMask, PixelLayer } from '../../types.js';
 import { mostPacked, packRow, packRun } from '../adobe/packbits.js';
 import { ByteWriter } from '../adobe/writer.js';
+import { FilterCells } from '../filter-cells.js';
 import { maskBox } from '../layer-mask.js';
 import { stackTree } from '../layer-tree.js';
 import { placed } from '../stack-draft.js';
@@ -155,7 +156,7 @@ class Writing {
       return;
     }
     const items = stackTree('canvas' in content ? [alone(content)] : content);
-    const strip = makeLayerCanvas(width, Math.min(height, STACK_TILE)), ctx = strip.getContext('2d')!;
+    const strip = makeLayerCanvas(width, Math.min(height, STACK_TILE)), ctx = strip.getContext('2d')!, cells = new FilterCells({ width, height });
     try {
       for (let top = 0; top < height; top += STACK_TILE) {
         const rows = Math.min(STACK_TILE, height - top);
@@ -163,7 +164,7 @@ class Writing {
         ctx.save();
         ctx.translate(0, -top);
         for (let x = 0; x < width; x += STACK_TILE) {
-          renderStack(ctx, items, { x, y: top, w: Math.min(STACK_TILE, width - x), h: rows }, this._source);
+          renderStack(ctx, items, { x, y: top, w: Math.min(STACK_TILE, width - x), h: rows }, this._source, { cells });
           await this._pause();
         }
         ctx.restore();

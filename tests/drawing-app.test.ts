@@ -52,6 +52,20 @@ describe('DrawingApp', () => {
     expect(shouldUseMobileLayout(801, true)).toBe(false);
   });
 
+  it('has the phone\u2019s layout on a phone that is held sideways, whatever its width, but not on a tablet or a low window', () => {
+    const layout = (coarse: boolean, screen: [number, number], width: number) => {
+      vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' && coarse, addEventListener() {}, removeEventListener() {} }));
+      vi.stubGlobal('screen', { width: screen[0], height: screen[1] });
+      const app = createAppWithCanvasSpies() as any;
+      app._updateMobileLayout(width);
+      return app._isMobile;
+    };
+    expect(layout(true, [390, 844], 844)).toBe(true);
+    expect(layout(true, [932, 430], 932)).toBe(true);
+    expect(layout(true, [768, 1024], 1024)).toBe(false);
+    expect(layout(false, [1920, 1080], 844)).toBe(false);
+  });
+
   it('uses an independent 120px default for stamps', () => {
     const app = createAppWithCanvasSpies();
     const ctx = (app as any)._buildContextValue();
@@ -83,6 +97,19 @@ describe('DrawingApp', () => {
 
     expect((app as any)._state.stampSize).toBe(120);
     expect((app as any)._state.brush.size).toBe(4);
+  });
+
+  it('leaves the brush alone with a tool that shows nothing of it', () => {
+    const app = createAppWithCanvasSpies() as any, { brush } = app._state;
+    for (const activeTool of ['move', 'crop', 'text', 'eyedropper', 'fill', 'gradient', 'select', 'hand']) {
+      app._state = { ...app._state, activeTool };
+      for (const key of ['[', ']', '{', '}']) app._onKeyDown(makeKeyEvent(key, []));
+    }
+    expect(app._state.brush).toBe(brush);
+    app._state = { ...app._state, activeTool: 'line' };
+    app._onKeyDown(makeKeyEvent(']', []));
+    app._onKeyDown(makeKeyEvent('{', []));
+    expect([app._state.brush.size, app._state.brush.hardness]).toEqual([brush.size + 1, brush.hardness]);
   });
 
   it('does not run shortcuts while typing in text inputs', () => {

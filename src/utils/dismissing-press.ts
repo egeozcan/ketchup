@@ -9,6 +9,8 @@ export function markDismissingPress(e: PointerEvent) {
   dismissing.add(e);
 }
 
+export const isDismissingPress = (e: PointerEvent): boolean => dismissing.has(e);
+
 /** Whether `e` closed a popover; true only the first time, so the press can be carried out later. */
 export function takeDismissingPress(e: PointerEvent): boolean {
   return dismissing.delete(e);

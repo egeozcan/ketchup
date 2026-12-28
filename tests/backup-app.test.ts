@@ -4,6 +4,7 @@ import { openKetchupFile, writeBackup, type KetchupBackup } from '../src/files/k
 import { StorageQuotaError } from '../src/storage/errors.ts';
 import type { Palette, ProjectMeta } from '../src/storage/types.ts';
 import { dayAndMonth, sortableDay } from '../src/utils/dates.ts';
+import { GRADIENTS_KEY, type GradientPreset } from '../src/utils/gradients.ts';
 import { NO_ROOM_FOR_PALETTES } from '../src/utils/palettes.ts';
 import { libraryContents, noBrushes, storedContents, type LibraryContents, type ProjectContents } from '../src/utils/project-contents.ts';
 import { deserializeLayers } from '../src/utils/storage-serialization.ts';
@@ -326,6 +327,42 @@ describe('the palettes', () => {
     first.button('Cancel').click();
     vi.spyOn(s.app._backend.palettes, 'list').mockRejectedValue(new Error('no'));
     expect((await backUp(s)).alert()).toBe("Your palettes can't be read now, so they aren't in the file.");
+  });
+});
+
+describe('the gradients', () => {
+  const STOPS = [{ at: 0, colour: '#ff0000', alpha: 1 }, { at: 1, colour: '#0000ff', alpha: 0.5 }];
+  afterEach(() => localStorage.removeItem(GRADIENTS_KEY));
+
+  it('are in a backup as the palettes are, and come back with a tick of their own', async () => {
+    const s = await app(), list = listOf(s), names = () => s.context().gradients.map(({ name }: GradientPreset) => name);
+    s.context().saveGradient(STOPS);
+    const made = await backUp(s);
+    expect(made.text()).toContain('1 project, 1 gradient');
+    const file = new File([(await made.download()).file], 'mine.ketchup');
+    await list.shows(file);
+    expect(list.rows()[0]).toEqual(['Your gradients (1)', 'All of them are here', false]);
+    list.button('Cancel').click();
+    s.context().removeGradient(s.context().gradients[0].id);
+    await list.shows(file);
+    expect([list.rows()[0], list.primary().textContent!.trim()]).toEqual([['Your gradients (1)', 'Adds those that aren\u2019t here', true], 'Restore your gradients']);
+    list.primary().click();
+    await list.done();
+    expect([list.title(), names()]).toEqual(['1 gradient added to yours', ['Red to blue']]);
+  });
+
+  it('are told of beside the projects where they couldn\u2019t be restored or read', async () => {
+    const s = await app(), list = listOf(s), own = { id: 'x', name: 'Mine', stops: STOPS };
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await list.shows(new File([(await writeBackup([await project('Cat')], { ...NO_LIBRARY, gradients: [own] })).file], 'b.ketchup'));
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('full'); });
+    list.primary().click();
+    await list.done();
+    vi.restoreAllMocks();
+    expect([list.title(), list.text()]).toEqual(['1 project restored', expect.stringContaining("Your gradients were not restored. They couldn't be stored in this browser.")]);
+    list.button('Close').click();
+    localStorage.setItem(GRADIENTS_KEY, '{');
+    expect((await backUp(s)).alert()).toBe("Your gradients can't be read now, so they aren't in the file.");
   });
 });
 

@@ -4,11 +4,12 @@
 // being done to them: a layer with what is live on it in its place, at the
 // document's size or from reduced copies.
 
-import { coveragePicture, drawPicture, giveSurface, inLoops, maskCoverage, renderStack, takeSurface, tilesOf, uniformWithin, STACK_TILE, type Picture, type StackSource } from './stack-renderer.js';
+import { coveragePicture, drawPicture, giveSurface, inLoops, maskCoverage, readPixels, renderStack, takeSurface, tilesOf, uniformWithin, STACK_TILE, type Picture, type StackSource } from './stack-renderer.js';
 import { MASK_TILE, type Mask } from './mask.js';
 import { greyCoverage } from './mask-ops.js';
 import { coverageUnder, uniformUnder } from './mask-transform.js';
 import { passesThrough, type StackItem } from './layer-tree.js';
+import { isFilter } from './adjustments.js';
 import { boundsUnder, type Affine } from '../transform/transform-math.js';
 import { intersectRect, type PixelRect } from '../utils/image-diff.js';
 import { isPixelLayer, type Layer, type LayerMask, type PixelLayer, type Point } from '../types.js';
@@ -46,6 +47,8 @@ export interface LivePart {
    * `scale` of its own to one. On a mask, in opaque grey.
    */
   draw?(ctx: CanvasRenderingContext2D, rect: PixelRect, scale: number): void;
+  /** The same for a few pixels at the document's own size, where `draw` makes all there is at a scale first and keeps that. */
+  drawStrip?(ctx: CanvasRenderingContext2D, rect: PixelRect): void;
 }
 
 /** What isn't committed yet, on any number of layers. */
@@ -54,6 +57,8 @@ export interface LiveContent {
   /** This item goes by this matrix (document pixels), with its mask and all that is in it; `of` says what that does to each of them. */
   whole?: { id: string; matrix: Affine };
 }
+
+const CORNER: Point = { x: 0, y: 0 };
 
 /** `rect` of a picture at `scale`, in document pixels. */
 const onDocument = ({ x, y, w, h }: PixelRect, scale: number): PixelRect => ({ x: x / scale, y: y / scale, w: w / scale, h: h / scale });
@@ -135,7 +140,7 @@ export const readsLayers = (layers: readonly Layer[], width: number, height: num
 export function liveSource(width: number, height: number, live: LiveContent | null, layers: readonly Layer[]): StackSource {
   const read = readsLayers(layers, width, height);
   return {
-    width, height,
+    width, height, page: { width, height }, scale: 1,
     pixels(layer, rect) {
       const part = live?.of(layer)?.pixels;
       return part ? livePixels(layer.canvas, part, rect, 1, read) : { image: layer.canvas, x: 0, y: 0, read };
@@ -159,10 +164,10 @@ const composes = (items: readonly StackItem[]): boolean => items.every(item => {
   return layer.blendMode === 'normal' || (passesThrough(item) ? composes(children) : layer.blendMode === 'pass-through');
 });
 
-/** Whether an item can be shown moved or transformed as one image: it is made on its own, or may as well be, and every mask in it goes along. */
+/** Whether an item can be shown moved or transformed as one image: it is made on its own, or may as well be, every mask in it goes along, and no filter is in it, as the grain of those lies on the page. */
 export function goesWhole(item: StackItem): boolean {
   const linked = ({ layer, children, clipped }: StackItem, own = true): boolean => (
-    (!layer.mask?.enabled || layer.mask.linked) && children.every(child => linked(child))
+    (!layer.mask?.enabled || layer.mask.linked) && !(layer.visible && isFilter(layer)) && children.every(child => linked(child))
     && (!own || clipped.every(child => linked(child))));
   // What is clipped to it isn't in it.
   return item.layer.kind !== 'adjustment' && linked(item, false) && (!passesThrough(item) || composes(item.children));
@@ -183,15 +188,17 @@ interface Copy {
 export class ReducedCopies implements StackSource {
   readonly width: number;
   readonly height: number;
+  readonly page: { width: number; height: number };
   private _copies = new Map<string, Copy>();
   private _masks = new Map<string, { canvas: HTMLCanvasElement; of: Mask }>();
   private _whole: { id: string; canvas: HTMLCanvasElement } | null = null;
   private _live: LiveContent | null = null;
 
-  constructor(private _docWidth: number, private _docHeight: number, readonly scale: number) {
-    // The last column and row may hold less than a whole pixel.
-    this.width = Math.max(1, Math.ceil(_docWidth * scale));
-    this.height = Math.max(1, Math.ceil(_docHeight * scale));
+  constructor(private _docWidth: number, private _docHeight: number, readonly scale: number, readonly standsIn = false) {
+    this.page = { width: _docWidth * scale, height: _docHeight * scale };
+    // The last column and row may hold less than a whole pixel (`_mend`).
+    this.width = Math.max(1, Math.ceil(this.page.width));
+    this.height = Math.max(1, Math.ceil(this.page.height));
   }
 
   set live(live: LiveContent | null) {
@@ -230,7 +237,18 @@ export class ReducedCopies implements StackSource {
   pixels(layer: PixelLayer, rect: PixelRect): Picture {
     const image = this._copy(layer), part = this._live?.of(layer)?.pixels;
     // A stroke is in the copy.
-    return part && !part.fresh ? livePixels(image, part, rect, this.scale) : { image, x: 0, y: 0 };
+    if (!part || part.fresh) return { image, x: 0, y: 0 };
+    const live = livePixels(image, part, rect, this.scale);
+    if (!this._strips(rect).length) return live;
+    const made = takeSurface(rect), strip = part.drawStrip ? { ...part, draw: part.drawStrip } : part;
+    drawPicture(made.ctx, live, rect);
+    live.done?.();
+    this._mend(made.ctx, rect, rect, at => {
+      const own = livePixels(layer.canvas, strip, at, 1), pixels = readPixels(own, at);
+      own.done?.();
+      return pixels;
+    });
+    return { image: made.canvas, x: rect.x, y: rect.y, done: () => giveSurface(made) };
   }
 
   coverage(layer: Layer, rect: PixelRect): 0 | 255 | Picture {
@@ -248,7 +266,7 @@ export class ReducedCopies implements StackSource {
       const canvas = this._blank();
       const { layer } = item, bare = { ...layer, visible: true, opacity: 1, blendMode: 'normal' } as Layer;
       const source: StackSource = {
-        width: this.width, height: this.height,
+        width: this.width, height: this.height, page: this.page, scale: this.scale,
         pixels: layer => ({ image: this._copy(layer), x: 0, y: 0 }),
         coverage: ({ id, mask }, rect) => (mask?.enabled ? this._coverage(id, mask.mask, rect) : 255),
       };
@@ -290,6 +308,7 @@ export class ReducedCopies implements StackSource {
     if (!stale) {
       ctx.clearRect(0, 0, this.width, this.height);
       ctx.drawImage(layer.canvas, 0, 0, page.w * this.scale, page.h * this.scale);
+      this._mend(ctx, CORNER, { x: 0, y: 0, w: this.width, h: this.height }, ({ x, y, w, h }) => layer.canvas.getContext('2d')!.getImageData(x, y, w, h));
       stale = stroke ? [...stroke.region ?? [page]] : [];
     }
     for (const rect of stale) this._reduce(ctx, layer, stroke, rect);
@@ -321,11 +340,44 @@ export class ReducedCopies implements StackSource {
       ctx.drawImage(image, at.x - x, at.y - y, at.w, at.h, at.x * scale, at.y * scale, at.w * scale, at.h * scale);
       done?.();
     }
+    const made = { x: box.x * scale, y: box.y * scale, w: Math.ceil(box.w * scale), h: Math.ceil(box.h * scale) };
+    this._mend(ctx, CORNER, made, at => {
+      if (!stroke) return layer.canvas.getContext('2d')!.getImageData(at.x, at.y, at.w, at.h);
+      const own = livePixels(layer.canvas, stroke, at, 1), pixels = readPixels(own, at);
+      own.done?.();
+      return pixels;
+    });
+  }
+
+  /** What of the last column and row lies within `rect`, where those stand for less than a whole pixel. */
+  private _strips(rect: PixelRect): PixelRect[] {
+    const { width, height, page } = this;
+    return [
+      ...(page.width < width ? [{ x: width - 1, y: 0, w: 1, h: height }] : []), ...(page.height < height ? [{ x: 0, y: height - 1, w: width, h: 1 }] : []),
+    ].flatMap(strip => intersectRect(strip, rect) ?? []);
+  }
+
+  /**
+   * Gives the last column and row within `rect` the mean of what the page has
+   * there. As part of a pixel they come out faint or empty from being drawn
+   * smaller, and a wide filter would carry that far into the picture. `ctx`
+   * begins at `corner` of the picture, `read` gives pixels of the document.
+   */
+  private _mend(ctx: CanvasRenderingContext2D, corner: Point, rect: PixelRect, read: (rect: PixelRect) => ImageData) {
+    const step = 1 / this.scale, page = { x: 0, y: 0, w: this._docWidth, h: this._docHeight };
+    for (const strip of this._strips(rect)) {
+      for (const { x, y, w, h } of tilesOf(strip, STACK_TILE * this.scale, STACK_TILE * this.scale)) {
+        const at = intersectRect({ x: x * step, y: y * step, w: w * step, h: h * step }, page)!, pixels = read(at);
+        ctx.putImageData(inLoops(at.w * at.h, () => reducedPixels(pixels, step)), x - corner.x, y - corner.y);
+      }
+    }
   }
 
   private _coverage(id: string, mask: Mask, rect: PixelRect): 0 | 255 | Picture {
-    const { x, y, w, h } = onDocument(rect, this.scale);
-    const all = uniformWithin(mask, intersectRect({ x, y, w, h }, { x: 0, y: 0, w: this._docWidth, h: this._docHeight })!);
+    const { x, y, w, h } = onDocument(rect, this.scale), { _docWidth: width, _docHeight: height } = this;
+    // (A mask that is moved by half a pixel of this may have only the empty part of the last column or row here: that is as the page's last pixel.)
+    const left = Math.min(x, width - 1), top = Math.min(y, height - 1);
+    const all = uniformWithin(mask, intersectRect({ x: left, y: top, w: x + w - left, h: y + h - top }, { x: 0, y: 0, w: width, h: height })!);
     return all ?? { image: this._maskCopy(id, mask), x: 0, y: 0 };
   }
 

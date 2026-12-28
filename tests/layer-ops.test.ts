@@ -81,7 +81,7 @@ beforeEach(() => {
   installPixelCanvas();
   seed = 7;
   ADJUSTMENTS.set('negative', {
-    label: 'Negative', neutral: {}, normalize: () => ({}), reach: () => 0,
+    label: 'Negative', isFilter: false, start: {}, neutral: null, normalize: () => ({}), work: () => 1,
     compile: () => rgba => { for (let i = 0; i < rgba.length; i++) if (i % 4 < 3) rgba[i] = 255 - rgba[i]; },
   });
 });
@@ -126,13 +126,13 @@ describe('adding an adjustment', () => {
     expect(change.entry.selection).toBeUndefined();
   });
 
-  it.each([...ADJUSTMENTS.keys()])('starts %s with what changes nothing, and with a mask that shows all of it', type => {
+  it.each([...ADJUSTMENTS.keys()])('starts %s with what a new one has, which mostly changes nothing, and with a mask that shows all of it', type => {
     const before = stack('a b'), change = add(before, 'b', type), layer = made(change);
-    expect(layer).toMatchObject({ kind: 'adjustment', visible: true, opacity: 1, blendMode: 'normal', adjustment: { type, settings: ADJUSTMENTS.get(type)!.neutral } });
+    expect(layer).toMatchObject({ kind: 'adjustment', visible: true, opacity: 1, blendMode: 'normal', adjustment: { type, settings: ADJUSTMENTS.get(type)!.start } });
     expect(layer.mask).toMatchObject({ enabled: true, outside: 255 });
     expect([...layer.mask!.mask.read(0, 0, W, H)].every(v => v === 255)).toBe(true);
-    // Invert has nothing that could be neutral.
-    if (type === 'invert') expect(apart(picture(change.layers), picture(before))).toBeGreaterThan(100);
+    // Some have nothing that could be neutral, and filters show at once.
+    if (['invert', 'posterize', 'threshold', 'gradient-map', 'noise', 'blur', 'sharpen', 'pixelate'].includes(type)) expect(apart(picture(change.layers), picture(before))).toBeGreaterThan(10);
     else expect([...picture(change.layers)]).toEqual([...picture(before)]);
   });
 
@@ -250,6 +250,19 @@ describe('grouping', () => {
     for (const ids of [['b'], ['b', 'c'], ['c', 'd'], ['a', 'b', 'c', 'd']]) {
       expect(apart(before, picture(groupLayers(layers, 'a', ids)!.layers)), ids.join()).toBeLessThanOrEqual(1);
     }
+  });
+
+  it('of a single clipped layer changes nothing in it either, nor does taking that apart', () => {
+    const change = { b: { blendMode: 'multiply', opacity: 0.6 }, c: { blendMode: 'screen', mask: coverage() }, g: { blendMode: 'multiply' }, adj: { adjustment: { type: 'noise', settings: { amount: 50 } } } } as Record<string, Partial<Layer>>;
+    for (const [text, id, mode] of [['a+b+c d', 'b', 'multiply'], ['a+b+c d', 'c', 'screen'], ['a+b+adj+c d', 'b', 'multiply'], ['a+g[b c] d', 'g', 'multiply'], ['g[a+b] d', 'b', 'multiply']]) {
+      const layers = stack(text, change), before = picture(layers), made = groupLayers(layers, 'a', [id])!, group = made.layers.find(layer => layer.id === made.activeLayerId)!;
+      expect(group, text).toMatchObject({ clipped: true, blendMode: mode });
+      expect(apart(before, picture(made.layers)), text).toBeLessThanOrEqual(1);
+      expect(apart(before, picture(ungroupLayers(made.layers, group.id, [group.id])!.layers)), text).toBeLessThanOrEqual(1);
+    }
+    // Of several each has its own, and in the group they are on their own.
+    const several = groupLayers(stack('a+b+c d', change), 'a', ['b', 'c'])!;
+    expect(several.layers.find(layer => layer.id === several.activeLayerId)).toMatchObject({ clipped: true, blendMode: 'pass-through' });
   });
 
   it('stops at ten deep, as does moving one in', () => {

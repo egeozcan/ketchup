@@ -25,6 +25,8 @@ const EVERYWHERE: Box = [-Infinity, -Infinity, Infinity, Infinity];
 
 /** What is drawn scaled, turned or skewed is drawn, taking the nearest pixel, and isn't left out (see `installPixelCanvas`). */
 let drawsMatrices = false;
+/** An image that is drawn smaller is averaged, as browsers do with `imageSmoothingQuality` above low. */
+let drawsAverages = false;
 
 /** Text here is a block of 4 × 8 pixels for each character that isn't white space, one every 5. */
 export const CHAR = { w: 4, h: 8, step: 5 };
@@ -87,9 +89,12 @@ class PixelContext {
     this._rows(x, y, w, h, (at, inBox, length) => out.data.set(src.subarray(at, at + length), inBox));
     return out;
   }
-  putImageData(img: ImageData, dx: number, dy: number) {
-    const dst = this.pixels();
-    this._rows(dx, dy, img.width, img.height, (at, inBox, length) => dst.set(img.data.subarray(inBox, inBox + length), at));
+  putImageData(img: ImageData, dx: number, dy: number, left = 0, top = 0, w = img.width, h = img.height) {
+    const dst = this.pixels(), first = (top * img.width + left) * 4;
+    this._rows(dx + left, dy + top, w, h, (at, inBox, length) => {
+      const from = first + Math.floor(inBox / 4 / w) * img.width * 4 + inBox % (w * 4);
+      dst.set(img.data.subarray(from, from + length), at);
+    });
   }
   clearRect(x: number, y: number, w: number, h: number) {
     const dst = this.pixels();
@@ -106,7 +111,11 @@ class PixelContext {
     else if (args.length === 4) [dx, dy, dw, dh] = args;
     else [sx, sy, sw, sh, dx, dy, dw, dh] = args;
     if (drawsMatrices && (this._scaled || dw !== sw || dh !== sh)) {
-      const img = from.part(sx, sy, sw, sh);
+      const img = from.part(sx, sy, sw, sh), [a, b, c, d] = this._m;
+      if (drawsAverages && !b && !c && a > 0 && d > 0 && (a * dw < sw || d * dh < sh)) {
+        this._layReduced(a * dx + this._e, d * dy + this._f, a * dw, d * dh, img);
+        return;
+      }
       this._layUnder(dx, dy, dw, dh, img.data, (u, v) => Math.floor(v * sh) * sw + Math.floor(u * sw));
       return;
     }
@@ -117,6 +126,26 @@ class PixelContext {
     if (!Number.isInteger(dx) || !Number.isInteger(dy)) return;
     const img = from.part(sx, sy, sw, sh);
     this._lay(dx, dy, sw, sh, img.data, i => i);
+  }
+  /** Lays an image made smaller to a box: each pixel gets the mean of what it covers of the image, and is as faint as little of it is in the box. */
+  private _layReduced(x: number, y: number, w: number, h: number, { data, width, height }: ImageData) {
+    const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.ceil(x + w), y1 = Math.ceil(y + h), made = new Uint8ClampedArray((x1 - x0) * (y1 - y0) * 4);
+    for (let py = y0, to = 0; py < y1; py++) {
+      const top = Math.max(0, (py - y) * height / h), bottom = Math.min(height, (py + 1 - y) * height / h);
+      for (let px = x0; px < x1; px++, to += 4) {
+        const left = Math.max(0, (px - x) * width / w), right = Math.min(width, (px + 1 - x) * width / w), sums = [0, 0, 0, 0];
+        for (let v = Math.floor(top); v < bottom; v++) {
+          const down = Math.min(v + 1, bottom) - Math.max(v, top);
+          for (let u = Math.floor(left); u < right; u++) {
+            const at = (v * width + u) * 4, part = down * (Math.min(u + 1, right) - Math.max(u, left)) * data[at + 3];
+            for (let c = 0; c < 3; c++) sums[c] += data[at + c] * part;
+            sums[3] += part;
+          }
+        }
+        made.set([...sums.slice(0, 3).map(v => (sums[3] ? v / sums[3] : 0)), sums[3] * (w / width) * (h / height)], to);
+      }
+    }
+    this._lay(x0, y0, x1 - x0, y1 - y0, made, i => i);
   }
   /** Lays the pixel of `data` that `pixel` gives for a place in a box under the matrix, 0 to 1 across it and down it. */
   private _layUnder(x: number, y: number, w: number, h: number, data: Uint8ClampedArray, pixel: (u: number, v: number) => number) {
@@ -236,7 +265,9 @@ class PixelContext {
     if (this._rects.length > 1) this._parts = [...this._parts, this._rects];
     const [a, b, c, d] = this._clip;
     const [e, f, g, h] = this._rects.length > 1 ? [0, 1, 2, 3].map(i => Math[i < 2 ? 'min' : 'max'](...this._rects.map(r => r[i]))) : this._path;
-    this._clip = [Math.max(a, e), Math.max(b, f), Math.min(c, g), Math.min(d, h)];
+    // (Of whole pixels: `_lay` goes from one to the next.)
+    const whole = drawsMatrices ? [Math.floor(e), Math.floor(f), Math.ceil(g), Math.ceil(h)] : [e, f, g, h];
+    this._clip = [Math.max(a, whole[0]), Math.max(b, whole[1]), Math.min(c, whole[2]), Math.min(d, whole[3])];
   }
   save() {
     this._stack.push({
@@ -286,10 +317,12 @@ const contexts = new WeakMap<HTMLCanvasElement, PixelContext>();
  * Has every canvas keep its pixels, which the canvas mock doesn't, until mocks
  * are restored. With `matrices`, what is scaled or turned is drawn too, each
  * pixel taking the nearest of the image, so that turned over, turned by
- * quarters or twice as large it comes out exactly.
+ * quarters or twice as large it comes out exactly; with `averages`, one that
+ * is drawn smaller is averaged.
  */
-export function installPixelCanvas({ matrices = false } = {}) {
-  drawsMatrices = matrices;
+export function installPixelCanvas({ matrices = false, averages = false } = {}) {
+  drawsMatrices = matrices || averages;
+  drawsAverages = averages;
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement, type: string) {
     if (type !== '2d') return null;
     let ctx = contexts.get(this);

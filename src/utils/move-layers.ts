@@ -3,10 +3,12 @@
 // Layers that go together: which those are, and moving them by whole pixels.
 
 import { sameMask, translateMask } from '../engine/layer-mask.js';
-import { descendants } from '../engine/layer-tree.js';
+import { goneWith } from '../engine/layer-tree.js';
 import type { LiveContent } from '../engine/stack-source.js';
 import { detectContentBounds } from '../transform/transform-math.js';
-import { isPixelLayer, type HistoryEntry, type Layer, type LayerMask, type PixelLayer, type PixelStrip, type Point } from '../types.js';
+import {
+  isPixelLayer, type HistoryEntry, type Layer, type LayerMask, type MaskStep, type PatchStep, type PixelLayer, type PixelStrip, type Point,
+} from '../types.js';
 import { contentBox } from './content-box.js';
 import { allocateLayerCanvas } from './document-transform.js';
 import { cropImageData, type PixelRect } from './image-diff.js';
@@ -19,12 +21,26 @@ export interface Going {
 
 /**
  * A layer with the mask that is linked to it, or a group with everything in
- * it, each with its own. (What is only clipped to it stays where it is.) The
- * mask of a layer that isn't linked stays too.
+ * it, each with its own, and with those of the filters that are for it alone,
+ * which say what part of it these are on. (What else is clipped to it stays
+ * where it is.) A mask that isn't linked stays too.
  */
 export function goingWith(layers: readonly Layer[], id: string): Going {
-  const all = [...descendants(layers, id), ...layers.filter(layer => layer.id === id)];
+  const all = [...goneWith(layers, [id])];
   return { layers: all.filter(isPixelLayer), masks: all.filter(layer => layer.mask?.linked === true) as Going['masks'] };
+}
+
+/** A step for what changes on several layers at once: the mask of one whose pixels change too goes with these. Null for nothing. */
+export function oneStep(patches: readonly PatchStep[], masks: readonly Omit<MaskStep, 'type'>[]): HistoryEntry | null {
+  const alone = masks.filter(({ layerId }) => !patches.some(patch => patch.layerId === layerId));
+  const steps = [
+    ...patches.map((patch): PatchStep => {
+      const mask = masks.find(({ layerId }) => layerId === patch.layerId);
+      return mask ? { ...patch, mask: { before: mask.before, after: mask.after } } : patch;
+    }),
+    ...alone.map((mask): MaskStep => ({ type: 'mask', ...mask })),
+  ];
+  return steps.length > 1 ? { type: 'several', steps } : steps[0] ?? null;
 }
 
 /** The parts of a page that what is on it leaves as it moves by whole pixels: a column at a side and a row above or below. */
@@ -72,6 +88,10 @@ export function movedLive({ layers, masks }: Going, by: Point, group: string | n
   };
 }
 
+/** What becomes of the masks that go along with a move by whole pixels, but for those it leaves the same. */
+export const movedMasks = ({ masks }: Going, { x, y }: Point) => (
+  masks.map(layer => ({ layer, before: layer.mask, after: translateMask(layer.mask, x, y) })).filter(({ before, after }) => !sameMask(before, after)));
+
 /** A step that changes several layers, or none: all of it that takes memory is made. */
 export interface Prepared {
   entry: HistoryEntry;
@@ -84,9 +104,8 @@ export interface Prepared {
  * them. `holds` names what a layer's canvas holds (`contentBox`). Throws a
  * RangeError if there is no memory for it.
  */
-export function prepareMove({ layers, masks }: Going, { x, y }: Point, holds: (layer: PixelLayer) => string): Prepared | null {
-  const moved = masks.map(layer => ({ layer, before: layer.mask, after: translateMask(layer.mask, x, y) }))
-    .filter(({ before, after }) => !sameMask(before, after));
+export function prepareMove(going: Going, by: Point, holds: (layer: PixelLayer) => string): Prepared | null {
+  const { layers } = going, { x, y } = by, moved = movedMasks(going, by);
   let left = layers.map(layer => ({ layerId: layer.id, strips: leavingStrips(layer, x, y) }));
   if (!left.some(({ strips }) => strips.length) && !layers.some(layer => contentBox(layer.canvas, holds(layer)))) left = [];
   if (!left.length && !moved.length) return null;

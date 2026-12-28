@@ -417,10 +417,12 @@ describe('whether the person is asked before anything is read', () => {
 
   it('depends on what looks different, becomes pixels or has to be smaller', async () => {
     expect(await sure([layer])).toBe(false);
-    for (const blocks of [{ lfx2: [0, 0, 0, 0, ...settings('null', { DrSh: obj('x', { enab: bool(true) }) })] }, { TySh: [] }, { SoLd: [] }, { thrs: [0, 128] }, { knko: [1] }] as LayerSpec['blocks'][]) expect(await sure([{ ...layer, blocks }])).toBe(true);
+    for (const blocks of [{ lfx2: [0, 0, 0, 0, ...settings('null', { DrSh: obj('x', { enab: bool(true) }) })] }, { TySh: [] }, { SoLd: [] }, { vibA: settings('null', {}) }, { knko: [1] }] as LayerSpec['blocks'][]) expect(await sure([{ ...layer, blocks }])).toBe(true);
     expect(await sure([{ ...layer, mode: 'lddg' }])).toBe(true);
     expect(await sure([layer], { depth: 32 })).toBe(true);
     expect(await sure([layer], { width: 20_000 })).toBe(true);
+    // Not an adjustment that Ketchup has, though.
+    expect(await sure([{ ...layer, blocks: { thrs: [0, 128, 0, 0] } }])).toBe(false);
     // Nor what isn't kept, or may only look different.
     expect(await sure([{ ...layer, blocks: { lspf: [0, 0, 0, 2] } }], { depth: 16, resources: { 1005: [1, 44, 0, 0] } })).toBe(false);
     // As its picture a file without layers is all it was.

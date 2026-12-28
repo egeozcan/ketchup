@@ -1,71 +1,35 @@
-# ketchup
-A drawing app with stamps, and basic tools that run in the browser
+# Ketchup
 
-## Install
+A drawing app that runs in the browser, with a mouse, a pen or your fingers: brushes, layers with masks, groups and filters, selections, symmetry and perspective, Photoshop files in and out, and a mode for children. Drawings are stored in your browser, on your own device.
 
-On browsers that support Progressive Web Apps, use the browser's install action to add Ketchup to your home screen or applications. Once the app has been loaded online, its interface is also available offline; drawings and projects remain in local browser storage. Installed from Chrome or Edge on a computer, it also opens `.ketchup` and Photoshop files by a double-click.
+**Drawing**: [Getting started](#getting-started) · [Brushes](#brushes) · [Colours](#colours) · [Clean shapes](#clean-shapes) · [Smudging](#smudging) · [Liquify](#liquify) · [Gradients](#gradients) · [Symmetry](#symmetry-drawing) · [Perspective and grids](#perspective-and-grids)
 
-## Layers
+**The picture**: [Selections](#selections) · [Layers](#layers) ([blend modes](#blend-modes), [groups and clipping](#groups-and-clipping), [masks](#masks), [adjustments](#adjustment-layers), [filters](#filters)) · [Changing the whole image](#changing-the-whole-image) · [Turning the view](#turning-the-view)
 
-The panel on the right (on a phone, *Layers* at the bottom) lists the layers, the topmost first. A press on one makes it the one you paint on; the eye hides it, the padlock keeps what is see-through on it that way, and a double press on its name renames it. The buttons below the list add layers, group them, give them masks, add adjustments and delete; every command is in the menus, the **⋯** button or a right click on a layer.
+**Keeping it**: [Installing](#install) · [Projects as files](#projects-as-files) · [Watching how a drawing was made](#watching-how-a-drawing-was-made) · [Exporting](#exporting)
 
-So a figure can be put together without ever spoiling a part of it: lines on a layer of their own; below them the colours, with the shadows on a *Multiply* layer clipped to them; all of it in a group, which moves as one; a photo behind it, cut out with a mask; and curves on top for the light of the whole. All of it can be undone, is stored with the project, and shows in an export as on the screen.
+**For developers**: [Embedding](#embedding) · [Development](#development)
 
-### Blend modes
+## Getting started
 
-In the layers panel, the list beside a layer's opacity says how it mixes with what is below it: sixteen modes, from Darken and Multiply to Hue and Luminosity. Over see-through areas a layer keeps its own colours, on screen as in an export.
+Open the app and draw: there is a page and a brush already. On a computer the tools are on the left, the settings of the one in use in the bar at the top, and the layers on the right. On a phone everything is at the bottom, where a second tap on a tool opens its settings and **⋯** has the rest. What you draw is saved as you go, and `Ctrl/Cmd+Z` takes back up to 50 steps, also after you closed the page.
 
-### Groups and clipping
+- **Draw** with the pencil (`B`) and rub out with the eraser (`E`). `[` and `]` change the size, `{` and `}` the hardness.
+- **Lines, rectangles, circles and seven other shapes** share one button; choose which in the bar. **Text** (`X`) is typed right on the page.
+- **Fill** (`G`) pours a colour into an area.
+- **Stamps** (`S`) put a picture of your own on the page with each click. The last twenty of a project stay to hand.
+- **Look closer** with two fingers, `Ctrl/Cmd` and the wheel, or `Ctrl/Cmd` with `+`, `-` and `0`, and move the page with the hand (`H`) or by holding Space.
 
-- **Group** (Ctrl/Cmd+G) puts the active layer into a group, with what is clipped to it. A group can be hidden, faded or given a blend mode as one, and hold further groups; its triangle folds it. Grouping alone changes nothing in the picture: a new group lets its layers "Pass through". With Normal or another blend mode, they mix only among themselves first. **Ungroup** is Ctrl/Cmd+Shift+G.
-- **Clip to layer below** (Ctrl/Cmd+Alt+G) shows a layer only where the one below it has something, so you can shade a shape without going over its edge. Several in a row clip to the same layer, and stay with it when it changes places in the list, is grouped or duplicated. The same command releases it, as does the ↴ button beside the layer's blend mode.
-- **Duplicate** (Ctrl/Cmd+J) copies a layer, or a group with all that is in it. With something selected, only the selected pixels go to the new layer.
-- **Merge** (Ctrl/Cmd+E) makes one layer of a group, of a layer and all that is clipped to it, or of a layer and the one below.
+Hold the pointer over a button to read its name and key. **Child Mode**, in a phone's ⋯, leaves six tools, the colours and a mirror with a butterfly on it, always shows the whole page, and saves a picture at one tap.
 
-**Moving and transforming a group.** With a group chosen, the move tool moves everything in it, hidden layers too, and Ctrl/Cmd+T scales, turns, skews or flips it all at once, as a single undo step.
+## Brushes
 
-**Changing the order.** Drag a layer up or down the list; a line shows where it goes. Drop it on the middle of a group to put it in, at the top; hold it over a closed group to open that. Below the last layer in a group, drag to the left to come out of the group. On a touch screen, hold a layer for a moment to pick it up when the list is long enough to scroll. A layer's arrows go through the list a row at a time, into open groups and out again.
+The picture of a stroke in the bar opens the brushes to choose from; *Brush settings* beside it says how the one in use paints: its tip, spacing and hardness, scattering, changes of colour, paper grain, how it runs dry, and whether it blends with the paint that is there. A pen's pressure and tilt work wherever it reports them, and *Stabilizer* steadies the line.
 
-**Several layers at once.** Ctrl/Cmd+click marks layers besides the active one, Shift+click all up to it. On a touch screen choose *Select layers* in ⋯ and tap them. The buttons, menus and shortcuts, and dragging, are then for all of them. A plain click, Escape or *Done* ends it.
+Under *Custom* in those settings are your own, which are there for every drawing:
 
-**By keyboard**, Tab to a layer's name: the arrow keys go from name to name and fold groups, Enter chooses, Shift+Enter marks up to there, F2 renames, and the menu key opens the menu.
-
-To paint, or to move only what is selected, choose a layer: a group has no pixels of its own, though it may have a mask (below). In Child Mode, a layer that paint wouldn't show on is left alone, and what is painted goes on the topmost layer or on a new one above everything.
-
-### Masks
-
-A mask hides parts of a layer, or of a whole group, without deleting anything: paint on it to hide, and paint again to bring back.
-
-- **Make one** with the mask button below the layers list or Shift+M. It shows everything at first, or with something selected only that. With Alt (or *Add mask that hides* in ⋯) it is the other way round.
-- **Paint on it.** The mask's picture beside the layer's own has a ring while it is the one being edited, and the canvas says so. In place of the colours there are *Hide*, *Show* and a slider for anything between. The eraser does the opposite, so `B` hides and `E` brings back. Everything else works on a mask too: shapes, fill, text, stamps, selections, symmetry.
-- **Go back to the layer** with *Edit layer* on the canvas, a press on its picture, or Shift+M, which switches between the two. A group has no pixels, so with a group chosen paint always goes to its mask.
-- **The buttons under the layer**, which ⋯ has by name, turn its mask off and on, show it alone in black and white, invert it, link it to the layer, select what it shows (also Ctrl/Cmd+click on its picture), apply it, which deletes what it hides, or delete it.
-
-A linked mask goes along when its layer, or the group around that, is moved or transformed. Unlink it to slide the picture about behind it, or choose the mask's own picture to move only the mask.
-
-If a stroke doesn't show because a mask, a group or the layer below hides it, the canvas tells you which.
-
-### Adjustment layers
-
-An adjustment changes the colours of everything below it without touching a pixel, so it can be altered or deleted at any time. The half-filled circle below the layers list adds one: *Brightness and contrast*, *Levels*, *Curves*, *Hue and saturation*, *Colour balance* or *Invert*.
-
-- **Set it** in the box that opens beside the list (on a phone, a sheet at the bottom). The drawing changes as you drag, and each drag is one undo step. Hold *Compare* to see the drawing without it; *Reset* starts over. The icon in its row opens and closes the box.
-- **On a curve**, press to add a point, drag to bend, drag a point out or press Delete to remove it. The arrow keys move the chosen point by 1, with Shift by 10.
-- **Use it on a part.** With something selected, a new adjustment works only there. It always has a mask, so painting while it is active hides it from where you paint.
-- **Use it on some layers.** Clip it to the layer below, or put it in a group whose blend mode is *Normal* instead of *Pass through*. *Merge down* works it into the layer below.
-
-Opacity makes it weaker, and Curves in *Luminosity* change light and dark but not the colours.
-
-## Turning the view
-
-Turn the page as you would a sheet of paper, or mirror it to see mistakes: only what you see changes, never the drawing.
-
-- **With two fingers**, turn them on the canvas while you pinch or drag. The page catches when it is upright or at a quarter turn. The hand tool's bar (on a phone, *View* in the menu) has a tick box to switch this off.
-- **With the keyboard**, `4` and `6` turn it by 15°, `5` puts it upright and `N` mirrors it.
-- **With a mouse or pen**, hold Space and drag to move the page with any tool, or Shift+Space to turn it.
-- **With buttons**, below the navigator, in the hand tool's bar and in a phone's menu; a field there takes any angle.
-
-While the page is turned or mirrored, a badge on the canvas says so; press it to go back. A project opens again as you left it.
+- **From image…** makes a brush whose tip is that image, and *Define brush* in the *Selection* panel one of what is selected: dark parts paint.
+- **Import brushes (.abr)…** reads Photoshop's brush files.
 
 ## Colours
 
@@ -99,15 +63,45 @@ Draw a line, an arc, a circle, a triangle, a rectangle or another figure of stra
 
 With the shape tools, Shift makes a square, a circle or another regular shape, and a line in steps of 15°.
 
+## Smudging
+
+**Smudge** (`Z`, on a phone beside the pencil) pulls paint along as a finger would: drag from one colour into another to blend them, or out over an edge to draw it out. *Strength* says how far paint goes, and with a pen so does the pressure; `[` and `]` change the size. In *Smudge settings* (on a phone, below):
+
+- *Softness* fades the finger out towards its edge, and *Tip of the brush* gives it the shape of your brush.
+- *Finger painting* begins each stroke with the colour on your finger.
+- *All layers* picks up all that shows and puts it on the layer you are on, so you can smudge on an empty one above and leave the drawing below as it is.
+
+It keeps to a selection, to a layer whose padlock is closed and to the guides, is mirrored by symmetry, and works on masks. A big finger may take a moment to catch up, above all with many mirrored copies; you can go on meanwhile, and Undo or Escape calls the stroke off.
+
+## Liquify
+
+**Liquify** (`Shift+Z`, on a phone beside Smudge) bends what is on a layer as if it were soft: put a smile on a face, or make a straight tree crooked.
+
+- *Push* moves things along as you drag. Hold still for the others: *Twirl right* and *left* turn what is under the brush, *Pinch* draws it together and *Bloat* blows it up, each the more the longer you hold; `Alt` as you press does the opposite. *Restore* straightens again what you rub over.
+- **It stays open until *Done*** (Enter), which makes one step of it all. Until then Undo and Redo go through your single presses (one Undo too many, and Redo has them again as one step), *Reset* takes everything back, and *Cancel* (Escape) leaves as if nothing had been. If that was a slip, *Bring back* has it all again for 15 seconds. You can zoom, pan, turn the page or look at something else meanwhile; another tool or command keeps what you have.
+- However often you push something about, it stays as sharp as it was, since it is always bent from what was there at the start.
+
+It keeps to a selection and to a layer whose padlock is closed, is mirrored by symmetry, and works on masks.
+
+## Gradients
+
+**Gradient** (`Shift+G`, on a phone beside the fill) lets one colour go over into another: drag from where it begins to where it ends. It starts as your stroke colour that fades out, laid over what is there, which makes a sky on a white page or the shadow in a selected shape.
+
+- *Linear* goes along your drag, *Radial* outwards from its start, *Reflected* to both sides, and *Angle* once round. Shift keeps the line to steps of 15°.
+- **It stays open until *Done*** (Enter): drag an end, the line or a dot on it, or change its kind, colours or opacity, and it is drawn anew. A new drag beside it replaces it. *Cancel* (Escape) takes it away; if that was a slip, *Bring back* has it again for 15 seconds. Another tool or command keeps it. Enter with none open lays one from top to bottom.
+- **The strip in the bar** opens its colours. Press on the strip to add a stop, drag one to move it, drag it off or press Delete to remove it, and give it a position, an opacity and a colour: *Stroke* or *Fill*, which go by the drawing's two, or one of its own. Below are gradients to choose from. *Save* adds yours, for every drawing; a right-click on one, or a long press, removes it.
+
+It keeps to a selection and to a layer whose padlock is closed. On a mask one drag fades the whole layer out.
+
 ## Symmetry drawing
 
-With the brush, the eraser, a shape or the fill, open **Guides** in the top bar (on a phone, *Symmetry* in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show symmetry lines* hides the lines while the mirroring carries on. They are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
+With the brush, the eraser, Smudge, Liquify, a shape or the fill, open **Guides** in the top bar (on a phone, *Symmetry* in the tool's settings) and mirror what you draw left/right, up/down or four ways, or draw a kaleidoscope of 3 to 16 slices. `Y` turns it on and off. Drag the handles beside the canvas, or use "Move centre", to move the centre (by click, tap, or the arrow keys and Enter). *Angle* tilts the mirror lines, and *Show symmetry lines* hides the lines while the mirroring carries on. They are never part of the image. A fill also fills the matching shape on each mirrored side; a shape with no counterpart is filled alone. Turning or flipping the image takes the lines along. In Child Mode, the butterfly button mirrors left to right.
 
 ## Perspective and grids
 
 Below symmetry, **Guides** also has 1-, 2- and 3-point perspective, a grid and an isometric one. `Shift+Y` turns the one you chose on and off. Their lines are never part of the image, and turning, flipping, cropping or resizing the image takes them along.
 
-- **Strokes follow them.** With the brush or the eraser a stroke runs along the nearest line of the guides from where you begin; so does the line tool. Hold Shift as you begin to draw one freely, or untick *Follow* and hold Shift for those that should follow.
+- **Strokes follow them.** With the brush, the eraser or Smudge a stroke runs along the nearest line of the guides from where you begin; so does the line tool. Hold Shift as you begin to draw one freely, or untick *Follow* and hold Shift for those that should follow.
 - **Rectangles and ellipses lie in the scene.** With 2- or 3-point perspective drag about level for one on the floor (above the horizon, on the ceiling) and slanted for one on a wall; with 1-point, along a line to the point for the floor or a side wall, and across it for the wall in front. The canvas names the side while you drag. Shift, pressed after that, makes a square or a circle in a grid, on an isometric side or on the wall in front.
 - **Put the points where you need them.** *Edit points* lets you drag them and the horizon. A point beside the view has a handle at its edge, which says how far off it is; zoom out as far as 2% to reach it. Arrow keys move the handle you used last, and the fields in the panel take exact positions, also far beside the page.
 - Grids have a *Spacing* and an *Angle*. *Show lines* hides the lines while strokes go on following them.
@@ -138,11 +132,74 @@ All of this is also in the **Selection** panel in the bar (on a phone, below the
 
 A big change of a large image can take a second or two. You can go on meanwhile, and Escape or *Cancel* on the canvas calls it off.
 
-While something is selected, the brush, the eraser, fills, shapes, text, stamps and "Clear" change only what is inside, and soft edges in proportion. What will be cut off shows faintly while you draw a shape, type or place a stamp. Alt+Backspace fills the area with the colour. Text typed where nothing is selected isn't lost: it waits until you deselect or discard it, and with another tool in use *Edit text* on the canvas brings it back.
+While something is selected, the brush, the eraser, Smudge, Liquify, fills, gradients, shapes, text, stamps and "Clear" change only what is inside, and soft edges in proportion. What will be cut off shows faintly while you draw a shape, type or place a stamp. Alt+Backspace fills the area with the colour. Text typed where nothing is selected isn't lost: it waits until you deselect or discard it, and with another tool in use *Edit text* on the canvas brings it back.
 
 The fill tool's *Tolerance* says how different a colour may be and still be filled.
 
 What is selected is undone, redone and saved with the project.
+
+## Layers
+
+The panel on the right (on a phone, *Layers* at the bottom) lists the layers, the topmost first. A press on one makes it the one you paint on; the eye hides it, the padlock keeps what is see-through on it that way, and a double press on its name renames it. The buttons below the list add layers, group them, give them masks, add adjustments and delete; every command is in the menus, the **⋯** button or a right click on a layer.
+
+So a figure can be put together without ever spoiling a part of it: lines on a layer of their own; below them the colours, with the shadows on a *Multiply* layer clipped to them; all of it in a group, which moves as one; a photo behind it, cut out with a mask; and curves on top for the light of the whole. All of it can be undone, is stored with the project, and shows in an export as on the screen.
+
+### Blend modes
+
+In the layers panel, the list beside a layer's opacity says how it mixes with what is below it: sixteen modes, from Darken and Multiply to Hue and Luminosity. Over see-through areas a layer keeps its own colours, on screen as in an export.
+
+### Groups and clipping
+
+- **Group** (Ctrl/Cmd+G) puts the active layer into a group, with what is clipped to it. A group can be hidden, faded or given a blend mode as one, and hold further groups; its triangle folds it. Grouping neighbouring layers changes nothing in the picture: a new group lets its layers "Pass through". (Only several clipped layers with blend modes, or a clipped adjustment, that go into one without the layer they are clipped to are on their own there.) With Normal or another blend mode, they mix only among themselves first. **Ungroup** is Ctrl/Cmd+Shift+G.
+- **Clip to layer below** (Ctrl/Cmd+Alt+G) shows a layer only where the one below it has something, so you can shade a shape without going over its edge. Several in a row clip to the same layer, and stay with it when it changes places in the list, is grouped or duplicated. The same command releases it, as does the ↴ button beside the layer's blend mode.
+- **Duplicate** (Ctrl/Cmd+J) copies a layer, or a group with all that is in it. With something selected, only the selected pixels go to the new layer.
+- **Merge** (Ctrl/Cmd+E) makes one layer of a group, of a layer and all that is clipped to it, or of a layer and the one below.
+
+**Moving and transforming a group.** With a group chosen, the move tool moves everything in it, hidden layers too, and Ctrl/Cmd+T scales, turns, skews or flips it all at once, as a single undo step.
+
+**Changing the order.** Drag a layer up or down the list; a line shows where it goes. Drop it on the middle of a group to put it in, at the top; hold it over a closed group to open that. Below the last layer in a group, drag to the left to come out of the group. On a touch screen, hold a layer for a moment to pick it up when the list is long enough to scroll. A layer's arrows go through the list a row at a time, into open groups and out again.
+
+**Several layers at once.** Ctrl/Cmd+click marks layers besides the active one, Shift+click all up to it. On a touch screen choose *Select layers* in ⋯ and tap them. The buttons, menus and shortcuts, and dragging, are then for all of them. A plain click, Escape or *Done* ends it.
+
+**By keyboard**, Tab to a layer's name: the arrow keys go from name to name and fold groups, Enter chooses, Shift+Enter marks up to there, F2 renames, and the menu key opens the menu.
+
+To paint, or to move only what is selected, choose a layer: a group has no pixels of its own, though it may have a mask (below). In Child Mode, a layer that paint wouldn't show on is left alone, and what is painted goes on the topmost layer or on a new one above everything.
+
+### Masks
+
+A mask hides parts of a layer, or of a whole group, without deleting anything: paint on it to hide, and paint again to bring back.
+
+- **Make one** with the mask button below the layers list or Shift+M. It shows everything at first, or with something selected only that. With Alt (or *Add mask that hides* in ⋯) it is the other way round.
+- **Paint on it.** The mask's picture beside the layer's own has a ring while it is the one being edited, and the canvas says so. In place of the colours there are *Hide*, *Show* and a slider for anything between. The eraser does the opposite, so `B` hides and `E` brings back. Everything else works on a mask too: shapes, fill, gradients, text, stamps, smudging, selections, symmetry.
+- **Go back to the layer** with *Edit layer* on the canvas, a press on its picture, or Shift+M, which switches between the two. A group has no pixels, so with a group chosen paint always goes to its mask.
+- **The buttons under the layer**, which ⋯ has by name, turn its mask off and on, show it alone in black and white, invert it, link it to the layer, select what it shows (also Ctrl/Cmd+click on its picture), apply it, which deletes what it hides, or delete it.
+
+A linked mask goes along when its layer, or the group around that, is moved or transformed. Unlink it to slide the picture about behind it, or choose the mask's own picture to move only the mask.
+
+If a stroke doesn't show because a mask, a group or the layer below hides it, the canvas tells you which.
+
+### Adjustment layers
+
+An adjustment changes the colours of everything below it without touching a pixel, so it can be altered or deleted at any time. The half-filled circle below the layers list adds one: *Brightness and contrast*, *Levels*, *Curves*, *Hue and saturation*, *Colour balance*, *Invert*, *Posterise* (a few flat steps of each colour), *Threshold* (black and white) or *Gradient map* (dark to light becomes the colours of a gradient).
+
+- **Set it** in the box that opens beside the list (on a phone, a sheet at the bottom). The drawing changes as you drag, and each drag is one undo step. Hold *Compare* to see the drawing without it; *Reset* starts over. The icon in its row opens and closes the box.
+- **On a curve**, press to add a point, drag to bend, drag a point out or press Delete to remove it. The arrow keys move the chosen point by 1, with Shift by 10.
+- **Use it on a part.** With something selected, a new adjustment works only there. It always has a mask, so painting while it is active hides it from where you paint.
+- **Use it on some layers.** Clip it to the layer below, or put it in a group whose blend mode is *Normal* instead of *Pass through*. *Merge down* works it into the layer below.
+
+Opacity makes it weaker, and Curves in *Luminosity* change light and dark but not the colours.
+
+### Filters
+
+Under *Filters* in the same menu are *Blur*, *Sharpen*, *Noise* (the look of grain or paper) and *Pixelate*. They are layers as well, with a mask, opacity and a box of their own, so nothing is lost and you can go on painting below them. But when added, a filter works on the active layer or group alone, and stays with that wherever it goes.
+
+- **This layer** and **All below** in its box say what it works on, and switch between the two. Dragged in the list, it works on the layer it is dropped above.
+- **Keep the outline**, for Blur and Pixelate, changes the colours of a shape but not its edge. It is on from the start for a layer whose transparent pixels are locked.
+- **Apply to layer** works it into the pixels for good. The picture stays as it is; if that can't be, the button says why. To change only a part of a layer: select it, add the filter, apply it.
+- Its mask goes along when its layer is moved or transformed, unless you unlink it.
+- **A glow** is a Blur whose mode is *Screen*, on bright lines on a layer of their own. **A vignette**, a picture that gets darker towards its corners, is *Curves* or *Brightness and contrast* with a radial gradient on its mask.
+
+Paint under a wide Blur can end up too faint to see, which the canvas tells you. *Resize image* makes a filter's radius or size larger or smaller along with the drawing.
 
 ## Changing the whole image
 
@@ -152,6 +209,21 @@ A new project can be any size, too: "This screen", which is where a phone starts
 
 Opening a project makes room for it: what the one before took in memory is freed. If there still isn't enough for it, Ketchup says so and offers to try again; the project stays stored as it was. If the browser ends the page while a project opens, as phones do that run out of memory, the next start leaves that one closed, opens another and offers to try it again.
 
+## Turning the view
+
+Turn the page as you would a sheet of paper, or mirror it to see mistakes: only what you see changes, never the drawing.
+
+- **With two fingers**, turn them on the canvas while you pinch or drag. The page catches when it is upright or at a quarter turn. The hand tool's bar (on a phone, *View* in the menu) has a tick box to switch this off.
+- **With the keyboard**, `4` and `6` turn it by 15°, `5` puts it upright and `N` mirrors it.
+- **With a mouse or pen**, hold Space and drag to move the page with any tool, or Shift+Space to turn it.
+- **With buttons**, below the navigator, in the hand tool's bar and in a phone's menu; a field there takes any angle.
+
+While the page is turned or mirrored, a badge on the canvas says so; press it to go back. A project opens again as you left it.
+
+## Install
+
+On browsers that support Progressive Web Apps, use the browser's install action to add Ketchup to your home screen or applications. Once the app has been loaded online, its interface is also available offline; drawings and projects remain in local browser storage. Installed from Chrome or Edge on a computer, it also opens `.ketchup` and Photoshop files by a double-click.
+
 ## Projects as files
 
 Projects are stored in the browser, on the device they are made on. To take one elsewhere, or to have a copy that outlasts the browser's storage, choose **Save a copy to a file…** in the project menu at the top left (on a phone: More, "Save a copy…"; `Ctrl/Cmd+Shift+S`). The `.ketchup` file holds the whole project: every layer with its groups, masks and adjustments, the selection, the tools, the recent stamps, and the brush in use if it is one of your own. The dialog names those, since they go to whoever gets the file. The undo steps stay behind, and so does the [time-lapse](#watching-how-a-drawing-was-made) unless you tick **With its time-lapse**: whoever gets the file then sees everything that was on the page as you drew. It is a copy: the project itself stays in the list and goes on saving itself. The button in a project's row does the same without opening it.
@@ -160,7 +232,7 @@ Projects are stored in the browser, on the device they are made on. To take one 
 
 Photoshop files (`.psd` and `.psb`) open the same way, with their layers: names, groups, clipping, opacity, blend modes, masks and the adjustments that Ketchup has. If nothing that shows is lost, the project is simply there. Otherwise you see first what will be different, with the picture that is saved in the file beside what it looks like in Ketchup: effects such as drop shadows are missing, and text, shapes and smart objects become pixels. You can open such a file **with its layers** or **as one picture**, exactly as it was saved. **What differs** in the message after opening shows the comparison again. The way back is PSD in the export dialog (below). A file that is larger than Ketchup or your device can hold is offered at half the size or less. Files in Lab or multichannel colour can't be opened; those for print can, with colours that are near.
 
-**Back up all projects…** in the same menu makes one file of every project, as last saved, and all your brushes and palettes, for a new device or for safe keeping: browsers can lose what they store. Opening that file shows what is in it. Tick the projects you want back and press **Restore**; those that aren't in your list are ticked already, and so are your brushes and palettes if some are missing. Nothing you have is replaced: a project that is still here comes back beside it as a copy, and one whose name another project has gets a number after it. Time-lapses are in a backup unless you untick them. Where there isn't room for both, a drawing comes back without its own, which is said beside its name. A project that can't be read, when backing up or restoring, is named and doesn't keep the others from it.
+**Back up all projects…** in the same menu makes one file of every project, as last saved, and all your brushes, palettes and gradients, for a new device or for safe keeping: browsers can lose what they store. Opening that file shows what is in it. Tick the projects you want back and press **Restore**; those that aren't in your list are ticked already, and so are your brushes and palettes if some are missing. Nothing you have is replaced: a project that is still here comes back beside it as a copy, and one whose name another project has gets a number after it. Time-lapses are in a backup unless you untick them. Where there isn't room for both, a drawing comes back without its own, which is said beside its name. A project that can't be read, when backing up or restoring, is named and doesn't keep the others from it.
 
 **Storage…**, also there, says whether the browser keeps your drawings or may delete them when space runs low, what they take, and when you last made a backup. Chrome and other browsers built like it are asked to keep them without a word, once you have drawn something; others may put a question to you, so there Ketchup asks you first, once, on another day than your first. Safari deletes what a site stores after seven days without a visit, unless Ketchup is on your Home Screen or in your Dock. There it starts empty: back up in Safari first and open the backup in the installed app.
 
@@ -181,7 +253,7 @@ An editor in another page records nothing unless that page asks for it ([Embeddi
 
 The download button (on a phone, More, then "Export…"; Ctrl/Cmd+S or Ctrl/Cmd+Shift+E on a keyboard; the drawing itself is saved as you go) opens a dialog with a preview. Choose PNG, JPG or WebP (where the browser can write it), a size from 0.5x to 3x or a width or height of your own, and a transparent background, then download the image, copy it, or share it on touch devices that support that. The settings of the last export are remembered, so pressing Enter exports the same way again. A file name or size you typed is offered again for that project until you close the tab (the name also goes when you rename the project, the size when the drawing's proportions change). A drawing with see-through areas keeps them unless you untick "Transparent background"; otherwise, and in a JPG, they are filled with white. For one drawn on the white first layer, "Transparent background" makes the white see-through: laid on white the image looks the same, but white inside the drawing goes too, so another project starts without it. White paper on a layer of its own is left out instead. In Child Mode the button downloads a PNG straight away.
 
-**PSD** takes the layers along, for Photoshop, Krita and other programs: names, groups, clipping, opacity, blend modes, masks and adjustments, with a picture of the whole for programs that show only that. It has the drawing's own size, and what is see-through stays so. Whatever the other program would show differently is listed below the formats before you download. A clipped group, for example, which Photoshop doesn't have, becomes something that looks the same: its layers clipped one by one, or one layer. The selection, tools and brushes stay behind, so to go on in Ketchup, save a copy to a file instead (above); the dialog has a link for that.
+**PSD** takes the layers along, for Photoshop, Krita and other programs: names, groups, clipping, opacity, blend modes, masks and adjustments, with a picture of the whole for programs that show only that. It has the drawing's own size, and what is see-through stays so. Whatever the other program would show differently is listed below the formats before you download. Filters, which Photoshop has only for its own layers, are in the picture of the whole but not in the layers, unless you apply them first. A clipped group, for example, which Photoshop doesn't have, becomes something that looks the same: its layers clipped one by one, or one layer. The selection, tools and brushes stay behind, so to go on in Ketchup, save a copy to a file instead (above); the dialog has a link for that.
 
 ## Embedding
 
@@ -225,7 +297,7 @@ const file = await app.exportProject({ timeLapse: true }); // `openProject()` ta
 const video = await app.exportTimeLapse({ seconds: 15 }); // an MP4
 ```
 
-A custom `storageBackend` implements the exported `StorageBackend` interface (see `MemoryBackend` for a complete one). Its `blobs.get` should reject with the exported `StorageNotFoundError` (or any error whose `name` is `"StorageNotFoundError"`) for a blob that no longer exists: loading then drops the undo steps that needed it instead of failing. Any other error fails the load and leaves stored data as it is. Store and return records whole, including fields it doesn't know, since newer versions add some: a layer's `kind`, `parent`, `clipped`, `closed`, `adjustment` and `mask` hold the groups, clipping, masks and adjustments, and a layer without `imageBlobRef` is a group or an adjustment. A drawing whose records come back without them opens with its pixel layers in one list, and says so. Reject writes that run out of space with `StorageQuotaError`. Optionally, `addProject(contents, signal)` stores a whole project at once or, if anything fails, nothing of it; without it the editor stores the parts one after another and takes them back. Optionally too, `timeLapses` (a `TimeLapseStore`) keeps the recordings; a backend without it records nothing. `projects.delete` must delete a project's recording with it. `palettes` (a `PaletteStore`) keeps the person's palettes, which are of no project; without it they last for as long as the editor does. A store that gives no answer within 30 seconds counts as one that rejects. Then `exportProject({ timeLapse: true })` still resolves, to a file without what couldn't be read of the recording, while `exportTimeLapse()`, `deleteTimeLapse()` and `openProject()` of a file whose recording can't be stored reject.
+A custom `storageBackend` implements the exported `StorageBackend` interface (see `MemoryBackend` for a complete one). Its `blobs.get` should reject with the exported `StorageNotFoundError` (or any error whose `name` is `"StorageNotFoundError"`) for a blob that no longer exists: loading then drops the undo steps that needed it instead of failing. Any other error fails the load and leaves stored data as it is. Store and return records whole, including fields it doesn't know, since newer versions add some: a layer's `kind`, `parent`, `clipped`, `closed`, `adjustment` and `mask` hold the groups, clipping, masks and adjustments, and a layer without `imageBlobRef` is a group or an adjustment. A drawing whose records come back without them opens with its pixel layers in one list, and says so. A page with an older copy of the library keeps adjustments and filters that it lacks, and shows them as unknown. Reject writes that run out of space with `StorageQuotaError`. Optionally, `addProject(contents, signal)` stores a whole project at once or, if anything fails, nothing of it; without it the editor stores the parts one after another and takes them back. Optionally too, `timeLapses` (a `TimeLapseStore`) keeps the recordings; a backend without it records nothing. `projects.delete` must delete a project's recording with it. `palettes` (a `PaletteStore`) keeps the person's palettes, which are of no project; without it they last for as long as the editor does. A store that gives no answer within 30 seconds counts as one that rejects. Then `exportProject({ timeLapse: true })` still resolves, to a file without what couldn't be read of the recording, while `exportTimeLapse()`, `deleteTimeLapse()` and `openProject()` of a file whose recording can't be stored reject.
 
 | Member | What it does |
 |--------|--------------|
@@ -247,3 +319,15 @@ A custom `storageBackend` implements the exported `StorageBackend` interface (se
 | `modified-change` event | `modified` flipped; `detail.modified` is the new value. |
 
 All events bubble and cross shadow roots. Documents are limited to 16384 pixels a side.
+
+## Development
+
+```bash
+npm install
+npm run dev        # the app at localhost, as you change it
+npm run build      # type check and production build
+npm run build:lib  # the editor as one file, for other pages
+npx vitest run     # the tests
+```
+
+It is built with Lit, TypeScript and Vite, and has no server. `CLAUDE.md` describes how it works inside, and `docs/plans` why.

@@ -32,6 +32,9 @@ export function contentBox(canvas: HTMLCanvasElement, holds: string): PixelRect 
   return box;
 }
 
+/** Whether that is known already, and so takes no time. */
+export const knowsContentBox = (canvas: HTMLCanvasElement, holds: string): boolean => found.get(canvas)?.holds === holds;
+
 function findBox(canvas: HTMLCanvasElement): PixelRect | null {
   const { width, height } = canvas, ctx = canvas.getContext('2d')!;
   if (width * height <= SMALL) return detectContentBounds(ctx.getImageData(0, 0, width, height));

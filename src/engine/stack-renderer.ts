@@ -6,20 +6,32 @@
 // `w` a layer's opacity and `m` what its mask lets through:
 //
 //   an adjustment        changes the colours of what is there, by w·m; alpha stays
+//   a filter             likewise, or puts what it makes of that in its place,
+//                        alpha too, or with a mode lays it over (`Filter.edges`)
 //   a passed-through     is as if its layers stood there themselves; with w·m
 //   group                below 1, the mix of the picture without them and with
 //   anything else        is made on its own first, masked, takes on what is
 //                        clipped to it (whose colours change its own, never its
 //                        alpha), and is laid down with its mode and w
 //
+// What is clipped is made likewise, with the filters that are for it alone on
+// it, before it is laid on its base.
+//
 // It is made in tiles on a few scratch canvases, so what that takes doesn't
-// grow with the document.
+// grow with the document. A filter that looks around a pixel gets what it needs
+// in one of two ways. For a near one everything is made on a larger rectangle
+// than the tile, by as much as such filters reach one after the other
+// (`Reaches.margin`): what is wrong along its rim after one of them moves
+// inwards by the reach of the next, and never as far as the tile. For a far one
+// its input is there already, averaged (`FilterCells`).
 
 import { blendModeToCompositeOp, type BlendMode, type GroupBlendMode } from './types.js';
-import { compileAdjustment } from './adjustments.js';
-import { blendKeepingAlpha } from './blend-math.js';
+import { compileAdjustment, filterOf, workOf, type Adjustment, type Cells, type Filter, type Pixels } from './adjustments.js';
+import { blendKeepingAlpha, blendOver, mixInto } from './blend-math.js';
+import { average } from './blur.js';
+import { FilterCells, type CellBox, type CellPlan } from './filter-cells.js';
 import { MASK_TILE, type Mask } from './mask.js';
-import { passesThrough, type StackItem } from './layer-tree.js';
+import { passesThrough, reachesOf, shows, widened, type Reaches, type StackItem } from './layer-tree.js';
 import { sourceUnder, type Affine } from '../transform/transform-math.js';
 import { intersectRect, type PixelRect } from '../utils/image-diff.js';
 import type { AdjustmentLayer, Layer, PixelLayer } from '../types.js';
@@ -43,6 +55,12 @@ export interface StackSource {
   /** The picture's size: the document's, or that of a reduced one. */
   readonly width: number;
   readonly height: number;
+  /** The document's size in its pixels: the last of a reduced one may hold less than a whole. */
+  readonly page: { width: number; height: number };
+  /** How many of its pixels there are to one of the document's, along a side: 1, or less for a reduced one. */
+  readonly scale: number;
+  /** A reduced one is shown in place of the full one for a while: grain is as strong as there, where nothing averages it on its way to the screen, and not as the mean of its pixels would be. */
+  readonly standsIn?: boolean;
   /** A layer's pixels, at least those within `rect`. */
   pixels(layer: PixelLayer, rect: PixelRect): Picture;
   /** What a layer's mask lets through within `rect`, as an image's alpha, or as a number where it is the same all over. */
@@ -63,13 +81,14 @@ export interface Surface {
 
 /**
  * Sides of the scratch canvases, for a mask's tile (a dab, or a block of the
- * kept picture) and for one of the picture's: whatever is drawn on one, a
+ * kept picture), for one of the picture's and for that with 128 pixels around
+ * it (`Reaches.margin`): whatever is drawn on one, a
  * canvas is cleared and copied whole, which for a small rectangle on a large
  * one takes longer than the drawing. One pixel more than what they are for:
  * Chromium rounds a canvas that is drawn whole otherwise than a part of one.
  */
-const SURFACE_SIDES = [MASK_TILE + 1, STACK_TILE + 1];
-/** How many of each kind and side are kept for next time: a megabyte each, or a quarter of one. */
+const SURFACE_SIDES = [MASK_TILE + 1, STACK_TILE + 1, 1.5 * STACK_TILE + 1];
+/** How many of each kind and side are kept for next time: a quarter of a megabyte each, one or two. */
 const KEPT_SURFACES = 6;
 const spare = { drawn: SURFACE_SIDES.map((): Surface[] => []), read: SURFACE_SIDES.map((): Surface[] => []) };
 /** Where one goes back to. */
@@ -78,11 +97,12 @@ const poolOf = new WeakMap<Surface, Surface[]>();
 /**
  * A blank canvas with room for a tile or part of one, to be handed back with
  * `giveSurface`; a RangeError without memory for one. `read` is for one whose pixels are read back: reading any
- * other would have the browser move it off the GPU.
+ * other would have the browser move it off the GPU. One that is larger than
+ * there are any kept is made for this one use.
  */
 export function takeSurface({ w, h }: { w: number; h: number }, kind: 'drawn' | 'read' = 'drawn'): Surface {
-  const size = SURFACE_SIDES.findIndex(side => w < side && h < side), side = SURFACE_SIDES[size], pool = spare[kind][size];
-  const kept = pool.pop();
+  const size = SURFACE_SIDES.findIndex(side => w < side && h < side), side = SURFACE_SIDES[size] ?? Math.max(w, h) + 1, pool = spare[kind][size];
+  const kept = pool?.pop();
   if (kept) {
     kept.ctx.clearRect(0, 0, side, side);
     return kept;
@@ -92,13 +112,13 @@ export function takeSurface({ w, h }: { w: number; h: number }, kind: 'drawn' | 
   const ctx = canvas.getContext('2d', { willReadFrequently: kind === 'read' });
   if (!ctx) throw new RangeError('There is no room for a scratch canvas');
   const surface = { canvas, ctx };
-  poolOf.set(surface, pool);
+  if (pool) poolOf.set(surface, pool);
   return surface;
 }
 
 export function giveSurface(surface: Surface) {
-  const pool = poolOf.get(surface)!;
-  if (pool.length < KEPT_SURFACES) pool.push(surface);
+  const pool = poolOf.get(surface);
+  if (pool && pool.length < KEPT_SURFACES) pool.push(surface);
   else surface.canvas.width = surface.canvas.height = 0;
 }
 
@@ -199,7 +219,7 @@ export function drawInTiles(ctx: CanvasRenderingContext2D, picture: Picture, rec
 }
 
 /** The pixels of a picture within `rect`, by way of a canvas that is there to be read. */
-function readPixels(from: Picture, rect: PixelRect): ImageData {
+export function readPixels(from: Picture, rect: PixelRect): ImageData {
   const via = takeSurface(rect, 'read');
   drawPicture(via.ctx, from, rect);
   const pixels = via.ctx.getImageData(0, 0, rect.w, rect.h);
@@ -241,26 +261,72 @@ export function coveragePicture(coverage: Uint8Array, { x, y, w, h }: PixelRect)
 
 // ── The picture ─────────────────────────────────────────────
 
-const shows = ({ layer }: StackItem) => layer.visible && layer.opacity > 0;
-
 /** (One that is passed through but has to be made on its own is laid in Normal.) */
 const layingMode = (mode: GroupBlendMode): BlendMode => (mode === 'pass-through' ? 'normal' : mode);
 
+/** What a picture is made of. */
+interface Making {
+  source: StackSource;
+  reaches: Reaches;
+  cells: FilterCells;
+  /** A picture of what lies under all of it. */
+  base?: HTMLCanvasElement;
+}
+
+/** `rect` of a picture with what filters need around it, out to whole cells of the near ones, and as far as there is a picture. */
+const withMargin = (rect: PixelRect, by: number, { width, height }: { width: number; height: number }): PixelRect => {
+  if (!by) return rect;
+  const x = 4 * Math.floor((rect.x - by) / 4), y = 4 * Math.floor((rect.y - by) / 4);
+  const w = 4 * Math.ceil((rect.x + rect.w + by) / 4) - x, h = 4 * Math.ceil((rect.y + rect.h + by) / 4) - y;
+  return intersectRect({ x, y, w, h }, { x: 0, y: 0, w: width, h: height })!;
+};
+
+/** Whether what a layer makes takes the place of what is there, wherever its mask lets everything through. */
+const isWhole = ({ opacity, blendMode }: Layer) => opacity === 1 && blendMode === 'normal';
+
+/** `Tile._hider`, by whether a layer's mask lets everything through there. */
+function hiderAmong(items: readonly StackItem[], reaches: Reaches, scale: number, letsAllThrough: (item: StackItem) => boolean): number {
+  if (!reaches.inputs.size) return -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i], { layer, children } = item;
+    if (!shows(item)) continue;
+    if (layer.kind === 'group') {
+      if (layer.opacity === 1 && passesThrough(item) && letsAllThrough(item) && hiderAmong(children, reaches, scale, letsAllThrough) >= 0) return i;
+      continue;
+    }
+    const filter = layer.kind === 'adjustment' && isWhole(layer) ? filterOf(layer.adjustment, scale) : null;
+    if (filter?.cells && filter.covers && letsAllThrough(item)) return i;
+  }
+  return -1;
+}
+
 class Tile {
-  constructor(private _source: StackSource, private _rect: PixelRect) {}
+  /** What masks let through that was looked at before it was needed. */
+  private _known = new Map<Layer, 0 | 255 | Picture>();
+
+  constructor(private _making: Making, private _rect: PixelRect) {}
+
+  private get _source() { return this._making.source; }
+
+  /** Lays a stack on `to`, `onBase` or on nothing. */
+  make(items: readonly StackItem[], to: Surface, onBase: boolean) {
+    const { base } = this._making, { x, y, w, h } = this._rect;
+    if (base && onBase && this._hider(items) < 0) to.ctx.drawImage(base, x, y, w, h, 0, 0, w, h);
+    this._list(items, to);
+  }
 
   /** Lays the items on `to`. */
-  list(items: readonly StackItem[], to: Surface) {
-    for (const item of items) {
+  private _list(items: readonly StackItem[], to: Surface) {
+    for (const item of items.slice(Math.max(0, this._hider(items)))) {
       if (!shows(item)) continue;
       const { layer } = item, whole = this._source.whole?.(item) ?? null;
       // A mask that goes along with the whole of it is in its image.
-      const through = whole ? 255 : this._source.coverage(layer, this._rect);
-      if (through === 0) continue;
-      if (layer.kind === 'adjustment') this._adjust(to, layer, through);
-      else if (!whole && passesThrough(item)) this._passThrough(item, through, to);
+      const through = whole ? 255 : this._coverage(layer);
+      if (through === 0 && !this._comesFromAfar(item)) continue;
+      if (layer.kind === 'adjustment') this._adjust(to, layer, through as 255 | Picture);
+      else if (!whole && passesThrough(item)) this._passThrough(item, through as 255 | Picture, to);
       else {
-        const made = this._made(item, whole ?? this._own(item, through));
+        const made = this._made(item, whole, through);
         drawPicture(to.ctx, made, this._rect, blendModeToCompositeOp(layingMode(layer.blendMode)), layer.opacity);
         made.done?.();
       }
@@ -268,11 +334,32 @@ class Tile {
     }
   }
 
+  private _coverage(layer: Layer): 0 | 255 | Picture {
+    const through = this._known.get(layer) ?? this._source.coverage(layer, this._rect);
+    this._known.delete(layer);
+    return through;
+  }
+
+  /** The last of some items that nothing shows through of what is laid before it, as a far filter makes something in its place; -1 if none is one. */
+  private _hider(items: readonly StackItem[]): number {
+    return hiderAmong(items, this._making.reaches, this._source.scale, item => {
+      const { layer } = item;
+      if (layer.kind === 'group' && this._source.whole?.(item)) return false;
+      if (!this._known.has(layer)) this._known.set(layer, this._source.coverage(layer, this._rect));
+      return this._known.get(layer) === 255;
+    });
+  }
+
+  /** Whether an item can show here though its mask hides all of it here, as a filter on it brings something from further away. */
+  private _comesFromAfar({ clipped }: StackItem): boolean {
+    return clipped.some(({ layer }) => this._making.reaches.inputs.has(layer.id));
+  }
+
   private _passThrough({ layer, children }: StackItem, through: 255 | Picture, to: Surface) {
-    if (layer.opacity === 1 && through === 255) return this.list(children, to);
+    if (layer.opacity === 1 && through === 255) return this._list(children, to);
     const { w, h } = this._rect, inside = takeSurface(this._rect);
     inside.ctx.drawImage(to.canvas, 0, 0, w, h, 0, 0, w, h);
-    this.list(children, inside);
+    this._list(children, inside);
     // What it takes away and what it puts there add up to the mix of both.
     if (through === 255) {
       to.ctx.save();
@@ -290,11 +377,12 @@ class Tile {
   }
 
   /** What a pixel layer or a group shows by itself, as far as its mask lets it. */
-  private _own({ layer, children }: StackItem, through: 255 | Picture): Picture {
+  private _own({ layer, children }: StackItem, through: 0 | 255 | Picture): Picture {
+    if (through === 0) return this._picture(takeSurface(this._rect));
     let own: Picture;
     if (layer.kind === 'group') {
       const inside = takeSurface(this._rect);
-      this.list(children, inside);
+      this._list(children, inside);
       own = this._picture(inside);
     } else {
       own = this._source.pixels(layer as PixelLayer, this._rect);
@@ -305,18 +393,19 @@ class Tile {
     return this._picture(masked);
   }
 
-  /** `own` with what is clipped to the item on it. */
-  private _made({ clipped }: StackItem, own: Picture): Picture {
-    const over = clipped.filter(shows);
+  /** What an item shows by itself, its own picture being `whole` if that isn't made here, with what is clipped to it on it. */
+  private _made(item: StackItem, whole: Picture | null, through: 0 | 255 | Picture): Picture {
+    const over = item.clipped.filter(shows), hider = this._hider(over);
+    const own = hider < 0 ? whole ?? this._own(item, through) : this._picture(takeSurface(this._rect));
     if (!over.length) return own;
     const base = this._surface(own);
-    for (const item of over) {
+    for (const item of over.slice(Math.max(0, hider))) {
       const { layer } = item, whole = this._source.whole?.(item) ?? null;
-      const through = whole ? 255 : this._source.coverage(layer, this._rect);
-      if (through === 0) continue;
-      if (layer.kind === 'adjustment') this._adjust(base, layer, through);
+      const through = whole ? 255 : this._coverage(layer);
+      if (through === 0 && !this._comesFromAfar(item)) continue;
+      if (layer.kind === 'adjustment') this._adjust(base, layer, through as 255 | Picture);
       else {
-        const laid = whole ?? this._own(item, through), mode = layingMode(layer.blendMode);
+        const laid = this._made(item, whole, through), mode = layingMode(layer.blendMode);
         // The one mode a canvas has that leaves alpha alone.
         if (mode === 'normal') drawPicture(base.ctx, laid, this._rect, 'source-atop', layer.opacity);
         else this._blendOn(base, laid, mode, layer.opacity);
@@ -336,24 +425,53 @@ class Tile {
   }
 
   /** The only place an adjustment is made. */
-  private _adjust(to: Surface, { adjustment, blendMode, opacity }: AdjustmentLayer, through: 255 | Picture) {
-    const run = compileAdjustment(adjustment);
+  private _adjust(to: Surface, layer: AdjustmentLayer, through: 255 | Picture) {
+    const { adjustment, blendMode, opacity } = layer, { scale, standsIn } = this._source;
+    const filter = filterOf(adjustment, scale), run = filter ? null : compileAdjustment(adjustment);
+    if (filter) return this._filter(to, layer, filter, through);
     if (!run) return;
-    const { w, h } = this._rect;
-    inLoops(w * h, () => {
+    const { x, y, w, h } = this._rect, at = { x, y, w, scale: standsIn ? 1 : scale };
+    inLoops(w * h * workOf(adjustment), () => {
       const below = readPixels(this._picture(to), this._rect);
-      if (through === 255 && opacity === 1 && blendMode === 'normal') {
-        run(below.data);
+      if (through === 255 && isWhole(layer)) {
+        run(below.data, at);
       } else {
         const adjusted = new ImageData(new Uint8ClampedArray(below.data), w, h);
-        run(adjusted.data);
-        // It covers everything, but for its mask.
-        const cover = through === 255 ? null : readPixels(through, this._rect).data;
-        for (let i = 3; i < adjusted.data.length; i += 4) adjusted.data[i] = cover ? cover[i] : 255;
-        blendKeepingAlpha(below, adjusted, opacity, blendMode);
+        run(adjusted.data, at);
+        this._keepingAlpha(below, adjusted.data, opacity, blendMode, through === 255 ? null : readPixels(through, this._rect).data);
       }
       to.ctx.putImageData(below, 0, 0);
     });
+  }
+
+  /** Lays what an adjustment makes over what it was made of, whose coverage stays. */
+  private _keepingAlpha(below: ImageData, made: Uint8ClampedArray, opacity: number, mode: BlendMode, cover: Uint8ClampedArray | null) {
+    // It covers everything, but for its mask.
+    for (let i = 3; i < made.length; i += 4) made[i] = cover ? cover[i] : 255;
+    blendKeepingAlpha(below, new ImageData(made as Uint8ClampedArray<ArrayBuffer>, below.width, below.height), opacity, mode);
+  }
+
+  private _filter(to: Surface, layer: AdjustmentLayer, filter: Filter, through: 255 | Picture) {
+    const { w, h } = this._rect, { opacity, blendMode } = layer, all = through === 255 && isWhole(layer);
+    const cells = filter.cells && this._cellsFor(layer.id, filter.cells);
+    inLoops(w * h * filter.work, () => {
+      const below = all && cells && filter.covers ? new ImageData(w, h) : readPixels(this._picture(to), this._rect);
+      const pixels: Pixels = { data: below.data, ...this._rect, page: this._source.page }, made = filter.run(pixels, cells ?? pixels);
+      if (all) {
+        to.ctx.putImageData(new ImageData(made as Uint8ClampedArray<ArrayBuffer>, w, h), 0, 0);
+        return;
+      }
+      const cover = through === 255 ? null : readPixels(through, this._rect).data;
+      if (blendMode === 'normal') mixInto(below.data, made, opacity, cover);
+      else if (filter.edges) blendOver(below.data, made, opacity, cover, blendMode);
+      else this._keepingAlpha(below, made, opacity, blendMode, cover);
+      to.ctx.putImageData(below, 0, 0);
+    });
+  }
+
+  /** The cells that a filter needs here. */
+  private _cellsFor(id: string, of: NonNullable<Filter['cells']>): Cells {
+    return this._making.cells.take(id, of, this._rect, (...what) => makeCells(this._making, id, ...what));
   }
 
   private _picture(surface: Surface): Picture {
@@ -369,23 +487,45 @@ class Tile {
   }
 }
 
+/** Writes `box` of a filter's cells, `pixels` of the picture, by what it works on. */
+function makeCells(making: Making, id: string, pixels: PixelRect, cells: Cells, box: PixelRect) {
+  const { source, reaches } = making, { items, onBase, margin } = reaches.inputs.get(id)!;
+  const around = withMargin(pixels, margin, source), made = takeSurface(around);
+  new Tile(making, around).make(items, made, onBase);
+  inLoops(pixels.w * pixels.h, () => {
+    const { data } = readPixels({ image: made.canvas, x: around.x, y: around.y }, pixels);
+    average({ data, ...pixels, page: source.page }, cells, box);
+  });
+  giveSurface(made);
+}
+
 /**
  * Draws the picture of the items within `rect` on `target`, whose transform
  * maps the picture's pixels, over what is there. With `base`, a picture of
- * what lies under them, the items are laid on that and it is drawn as well.
+ * what lies under them, the items are laid on that and it is drawn as well: it
+ * has to be right as far around `rect` as filters among the items reach
+ * (`Reaches.overBase`). `cells`: what is kept of such filters' input, of just
+ * these items; without, it is made for this one call.
  */
 export function renderStack(
-  target: CanvasRenderingContext2D, items: readonly StackItem[], rect: PixelRect, source: StackSource, base?: HTMLCanvasElement,
+  target: CanvasRenderingContext2D, items: readonly StackItem[], rect: PixelRect, source: StackSource,
+  { base, cells = new FilterCells(source.page) }: { base?: HTMLCanvasElement; cells?: FilterCells } = {},
 ) {
   const page = intersectRect(rect, { x: 0, y: 0, w: source.width, h: source.height });
   if (!page) return;
+  const reaches = reachesOf(items, source.scale), making = { source, reaches, cells, base };
   for (const at of tilesOf(page, tileWidth(source))) {
-    const made = takeSurface(at);
-    if (base) made.ctx.drawImage(base, at.x, at.y, at.w, at.h, 0, 0, at.w, at.h);
-    new Tile(source, at).list(items, made);
-    target.drawImage(made.canvas, 0, 0, at.w, at.h, at.x, at.y, at.w, at.h);
+    const around = withMargin(at, reaches.margin, source), made = takeSurface(around);
+    new Tile(making, around).make(items, made, true);
+    target.drawImage(made.canvas, at.x - around.x, at.y - around.y, at.w, at.h, at.x, at.y, at.w, at.h);
     giveSurface(made);
   }
+}
+
+/** Makes cells of a filter among the items by themselves, as a `CellPlan` names them. */
+export function prepareCells(items: readonly StackItem[], source: StackSource, cells: FilterCells, box: CellBox) {
+  const making = { source, reaches: reachesOf(items, source.scale), cells };
+  cells.prepare(box, (...what) => makeCells(making, box.id, ...what));
 }
 
 // ── What that takes ─────────────────────────────────────────
@@ -407,52 +547,114 @@ export interface StackCost {
  * doing it. Masks are bytes at full size only; reduced ones are images.
  * `resampled` says how many images of a layer (its pixels, its mask) are drawn
  * by a matrix, or not on whole pixels, and `read` that the others are read.
+ * `plan` knows where the page ends, and which of the cells that far filters
+ * need there are, or have been counted; without one these aren't counted.
  */
 export function stackCost(
-  items: readonly StackItem[], rect: PixelRect, scale = 1, resampled?: (layer: Layer) => number, read = false,
+  items: readonly StackItem[], rect: PixelRect, scale = 1, resampled?: (layer: Layer) => number, read = false, plan?: CellPlan<StackCost>,
 ): StackCost {
-  const area = rect.w * rect.h * scale * scale / 1e6;
-  const cost: StackCost = { drawn: area, looped: 0 };
+  return new Estimate({ reaches: reachesOf(items, scale), scale, resampled, read, plan }).of(items, rect);
+}
+
+const roundedOut = ({ x, y, w, h }: PixelRect, scale: number): PixelRect => {
+  const left = Math.floor(x * scale), top = Math.floor(y * scale);
+  return { x: left, y: top, w: Math.ceil((x + w) * scale) - left, h: Math.ceil((y + h) * scale) - top };
+};
+
+/** Goes through a stack as `Tile` does, and counts. */
+class Estimate {
+  private _cost: StackCost = { drawn: 0, looped: 0 };
+  /** Of the document, and how many million pixels of the picture are made for it. */
+  private _rect: PixelRect = { x: 0, y: 0, w: 0, h: 0 };
+  private _area = 0;
+
+  constructor(private _by: { reaches: Reaches; scale: number; resampled?: (layer: Layer) => number; read: boolean; plan?: CellPlan<StackCost> }) {}
+
+  of(items: readonly StackItem[], rect: PixelRect, margin = this._by.reaches.margin): StackCost {
+    const { scale, plan } = this._by;
+    this._rect = rect;
+    this._area = rect.w * rect.h * scale * scale / 1e6;
+    if (margin) {
+      const page = plan ? { width: Math.ceil(plan.page.width), height: Math.ceil(plan.page.height) } : { width: Infinity, height: Infinity };
+      const here = roundedOut(rect, scale), around = withMargin(here, margin, page);
+      this._area = [...tilesOf(here, tileWidth(page))].map(tile => withMargin(tile, margin, page)).reduce((sum, { w, h }) => sum + w * h, 0) / 1e6;
+      this._rect = { x: around.x / scale, y: around.y / scale, w: around.w / scale, h: around.h / scale };
+    }
+    this._cost = { drawn: this._area, looped: 0 };
+    this._list(items);
+    return this._cost;
+  }
+
   /** How much of the layer its mask lets through, after counting what the mask takes besides laying it. */
-  const masked = ({ mask }: Layer): 'hidden' | 'all' | 'part' => {
+  private _masked({ mask }: Layer): 'hidden' | 'all' | 'part' {
     if (!mask?.enabled) return 'all';
-    const all = uniformWithin(mask.mask, rect);
+    const all = uniformWithin(mask.mask, this._rect);
     if (all !== null) return all ? 'all' : 'hidden';
-    if (scale === 1) for (const tile of tilesOf(rect, STACK_TILE)) if (uniformWithin(mask.mask, tile) === null) cost.looped += tile.w * tile.h / 1e6;
+    if (this._by.scale === 1) for (const tile of tilesOf(this._rect, STACK_TILE)) if (uniformWithin(mask.mask, tile) === null) this._cost.looped += tile.w * tile.h / 1e6;
     return 'part';
-  };
-  const own = ({ layer, children }: StackItem, through: 'all' | 'part') => {
-    if (layer.kind === 'group') list(children);
-    if (through === 'part') cost.drawn += 2 * area;
-    const images = resampled?.(layer) ?? 0;
-    cost.drawn += (images ? RESAMPLING * images : read && !layer.kind ? READING : 0) * area;
-  };
-  const list = (items: readonly StackItem[]) => {
-    for (const item of items) {
-      const { layer } = item, through = shows(item) ? masked(layer) : 'hidden';
-      if (through === 'hidden') continue;
-      if (layer.kind === 'adjustment') cost.looped += area;
-      else if (passesThrough(item)) {
-        list(item.children);
-        if (layer.opacity < 1 || through === 'part') cost.drawn += (through === 'part' ? 4 : 3) * area;
-      } else {
-        own(item, through);
-        const over = item.clipped.filter(shows);
-        if (over.length) cost.drawn += area;
-        for (const clipped of over) {
-          const through = masked(clipped.layer);
-          if (through === 'hidden') continue;
-          if (clipped.layer.kind === 'adjustment') cost.looped += area;
-          else {
-            own(clipped, through);
-            if (layingMode(clipped.layer.blendMode) === 'normal') cost.drawn += area;
-            else cost.looped += area;
-          }
-        }
-        cost.drawn += area;
+  }
+
+  private _comesFromAfar({ clipped }: StackItem): boolean {
+    return clipped.some(({ layer }) => this._by.reaches.inputs.has(layer.id));
+  }
+
+  private _hider(items: readonly StackItem[]): number {
+    const { reaches, scale } = this._by;
+    return hiderAmong(items, reaches, scale, ({ layer: { mask } }) => !mask?.enabled || uniformWithin(mask.mask, this._rect) === 255);
+  }
+
+  private _own({ layer, children }: StackItem, through: 'hidden' | 'all' | 'part') {
+    if (through === 'hidden') return;
+    if (layer.kind === 'group') this._list(children);
+    if (through === 'part') this._cost.drawn += 2 * this._area;
+    const images = this._by.resampled?.(layer) ?? 0;
+    this._cost.drawn += (images ? RESAMPLING * images : this._by.read && !layer.kind ? READING : 0) * this._area;
+  }
+
+  /** An item with what is clipped to it. */
+  private _made(item: StackItem, through: 'hidden' | 'all' | 'part') {
+    const over = item.clipped.filter(shows), hider = this._hider(over);
+    if (hider < 0) this._own(item, through);
+    if (over.length) this._cost.drawn += this._area;
+    for (const item of over.slice(Math.max(0, hider))) {
+      const { layer } = item, through = this._masked(layer);
+      if (through === 'hidden' && !this._comesFromAfar(item)) continue;
+      if (layer.kind === 'adjustment') this._adjust(layer);
+      else {
+        this._made(item, through);
+        if (layingMode(layer.blendMode) === 'normal') this._cost.drawn += this._area;
+        else this._cost.looped += this._area;
       }
     }
-  };
-  list(items);
-  return cost;
+  }
+
+  private _list(items: readonly StackItem[]) {
+    for (const item of items.slice(Math.max(0, this._hider(items)))) {
+      const { layer } = item, through = shows(item) ? this._masked(layer) : 'hidden';
+      if (through === 'hidden' && !(shows(item) && this._comesFromAfar(item))) continue;
+      if (layer.kind === 'adjustment') this._adjust(layer);
+      else if (passesThrough(item)) {
+        this._list(item.children);
+        if (layer.opacity < 1 || through === 'part') this._cost.drawn += (through === 'part' ? 4 : 3) * this._area;
+      } else {
+        this._made(item, through);
+        this._cost.drawn += this._area;
+      }
+    }
+  }
+
+  private _adjust({ id, adjustment }: AdjustmentLayer) {
+    const { reaches, scale, plan } = this._by, filter = filterOf(adjustment, scale);
+    this._cost.looped += (filter ? filter.work : workOf(adjustment)) * this._area;
+    const input = reaches.inputs.get(id);
+    if (!filter?.cells || !input || !plan) return;
+    for (const { box, pixels: { x, y, w, h } } of plan.lacking(id, filter.cells, roundedOut(this._rect, scale))) {
+      const cost = new Estimate(this._by).of(input.items, { x: x / scale, y: y / scale, w: w / scale, h: h / scale }, input.margin);
+      // The means are made in loops, too.
+      cost.looped += w * h / 1e6;
+      plan.note({ id, of: filter.cells, box }, cost);
+      this._cost.drawn += cost.drawn;
+      this._cost.looped += cost.looped;
+    }
+  }
 }

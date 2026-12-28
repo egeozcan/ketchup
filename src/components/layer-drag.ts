@@ -3,7 +3,8 @@
 // Dragging in the layers list: where something let go of at a point would go
 // (`dropAt`, pure), and the gesture itself, by mouse, pen and touch.
 
-import { depthOf, itemOf, movesWith, placeAt, type Place } from '../engine/layer-tree.js';
+import { isFilter } from '../engine/adjustments.js';
+import { baseOf, depthOf, itemOf, movesWith, placeAt, type Place } from '../engine/layer-tree.js';
 import type { Layer } from '../types.js';
 import { EdgeScroll } from '../utils/edge-scroll.js';
 
@@ -21,10 +22,11 @@ export interface Drop {
   place: Place;
   /** The group on whose row it is, to go into it; else it goes where the line is. */
   into: string | null;
-  /** Where the line is: how far down, how many groups deep, and whether what goes there is clipped then. */
+  /** Where the line is: how far down, how many groups deep, and whether what goes there is clipped then, or a filter for one that is clipped itself. */
   y: number;
   depth: number;
   clipped: boolean;
+  onClipped: boolean;
 }
 
 /** How much further left takes a layer out of one group more. */
@@ -35,7 +37,9 @@ const OUT_STEP = 12;
  * nothing or can't be. On the middle half of a group's row it is into the
  * group, on top; elsewhere the gap nearest to the point. Below the last thing
  * in a group that can be in the group, or below it: left of the picture of the
- * row above it is outside, and further left outside of more groups.
+ * row above it is outside, and further left outside of more groups. The line
+ * is where they will stand: a filter goes down onto the nearest layer below the
+ * gap, and anything else goes above the filters of that.
  */
 export function dropAt(layers: readonly Layer[], rows: readonly RowBox[], ids: readonly string[], x: number, y: number): Drop | null {
   const found = rows.findIndex(row => y < row.bottom), index = found < 0 ? rows.length - 1 : found, row = rows[index];
@@ -47,11 +51,16 @@ export function dropAt(layers: readonly Layer[], rows: readonly RowBox[], ids: r
     return layer?.kind === 'group' && !layer.closed;
   };
   const depthIn = (parent: string | null) => (parent === null ? 0 : depthOf(layers, parent) + 1);
+  const moving = movesWith(layers, ids);
   const offer = (place: Place, into: string | null, lineY: number): Drop | null => {
     const after = placeAt(layers, ids, place);
-    return after === layers ? null : {
-      place, into, y: lineY, depth: depthIn(place.parent),
+    if (after === layers) return null;
+    const at = after.findIndex(({ id }) => moving.has(id)), isOnLayer = (layer?: Layer) => !!layer?.clipped && isFilter(layer);
+    const under = isOnLayer(after[at]) || isOnLayer(after[at - 1]) ? rows.find(({ id }) => id === after[at - 1].id) : undefined;
+    return {
+      place, into, y: under?.top ?? lineY, depth: depthIn(place.parent),
       clipped: ids.every(id => after.some(layer => layer.id === id && layer.clipped)),
+      onClipped: ids.every(id => baseOf(after, id)?.clipped),
     };
   };
 
@@ -59,7 +68,7 @@ export function dropAt(layers: readonly Layer[], rows: readonly RowBox[], ids: r
   if (itemOf(layers, row.id)?.layer.kind === 'group' && down >= 0.25 && down <= 0.75) return offer(topOf(row.id), row.id, row.top);
 
   // What is dragged leaves its place, so the rows around that are next to each other.
-  const moving = movesWith(layers, ids), stays = ({ id }: RowBox) => !moving.has(id);
+  const stays = ({ id }: RowBox) => !moving.has(id);
   const gap = down < 0.5 ? index : index + 1;
   const upper = rows.slice(0, gap).filter(stays).at(-1), lower = rows.slice(gap).find(stays);
   const lineY = gap < rows.length ? rows[gap].top : rows[gap - 1].bottom;
@@ -83,8 +92,17 @@ export function dropAt(layers: readonly Layer[], rows: readonly RowBox[], ids: r
     const depth = depthOf(layers, own.layer.id);
     first = places.findIndex(({ parent }) => depthIn(parent) <= depth);
   }
-  const out = Math.ceil((upper.picture - x) / OUT_STEP);
-  return offer(places[Math.max(first, Math.min(out, places.length - 1))], null, lineY);
+  const out = Math.ceil((upper.picture - x) / OUT_STEP), at = Math.max(first, Math.min(out, places.length - 1));
+  // A filter that is for one layer has to have one below it there.
+  const isForOne = ids.some(id => {
+    const item = itemOf(layers, id);
+    return item?.base && isFilter(item.layer) && !moving.has(item.base.layer.id);
+  });
+  const canStand = ({ parent, above }: Place) => {
+    const beside = siblings(parent);
+    return !isForOne || beside.slice(0, beside.findIndex(({ id }) => id === above) + 1).some(({ id, kind }) => kind !== 'adjustment' && !moving.has(id));
+  };
+  return offer(places.slice(at).find(canStand) ?? places.slice(first, at).filter(canStand).at(-1) ?? places[at], null, lineY);
 }
 
 /** What a drag needs of the panel. */

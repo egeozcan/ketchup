@@ -5,7 +5,7 @@ import { Mask } from '../src/engine/mask.ts';
 import { loopWork, renderStack, type StackSource } from '../src/engine/stack-renderer.ts';
 import type { LiveContent, LivePart } from '../src/engine/stack-source.ts';
 import type { StackItem } from '../src/engine/layer-tree.ts';
-import type { Layer } from '../src/types.ts';
+import { isPixelLayer, type Layer } from '../src/types.ts';
 import type { PixelRect } from '../src/utils/image-diff.ts';
 import { makeAdjustment, makeGroup, makeLayer } from './helpers.ts';
 
@@ -25,12 +25,18 @@ const tick = (ms = 16) => {
   frames = [];
   for (const frame of due) frame(now);
 };
+/** That long goes by without a frame. */
+const wait = (ms: number) => {
+  now += ms;
+  vi.advanceTimersByTime(ms);
+};
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   room = true;
   frames = [];
   now = 1000;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
   loopWork.ms = loopWork.megapixels = 0;
   vi.mocked(renderStack).mockReset();
   vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame));
@@ -80,7 +86,7 @@ function view(layers: Layer[], { side = 1024, scale = 1, visible = page(side) } 
   const picture = { scale, visible };
   /** What has been made since this was asked last: at which scale, where (in document pixels), and of how many items of the top level. */
   const made = () => {
-    const calls = vi.mocked(renderStack).mock.calls.map(([, items, { x, y, w, h }, source, base]: [unknown, readonly StackItem[], PixelRect, StackSource, HTMLCanvasElement?]) => {
+    const calls = vi.mocked(renderStack).mock.calls.map(([, items, { x, y, w, h }, source, { base } = {}]: [unknown, readonly StackItem[], PixelRect, StackSource, { base?: HTMLCanvasElement }?]) => {
       const scale = source.width / host.side;
       return { scale, rect: { x: x / scale, y: y / scale, w: w / scale, h: h / scale }, items: items.length, onBase: !!base };
     });
@@ -508,9 +514,11 @@ describe('the full picture or a reduced one', () => {
     expect(scales.size).toBe(1);
     const [reduced] = scales;
     expect(reduced).toBeLessThan(1);
-    // Held still for longer, it goes on as it is.
+    // Held still for a moment, it goes on as it is.
     v.made();
-    for (let i = 0; i < 5; i++) { tick(); vi.advanceTimersByTime(100); }
+    tick();
+    wait(100);
+    tick();
     v.draw();
     expect(v.made()).toEqual([]);
     expect(v.shows()).toBe(reduced);
@@ -525,6 +533,44 @@ describe('the full picture or a reduced one', () => {
     v.draw();
     expect(v.shows()).toBe(1);
     expect(v.made()).toEqual([]);
+  });
+
+  it('lets the full one follow while a slider that is held rests, too, and is the reduced one again as it goes on', () => {
+    const v = large(3);
+    v.draw();
+    v.finish();
+    v.host.isHeld = true;
+    for (const value of [0.9, 0.5]) {
+      opacity(v, value);
+      v.draw();
+      expect(v.shows()).toBeLessThan(1);
+      v.made();
+      tick();
+      wait(100);
+      tick();
+      expect(v.made()).toEqual([]);
+      wait(100);
+      v.host.changed.mockClear();
+      v.finish();
+      expect(area(v.made().filter(({ scale }) => scale === 1).map(({ rect }) => rect))).toBe(SIDE * SIDE);
+      expect(v.host.changed).toHaveBeenCalled();
+      v.draw();
+      expect(v.shows()).toBe(1);
+    }
+  });
+
+  it('stays the reduced one while what is live rests, which goes on with the least move', () => {
+    const v = large(3);
+    v.draw();
+    v.finish();
+    v.host.isHeld = true;
+    v.host.parts = { [v.host.layers[1].id]: { pixels: part('moved', null) } };
+    v.draw();
+    expect(v.shows()).toBeLessThan(1);
+    v.made();
+    for (let i = 0; i < 5; i++) { tick(); wait(100); }
+    v.draw();
+    expect([v.made(), v.shows() < 1]).toEqual([[], true]);
   });
 
   it('makes the full one at once when a drag ends if that takes four frames\' time, not five', () => {
@@ -594,6 +640,33 @@ describe('the full picture or a reduced one', () => {
     v.host.parts = { l1: { pixels: { key: 's', region: null, fresh: () => [at(0, 0, 2000, 2000)], draw: vi.fn() } } };
     v.draw();
     expect(v.shows()).toBe(1);
+  });
+
+  it('stays the full one for a stroke that a filter carries on, unless a frame would take more than four of them', () => {
+    const blur = makeAdjustment('blur', { type: 'blur', settings: { radius: 2 } });
+    // The filter over the layer that is painted on, or below it, where it has nothing to do with the stroke.
+    for (const [layers, side, scale] of [
+      [[...many(3), blur], 200, 1], [[...many(3), blur], 2000, 'less'], [[many(1)[0], blur, ...many(3).slice(1)], 2000, 1],
+    ] as [Layer[], number, 1 | 'less'][]) {
+      const v = view(layers, { side: SIDE, scale: 0.2 });
+      v.draw();
+      v.finish();
+      v.draw();
+      expect(v.shows()).toBe(1);
+      v.host.isHeld = v.host.isStroking = true;
+      const { id } = layers.filter(isPixelLayer).at(-1)!;
+      v.host.parts = { [id]: { pixels: { key: 's', region: null, fresh: () => [at(0, 0, side, side)], draw: vi.fn() } } };
+      v.draw();
+      expect(v.shows() === 1 ? 1 : 'less').toBe(scale);
+      // It is whole again once the pointer is up and there was time for it.
+      v.host.isHeld = v.host.isStroking = false;
+      v.host.parts = {};
+      v.edit(id);
+      v.draw();
+      v.finish();
+      v.draw();
+      expect(v.shows()).toBe(1);
+    }
   });
 
   it('shows a stroke that is begun while the full one follows on the reduced one, at once', () => {
@@ -921,6 +994,23 @@ describe('the picture for others', () => {
     v.edit('b', [at(0, 0, 64, 64)]);
     v.stack.drawReduced(v.ctx, 100, 100);
     expect(v.made()).toEqual([{ scale: 0.125, rect: at(0, 0, 64, 64), items: 2, onBase: false }]);
+  });
+
+  it('is given small with grain as it is when it is reduced, which one in place of the full one has as strong as that', () => {
+    const v = view([...two(8192), makeAdjustment('n', { type: 'noise', settings: { amount: 40, colour: false } } as Adjustment)], { side: 8192, scale: 0.2 });
+    const standsIn = () => {
+      const calls = vi.mocked(renderStack).mock.calls.map(([, , , source]) => (source as StackSource).standsIn);
+      vi.mocked(renderStack).mockClear();
+      return new Set(calls);
+    };
+    v.host.isHeld = true;
+    v.draw();
+    expect(v.shows()).toBeLessThan(1);
+    expect([...standsIn()]).toEqual([true]);
+    v.stack.drawReduced(v.ctx, 100, 100);
+    expect([...standsIn()]).toEqual([false]);
+    v.stack.drawReduced(v.ctx, 100, 100, v.host.layers.slice(2));
+    expect([...standsIn()]).toEqual([false]);
   });
 
   it('of some of the layers is made for that one time', () => {

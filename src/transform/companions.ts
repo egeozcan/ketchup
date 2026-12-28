@@ -1,7 +1,7 @@
 // src/transform/companions.ts
 //
-// What goes along with a transform and isn't lifted for it: the mask linked to
-// a layer whose pixels float, and of a group everything in it. All of it goes
+// What goes along with a transform and isn't lifted for it: the masks linked to
+// a layer whose pixels float and to its filters, and of a group everything in it. All of it goes
 // by what is done to the transform's box, but from its own place, however far
 // beyond that box it reaches.
 
@@ -9,10 +9,11 @@ import { maskBox, maskContent, sameMask, translateMask } from '../engine/layer-m
 import { maskOfStrength, transformedMask } from '../engine/mask-transform.js';
 import { drawInTiles } from '../engine/stack-renderer.js';
 import type { LiveContent, LivePart } from '../engine/stack-source.js';
-import type { Layer, LayerMask, MaskStep, PatchStep, PixelLayer } from '../types.js';
+import type { Layer, LayerMask, PatchStep, PixelLayer } from '../types.js';
+import { shifted } from '../utils/before-long-work.js';
 import { allocateLayerCanvas } from '../utils/document-transform.js';
 import { changedPixelPatch, intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
-import { goingWith, prepareMove, type Going, type Prepared } from '../utils/move-layers.js';
+import { goingWith, oneStep, prepareMove, type Going, type Prepared } from '../utils/move-layers.js';
 import { boundsOf, boundsUnder } from './transform-math.js';
 import type { TransformManager } from './transform-manager.js';
 import type { Warp } from './warp.js';
@@ -90,6 +91,14 @@ export class MaskCompanion {
   }
 }
 
+/** Those of the masks that go along with a float or a box, by their layers. */
+export const maskCompanions = (masks: Going['masks'], float: TransformManager): ReadonlyMap<string, MaskCompanion> => (
+  new Map(masks.map(({ id, mask }) => [id, new MaskCompanion(mask, float)])));
+
+/** The masks that go along as committing the transform leaves them, by their layers. */
+export const committedMasks = (companions: ReadonlyMap<string, MaskCompanion>): ReadonlyMap<string, LayerMask> => (
+  new Map([...companions].map(([id, companion]) => [id, companion.committed()])));
+
 /**
  * Everything in a group, or an empty layer's mask, under a transform whose box
  * has nothing in it itself. No layer is touched until it is committed: if the
@@ -104,7 +113,7 @@ export class Together {
     /** Where each layer has anything on it. */
     private _boxes: ReadonlyMap<string, PixelRect>, private _box: TransformManager,
   ) {
-    this._masks = new Map(masks.map(({ id, mask }) => [id, new MaskCompanion(mask, _box)]));
+    this._masks = maskCompanions(masks, _box);
   }
 
   /** The group that is shown transformed, if that is what it is and it isn't where it was. */
@@ -139,15 +148,9 @@ export class Together {
       const after = this._masks.get(layer.id)?.committed() ?? layer.mask;
       return after === layer.mask ? [] : [{ layer, before: layer.mask, after }];
     });
-    const steps = [...going.layers, ...going.masks.filter(({ kind }) => kind)].flatMap((layer): (PatchStep | MaskStep)[] => {
-      const { id: layerId } = layer, patch = patches.find(patch => patch.layerId === layerId), changed = masks.find(mask => mask.layer === layer);
-      const mask = changed && { before: changed.before, after: changed.after };
-      if (patch) return [{ ...patch, ...(mask ? { mask } : {}) }];
-      return mask ? [{ type: 'mask', layerId, ...mask }] : [];
-    });
-    if (!steps.length) return null;
-    return {
-      entry: steps.length === 1 ? steps[0] : { type: 'several', steps },
+    const entry = oneStep(patches, masks.map(({ layer, before, after }) => ({ layerId: layer.id, before, after })));
+    return entry && {
+      entry,
       carryOut() {
         for (const { layerId, x, y, after } of patches) {
           going.layers.find(({ id }) => id === layerId)!.canvas.getContext('2d')!.putImageData(after, x, y);
@@ -162,7 +165,7 @@ export class Together {
     const { _box: float } = this;
     if (!float.hasChanged()) return 0;
     // By whole pixels each layer is only drawn once.
-    if (float.wholePixelMove()) return this._boxes.size * page.w * page.h / 10;
+    if (float.wholePixelMove()) return shifted(this._boxes.size * page.w * page.h);
     const matrix = float.documentMatrix(), masks = [...this._masks.values()].map(({ box }) => box).filter(box => box !== null);
     return [...this._boxes.values(), ...masks].reduce((n, box) => {
       const lands = intersectRect(boundsUnder(matrix, box), page), { w, h } = lands ? unionRect(box, lands) : box;
@@ -171,9 +174,7 @@ export class Together {
   }
 
   /** The masks that go along as committing it leaves them, by their layers. */
-  committedMasks(): ReadonlyMap<string, LayerMask> {
-    return new Map([...this._masks].map(([id, companion]) => [id, companion.committed()]));
-  }
+  committedMasks(): ReadonlyMap<string, LayerMask> { return committedMasks(this._masks); }
 
   dispose() {
     for (const companion of this._masks.values()) companion.dispose();

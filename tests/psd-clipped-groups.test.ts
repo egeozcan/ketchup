@@ -129,6 +129,45 @@ describe('a clipped group in a PSD', () => {
   });
 });
 
+describe('filters in a PSD, which has none', () => {
+  const noise = { kind: 'adjustment', canvas: undefined, adjustment: { type: 'noise', settings: { amount: 40, colour: true } } };
+  const lost = (names: string, more = '; “Apply to layer” first to keep it in the layers.') => `${names} is a filter, which a PSD can't keep as a layer. The file's own picture has it${more}`;
+
+  it('are named, with what helps where they are for one layer', () => {
+    expect(psdNotes(drawing('Paper Ink+Grain', { Grain: noise }))).toEqual([lost('“Grain”')]);
+    expect(psdNotes(drawing('Paper+Grain', { Grain: { ...noise, visible: false } }))).toEqual(["“Grain” is a filter, which a PSD can't keep, and is left out."]);
+    expect(psdNotes(drawing('Paper Ink+Grain', { Grain: noise, Ink: HIDDEN }))).toEqual(["“Grain” is a filter, which a PSD can't keep, and is left out."]);
+    // Over all it is for one too if there is no more, or nothing else shows.
+    expect(psdNotes(drawing('Paper Ink Grain', { Grain: noise, Ink: HIDDEN }))).toEqual([lost('“Grain”')]);
+    expect(psdNotes(drawing('Paper Ink Grain', { Grain: noise }))).toEqual([lost('“Grain”', ", but its layers don't.")]);
+    expect(psdNotes(drawing('Paper Hair[Ink]+Grain', { Grain: noise }))).toEqual([expect.stringContaining('“Hair” becomes a Normal group'), lost('“Grain”', ", but its layers don't.")]);
+    expect(psdNotes(drawing('Paper+Grain Ink+Fine+Coarse', { Grain: noise, Fine: noise, Coarse: noise }))).toEqual([
+      "“Grain”, “Fine” and “Coarse” are filters, which a PSD can't keep as layers. The file's own picture has them; “Apply to layer” first to keep them in the layers."]);
+  });
+
+  it('are worked into a clipped group, as its mask lets it through', async () => {
+    const layers = drawing('Paper Head+Hair[One Two]+Grain+Off+Top', { Hair: { mask: mask(), opacity: 0.6, blendMode: 'multiply' }, Grain: noise, Off: { ...noise, visible: false } });
+    expect(await inFile(layers)).toBe('Paper Head+Hair+Top');
+    expect(psdNotes(layers)).toEqual([
+      `${NONE}“Hair” becomes one layer, clipped to “Head”, which looks the same.`, "“Off” is a filter, which a PSD can't keep, and is left out.", CLIPPED,
+    ]);
+    const file = await opened((await writePsd({ width: W, height: H, layers }))!);
+    expect(file.layer('Hair')).toMatchObject({ opacity: 0.6, blendMode: 'multiply' });
+    expect(file.layer('Hair').mask).toBeUndefined();
+  });
+
+  it('keep a clipped group in one layer, and what is hidden in it out of that', async () => {
+    const layers = drawing('Paper Head+Hair[One Inner[Two]+Grain Hid[Three]+Fine]', { Hair: { blendMode: 'normal' }, Grain: noise, Fine: noise, Hid: HIDDEN });
+    expect(await inFile(layers)).toBe('Paper Head+Hair');
+    expect(psdNotes(layers)[0]).toBe(`${NONE}“Hair” becomes one layer, clipped to “Head”, which looks the same. Its hidden layers “Hid” and “Fine” aren't kept.`);
+    // Without the one that shows the group comes apart, and what is hidden in it keeps its own.
+    const loose = drawing('Paper Head+Hair[One Hid[Three]+Fine]', { Hair: { blendMode: 'normal' }, Fine: noise, Hid: HIDDEN });
+    expect(await inFile(loose)).toBe('Paper Head+One+(Hid)');
+    expect(psdNotes(loose)[0]).toBe(`${NONE}The 2 layers of “Hair” are clipped to “Head” one by one, which looks the same. “Hid” in it becomes one layer.`);
+    expect(psdNotes(loose)).toHaveLength(2);
+  });
+});
+
 describe('what is said of a drawing as a PSD', () => {
   it('is nothing where nothing is lost', () => {
     expect(psdNotes(drawing('Paper Group[One Two] Top', { One: { blendMode: 'multiply', mask: mask() }, Top: HIDDEN }))).toEqual([]);

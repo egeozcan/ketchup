@@ -6,6 +6,8 @@ export class HeldPointers {
   private _down = new Map<number, string>();
   /** When one last went down or was let go of. */
   private _at = -Infinity;
+  /** Whether a mouse has moved here: browsers also tell of one that isn't there, on a phone, and has it in the page's corner. */
+  hasMouse = false;
 
   get any(): boolean { return this._down.size > 0; }
 
@@ -38,6 +40,7 @@ export class HeldPointers {
 
   /** A list or menu of the browser's own can swallow the release. */
   private _onMove = (e: PointerEvent) => {
+    if (e.pointerType === 'mouse') this.hasMouse = true;
     if (e.buttons === 0) this._onEnd(e);
   };
 

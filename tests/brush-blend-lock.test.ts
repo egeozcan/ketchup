@@ -347,7 +347,7 @@ describe('live preview matches commit', () => {
     // The press composited once already; keep one frame.
     draws.length = 0;
     (canvas as any)._composite(false);
-    const scratch = (canvas as any)._tintPreviewCanvas as HTMLCanvasElement | null;
+    const scratch = (canvas as any)._workCopy as HTMLCanvasElement | null;
     return { draws, scratch, layer };
   }
 
@@ -386,7 +386,7 @@ describe('live preview matches commit', () => {
     (canvas as any)._panY = 0;
     const put = vi.spyOn(CanvasRenderingContext2D.prototype, 'putImageData');
     (canvas as any)._onPointerDown({ button: 0, clientX: 50, clientY: 50, pointerId: 1, pointerType: 'mouse', timeStamp: 1 } as PointerEvent);
-    const scratch = (canvas as any)._tintPreviewCanvas as HTMLCanvasElement;
+    const scratch = (canvas as any)._workCopy as HTMLCanvasElement;
     expect(put.mock.contexts.some(c => (c as CanvasRenderingContext2D).canvas === scratch)).toBe(true);
     expect(put.mock.contexts.some(c => (c as CanvasRenderingContext2D).canvas === layer.canvas)).toBe(false);
   });
@@ -414,7 +414,7 @@ describe('live preview matches commit', () => {
     expect(put).not.toHaveBeenCalled();
     (canvas as any)._onPointerMove({ clientX: 92, clientY: 50, pointerId: 1, pointerType: 'mouse', buttons: 1, timeStamp: 200 } as PointerEvent);
     (canvas as any)._onPointerMove({ clientX: 94, clientY: 50, pointerId: 1, pointerType: 'mouse', buttons: 1, timeStamp: 210 } as PointerEvent);
-    const copy = (canvas as any)._tintPreviewCanvas.getContext('2d') as CanvasRenderingContext2D;
+    const copy = (canvas as any)._workCopy.getContext('2d') as CanvasRenderingContext2D;
     const restored = vi.spyOn(copy, 'drawImage');
     const cleared = vi.spyOn(copy, 'clearRect');
     (canvas as any)._composite(false);

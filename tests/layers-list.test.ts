@@ -116,6 +116,24 @@ describe('the rows', () => {
     expect(['g', 'h', 'i', 'j', 'a'].map(id => parseInt(s.row(id).style.paddingLeft) || 8)).toEqual([8, 20, 32, 36, 40]);
   });
 
+  it('of a filter say what it works on, and stand further in where that is clipped itself', async () => {
+    const s = await list('a+noise+b+noise2 g[c+noise3] noise4 adj', { active: 'a' });
+    expect(['noise', 'noise2', 'noise3', 'noise4'].map(id => s.name(id).textContent)).toEqual([
+      'noise, works on a', 'noise2, works on b', 'noise3, in g, works on c', 'noise4',
+    ]);
+    expect(['noise', 'noise2', 'noise4'].map(id => s.row(id).querySelector('.clip-mark')?.getAttribute('title') ?? null)).toEqual([
+      'Works on \u201ca\u201d', 'Works on \u201cb\u201d', null,
+    ]);
+    const inset = (id: string) => parseInt(s.row(id).style.paddingLeft) || 8;
+    expect([inset('noise'), inset('b'), inset('noise2'), inset('c'), inset('noise3')]).toEqual([8, 8, 18, 20, 20]);
+    // Other pictures than those of adjustments.
+    const icon = (id: string) => s.row(id).querySelector('.adjust-btn svg')?.innerHTML;
+    s.ctx().addAdjustment('levels');
+    await s.shown();
+    expect(icon('noise')).toBe(icon('noise4'));
+    expect(icon(s.app._state.activeLayerId)).not.toBe(icon('noise'));
+  });
+
   it('have names that are buttons, and say where a layer is', async () => {
     const s = await list('a g[b+c]', { active: 'a' });
     expect([...s.root.querySelectorAll('[role=list] > [role=listitem]')]).toHaveLength(4);
@@ -378,18 +396,25 @@ describe('the menus', () => {
   });
 
   it('list the adjustments there are, by mouse and by keyboard, each of which adds a layer of its kind', async () => {
-    const s = await list('a b', { active: 'a' }), adjust = s.button('Add adjustment layer');
+    const s = await list('a b', { active: 'a' }), adjust = s.button('Add an adjustment or filter');
     await s.click(adjust);
     const kinds = [...s.root.querySelectorAll('.menu [role="menuitem"]')].map(b => b.textContent!.trim());
-    expect(kinds).toEqual(['Brightness and contrast', 'Levels', 'Curves', 'Hue and saturation', 'Colour balance', 'Invert']);
+    expect(kinds).toEqual(['Brightness and contrast', 'Levels', 'Curves', 'Hue and saturation', 'Colour balance', 'Invert', 'Posterise', 'Threshold', 'Gradient map', 'Blur', 'Sharpen', 'Noise', 'Pixelate']);
+    expect([...s.root.querySelectorAll('.menu [role="group"]')].map(g => [g.getAttribute('aria-label'), g.querySelectorAll('button').length])).toEqual([['Adjustments', 9], ['Filters', 4]]);
     await s.click(s.item('Curves'));
     expect([s.root.querySelector('.menu'), s.names(), s.focused()]).toEqual([null, 'a Curves b (Curves)', 'editor']);
     adjust.focus();
     await s.type('ArrowDown');
     expect([adjust.getAttribute('aria-expanded'), s.button('More actions').getAttribute('aria-expanded')]).toEqual(['true', 'false']);
     await s.type('End');
+    for (let i = 0; i < 4; i++) await s.type('ArrowUp');
     await s.click(s.root.activeElement!, { detail: 0 });
-    expect(s.names()).toBe('a Curves Invert b (Invert)');
+    expect(s.names()).toBe('a Curves Gradient map b (Gradient map)');
+    // A filter is for the active layer alone.
+    await s.press('b');
+    await s.click(adjust);
+    await s.click(s.item('Noise'));
+    expect(s.names()).toBe('a Curves Gradient map b+Noise (Noise)');
     // The other menu ends this one.
     await s.click(adjust);
     await s.click(s.button('More actions'));
@@ -571,6 +596,23 @@ describe('the keyboard in the list', () => {
       'g[b] c a (a): a, now above c', 'g[b] c a (a): a, now above c',
     ]);
     expect(up().getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('is told what a filter works on as it goes from layer to layer', async () => {
+    const s = await list('a b+noise c+d', { active: 'noise' }), said: string[] = [];
+    for (const up of [true, true, true, false]) {
+      (s.panel as any)._step('noise', up, {});
+      await s.shown();
+      said.push(`${s.names()}: ${s.said()}`);
+    }
+    expect(said).toEqual([
+      'a b c+noise+d (noise): noise, now above c, working on c', 'a b c+d+noise (noise): noise, now above d, working on d',
+      'a b c+d+noise (noise): noise, now above d, working on d', 'a b c+noise+d (noise): noise, now above c, working on c',
+    ]);
+    // What goes above a layer goes above its filters, and is told of that.
+    (s.panel as any)._move(['b'], { parent: null, above: 'c' });
+    await s.shown();
+    expect([s.names(), s.said()]).toEqual(['a c+noise+b+d (noise)', 'b, now above c, clipped to c']);
   });
 
   it('is told of clipping, of the ends, and of several', async () => {

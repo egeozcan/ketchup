@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { layerCommandForKey, type LayerCommand } from '../src/components/layer-commands.ts';
+import { LAYER_COMMANDS, layerCommandForKey, type LayerCommand } from '../src/components/layer-commands.ts';
 import { newLayerMask } from '../src/engine/layer-mask.ts';
 import { Mask } from '../src/engine/mask.ts';
-import type { HistoryEntry, Layer } from '../src/types.ts';
-import { installStreams } from './helpers.ts';
+import type { AdjustmentLayer, HistoryEntry, Layer } from '../src/types.ts';
+import { installStreams, makeAdjustment, makeLayer } from './helpers.ts';
 import { failCanvas, installPixelCanvas } from './pixel-canvas.ts';
+import { stackOf } from './stack-text.ts';
 import { apart, drawing as wholeDrawing, H, picture, stackEditor, stackNames, stackText, W, type StackEditor } from './stack-editor.ts';
 
 // The commands of the layers list with the real app and canvas: what they do
@@ -48,9 +49,18 @@ const COMMANDS: [string, string, LayerCommand, string | undefined, string][] = [
   ['merges marked layers', 'a b c d', 'merge', 'b c', 'a c d (c)'],
   ['merges all that shows', 'a g[b c] d', 'merge-visible', undefined, 'a (a)'],
   ['makes one layer of all', 'a g[b c]+d', 'flatten', undefined, 'a (a)'],
+  ['duplicates a layer with the filters on it', 'a b+noise c', 'duplicate', 'b', 'a b+noise b copy+noise c (b copy)'],
+  ['deletes a layer with the filters on it', 'a b+noise+c d', 'delete', 'b', 'a c d (c)'],
+  ['groups a layer by a filter on it', 'a b+noise c', 'group', 'noise', 'a Group 1[b+noise] c (Group 1)'],
+  ['ungroups, with the filters on the group gone', 'a g[b c]+noise d', 'ungroup', 'g', 'a b c d (c)'],
+  ['has a filter be for the layer below', 'a b noise c', 'clip', 'noise', 'a b+noise c (noise)'],
+  ['has a filter be for all below, above what is clipped to its layer', 'a b+noise+c d', 'clip', 'noise', 'a b+c noise d (noise)'],
+  ['applies a filter to its layer', 'a b+noise+c d', 'apply-filter', 'noise', 'a b+c d (b)'],
+  ['applies a filter that is for all below to the one layer there is', 'a noise b', 'apply-filter', 'noise', 'a b (a)'],
+  ['merges a base with a filter on it and its run', 'a b+noise+c d', 'merge', 'b', 'a b d (b)'],
 ];
 /** Those whose picture mustn't be another for it. */
-const SAME_PICTURE = /duplicates a (?!group|layer)|^groups a layer|merges (a clipped|a base|a group|all)/;
+const SAME_PICTURE = /duplicates a (?!group|layer)|^groups a layer|merges (a clipped|a base|a group|all)|applies/;
 
 describe('a command of the layers list', () => {
   it.each(COMMANDS)('%s, which undo, redo and a reload keep to the pixel', async (what, text, command, ids, expected) => {
@@ -127,6 +137,7 @@ describe('a command of the layers list', () => {
     expect(refused('merge')).toBe('There is no layer below to merge with');
     expect(refused('delete', ['a', 'g', 'm'])).toBe('One layer to paint on has to stay');
     expect(refused('merge', ['a', 'c'])).toBe('Mark layers of one group, with what they are clipped to');
+    expect(refused('apply-filter')).toBe('This is not a filter');
     expect(s.steps()).toBe(0);
     expect(notice(s)).toBe('');
   });
@@ -237,10 +248,115 @@ it.each<[string, string, string, LayerCommand, string]>([
   ['a b', 'b', 'b', 'merge', 'Merged into a'],
   ['a b c', 'b', '', 'merge-visible', 'Merged into a'],
   ['a b', 'b', '', 'flatten', 'Merged into a'],
+  ['a b+noise c', 'b', 'b', 'delete', 'b deleted, and noise with it'],
+  ['a b+noise+noise2 c+noise3', 'b', 'b c', 'delete', '2 layers deleted, and noise, noise2 and noise3 with them'],
+  ['a b+noise', 'b', 'b noise', 'delete', '2 layers deleted'],
+  ['a b+noise+c', 'noise', 'noise', 'clip', 'noise works on everything below'],
+  ['a b noise', 'noise', 'noise', 'clip', 'noise works on \u201cb\u201d'],
+  ['a b+noise', 'noise', 'noise', 'apply-filter', 'noise applied to b'],
+  ['a noise', 'noise', 'noise', 'apply-filter', 'noise applied to a'],
 ])('tells a screen reader what became of "%s" with %s active and %s chosen: %s, %s', async (text, active, ids, command, said) => {
   const s = await stackEditor(text, { active });
   s.ctx().layerCommand(command, ids ? ids.split(' ') : undefined);
   expect(s.status()).toBe(said);
+});
+
+describe('filters that look around', () => {
+  it('leave the outline alone from the start on a layer whose transparent pixels are locked, and turning the lock changes nothing', async () => {
+    const s = await stackEditor('a b', { active: 'b' }), keeps = () => s.app._state.layers.find((l: Layer) => l.id === s.app._state.activeLayerId).adjustment.settings.keepOutline;
+    const add = (type: string) => s.ctx().addAdjustment(type);
+    add('blur');
+    expect([s.text().startsWith('a b+'), keeps()]).toEqual([true, false]);
+    s.canvas.undo();
+    s.ctx().setLayerAlphaLocked('b', true);
+    for (const type of ['blur', 'pixelate']) {
+      add(type);
+      expect(keeps()).toBe(true);
+      const locked = picture(s);
+      s.ctx().setLayerAlphaLocked('b', false);
+      expect(picture(s)).toEqual(locked);
+      s.canvas.undo();
+      s.canvas.undo();
+      // For all below there is no one layer whose lock could count.
+      s.app._state = { ...s.app._state, activeLayerId: 'b' };
+    }
+  });
+
+  it('count as what takes long, by what goes in of them', () => {
+    const of = (text: string, change: Record<string, Partial<Layer>> = {}) => stackOf(text, id => (
+      id.startsWith('blur') ? makeAdjustment(id, { type: 'blur', settings: { radius: 2, keepOutline: false } }) : id.startsWith('adj') ? makeAdjustment(id, { type: 'curves', settings: {} }) : makeLayer(8, 8, { id })
+    )).map(layer => ({ ...layer, ...change[layer.id] }) as Layer);
+    // A kernel that reaches 6 pixels: 24.2 times an ordinary adjustment, which takes 0.4 of what the sign counts by.
+    const blur = 0.4 * (8 + 2.7 * 6), pages = (command: LayerCommand, text: string, ids: string, change = {}) => LAYER_COMMANDS[command].long!.layers(of(text, change), ids.split(' '));
+    expect(pages('apply-filter', 'a+blur b', 'blur')).toBeCloseTo(1 + blur);
+    expect(pages('merge', 'a+blur+blur2+b c', 'a')).toBeCloseTo(2 + 2 * blur);
+    expect(pages('merge', 'a+blur+blur2+b c', 'blur')).toBeCloseTo(1 + blur);
+    expect(pages('merge', 'a+blur+b c', 'a', { blur: { visible: false } })).toBe(2);
+    expect(pages('merge', 'g[a+blur b]+blur2 c', 'g')).toBeCloseTo(2 + blur);
+    expect(pages('merge', 'a+blur b c', 'a b')).toBeCloseTo(2 + blur);
+    expect(pages('merge', 'a b+blur', 'b')).toBeCloseTo(1 + blur);
+    for (const command of ['merge-visible', 'flatten'] as const) {
+      expect(pages(command, 'a+blur g[b blur2]+adj blur3', 'a')).toBeCloseTo(2 + 3 * blur);
+      expect(pages(command, 'a+blur g[b blur2]+adj blur3', 'a', { g: { visible: false } })).toBeCloseTo((command === 'flatten' ? 2 : 1) + 2 * blur);
+    }
+  });
+});
+
+describe('a filter that is for one layer, or for all below', () => {
+  it('goes back to where it was, as long as nothing else moved', async () => {
+    const s = await stackEditor('a b+noise+c d', { active: 'noise' }), before = drawing(s);
+    s.ctx().layerCommand('clip', ['noise']);
+    expect(s.text()).toBe('a b+c noise d (noise)');
+    // What a slider did meanwhile stays.
+    s.ctx().setAdjustment('noise', { amount: 5, colour: false }, true);
+    s.ctx().layerCommand('clip', ['noise']);
+    expect(s.text()).toBe('a b+noise+c d (noise)');
+    expect((s.app._state.layers[2] as AdjustmentLayer).adjustment.settings).toEqual({ amount: 5, colour: false });
+    expect(steps(s)).toBe('stack,props,stack');
+    for (let i = 0; i < 3; i++) s.canvas.undo();
+    expect(drawing(s)).toEqual(before);
+    for (let i = 0; i < 3; i++) s.canvas.redo();
+    expect(s.text()).toBe('a b+noise+c d (noise)');
+    // Of Undo in between it takes no harm either.
+    s.ctx().layerCommand('clip', ['noise']);
+    s.canvas.undo();
+    s.canvas.redo();
+    s.ctx().layerCommand('clip', ['noise']);
+    expect(s.text()).toBe('a b+noise+c d (noise)');
+  });
+
+  it('is for the nearest layer below it where something did', async () => {
+    const s = await stackEditor('a b+noise+c d', { active: 'noise' });
+    s.ctx().layerCommand('clip', ['noise']);
+    s.ctx().setActiveLayer('c');
+    s.ctx().addLayer();
+    const added = s.app._state.activeLayerId;
+    expect(s.text()).toBe(`a b+c ${added} noise d (${added})`);
+    s.ctx().layerCommand('clip', ['noise']);
+    expect(s.text()).toBe(`a b+c ${added}+noise d (${added})`);
+  });
+
+  it('says what became of one whose group is no more, on the chip if that showed', async () => {
+    const s = await stackEditor('a g[b c]+noise', { active: 'g' });
+    s.ctx().layerCommand('ungroup');
+    expect(s.message()).toBe('g ungrouped, and noise on it deleted');
+    const hidden = await stackEditor('a g[b c]+noise', { active: 'g', change: { noise: { visible: false } } });
+    hidden.ctx().layerCommand('ungroup');
+    expect([hidden.message(), hidden.status()]).toEqual([null, 'g ungrouped, and noise on it deleted']);
+  });
+
+  it('can\'t be applied where that would change the picture, or there is nothing to apply it to', async () => {
+    const s = await stackEditor('a g[b+noise+noise2]+noise3 noise4', { active: 'b' });
+    const refused = (id: string) => {
+      s.c._selectionTool.hush();
+      s.ctx().layerCommand('apply-filter', [id]);
+      return s.message();
+    };
+    expect(refused('noise2')).toBe('Apply \u201cnoise\u201d below it first');
+    expect(refused('noise3')).toBe('\u201cg\u201d is a group, which can be merged first');
+    expect(refused('noise4')).toBe('It works on several layers. Choose \u201cThis layer\u201d first, or merge them');
+    expect(steps(s)).toBe('');
+  });
 });
 
 describe('with no memory', () => {
@@ -507,7 +623,7 @@ describe('what takes pixels, with a group active', () => {
   it('is as with a hidden layer where its group is hidden', async () => {
     const s = await stackEditor('a g[b]', { active: 'b', tool: 'pencil', change: { g: { visible: false } } });
     s.drag(20, 20, 10, 10);
-    expect([s.message(), s.steps()]).toEqual(['This layer is in "g", which is hidden', 0]);
+    expect([s.message(), s.steps()]).toEqual(['This layer is in “g”, which is hidden', 0]);
   });
 });
 
@@ -541,6 +657,33 @@ describe('the whole image, with groups', () => {
     expect(s.text()).toBe(stack);
     expect(after.layers.filter((l: any) => !l.kind).map((l: any) => l.size)).toEqual([size, size, size, size]);
     expect(s.steps()).toBe(1);
+    s.canvas.undo();
+    expect(drawing(s)).toEqual(before);
+    s.canvas.redo();
+    expect(drawing(s)).toEqual(after);
+    await s.save();
+    const next = await s.reload();
+    expect(drawing(next)).toEqual(after);
+    next.canvas.undo();
+    expect(drawing(next)).toEqual(before);
+  });
+
+  it('has its filters grow and shrink along, as far as they can', async () => {
+    const wide = { adjustment: { type: 'blur', settings: { radius: 60, keepOutline: true } }, mask: newLayerMask(W, H, null, false) } as Partial<Layer>;
+    const s = await stackEditor('a+blur g[b cells] adj blur2', { active: 'a', change: { blur2: wide } });
+    const lengths = () => s.app._state.layers.flatMap((l: Layer) => (l.kind === 'adjustment' ? [l.adjustment.settings.radius ?? l.adjustment.settings.size ?? null] : []));
+    expect(lengths()).toEqual([4, 6, null, 60]);
+    const before = drawing(s);
+    // By the area: twice as wide and half as high, or a turn, is as large as before.
+    s.app._transformDocument({ type: 'scale', width: 2 * W, height: H / 2, smooth: false });
+    expect(lengths()).toEqual([4, 6, null, 60]);
+    s.canvas.undo();
+    s.app._transformDocument({ type: 'rotate', clockwise: true });
+    expect(lengths()).toEqual([4, 6, null, 60]);
+    s.canvas.undo();
+    s.app._transformDocument({ type: 'scale', width: 2 * W, height: 2 * H, smooth: true });
+    expect(lengths()).toEqual([8, 12, null, 100]);
+    const after = drawing(s);
     s.canvas.undo();
     expect(drawing(s)).toEqual(before);
     s.canvas.redo();

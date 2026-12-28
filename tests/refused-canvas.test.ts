@@ -50,6 +50,12 @@ const WAYS: Record<string, Way> = {
   'a stroke in a selection': { tool: 'pencil', selected: true },
   'a stroke on a layer at a half': { tool: 'pencil', opacity: 0.5 },
   'the eraser': { tool: 'eraser' },
+  smudging: { tool: 'smudge' },
+  'smudging in a selection on a layer at a half': { tool: 'smudge', opacity: 0.5, selected: true },
+  liquify: { tool: 'liquify' },
+  'liquify in a selection on a layer at a half': { tool: 'liquify', opacity: 0.5, selected: true },
+  'a gradient': { tool: 'gradient' },
+  'a gradient in a selection on a layer at a half': { tool: 'gradient', opacity: 0.5, selected: true },
   'a rectangle in a selection': { tool: 'rectangle', selected: true },
   'lifted pixels on a layer at a half': { tool: 'select', opacity: 0.5, selected: true },
   'a warp': { tool: 'select', selected: true, warped: true },
@@ -91,7 +97,7 @@ describe('a canvas refused as a frame is drawn', () => {
         s.canvas.setSelection(null);
         if (selected) s.select(15, 15, 30, 25);
         s.tool(tool);
-        for (const key of ['_strokeTintCanvas', '_tintPreviewCanvas', '_transformViewCanvas', '_limitedViewCanvas', '_livePainted', '_squareCanvas', '_baseCache']) s.c[key] = null;
+        for (const key of ['_strokeTintCanvas', '_workCopy', '_transformViewCanvas', '_limitedViewCanvas', '_livePainted', '_squareCanvas', '_baseCache']) s.c[key] = null;
         s.c._baseCacheKey = '';
         s.c._composite(true);
         const seen = new WeakSet<HTMLCanvasElement>([s.c.mainCanvas, s.c.previewCanvas, ...s.app._state.layers.map((l: { canvas: HTMLCanvasElement }) => l.canvas)]);

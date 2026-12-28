@@ -79,15 +79,23 @@ describe('a PSD that ag-psd wrote', () => {
       { name: 'Levels', adjustment: { type: 'levels', channels: [levels, none, none, none] } },
       { name: 'Curves', adjustment: { type: 'curves', channels: [[{ input: 0, output: 10 }, { input: 128, output: 150 }, { input: 255, output: 240 }]] } },
       { name: 'Hue', adjustment: { type: 'hue/saturation', master: { hue: -40, saturation: 25, lightness: 10 }, reds: range(315, 345, 15, 45), yellows: range(15, 45, 75, 105), greens: range(75, 105, 135, 165), cyans: range(135, 165, 195, 225), blues: range(195, 225, 255, 285), magentas: range(255, 285, 315, 345) } },
-      { name: 'Invert', adjustment: { type: 'invert' } }, { name: 'Threshold', adjustment: { type: 'threshold', level: 100 } },
+      { name: 'Invert', adjustment: { type: 'invert' } }, { name: 'Threshold', adjustment: { type: 'threshold', level: 100 } }, { name: 'Posterise', adjustment: { type: 'posterize', levels: 6 } },
+      { name: 'Map', adjustment: {
+        type: 'gradient map', name: 'Two', gradientType: 'solid', reverse: true, smoothness: 0, colorStops: [{ color: { r: 255, g: 0, b: 10 }, location: 0.25, midpoint: 0.5 }, { color: { r: 0, g: 90, b: 255 }, location: 1, midpoint: 0.5 }],
+        opacityStops: [{ opacity: 1, location: 0, midpoint: 0.5 }, { opacity: 1, location: 1, midpoint: 0.5 }],
+      } },
+      { name: 'Vibrance', adjustment: { type: 'vibrance', vibrance: 20, saturation: 5 } },
     ]));
     const kept = (name: string) => (file.layer(name) as AdjustmentLayer).adjustment, straight = [[0, 0], [255, 255]], still = { black: 0, white: 255, gamma: 1, outBlack: 0, outWhite: 255 };
     expect(kept('Levels')).toEqual({ type: 'levels', settings: { rgb: { black: 12, white: 230, gamma: 1.2, outBlack: 5, outWhite: 250 }, red: still, green: still, blue: still } });
     expect(kept('Curves')).toEqual({ type: 'curves', settings: { rgb: [[0, 10], [128, 150], [255, 240]], red: straight, green: straight, blue: straight } });
     expect(kept('Hue')).toMatchObject({ type: 'hue-saturation', settings: { hue: -40, saturation: 25, lightness: 10, colorize: false, lightnessFirst: true } });
     expect(kept('Invert')).toEqual({ type: 'invert', settings: {} });
-    expect(kept('Threshold')).toEqual({ type: 'psd:thrs', settings: { block: 'AGQAAA==' } });
-    expect(file.looks).toEqual(['“Threshold” changes nothing: Ketchup has no “Threshold”']);
+    expect(kept('Threshold')).toEqual({ type: 'threshold', settings: { level: 100 } });
+    expect(kept('Posterise')).toEqual({ type: 'posterize', settings: { levels: 6 } });
+    expect(kept('Map')).toEqual({ type: 'gradient-map', settings: { reverse: true, stops: [{ at: 0.25, colour: '#ff000a', alpha: 1 }, { at: 1, colour: '#005aff', alpha: 1 }] } });
+    expect(kept('Vibrance')).toMatchObject({ type: 'psd:vibA' });
+    expect(file.looks).toEqual(['“Vibrance” changes nothing: Ketchup has no “Vibrance”']);
   });
 
   it('says what it can\'t keep: fills, texts and effects', async () => {

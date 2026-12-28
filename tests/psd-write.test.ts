@@ -1,19 +1,22 @@
 import { readPsd as readWithAgPsd, type Layer as AgLayer } from 'ag-psd';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ADJUSTMENTS, type Adjustment, type Curve } from '../src/engine/adjustments.ts';
+import { ADJUSTMENTS, isFilter, type Adjustment, type Curve } from '../src/engine/adjustments.ts';
 import { mostPacked, packRow, packRun, unpackRow } from '../src/engine/adobe/packbits.ts';
-import { itemOf, passesThrough, stackTree } from '../src/engine/layer-tree.ts';
+import { baseOf, isShown, itemOf, passesThrough, stackTree } from '../src/engine/layer-tree.ts';
 import { Mask, greyMask } from '../src/engine/mask.ts';
+import { psdLacks } from '../src/engine/psd/adjustment-blocks.ts';
 import { onWhite } from '../src/engine/psd/compare.ts';
 import { readProfile, srgbProfile } from '../src/engine/psd/icc.ts';
-import { writePsd, type PsdDrawing } from '../src/engine/psd/index.ts';
+import { psdNotes, writePsd, type PsdDrawing } from '../src/engine/psd/index.ts';
 import { DIVIDER } from '../src/engine/psd/layers.ts';
 import { readStructure, RESOURCE } from '../src/engine/psd/read.ts';
 import { Rng } from '../src/engine/rng.ts';
+import { placed } from '../src/engine/stack-draft.ts';
 import { renderStack } from '../src/engine/stack-renderer.ts';
 import { liveSource } from '../src/engine/stack-source.ts';
 import { BLEND_MODE_LABELS, type BlendMode } from '../src/engine/types.ts';
 import { isPixelLayer, type AdjustmentLayer, type Layer, type LayerMask } from '../src/types.ts';
+import { hexOf } from '../src/utils/colour.ts';
 import { Slices } from '../src/utils/slices.ts';
 import { installStreams, makeAdjustment, makeCanvas, makeGroup, makeLayer, readBlob } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
@@ -80,26 +83,37 @@ const SETTINGS: Record<string, () => unknown> = {
   }),
   'color-balance': () => ({ shadows: triple(), midtones: triple(), highlights: triple(), keepBrightness: chance(0.5) }),
   invert: () => ({}),
+  posterize: () => ({ levels: within(2, 255) }),
+  threshold: () => ({ level: within(1, 255) }),
+  'gradient-map': () => ({
+    stops: Array.from({ length: within(2, 9) }, () => ({ at: upTo(4097) / 4096, colour: hexOf(upTo(256), upTo(256), upTo(256)), alpha: 1 })), reverse: chance(0.4),
+  }),
+  noise: () => ({ amount: within(0, 100), colour: chance(0.5) }),
+  blur: () => ({ radius: pick([0.5, 2, 9]), keepOutline: chance(0.4) }),
+  sharpen: () => ({ amount: within(1, 300), radius: pick([0.5, 2]) }),
+  pixelate: () => ({ size: pick([2, 3, 8]), keepOutline: chance(0.4) }),
 };
-function adjustment(type = pick([...ADJUSTMENTS.keys()])): Adjustment {
+/** Those that a PSD has as layers. */
+const LAYERS = [...ADJUSTMENTS.keys()].filter(type => !psdLacks(type)), FILTERS = [...ADJUSTMENTS.keys()].filter(psdLacks);
+function adjustment(type = pick(LAYERS)): Adjustment {
   return { type, settings: ADJUSTMENTS.get(type)!.normalize(SETTINGS[type]()) } as Adjustment;
 }
 
-/** Layers of every kind in groups, clipped and masked; groups clipped too where `clipsGroups`. */
-function anyStack(clipsGroups: boolean): Layer[] {
+/** Layers of every kind in groups, clipped and masked; groups clipped too where `clipsGroups`, and with filters where `hasFilters`. */
+function anyStack(clipsGroups: boolean, hasFilters = false): Layer[] {
   const layers: Layer[] = [];
   const add = (parent: string | undefined, depth: number) => {
     for (let i = 0, count = within(depth ? 0 : 2, 3); i < count; i++) {
-      const id = parent === undefined ? `${i}` : `${parent}.${i}`, kind = pick(depth < 3 ? ['pixels', 'pixels', 'group', 'adjustment'] : ['pixels']);
+      const id = parent === undefined ? `${i}` : `${parent}.${i}`, kind = pick([...(depth < 3 ? ['pixels', 'pixels', 'group', 'adjustment'] : ['pixels']), ...(hasFilters ? ['filter', 'filter'] : [])]);
       const rest = {
         name: `${pick(['Ink', 'Πόλη', '影', 'Été'])} ${id}`, ...(parent === undefined ? {} : { parent }), visible: chance(0.85), opacity: pick([1, 1, upTo(101) / 100]),
-        blendMode: pick(['normal', 'normal', ...MODES] as const), ...(chance(0.35) ? { mask: covering() } : {}), ...(chance(0.35) && (clipsGroups || kind !== 'group') ? { clipped: true } : {}),
+        blendMode: pick(['normal', 'normal', ...MODES] as const), ...(chance(0.35) ? { mask: covering() } : {}), ...(chance(kind === 'filter' ? 0.7 : 0.35) && (clipsGroups || kind !== 'group') ? { clipped: true } : {}),
       };
       if (kind === 'group') {
         add(id, depth + 1);
         layers.push(makeGroup(id, { ...rest, ...(chance(0.3) ? { closed: true } : {}), blendMode: pick(['pass-through', rest.blendMode]) }));
       } else {
-        layers.push(kind === 'pixels' ? { ...noise(id, { ...rest, alphaLocked: chance(0.3) }), id } as Layer : makeAdjustment(id, adjustment(), rest));
+        layers.push(kind === 'pixels' ? { ...noise(id, { ...rest, alphaLocked: chance(0.3) }), id } as Layer : makeAdjustment(id, adjustment(kind === 'filter' ? pick(FILTERS) : undefined), rest));
       }
     }
   };
@@ -216,6 +230,24 @@ describe('a PSD that Ketchup writes', () => {
     }
   });
 
+  it.each([1, 2, 3])('shows every filter that shows in its picture, and has it in its layers or names it (%i)', async seed => {
+    rng = new Rng(seed);
+    /** Those that are in the picture of a clipped group. */
+    let worked = 0;
+    for (let n = 0; n < 40; n++) {
+      const layers = [noise('Paper'), ...anyStack(true, true)], blob = await written(layers), file = await opened(blob), notes = psdNotes(layers).filter(note => note.includes('filter')).join(' ');
+      expect(apart(pixels((await openedFlat(blob)).layers[0]), picture(layers))).toBeLessThanOrEqual(1);
+      const isNamed = (layer: Layer) => isFilter(layer) && notes.includes(`“${layer.name}”`);
+      // Clipped are those that are, and passed through the groups that were, whatever goes.
+      const as = layers.map(layer => (
+        layer.kind === 'group' && !passesThrough(itemOf(layers, layer.id)!) && layer.blendMode === 'pass-through' ? { ...layer, blendMode: 'normal' as const } : layer
+      )).map(layer => placed(layer, layer.parent, baseOf(layers, layer.id) !== null)).filter(layer => !isNamed(layer));
+      expect(apart(picture(file.layers), picture(as))).toBeLessThanOrEqual(2);
+      worked += as.filter(layer => isFilter(layer) && isShown(layers, layer.id)).length;
+    }
+    expect(worked).toBeGreaterThan(0);
+  });
+
   it.each([1, 2, 3])('is that to another reader too (%i)', async seed => {
     rng = new Rng(seed);
     for (let n = 0; n < 8; n++) {
@@ -228,7 +260,7 @@ describe('a PSD that Ketchup writes', () => {
           expect([!read.hidden, Math.round(read.opacity! * 100)], what).toEqual([layer.visible, Math.round(layer.opacity * 100)]);
           if (layer.kind !== 'group' || passesThrough(itemOf(layers, layer.id)!)) expect(read.blendMode, what).toBe(layer.blendMode.replace('-', ' ').replace('color-', 'color '));
           if (layer.kind === 'group') expect(read.opened, what).toBe(!layer.closed);
-          if (layer.kind === 'adjustment') expect(read.adjustment?.type, what).toBe(layer.adjustment.type.replace('-', '/').replace('brightness/contrast', 'levels').replace('color/balance', 'color balance'));
+          if (layer.kind === 'adjustment') expect(read.adjustment?.type, what).toBe(layer.adjustment.type.replace('-', '/').replace('brightness/contrast', 'levels').replace('color/balance', 'color balance').replace('gradient/map', 'gradient map'));
           if (isPixelLayer(layer)) {
             expect(!!read.transparencyProtected, what).toBe(layer.alphaLocked);
             expect(read.imageData ? onPage(read.imageData, read.left!, read.top!) : new ImageData(W, H).data, what).toEqual(seen(layer));

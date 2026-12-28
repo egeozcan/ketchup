@@ -19,8 +19,9 @@ import {
   type PixelLayerSnapshot, type ToolType,
 } from '../types.js';
 import type { CommittedPixels, DrawingCanvas } from './drawing-canvas.js';
+import { isSameStep } from './open-work.js';
 import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
-import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, ProjectStateRecord, SerializedLayer, SerializedLayerMask, SerializedMask, TimeLapseStore } from '../storage/types.js';
+import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, ProjectStateRecord, SerializedImageData, SerializedLayer, SerializedLayerMask, SerializedMask, TimeLapseStore } from '../storage/types.js';
 import type { Palette, PaletteStore } from '../storage/types.js';
 import { stateBlobRefs } from '../storage/types.js';
 import { PALETTE_KEY } from '../storage/local-palettes.js';
@@ -35,24 +36,25 @@ import {
 import { makeBackup, restoreBackup, roomInStorage, summaryOf } from '../files/backup.js';
 import { readKetchupFile, writeKetchupFile, type KetchupBackup } from '../files/ketchup-file.js';
 import { checkContents, describeParts, whatIsLost, withoutParts } from '../files/check-contents.js';
-import { BRUSH_NOT_ADDED, FileProblem, NOTHING_RECORDED, NOT_READ, NO_ROOM_FOR_TIME_LAPSE, TIME_LAPSE_NOT_DELETED, UNKNOWN_KIND, asFileProblem, brushUnread, noRoomFor, partsDamaged, quoted, timeLapsesCanGo, withoutFeatures } from '../files/file-problem.js';
+import { BRUSH_NOT_ADDED, FileProblem, NOTHING_RECORDED, NOT_READ, NO_ROOM_FOR_TIME_LAPSE, TIME_LAPSE_NOT_DELETED, UNKNOWN_KIND, asFileProblem, brushUnread, listed, noRoomFor, partsDamaged, quoted, timeLapsesCanGo, withoutFeatures } from '../files/file-problem.js';
 import { decodePictureFile, nameOfFile, readPictureFile, readProjectFile, type ReadProject } from '../files/open-file.js';
 import { noticeOf, openPsd, openPsdUnasked, type PsdKind, type ReadPsd } from '../files/open-psd.js';
 import { fileKind, pictureSize, type FileKind } from '../files/sniff.js';
 import { NotLoaded, loadPart } from '../utils/load-part.js';
 import {
-  addAdjustment, addCopy, addLayer, addMask, applyMask, clearLayers, deleteLayers, deleteMask, duplicateLayers, flattenLayers, groupLayers,
-  invertMask, mergeLayers, mergeVisible, moveLayers, toggleClipping, toggleMask, toggleMaskLink, ungroupLayers, type StackChange,
+  addAdjustment, addCopy, addLayer, addMask, applyFilter, applyMask, clearLayers, deleteLayers, deleteMask, duplicateLayers, flattenLayers, groupLayers,
+  invertMask, mergeLayers, mergeVisible, moveLayers, putBack, toggleClipping, toggleMask, toggleMaskLink, ungroupLayers,
+  type StackChange, type StackEntry,
 } from '../utils/layer-ops.js';
 import { snapshotLayer } from '../utils/layer-snapshot.js';
-import { freshTools, toolSettingsRecord, toolsFromRecord } from '../utils/tool-settings-record.js';
+import { freshTools, hasSize, toolSettingsRecord, toolSize, toolsFromRecord } from '../utils/tool-settings-record.js';
 import { ago, sortableDay } from '../utils/dates.js';
 import { downloadFile } from '../utils/download.js';
 import { EXPORT_FORMATS, exportFileBaseName, formatFileSize } from '../utils/export-image.js';
 import { Slices, type SliceOptions } from '../utils/slices.js';
 import { freeName, freeProjectName } from '../utils/free-name.js';
-import { ADJUSTMENTS, sameAdjustment, type Adjustment } from '../engine/adjustments.js';
-import { descendants, imagePlace, paintPlace, repairStack, stackTree, whiteAround, type Place } from '../engine/layer-tree.js';
+import { ADJUSTMENTS, isFilter, resizedAdjustment, sameAdjustment, type Adjustment } from '../engine/adjustments.js';
+import { descendants, imagePlace, isShown, paintPlace, repairStack, stackTree, whiteAround, type Place } from '../engine/layer-tree.js';
 import { planLayerPatches } from '../utils/layer-patches.js';
 import { hashImageData } from '../utils/image-diff.js';
 import { hashImageDataOffThread } from '../utils/hash-worker.js';
@@ -63,13 +65,16 @@ import {
   serializeHistoryEntry, deserializeHistoryEntry, serializeMask, deserializeMask,
   isCorruptRecord, withWholePage, MalformedRecordError, type LayersOptions, type LoadedMasks, type SavedLayerMask, type SerializedPixelLayer,
 } from '../utils/storage-serialization.js';
-import { selectionShapeForShortcut, toolForShortcut, CHILD_TOOL_SET } from './tool-icons.js';
+import { selectionShapeForShortcut, toolForShortcut, CHILD_TOOL_SET, NEVER_IN_CHILD_MODE } from './tool-icons.js';
 import type { CropRect } from '../tools/crop.js';
 import { normalizeStampSize } from '../tools/stamp-size.js';
 import { MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
 import { normalizeStabilizer } from '../engine/stabilizer.js';
 import { normalizeFillTolerance } from '../tools/fill.js';
 import { normalizeSelectOptions, type SelectMode, type SelectOptions, type SelectionShape } from '../tools/selection-options.js';
+import { normalizeLiquify, type LiquifySettings } from '../tools/liquify-settings.js';
+import { GRADIENTS_KEY, GradientShelf, missingGradients, normalizeGradient, type GradientPreset, type GradientSettings, type GradientStop } from '../utils/gradients.js';
+import { normalizeSmudge, type SmudgeSettings } from '../tools/smudge-settings.js';
 import { normalizeGuides, type GuideSettings } from '../engine/guides.js';
 import { NO_SYMMETRY, normalizeSymmetry, type SymmetryMode, type SymmetrySettings } from '../engine/symmetry.js';
 import { guideChange, restoreGuides, transformGuides } from '../utils/document-guides.js';
@@ -103,9 +108,9 @@ import { screenSize } from './document-presets.js';
 import type { ResizeImageDialog } from './resize-image-dialog.js';
 import type { ResizeCanvasDialog } from './resize-canvas-dialog.js';
 import { IMMEDIATE_TRANSFORMS, imageCommandForKey, type ImageCommand } from './image-commands.js';
-import { LAYER_COMMANDS, layerCommandDone, layerCommandForKey, layerCommandRefusal, type LayerCommand, type MaskCommand } from './layer-commands.js';
+import { filtersLost, LAYER_COMMANDS, layerCommandDone, layerCommandForKey, layerCommandRefusal, type LayerCommand, type MaskCommand } from './layer-commands.js';
 import { editedMask, transformLayerMask } from '../engine/layer-mask.js';
-import { SELECTION_COMMANDS, nudgeForKey, selectionCommandForKey, type SelectionCommand } from './selection-commands.js';
+import { SELECTION_COMMANDS, TRANSFORMING, nudgeForKey, selectionCommandForKey, type SelectionCommand } from './selection-commands.js';
 import { viewCommandForKey, type ViewCommand } from './view-commands.js';
 import { keepsFloat } from '../transform/transform-types.js';
 import {
@@ -113,7 +118,7 @@ import {
   type DocumentTransform,
 } from '../utils/document-transform.js';
 import { LongWork, copied, unlessDropped } from '../utils/before-long-work.js';
-import type { ColourUse } from './colour-pick.js';
+import type { ColourUse, PickEnded } from './colour-pick.js';
 import type { ConfirmDialog, ConfirmOptions } from './confirm-dialog.js';
 import './export-dialog.js';
 import type { ExportDialog } from './export-dialog.js';
@@ -196,15 +201,26 @@ interface KeptDocument {
 
 const MOBILE_ENTER_WIDTH = 768;
 const MOBILE_EXIT_WIDTH = 800;
+/** In CSS pixels: the largest phones have some 480, the smallest tablets 600. */
+const PHONE_SIDE = 500;
 
 const MAX_DOCUMENT_DIMENSION = MAX_DOCUMENT_SIDE;
 
-/** What only looks at the drawing, or has nothing to do with it, and needn't wait for something long that is yet to be done to it. */
+/** What only looks at the drawing, or has nothing to do with it, and needn't wait for something long that is yet to be done to it; and Undo, which may call that off. */
 const LOOKS: ReadonlySet<keyof DrawingContextValue> = new Set([
-  'drawSmall', 'getTransformValues', 'histogramBelow', 'showWithout', 'loadPalettes', 'loadUserTips', 'endShading', 'viewCommand', 'turnView',
+  'undo', 'drawSmall', 'getTransformValues', 'histogramBelow', 'showWithout', 'loadPalettes', 'loadUserTips', 'endShading', 'viewCommand', 'turnView',
 ] as const);
 
-const TRANSFORMING = 'Transforming\u2026';
+/** What sets how the next stroke is to be, or something beside the drawing: one that is still being laid has all it needs from its press. (`setTool` says for itself what it can do meanwhile.) */
+const FOR_WHAT_IS_NEXT: ReadonlySet<keyof DrawingContextValue> = new Set([
+  'setTool', 'setStrokeColor', 'setFillColor', 'setMaskColor', 'setColours', 'setSmudge', 'setLiquify', 'setGradient', 'holdGradient', 'setFillTolerance', 'setUseFill',
+  'setBrush', 'setBrushSize', 'setBrushTip', 'setBrushInk', 'setBrushDynamics', 'setBrushJitter', 'setBrushScatter', 'setBrushColorDynamics', 'setBrushFade', 'setBrushTexture',
+  'selectPreset', 'selectUserTip', 'setStampSize', 'setStabilizer', 'setSymmetry', 'toggleSymmetry', 'setGuides', 'toggleGuides', 'setGestures', 'toggleLayersPanel',
+  'putPalettes', 'deletePalette', 'exportPalette', 'saveGradient', 'removeGradient',
+] as const);
+
+/** Keys without a character of their own by which something is done to the drawing. */
+const ACTING_KEYS: ReadonlySet<string> = new Set(['Enter', 'Escape', 'Backspace', 'Delete', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
 
 function checkDocumentSize(width: number, height: number) {
   if (!(width > 0 && height > 0 && width <= MAX_DOCUMENT_DIMENSION && height <= MAX_DOCUMENT_DIMENSION)) {
@@ -227,11 +243,19 @@ const NO_ROOM_FOR_PROJECT = 'There is no room for a new project. Delete projects
 const isSaveKey = (e: KeyboardEvent): boolean => (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && letterOf(e) === 'S';
 
 /**
- * The compact layout is chosen by width alone, with hysteresis around the
- * breakpoint. Wide touch devices such as iPads get the desktop layout.
+ * The compact layout is chosen by width, with hysteresis around the
+ * breakpoint, and on a phone always: held sideways it can be wider than that,
+ * but is so low that the rail would show two tools. iPads get the desktop
+ * layout.
  */
-export function shouldUseMobileLayout(width: number, currentlyMobile: boolean): boolean {
-  return currentlyMobile ? width <= MOBILE_EXIT_WIDTH : width < MOBILE_ENTER_WIDTH;
+export function shouldUseMobileLayout(width: number, currentlyMobile: boolean, isPhone = false): boolean {
+  return isPhone || (currentlyMobile ? width <= MOBILE_EXIT_WIDTH : width < MOBILE_ENTER_WIDTH);
+}
+
+/** Whether this is a phone: by finger, and by the shorter side of its screen, which neither turning it nor its keyboard changes. */
+function isPhone(): boolean {
+  const side = Math.min(screen.width, screen.height);
+  return side > 0 && side <= PHONE_SIDE && window.matchMedia?.('(pointer: coarse)').matches === true;
 }
 
 type CropRecord = Extract<ProjectHistoryRecord['entry'], { type: 'crop' }>;
@@ -314,6 +338,18 @@ export class DrawingApp extends LitElement {
       width: 100%;
       height: 100%;
       min-height: 0;
+      /* A stroke begun a little beside the canvas would select the text of bar
+         and rail, and from then on each press on the canvas drag that about. */
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    /* What is there to be read can still be copied. */
+    .read-only,
+    .notices span,
+    .app > :is(confirm-dialog, new-project-dialog, resize-image-dialog, resize-canvas-dialog, export-dialog, save-file-dialog, open-file-dialog, storage-dialog, time-lapse-dialog) {
+      user-select: text;
+      -webkit-user-select: text;
     }
 
     .main-area {
@@ -381,6 +417,15 @@ export class DrawingApp extends LitElement {
       font-size: 14px;
       text-align: center;
       overflow-wrap: anywhere;
+    }
+
+    /* Most openings are done before this shows, which would be a flash of dark. */
+    .read-only.opening {
+      animation: come-in 0.15s 0.25s backwards;
+    }
+
+    @keyframes come-in {
+      from { opacity: 0; }
     }
 
     /* Round all that takes a file, while one is dragged over it. */
@@ -893,6 +938,7 @@ export class DrawingApp extends LitElement {
       stampImage: null,
       activeStampId: null,
       selectMode: 'new',
+      gradientStop: 0,
       layers: [layer],
       activeLayerId: layer.id,
       ...NO_MASK_EDITED,
@@ -933,8 +979,9 @@ export class DrawingApp extends LitElement {
     // Shown read-only, another tab has the work (one handing it over still saves).
     if (!this._ownsProject(this._currentProject?.id ?? '')) return;
     // Commit any active float so the layer canvas includes the selection content.
-    // A crop being set up isn't work to commit; it stays (Stay on the prompt).
-    this.canvas?.finishWork({ keepCrop: true });
+    // A crop being set up isn't work to commit; it stays (Stay on the prompt),
+    // and so does what a tool has left open, which the save has as it is.
+    this.canvas?.finishWork({ keepCrop: true, keepOpen: true });
     this.canvas?.flushViewportChange?.();
     if (this._dirty) {
       // Start the async save — it may or may not complete before unload.
@@ -951,10 +998,11 @@ export class DrawingApp extends LitElement {
 
   /** Page going away (also fires where beforeunload doesn't, e.g. mobile): write at once. */
   private _onPageHide = () => {
-    // It takes seconds, which there may not be.
+    // It takes seconds, which there may not be; and so may the rest of a stroke.
     this._longWork.drop();
+    this.canvas?.cutStroke();
     if (!this._ownsProject(this._currentProject?.id ?? '')) return;
-    this.canvas?.finishWork({ keepCrop: true });
+    this.canvas?.finishWork({ keepCrop: true, keepOpen: true });
     this.canvas?.flushViewportChange?.();
     if (this._dirty) this._flushPendingSave();
     if (this._recorder?.hasWork) void this._storeRecording();
@@ -965,8 +1013,9 @@ export class DrawingApp extends LitElement {
     if (!document.hidden && this._readOnly) void this._editHere(false);
     if (document.hidden) {
       // Commit any active float so the layer canvas includes the selection
-      // content; a crop being set up stays for the user's return.
-      this.canvas?.finishWork({ keepCrop: true });
+      // content; a crop being set up, or work a tool has left open, stays for
+      // the user's return.
+      this.canvas?.finishWork({ keepCrop: true, keepOpen: true });
       // A coalesced wheel/pinch viewport change waits for a frame, and hidden
       // pages don't render frames.
       this.canvas?.flushViewportChange?.();
@@ -1049,7 +1098,7 @@ export class DrawingApp extends LitElement {
   }
 
   private _pixelEditInProgress() {
-    return this.canvas?.isGestureActive?.() || this.canvas?.fillPending;
+    return this.canvas?.isGestureActive?.() || this.canvas?.paintPending;
   }
 
   /**
@@ -1205,6 +1254,26 @@ export class DrawingApp extends LitElement {
     this._markDirty('setting');
   }
 
+  private _updateSmudge(change: Partial<SmudgeSettings>) {
+    this._state = { ...this._state, smudge: normalizeSmudge(change, this._state.smudge) };
+    this._markDirty('setting');
+  }
+
+  private _updateLiquify(change: Partial<LiquifySettings>) {
+    this._state = { ...this._state, liquify: normalizeLiquify(change, this._state.liquify) };
+    this._markDirty('setting');
+  }
+
+  /** Changes some of the gradient's settings; `stop` is the chosen one of its stops from then on. */
+  private _updateGradient(change: Partial<GradientSettings>, stop = this._state.gradientStop) {
+    const gradient = normalizeGradient(change, this._state.gradient);
+    this._state = { ...this._state, gradient, gradientStop: Math.max(0, Math.min(gradient.stops.length - 1, stop)) };
+    this._markDirty('setting');
+  }
+
+  /** A control is held that sets the gradient, or a colour of it. */
+  @state() private _gradientHeld = false;
+
   private _updateStampSize(size: number) {
     const stampSize = normalizeStampSize(size, this._state.stampSize);
     if (stampSize === this._state.stampSize) return;
@@ -1260,6 +1329,28 @@ export class DrawingApp extends LitElement {
       remove: [...saved].filter(([entry]) => !live.has(entry)),
       add: entries.filter(entry => !saved.has(entry)),
       firstIndex: this._nextHistoryRecordIndex,
+    };
+  }
+
+  /** What images of `patch` steps were stored as. Whether that is still there `_savedHistory` knows. */
+  private _storedImages = new WeakMap<ImageData, SerializedImageData>();
+
+  /**
+   * A tool that leaves its work open has another step after each press, of
+   * which most images are those of the one before. What takes the place of a
+   * step names what that has stored: no two steps may ever name the same, so
+   * of two that have an image (what is kept and what was undone) one does:
+   * each is given only once.
+   */
+  private _knownStepImages({ rewrite, remove }: ReturnType<DrawingApp['_planHistorySave']>) {
+    const theirs = new Set(rewrite ? [] : remove.flatMap(([, saved]) => saved.blobRefs)), made = new Map<ImageData, SerializedImageData>();
+    return {
+      made,
+      get: (image: ImageData) => {
+        const stored = this._storedImages.get(image);
+        return stored && theirs.delete(stored.blobRef) ? stored : undefined;
+      },
+      set: (image: ImageData, stored: SerializedImageData) => made.set(image, stored),
     };
   }
 
@@ -1383,6 +1474,10 @@ export class DrawingApp extends LitElement {
         return;
       }
       this._currentProject = meta;
+      // Opened unasked (at a start, or in place of a deleted one): what shows
+      // meanwhile, a blank page at first, isn't there to be drawn on. Somebody
+      // who doesn't want to wait can choose another.
+      if (!this._switching && !this._replacing) this._shutWhileOpening();
       // One tab edits a project at a time: in another's, it's only shown.
       if (!(await this._lockProject(meta.id))) this._readOnly = true;
       // A tab that had it (and didn't answer in time to hand it over) may
@@ -1433,7 +1528,7 @@ export class DrawingApp extends LitElement {
       // Editable once its own content is in, if still ours (another tab may
       // have asked for it meanwhile).
       this._noCanvas = noCanvas;
-      this._readOnly = noCanvas || !this._ownsProject(current.id);
+      this._readOnly = noCanvas || !this._ownsProject(current.id) || (this._lockHandedOver !== null && this._lockHandedOver === this._projectLock);
     } finally {
       signal?.removeEventListener('abort', cancel);
       this._projectLoads--;
@@ -1445,6 +1540,10 @@ export class DrawingApp extends LitElement {
       if (this._projectLoads === 0 && this._dirty && !this._saveTimer && !this._savePromise) this._scheduleSave();
       this._syncRecorder();
       if (!superseded()) this._blankPage = null;
+      // Taken out of the page meanwhile, or even before this began: then what
+      // it did there was for the project before, and nothing would let go of
+      // this one, nor store what was drawn on it while an earlier load ended.
+      if (this._detached && this._projectLoads === 0) this._storeAndLeave();
     }
     if (superseded()) return;
     // Another document is open, however it was reached (the host API, or the
@@ -1610,6 +1709,8 @@ export class DrawingApp extends LitElement {
   private _keptAsks = new Set<string>();
   /** Saving to hand the project to the tab that asked for it. */
   @state() private _handingOver = false;
+  /** The lock that goes over so: what is still loading under it isn't editable as it comes in. */
+  private _lockHandedOver: DrawingApp['_projectLock'] = null;
   /** The tab editing the project couldn't save, so it kept the project. */
   @state() private _keptElsewhere = false;
   /** "Use here" got no answer from the tab editing the project; taking it is the user's call. */
@@ -1635,7 +1736,7 @@ export class DrawingApp extends LitElement {
   private _noticeButton: { of: string; label: string; press: () => void; stays?: boolean } | null = null;
   /** Saving that work as a new project. */
   @state() private _keeping = false;
-  /** Waiting to load a project another tab is still saving. */
+  /** Waiting for a project that opens unasked, or that another tab is still saving. */
   @state() private _opening = false;
   /**
    * From the click on another project (or a new one) until its load ends: the
@@ -1741,14 +1842,14 @@ export class DrawingApp extends LitElement {
 
   /** Edits in the drawing that storage doesn't have yet. */
   private _hasUnsavedEdits() {
-    return (this._dirty && this._contentVersion !== this._storedContentVersion) || !!this.canvas?.fillPending;
+    return (this._dirty && this._contentVersion !== this._storedContentVersion) || !!this.canvas?.paintPending;
   }
 
   /** What a file has that was downloaded or shared of the open project: leaving that loses nothing then, though storage hasn't got it. */
   private _copied: { project: string; version: number } | null = null;
 
   private get _copyHasAll(): boolean {
-    return this._copied?.project === this._currentProject?.id && this._copied?.version === this._contentVersion && !this.canvas?.fillPending;
+    return this._copied?.project === this._currentProject?.id && this._copied?.version === this._contentVersion && !this.canvas?.paintPending;
   }
 
   /** Those, or text being typed. (Not text put away, which would keep an editor out of the page from letting go of its project.) */
@@ -1842,6 +1943,13 @@ export class DrawingApp extends LitElement {
     this._projectLock = null;
   }
 
+  /** Until `_enterProject` ends. */
+  private _shutWhileOpening() {
+    this.canvas?.cancelGesture();
+    this._readOnly = true;
+    this._opening = true;
+  }
+
   /** Waits for a save of project `id` that another tab still has under way, shown and not editable meanwhile. */
   private async _saveSettled(id: string, signal: AbortSignal) {
     const locks = this._locks;
@@ -1849,8 +1957,7 @@ export class DrawingApp extends LitElement {
     const name = `ketchup-save:${id}`;
     if (await locks.request(name, { ifAvailable: true }, lock => !!lock)) return;
     if (signal.aborted) return;
-    this._readOnly = true;
-    this._opening = true;
+    this._shutWhileOpening();
     // Which is long enough for something else to be done.
     this._resolveUsable();
     // Ended early by opening another project.
@@ -2020,14 +2127,14 @@ export class DrawingApp extends LitElement {
     // dropped image's resize question stays, inert, unless it ends read-only.)
     this._confirmDialog?.dismiss();
     try {
-      const held = this._projectLock;
+      const held = this._lockHandedOver = this._projectLock;
       this._readOnly = true;
       if (this._selectionSettled) await this._selectionSettled;
       this.canvas?.finishWork({ keepCrop: true });
       await this._storeBeforeLeaving();
       if (!held || this._projectLock !== held) return;
       if (this._dirty && this._saveFailed) {
-        this._readOnly = this._noCanvas;
+        this._readOnly = this._noCanvas || this._projectLoads > 0;
         for (const kept of this._handOverAsks) this._keptAsks.add(kept);
         // Only the latest few can still be asking.
         for (const old of this._keptAsks) if (this._keptAsks.size > 32) this._keptAsks.delete(old);
@@ -2039,7 +2146,7 @@ export class DrawingApp extends LitElement {
       // one whose request just hadn't shown up yet asks again).
       if (!(await this._projectWanted(id))) {
         if (this._projectLock === held) {
-          this._readOnly = this._noCanvas;
+          this._readOnly = this._noCanvas || this._projectLoads > 0;
           this._tabs?.postMessage({ type: 'stayed', id, asks: this._handOverAsks });
         }
         return;
@@ -2066,6 +2173,7 @@ export class DrawingApp extends LitElement {
       }
     } finally {
       this._handingOver = false;
+      this._lockHandedOver = null;
       // Another tab asked while the project was being taken back.
       const again = this._handOverAgain;
       const againAsks = this._handOverAgainAsks;
@@ -2563,7 +2671,9 @@ export class DrawingApp extends LitElement {
   }
 
   private async _save(flushing = false) {
-    this._longWork.runWaiting();
+    // (A stroke that is still being laid is stored as one that is drawn is: not yet.)
+    if (flushing) this._longWork.runWaiting();
+    else this._longWork.runSoon();
     if (flushing) this.canvas?.finishPendingFill?.();
     if (this._savePromise) {
       if (flushing) {
@@ -2572,7 +2682,9 @@ export class DrawingApp extends LitElement {
         this._wakeSaveSleep?.();
       }
       if (this._dirty) this._saveRequested = true;
-      return this._savePromise;
+      await this._savePromise;
+      if (flushing && this._isSaveOwed) await this._flushPendingSaveAndWait();
+      return;
     }
     if (!this._currentProject || !this._dirty || this._projectLoads > 0) return;
     const savingId = this._currentProject.id;
@@ -2640,10 +2752,10 @@ export class DrawingApp extends LitElement {
           // if the page goes before the float is committed.
           const float = this.canvas?.getFloatKey() ?? null;
           // One on a mask leaves its layer's pixels as they are; one of pixels
-          // may have the layer's mask go along.
-          const floatMask = float && this.canvas!.previewFloatMask();
+          // may have masks go along, the layer's and its filters'.
+          const floatMasks = float && this.canvas!.previewFloatMasks();
           const floatKey = float?.onMask ? null : float;
-          const layerMasks = this._state.layers.map(layer => (floatMask?.layerId === layer.id ? floatMask.mask : layer.mask));
+          const layerMasks = this._state.layers.map(layer => floatMasks?.get(layer.id) ?? layer.mask);
           // Only the viewport moved since the last save and every layer still has
           // its stored blob: skip the full-canvas readback and hashing.
           const reuseSaved = !float
@@ -2725,6 +2837,7 @@ export class DrawingApp extends LitElement {
           // since (the project reloaded) isn't it.
           const lockAtSnapshot = this._projectLock;
           const historyPlan = this._planHistorySave(projectId, historySnapshot);
+          const stepImages = this._knownStepImages(historyPlan);
           const clearExistingHistory = historyPlan.rewrite;
           // The plan retains a prefix, then appends newly serialized entries.
           // Capture their identities alongside the pixels, before any awaits.
@@ -2883,7 +2996,7 @@ export class DrawingApp extends LitElement {
                 projectId,
                 index: historyPlan.firstIndex + i,
                 entryKey: this._entryKey(entry),
-                entry: await serializeHistoryEntry(entry, trackingBlobs),
+                entry: await serializeHistoryEntry(entry, trackingBlobs, stepImages),
               })),
             );
           } catch (serializeErr) {
@@ -2952,9 +3065,11 @@ export class DrawingApp extends LitElement {
               if (oldThumbRef && oldThumbRef !== newThumbRef) {
                 staleRefs.push(oldThumbRef);
               }
-              // Entries that left the undo stack no longer need their blobs.
+              // Entries that left the undo stack no longer need their blobs,
+              // but for those that a step in their place has taken over.
               if (!clearExistingHistory) {
-                for (const [, saved] of historyPlan.remove) staleRefs.push(...saved.blobRefs);
+                const taken = new Set(serializedEntries.flatMap(historyRecordBlobRefs));
+                for (const [, saved] of historyPlan.remove) staleRefs.push(...saved.blobRefs.filter(ref => !taken.has(ref)));
               }
               // When history is fully rewritten, the old entries' blobs are orphaned.
               if (clearExistingHistory && oldHistoryEntries.length > 0) {
@@ -3042,6 +3157,7 @@ export class DrawingApp extends LitElement {
           // next autosave won't re-append the same history entries.
           if (this._currentProject?.id === projectId && this._trackingGeneration === trackingGeneration) {
             this._recordSavedHistory(projectId, historyPlan, serializedEntries);
+            for (const [image, stored] of stepImages.made) this._storedImages.set(image, stored);
             this._savedLayerBlobs = new Map(layerSnapshots.map((snap, i) => (
               [snap.id, {
                 hash: layerHashes[i],
@@ -3139,7 +3255,13 @@ export class DrawingApp extends LitElement {
     } finally {
       this._flushingSave = false;
       this._savePromise = null;
+      if (this._isSaveOwed && !this._saveTimer) this._scheduleSave();
     }
+  }
+
+  /** A save that was asked for while another was under way, which didn't do it: that was for the project before, or for this one as it was before it was loaded anew. */
+  private get _isSaveOwed(): boolean {
+    return this._saveRequested && this._dirty && !this._saveFailed && !this._saveRetryTimer;
   }
 
   private _isTextEntryTarget(e: KeyboardEvent): boolean {
@@ -3213,6 +3335,13 @@ export class DrawingApp extends LitElement {
 
   private _onColourSettings = (e: StorageEvent) => {
     if (!this.embedded && (e.key === null || e.key === COLOUR_SETTINGS_KEY)) this._colours = loadColourSettings();
+  };
+
+  /** The person's gradients. (Whether this is embedded is known only once it is in a page.) */
+  private _gradients = new GradientShelf(() => this.isConnected && !this.embedded, () => this.requestUpdate());
+
+  private _onGradientsStored = (e: StorageEvent) => {
+    if (e.key === null || e.key === GRADIENTS_KEY) this._gradients.reread();
   };
 
   private _givePaletteStore!: (store: PaletteStore) => void;
@@ -3383,7 +3512,7 @@ export class DrawingApp extends LitElement {
         ? this._transformDocument(t)
         : 'The image changed since this was opened. Close it and open it again.';
     if (command === 'resize-image') {
-      this._resizeImageDialog?.show(info, scale => apply({ type: 'scale', ...scale }));
+      this._resizeImageDialog?.show(info, scale => apply({ type: 'scale', ...scale }), layers);
       return;
     }
     const thumbnail = this._documentThumbnail();
@@ -3442,18 +3571,24 @@ export class DrawingApp extends LitElement {
     this._applyDocumentDimensions(width, height, this._linesAfter(t, beforeWidth, beforeHeight));
     if (this._lastSymmetryMode) this._lastSymmetryMode = turnedMode(this._lastSymmetryMode, t);
     const canvases = new Map(layers.map(({ id }, i) => [id, after[i].canvas]));
-    // Groups and adjustments change by their masks alone.
-    const masked = this._state.layers.filter(layer => !isPixelLayer(layer) && layer.mask);
-    const withNewMask = <L extends Layer | LayerSnapshot>(layer: L): L => (layer.mask ? { ...layer, mask: masks.get(layer.id)! } : layer);
+    const by = t.type === 'scale' ? Math.sqrt((width * height) / (beforeWidth * beforeHeight)) : 1;
+    /** With all of it but its pixels as it is on the new page. */
+    const changed = <L extends Layer | LayerSnapshot>(layer: L): L => {
+      const next = layer.mask ? { ...layer, mask: masks.get(layer.id)! } : layer, was = layer.kind === 'adjustment' ? layer.adjustment : null;
+      const adjustment = was && resizedAdjustment(was, by).adjustment;
+      return adjustment === was ? next : { ...next, adjustment } as L;
+    };
+    // Groups change by their masks alone, adjustments by those and by what is a length on the page.
+    const others = this._state.layers.filter(layer => !isPixelLayer(layer) && changed(layer) !== layer);
     this._state = {
       ...this._state,
-      layers: this._state.layers.map(layer => withNewMask(isPixelLayer(layer) ? { ...layer, canvas: canvases.get(layer.id)! } : layer)),
+      layers: this._state.layers.map(layer => changed(isPixelLayer(layer) ? { ...layer, canvas: canvases.get(layer.id)! } : layer)),
     };
     this.canvas.pushLayerOperation({
       type: 'crop',
-      beforeLayers: [...beforeLayers, ...masked.map(layer => snapshotLayer(layer))],
+      beforeLayers: [...beforeLayers, ...others.map(layer => snapshotLayer(layer))],
       afterLayers: [
-        ...beforeLayers.map((l, i) => withNewMask({ ...l, imageData: after[i].imageData })), ...masked.map(layer => withNewMask(snapshotLayer(layer))),
+        ...beforeLayers.map((l, i) => changed({ ...l, imageData: after[i].imageData })), ...others.map(layer => changed(snapshotLayer(layer))),
       ],
       beforeWidth,
       beforeHeight,
@@ -3509,8 +3644,33 @@ export class DrawingApp extends LitElement {
     void this._onceUpdated(run);
   }
 
+  /**
+   * Whether a key leaves a stroke that is still being laid to itself: it only
+   * looks at the drawing, sets something for the next stroke, is for the
+   * control that has the keyboard, or does nothing by itself.
+   */
+  private _letsStrokeGoOn(e: KeyboardEvent): boolean {
+    const { key } = e, letter = key.toLowerCase(), origin = e.composedPath()[0];
+    if (viewCommandForKey(e) !== undefined) return true;
+    if (e.ctrlKey || e.metaKey) return ['Shift', 'Control', 'Alt', 'Meta', '0', '=', '+', '-'].includes(key);
+    if (key === ' ' || (key.length > 1 && !ACTING_KEYS.has(key)) || this._isTextEntryTarget(e) || (key === 'Enter' && isForFocused(e))) return true;
+    if (key.startsWith('Arrow')) return origin instanceof HTMLInputElement || origin instanceof HTMLSelectElement;
+    if (e.altKey || key.length > 1) return false;
+    const tool = toolForShortcut(letter, e.shiftKey);
+    return ['[', ']', '{', '}', SYMMETRY_SHORTCUT, 'o'].includes(letter) || (tool !== undefined && this.canvas.laysOnWith(tool));
+  }
+
   private _onKeyDown = (e: KeyboardEvent) => {
-    this._longWork.runWaiting();
+    if (this._longWork.isGoingOn) {
+      // What is still being laid of a stroke is what these are for.
+      const takesBack = e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z');
+      if (takesBack && !this._isTextEntryTarget(e)) {
+        e.preventDefault();
+        this.canvas.callOffLaying();
+        return;
+      }
+      if (!this._letsStrokeGoOn(e)) this._longWork.runWaiting();
+    } else this._longWork.runWaiting();
     // Ctrl/Cmd+S saves (standalone, it exports: the drawing saves itself)
     // from anywhere, text fields included, rather than falling through to the
     // browser's "Save page as" (which it never does, even while the key is
@@ -3578,6 +3738,16 @@ export class DrawingApp extends LitElement {
       e.preventDefault();
       return;
     }
+    // What a tool has left open is kept, or called off: mid-press no more than that press, for however long the key is held.
+    if ((e.key === 'Escape' || (e.key === 'Enter' && !presses)) && this.canvas?.hasOpenWork) {
+      e.preventDefault();
+      if (e.repeat) return;
+      if (e.key === 'Enter') {
+        if (this._state.activeTool === 'gradient') this._keptByEnter = e.timeStamp;
+        this.canvas.acceptOpenWork();
+      } else this.canvas.cancelOpenWork();
+      return;
+    }
     // Transform mode shortcuts
     if (e.key === 'Escape' && this.canvas?.isTransformActive()) {
       e.preventDefault();
@@ -3625,6 +3795,9 @@ export class DrawingApp extends LitElement {
     } else if (e.key === 'Enter' && this._state.activeTool === 'crop' && this.canvas?.hasCropRect) {
       e.preventDefault();
       this.canvas.commitCrop();
+    } else if (e.key === 'Enter' && this._state.activeTool === 'gradient' && !presses && !ctrl && !e.altKey && !e.shiftKey && !usesKeys) {
+      e.preventDefault();
+      if (!e.repeat && e.timeStamp - this._keptByEnter > 1000) this._whenSettled(() => this.canvas.layGradient(), { onLayer: true });
     } else if (e.key === 'Escape') {
       // Used here, it isn't also a host dialog's close request.
       if (this._state.activeTool === 'crop' && this.canvas?.hasCropRect) {
@@ -3659,24 +3832,22 @@ export class DrawingApp extends LitElement {
       this.canvas?.zoomOut();
     } else if (!ctrl && !e.altKey && (key === '[' || key === ']')) {
       e.preventDefault();
-      if (this._state.activeTool === 'stamp') {
-        const current = this._state.stampSize;
-        const next = key === ']'
-          ? Math.max(current + 1, Math.round(current * 1.1))
-          : Math.min(current - 1, Math.round(current / 1.1));
-        this._updateStampSize(next);
-        return;
-      }
-      const current = this._state.brush.size;
-      if (key === ']') {
-        const newSize = Math.min(MAX_BRUSH_SIZE, Math.max(current + 1, Math.round(current * 1.1)));
-        this._updateBrush({ size: newSize });
-      } else {
-        const newSize = Math.max(MIN_BRUSH_SIZE, Math.min(current - 1, Math.round(current / 1.1)));
-        this._updateBrush({ size: newSize });
-      }
+      const { activeTool } = this._state, current = toolSize(this._state);
+      // (Without one it would be the brush's that changed, unseen.)
+      if (!hasSize(activeTool)) return;
+      const size = key === ']' ? Math.max(current + 1, Math.round(current * 1.1)) : Math.min(current - 1, Math.round(current / 1.1));
+      if (activeTool === 'stamp') this._updateStampSize(size);
+      else if (activeTool === 'smudge') this._updateSmudge({ size });
+      else if (activeTool === 'liquify') this._updateLiquify({ size });
+      else this._updateBrush({ size: Math.max(MIN_BRUSH_SIZE, Math.min(MAX_BRUSH_SIZE, size)) });
     } else if (!ctrl && !e.altKey && (e.key === '{' || e.key === '}')) {
       e.preventDefault();
+      if (this._state.activeTool === 'smudge') {
+        this._updateSmudge({ softness: Math.round(this._state.smudge.softness / 10 + (e.key === '}' ? -1 : 1)) * 10 });
+        return;
+      }
+      // (All others have none, and it would change the brush unseen.)
+      if (this._state.activeTool !== 'pencil' && this._state.activeTool !== 'eraser') return;
       const current = this._state.brush.hardness;
       if (e.key === '}') {
         this._updateBrush({ hardness: Math.round(Math.min(1, current + 0.1) * 10) / 10 });
@@ -3707,18 +3878,29 @@ export class DrawingApp extends LitElement {
       if (this._state.childMode || e.repeat || this.canvas?.isGestureActive?.()) return;
       e.preventDefault();
       this._imageCommand(imageCommandForKey(e)!);
-    } else if (!ctrl && !e.altKey && !e.shiftKey && key.length === 1) {
-      const shape = selectionShapeForShortcut(key);
-      const tool = shape ? 'select' : toolForShortcut(key);
-      // Child Mode has no select tool: with nothing selected, or shown to be, there is nothing it could do.
-      if (!tool || (tool === 'select' && this._state.childMode)) return;
+    } else if (!ctrl && !e.altKey && key.length === 1) {
+      const shape = e.shiftKey ? undefined : selectionShapeForShortcut(key);
+      const tool = shape ? 'select' : toolForShortcut(key, e.shiftKey);
+      // Child Mode has no select tool: with nothing selected, or shown to be, there is nothing it could do. Nor has it those that work on what is there, or lay a gradient.
+      if (!tool || ((tool === 'select' || NEVER_IN_CHILD_MODE.has(tool)) && this._state.childMode)) return;
       if (shape || tool !== this._state.activeTool) e.preventDefault();
       if (tool !== this._state.activeTool) this._setTool(tool, shape);
       else if (shape) this._setSelectOptions({ shape });
     }
   };
 
+  /** When Enter kept a gradient last: pressed twice it is not to lay another. */
+  private _keptByEnter = -Infinity;
+
   private _setTool(tool: ToolType, shape?: SelectionShape) {
+    if (this.canvas?.laysOnWith?.(tool)) {
+      this.canvas.shadeSelection(false);
+      this._state = { ...this._state, activeTool: tool };
+      this._markDirty('setting');
+      // The canvas goes by it as that stroke ends, which may be in this very turn.
+      this._provider.setValue(this._buildContextValue());
+      return;
+    }
     const use = () => {
       this._useTool(tool);
       if (shape) this._setSelectOptions({ shape });
@@ -3733,7 +3915,8 @@ export class DrawingApp extends LitElement {
       this.canvas?.shadeSelection?.(false);
       // The select tool is where a float is worked on (its numeric panel),
       // and the hand tool pans around it, so both keep an active float.
-      if (!(keepsFloat(tool) && this.canvas?.isTransformActive())) this.canvas?.finishWork();
+      // So does what a tool leaves open, for both of these but the select tool.
+      if (!(keepsFloat(tool) && this.canvas?.isTransformActive())) this.canvas?.finishWork({ keepOpen: this.canvas.keepsOpen?.(tool) });
     }
     // Asked for again, the select tool is wanted for something else than "Move outline".
     else this.canvas?.finishMoving?.();
@@ -3764,6 +3947,11 @@ export class DrawingApp extends LitElement {
     if (!this._selectionEditable) return;
     // Child Mode shows no selection, so nothing there changes it.
     if (this._state.childMode && ['all', 'layer-pixels', 'deselect', 'reselect', 'invert', 'fill'].includes(command)) return;
+    const { onLayer, says = TRANSFORMING } = SELECTION_COMMANDS[command];
+    void this._soon(says, () => this._doSelectionCommand(command, onLayer), command === 'paste' ? 0 : this.canvas.pixelsFor?.(command) ?? 0);
+  }
+
+  private _doSelectionCommand(command: SelectionCommand, onLayer?: true) {
     // What a change of the edge has done to it shows until something else is
     // done, but for having it the other way round. (On from now, not from
     // when that is done: the panel may be closed by then.)
@@ -3783,7 +3971,7 @@ export class DrawingApp extends LitElement {
       this._state = { ...this._state, activeTool: 'select' };
       this._markDirty('setting');
     }
-    this._whenSettled(() => this._runSelectionCommand(command), { onLayer: SELECTION_COMMANDS[command].onLayer });
+    this._whenSettled(() => this._runSelectionCommand(command), { onLayer });
   }
 
   private _runSelectionCommand(command: Exclude<SelectionCommand, 'paste'>) {
@@ -3918,6 +4106,7 @@ export class DrawingApp extends LitElement {
       stampImage: null,
       activeStampId: null,
       selectMode: this._state.selectMode,
+      gradientStop: 0,
       layers: [layer],
       activeLayerId: layer.id,
       ...NO_MASK_EDITED,
@@ -4071,7 +4260,7 @@ export class DrawingApp extends LitElement {
   private async _readStored(projectId: string, record: ProjectStateRecord, options: LayersOptions) {
     const { canvasWidth, canvasHeight } = record, { strict = false, signal } = options;
     const blobs = this._backend!.blobs;
-    const { layers, missing, maskLost } = await deserializeLayers(record.layers, canvasWidth, canvasHeight, blobs, options);
+    const { layers, missing, lostFilters, maskLost } = await deserializeLayers(record.layers, canvasWidth, canvasHeight, blobs, options);
     try {
       if (layers.length === 0) throw new MalformedRecordError('None of the stored layers can be used');
       // There is always a layer to paint on.
@@ -4133,7 +4322,7 @@ export class DrawingApp extends LitElement {
           console.error('Opening the project without its selection:', err);
         }
       }
-      return { layers, missing, maskLost, allHistoryRecords, loaded, loadedIndex, selection };
+      return { layers, missing, lostFilters, maskLost, allHistoryRecords, loaded, loadedIndex, selection };
     } catch (err) {
       this._freeLayers(layers);
       throw err;
@@ -4144,7 +4333,7 @@ export class DrawingApp extends LitElement {
   private async _showStored(
     projectId: string,
     record: ProjectStateRecord,
-    { layers, missing, maskLost, allHistoryRecords, loaded, loadedIndex, selection }: Awaited<ReturnType<DrawingApp['_readStored']>>,
+    { layers, missing, lostFilters, maskLost, allHistoryRecords, loaded, loadedIndex, selection }: Awaited<ReturnType<DrawingApp['_readStored']>>,
     signal?: AbortSignal,
   ) {
     const history = loaded.map(l => l.entry), historyRecords = loaded.map(l => l.record);
@@ -4168,6 +4357,7 @@ export class DrawingApp extends LitElement {
       stampImage: null,
       activeStampId: null,
       selectMode: this._state.selectMode,
+      gradientStop: 0,
       layers,
       activeLayerId: validActiveId,
       ...NO_MASK_EDITED,
@@ -4201,6 +4391,7 @@ export class DrawingApp extends LitElement {
     if (missing || maskLost) {
       this._notice = [
         missing && 'Some groups or adjustments of this drawing couldn\u2019t be read and are missing.',
+        lostFilters.length > 0 && `${listed(lostFilters.map(quoted))}, which ${lostFilters.length > 1 ? 'were' : 'was'} for them, ${lostFilters.length > 1 ? 'are' : 'is'} gone too.`,
         maskLost && 'Part of a layer\u2019s mask couldn\u2019t be read.',
       ].filter(Boolean).join(' ');
     }
@@ -4289,11 +4480,14 @@ export class DrawingApp extends LitElement {
   }
 
   /**
-   * Commits a pasted or dropped image's float before the layer list changes
-   * around it. Cancelling it removes its layer and that layer's history, and
-   * the indices of other reorders and deletions would then be off by one.
+   * Has what is held put on its layer before the layer list changes around it,
+   * or it would go on one that is replaced by then, and commits a pasted or
+   * dropped image's float. Cancelling that removes its layer and that layer's
+   * history, and the indices of other reorders and deletions would then be off
+   * by one.
    */
-  private _acceptPastedImage() {
+  private _settleForStack() {
+    this.canvas?.finishStroke();
     if (this.canvas?.hasExternalFloat) this.canvas.commitTransform();
   }
 
@@ -4430,6 +4624,12 @@ export class DrawingApp extends LitElement {
     return box ? box.offsetTop + box.offsetHeight : 0;
   };
 
+  /** How much of the canvas the phone's sheet with them takes, from below, beside the toolbar, which it lies over as well. */
+  @state() private _sheetCovers = 0;
+  private _onEditorResized = () => {
+    this._sheetCovers = Math.max(0, (this._adjustmentEditor?.offsetHeight ?? 0) - (this._toolbar?.offsetHeight ?? 0));
+  };
+
   /** A crop is being set up on the canvas. */
   @state() private _cropping = false;
 
@@ -4461,20 +4661,30 @@ export class DrawingApp extends LitElement {
 
   /**
    * The step under way of a slider that is held: while it is, every change is
-   * seen but none recorded, and the canvas keeps the step it will be. One of
-   * another slider, with another finger, is recorded first.
+   * seen but none recorded, and the canvas keeps the step it will be.
    */
   private _heldStep<T extends 'opacity' | 'props'>(type: T, layerId: string) {
     const open = this.canvas?.openStep;
-    if (open?.type === type && open.layerId === layerId) return open as Extract<HistoryEntry, { type: T }>;
-    if (open) this.canvas.recordOpenStep();
-    return null;
+    return open?.type === type && open.layerId === layerId ? open as Extract<HistoryEntry, { type: T }> : null;
+  }
+
+  /** Sets one thing of a layer, as a step of its own. */
+  private _setOfLayer(id: string, to: Partial<Layer>, entry: HistoryEntry) {
+    // What a tool or slider still holds goes on the layers there are now, and these are copies of them.
+    this.canvas?.recordOpenStep();
+    this._state = { ...this._state, layers: this._state.layers.map(l => (l.id === id ? { ...l, ...to } as Layer : l)) };
+    this.canvas?.pushLayerOperation(entry);
+    this._markDirty();
   }
 
   private _setOpacity(id: string, opacity: number, done: boolean) {
     const layer = this._state.layers.find(l => l.id === id);
     if (!layer || !this._imageEditable) return;
-    const before = this._heldStep('opacity', id)?.before ?? layer.opacity, after = Math.max(0, Math.min(1, Number.isFinite(opacity) ? opacity : 1));
+    const held = this._heldStep('opacity', id), before = held?.before ?? layer.opacity, after = Math.max(0, Math.min(1, Number.isFinite(opacity) ? opacity : 1));
+    if (!held) {
+      if (after === before) return;
+      this.canvas?.recordOpenStep();
+    }
     if (after !== layer.opacity) {
       this._state = { ...this._state, layers: this._state.layers.map(l => (l === layer ? { ...layer, opacity: after } : l)) };
       this._markDirty();
@@ -4486,8 +4696,13 @@ export class DrawingApp extends LitElement {
   private _setAdjustment(id: string, settings: Adjustment['settings'], done: boolean) {
     const layer = this._state.layers.find(l => l.id === id);
     if (layer?.kind !== 'adjustment' || !this._imageEditable || this._state.childMode) return;
-    const before = this._heldStep('props', id)?.before.adjustment ?? layer.adjustment;
-    const set = { ...before, settings }, after = sameAdjustment(before, set) ? before : set;
+    const held = this._heldStep('props', id), before = held?.before.adjustment ?? layer.adjustment;
+    // One that says the same stays the very one, or as it is let go of everything would be made again.
+    const set = { ...before, settings }, after = [before, layer.adjustment].find(one => sameAdjustment(one, set)) ?? set;
+    if (!held) {
+      if (after === before) return;
+      this.canvas?.recordOpenStep();
+    }
     if (after !== layer.adjustment) {
       this._state = { ...this._state, layers: this._state.layers.map(l => (l === layer ? { ...layer, adjustment: after } : l)) };
       this._markDirty();
@@ -4556,7 +4771,7 @@ export class DrawingApp extends LitElement {
         this._maskCommand(command, ids[0]);
         return;
       case 'delete': {
-        this._acceptPastedImage();
+        this._settleForStack();
         const { layers, activeLayerId } = this._state;
         // Work on a layer that stays goes on, but not on a group, of whose layers one may go.
         if (this.canvas?.transformsGroup || ids.some(id => id === activeLayerId || descendants(layers, id).some(layer => layer.id === activeLayerId))) this.canvas?.finishWork();
@@ -4572,7 +4787,8 @@ export class DrawingApp extends LitElement {
         case 'delete': return deleteLayers(layers, activeLayerId, ids);
         case 'group': return groupLayers(layers, activeLayerId, ids);
         case 'ungroup': return ungroupLayers(layers, activeLayerId, ids);
-        case 'clip': return toggleClipping(layers, activeLayerId, ids);
+        case 'clip': return this._toggleClipping(layers, activeLayerId, ids);
+        case 'apply-filter': return applyFilter(layers, activeLayerId, ids[0], size);
         case 'merge': return mergeLayers(layers, activeLayerId, ids, size);
         case 'merge-visible': return mergeVisible(layers, activeLayerId, size);
         case 'flatten': return flattenLayers(layers, activeLayerId, size);
@@ -4582,8 +4798,30 @@ export class DrawingApp extends LitElement {
   }
 
   private _announce(command: LayerCommand, before: readonly Layer[], ids: readonly string[]) {
-    const done = layerCommandDone(command, before, ids, this._state.layers, this._state.activeLayerId);
-    if (done) this.canvas?.announce?.(done);
+    const { layers, activeLayerId } = this._state, done = layerCommandDone(command, before, ids, layers, activeLayerId);
+    if (!done) return;
+    // A filter on a group that is no more leaves what was in that in view, looking otherwise.
+    if (command === 'ungroup' && filtersLost(before, ids, layers).some(({ id, opacity }) => opacity > 0 && isShown(before, id))) {
+      // (Another layer is active, which would take the message off.)
+      this._provider.setValue(this._buildContextValue());
+      this.canvas?.say?.(done);
+    } else {
+      this.canvas?.announce?.(done);
+    }
+  }
+
+  /** The step by which a filter came to work on all below it: until something else is moved, it goes back by that to where it was. */
+  private _loosened: { id: string; step: StackEntry } | null = null;
+
+  /** Clips layers, or releases them; for a filter that is to work on one layer, or on all below. */
+  private _toggleClipping(layers: readonly Layer[], activeId: string, ids: readonly string[]): StackChange | null {
+    const [id] = ids, loosened = ids.length === 1 && this._loosened?.id === id ? this._loosened : null;
+    const layer = layers.find(l => l.id === id), back = loosened && !layer?.clipped ? putBack(layers, activeId, loosened.step) : null;
+    if (back) return back;
+    const change = toggleClipping(layers, activeId, ids);
+    // (Where it only stays where it was, clipping it again brings it back.)
+    if (layer?.clipped && isFilter(layer)) this._loosened = ids.length === 1 && change?.entry.type === 'stack' ? { id, step: change.entry } : null;
+    return change;
   }
 
   /** Copies layers, or of a single one with pixels only what is selected, if anything is. */
@@ -4597,7 +4835,7 @@ export class DrawingApp extends LitElement {
   }
 
   private _buildContextValue(): DrawingContextValue {
-    return this._longWork.comesFirst(this._contextValue(), LOOKS);
+    return this._longWork.comesFirst(this._contextValue(), LOOKS, FOR_WHAT_IS_NEXT);
   }
 
   private _contextValue(): DrawingContextValue {
@@ -4622,7 +4860,7 @@ export class DrawingApp extends LitElement {
       paletteFrom: picture => this._paletteFrom(picture),
       importPalettes: file => this._importPalettes(file),
       exportPalette: (palette, format) => this._exportPalette(palette, format),
-      pickFromDrawing: (of: ColourUse) => this.canvas?.pickColour(of),
+      pickFromDrawing: (of: ColourUse, ended?: PickEnded) => this.canvas?.pickColour(of, ended),
       setUseFill: (useFill: boolean) => {
         this._state = { ...this._state, useFill };
         this._markDirty('setting');
@@ -4634,6 +4872,13 @@ export class DrawingApp extends LitElement {
       setStampSize: (size: number) => {
         this._updateStampSize(size);
       },
+      setSmudge: (change: Partial<SmudgeSettings>) => this._updateSmudge(change),
+      setLiquify: (change: Partial<LiquifySettings>) => this._updateLiquify(change),
+      setGradient: (change: Partial<GradientSettings>, stop?: number) => this._updateGradient(change, stop),
+      holdGradient: (isHeld: boolean) => { this._gradientHeld = isHeld && this._state.activeTool === 'gradient'; },
+      gradients: this._gradients.list,
+      saveGradient: (stops: readonly GradientStop[], was?: GradientPreset) => this._gradients.save(stops, was),
+      removeGradient: (id: string) => this._gradients.remove(id),
       setFillTolerance: (tolerance: number) => {
         this._state = { ...this._state, fillTolerance: normalizeFillTolerance(tolerance, this._state.fillTolerance) };
         this._markDirty('setting');
@@ -4667,7 +4912,7 @@ export class DrawingApp extends LitElement {
       selectionCommand: (command: SelectionCommand) => this._selectionCommand(command),
       endShading: () => this.canvas?.shadeSelection?.(false),
       selectLayerPixels: (layerId: string, how: SelectMode) => {
-        if (this._selectionEditable) this._whenSettled(() => this.canvas.selectLayerPixels(layerId, how));
+        if (this._selectionEditable) this._soonDone(TRANSFORMING, () => this._whenSettled(() => this.canvas.selectLayerPixels(layerId, how)));
       },
       imageEditable: this._imageEditable,
       saveCanvas: () => this._requestSave(),
@@ -4680,7 +4925,7 @@ export class DrawingApp extends LitElement {
       moveLayers: (ids: readonly string[], place: Place) => {
         // A row may still be dragged when the project can't be changed any more.
         if (!this._imageEditable || this._state.childMode) return false;
-        this._acceptPastedImage();
+        this._settleForStack();
         // What goes along with a group was settled as its transform began.
         if (this.canvas?.transformsGroup) this.canvas.finishWork();
         return this._changeStack(({ layers, activeLayerId }) => moveLayers(layers, activeLayerId, ids, place));
@@ -4699,7 +4944,7 @@ export class DrawingApp extends LitElement {
         if (id !== this._state.activeLayerId) this._soonDone(TRANSFORMING, () => this._editMask(id, false));
       },
       editMask: (id: string, onMask: boolean) => this._soonDone(TRANSFORMING, () => this._editMask(id, onMask)),
-      addAdjustment: (type: string, byKey?: boolean) => this._addAdjustment(type, byKey),
+      addAdjustment: (type: string, byKey?: boolean) => this._soonDone(TRANSFORMING, () => this._addAdjustment(type, byKey)),
       setAdjustment: (id: string, settings: Adjustment['settings'], done: boolean) => this._setAdjustment(id, settings, done),
       adjusting: this._adjusted,
       editAdjustment: (id: string | null, byKey?: boolean) => this._editAdjustment(id, byKey),
@@ -4707,48 +4952,25 @@ export class DrawingApp extends LitElement {
       histogramBelow: (id: string) => this.canvas?.histogramBelow(id) ?? null,
       setMaskColor: (maskColor: string) => { this._state = { ...this._state, maskColor }; },
       selectMask: (layerId: string, how: SelectMode) => {
-        if (this._selectionEditable) this._whenSettled(() => this.canvas.selectMask(layerId, how));
+        if (this._selectionEditable) this._soonDone(TRANSFORMING, () => this._whenSettled(() => this.canvas.selectMask(layerId, how)));
       },
       setLayerVisibility: (id: string, visible: boolean) => {
         const layer = this._state.layers.find(l => l.id === id);
-        if (!layer || layer.visible === visible) return;
-        const before = layer.visible;
-        const newLayers = this._state.layers.map(l => l.id === id ? { ...l, visible } : l);
-        this._state = { ...this._state, layers: newLayers };
-        this.canvas?.pushLayerOperation({ type: 'visibility', layerId: id, before, after: visible });
-        this._markDirty();
+        if (layer && layer.visible !== visible) this._setOfLayer(id, { visible }, { type: 'visibility', layerId: id, before: layer.visible, after: visible });
       },
       setLayerOpacity: (id: string, opacity: number, done: boolean) => this._setOpacity(id, opacity, done),
       renameLayer: (id: string, name: string) => {
         const layer = this._state.layers.find(l => l.id === id);
-        if (!layer || layer.name === name) return;
-        const before = layer.name;
-        const newLayers = this._state.layers.map(l => l.id === id ? { ...l, name } : l);
-        this._state = { ...this._state, layers: newLayers };
-        this.canvas?.pushLayerOperation({ type: 'rename', layerId: id, before, after: name });
-        this._markDirty();
+        if (layer && layer.name !== name) this._setOfLayer(id, { name }, { type: 'rename', layerId: id, before: layer.name, after: name });
       },
       setLayerBlendMode: (id: string, mode: GroupBlendMode) => {
         const layer = this._state.layers.find(l => l.id === id);
         if (!layer || layer.blendMode === mode || (mode === 'pass-through' && layer.kind !== 'group')) return;
-        const before = layer.blendMode;
-        const newLayers = this._state.layers.map(l =>
-          l.id === id ? { ...l, blendMode: mode } as Layer : l
-        );
-        this._state = { ...this._state, layers: newLayers };
-        this.canvas?.pushLayerOperation({ type: 'blend-mode', layerId: id, before, after: mode });
-        this._markDirty();
+        this._setOfLayer(id, { blendMode: mode } as Partial<Layer>, { type: 'blend-mode', layerId: id, before: layer.blendMode, after: mode });
       },
       setLayerAlphaLocked: (id: string, locked: boolean) => {
-        const layer = this._pixelLayer(id);
-        if (!layer || (layer.alphaLocked === true) === locked) return;
-        const before = layer.alphaLocked === true;
-        const newLayers = this._state.layers.map(l =>
-          l.id === id ? { ...l, alphaLocked: locked } : l
-        );
-        this._state = { ...this._state, layers: newLayers };
-        this.canvas?.pushLayerOperation({ type: 'alpha-lock', layerId: id, before, after: locked });
-        this._markDirty();
+        const layer = this._pixelLayer(id), before = layer?.alphaLocked === true;
+        if (layer && before !== locked) this._setOfLayer(id, { alphaLocked: locked }, { type: 'alpha-lock', layerId: id, before, after: locked });
       },
       toggleLayersPanel: () => {
         this._state = { ...this._state, layersPanelOpen: !this._state.layersPanelOpen };
@@ -5010,6 +5232,7 @@ export class DrawingApp extends LitElement {
       selectionBusy: this._selectionBusy,
       canReselect: !this._selection && lastSelection?.width === this._state.documentWidth && lastSelection.height === this._state.documentHeight,
       transformActive: this.canvas?.isTransformActive() ?? false,
+      cropping: this._cropping,
       getTransformValues: () => this.canvas?.getTransformValues() ?? null,
       setTransformValue: (key: string, value: number | boolean) => this.canvas?.setTransformValue(key, value),
       setChildMode: (on: boolean) => {
@@ -5083,9 +5306,11 @@ export class DrawingApp extends LitElement {
     this._syncTipImage();
     // In Child Mode the select tool is only there for a float (Ctrl/Cmd+T or a
     // paste), and nobody could tell why the canvas did nothing after that.
-    if (this._state.childMode && this._state.activeTool === 'select' && this.canvas && !this.canvas.isTransformActive()) {
+    // Others it hasn't at all, whatever a file says.
+    if (this._state.childMode && ((this._state.activeTool === 'select' && this.canvas && !this.canvas.isTransformActive()) || NEVER_IN_CHILD_MODE.has(this._state.activeTool))) {
       this._state = { ...this._state, activeTool: 'pencil' };
     }
+    if (this._state.activeTool !== 'gradient') this._gradientHeld = false;
     if (this._erasesNothing) this._state = { ...this._state, activeTool: 'pencil' };
     this._structured ||= this._state.layers.some(layer => layer.kind || layer.parent !== undefined || layer.clipped || layer.mask);
     // On a phone it doesn't come back by itself with the next one.
@@ -5477,7 +5702,8 @@ export class DrawingApp extends LitElement {
     const id = this._currentProject?.id;
     const isOurs = this._projectLoads === 0 && !this._stranded && id !== undefined && this._canSaveProject(id);
     if (this._recorder && (!isOurs || this._recorder.projectId !== id)) this._endRecorder();
-    if (!isOurs) return;
+    // (Out of the page there is nothing to come, and nobody to end one.)
+    if (!isOurs || (this._detached && !this._recorder)) return;
     this._recorder ??= this._beginRecorder(id);
     if (!this._recorder) return;
     this._recorder.records = this._recordsNew;
@@ -5558,6 +5784,7 @@ export class DrawingApp extends LitElement {
     get openProject() { return app._currentProject?.id ?? null; },
     get recorder() { return app._recorder; },
     isBusy: () => !!app.canvas?.isHeld || !!app._timeLapseDialog?.open,
+    lost: (taken: Taken) => app._sayTaken(taken, null),
   }))(this));
 
   /** The copy that a drawing is kept as while that is done, and what recordings gave for it: at last that of the drawing itself. */
@@ -5570,7 +5797,7 @@ export class DrawingApp extends LitElement {
   };
 
   /** Says what recordings gave to make room, if they did, until it is dismissed: there is less to watch now. */
-  private _sayTaken(taken: Taken, purpose: string, own?: string) {
+  private _sayTaken(taken: Taken, purpose: string | null, own?: string) {
     const said = taken.say(purpose, own);
     if (said) this._notice = said;
   }
@@ -5631,6 +5858,10 @@ export class DrawingApp extends LitElement {
     if (!dialog || !project || dialog.open) return;
     const isLive = isOpen && this._hasContent;
     if (!isLive && this._storageClosed) return;
+    this._soonDone(TRANSFORMING, () => this._showSaveCopy(dialog, project, isLive));
+  }
+
+  private _showSaveCopy(dialog: SaveFileDialog, project: StorageProjectMeta, isLive: boolean) {
     if (isLive) this._finishForFile();
     this._noteWait(dialog);
     dialog.show({
@@ -5671,11 +5902,14 @@ export class DrawingApp extends LitElement {
     if (!this._saveError && this._ownsProject(id)) await this._flushPendingSaveAndWait();
   }
 
-  /** Offers all projects and the brush library in one file: each project as it was stored last, once the open one is stored. */
+  /** Offers all projects and what else is the person's own in one file: each project as it was stored last, once the open one is stored. */
   private _backUpAll() {
-    const dialog = this._saveFileDialog, open = this._currentProject, isLive = this._hasContent;
-    if (!dialog || !this._backend || dialog.open) return;
-    const { _backend: backend, _library: library } = this;
+    const dialog = this._saveFileDialog;
+    if (dialog && this._backend && !dialog.open) this._soonDone(TRANSFORMING, () => this._showBackUp(dialog, this._backend!));
+  }
+
+  private _showBackUp(dialog: SaveFileDialog, backend: StorageBackend) {
+    const { _currentProject: open, _hasContent: isLive, _library: library } = this;
     if (isLive) this._finishForFile();
     this._noteWait(dialog);
     dialog.show({
@@ -5687,7 +5921,7 @@ export class DrawingApp extends LitElement {
         let lacksStamps: boolean | undefined;
         const choice = { timeLapse, keepsSwitch: true };
         const backup = await makeBackup({
-          projects: await backend.projects.list(), library, palettes: this._palettes,
+          projects: await backend.projects.list(), library, palettes: this._palettes, gradients: this._gradients,
           read: async ({ id }) => {
             if (!isLive || id !== open?.id || id !== this._currentProject?.id || !this._hasUnsavedWork()) {
               return this._holdingSaveLock(id, () => storedContents(backend, id, null, choice));
@@ -6037,9 +6271,10 @@ export class DrawingApp extends LitElement {
     const choice = await dialog.choose({
       backup, free, here: new Map(projects.map(({ id, updatedAt }) => [id, updatedAt])), lacksBrushes: library?.lacksAnyOf(backup.brushes) ?? false,
       lacksPalettes: missingPalettes(backup.palettes, this._palettes.list!).length > 0,
+      lacksGradients: missingGradients(backup.gradients, this._gradients.list).length > 0,
     });
     if (!choice) return;
-    const result = await this._trackBrushOp(restoreBackup(backup, choice, { backend: backend!, library, palettes: this._palettes }, {
+    const result = await this._trackBrushOp(restoreBackup(backup, choice, { backend: backend!, library, palettes: this._palettes, gradients: this._gradients }, {
       signal, onStep: (step, share) => dialog.progress(step, share), makeRoom: this._askForRoom(dialog),
     }));
     if (result.projects.length) {
@@ -6048,7 +6283,7 @@ export class DrawingApp extends LitElement {
       // With what they brought all recordings may take too much.
       this._keeper.lookAnew();
     }
-    const isNothing = result.isCancelled && !result.projects.length && !result.brushes && !result.palettes;
+    const isNothing = result.isCancelled && !result.projects.length && !result.brushes && !result.palettes && !result.gradients;
     if (isNothing) dialog.dismiss();
     // Closed in the middle (storage is, for one), it can't say what there is now.
     else if (!dialog.restored(result, id => this._buildContextValue().switchProject(id))) this._notice = `${summaryOf(result)}.`;
@@ -6221,7 +6456,7 @@ export class DrawingApp extends LitElement {
     const { file, mark } = await this._exportInTurn(async () => {
       const part = await loading;
       // (What was begun meanwhile.)
-      this.canvas.finishWork({ keepCrop: true });
+      this.canvas.finishWork({ keepCrop: true, keepOpen: true });
       let mark!: DocumentMark;
       const file = await this._writePsd(part, () => {
         mark = this._markDocument();
@@ -6301,8 +6536,9 @@ export class DrawingApp extends LitElement {
     return this._inTurn(async () => {
       // Not the empty page that stands in for it.
       if (this._noCanvas) throw new RangeError("There isn't enough memory to open the document");
-      // A crop being set up isn't work to commit; it stays for the user.
-      this.canvas.finishWork({ keepCrop: true });
+      // A crop being set up isn't work to commit; it stays for the user, as
+      // does what a tool has left open, which is on its layer as it is.
+      this.canvas.finishWork({ keepCrop: true, keepOpen: true });
       return run();
     });
   }
@@ -6340,7 +6576,7 @@ export class DrawingApp extends LitElement {
 
   /** True when the document differs from the one opened or last saved (see `markSaved`). */
   get modified(): boolean {
-    this._longWork.runWaiting();
+    this._longWork.runSoon();
     return this._isModified;
   }
 
@@ -6348,10 +6584,10 @@ export class DrawingApp extends LitElement {
     if (!this.canvas) return false;
     // What is on the canvas isn't the document meanwhile.
     if (this._kept) return this._kept.modified;
-    if (this.canvas.fillPending) return true;
+    if (this.canvas.paintPending) return true;
     if (this.canvas.isTransformActive() || this.canvas.hasUnplacedText()) return true;
     const top = this._historyTop();
-    if (top !== this._savedDocument.top) return true;
+    if (!isSameStep(top, this._savedDocument.top)) return true;
     return top === null && this.canvas.getHistoryTrimmedCount() !== this._savedDocument.trimmed;
   }
 
@@ -6383,8 +6619,9 @@ export class DrawingApp extends LitElement {
     canvas.resetView();
   }
 
-  /** The last step that changed the drawing: selecting something doesn't modify a document. */
+  /** The last step that changed the drawing: selecting something doesn't modify a document. One that is held is on it already, and will be that very one. */
   private _historyTop(): HistoryEntry | null {
+    if (this.canvas?.openStep) return this.canvas.openStep;
     const history = this.canvas?.getHistory() ?? [];
     for (let i = this.canvas?.getHistoryIndex() ?? -1; i >= 0; i--) {
       if (history[i] && history[i].type !== 'selection') return history[i];
@@ -6459,7 +6696,7 @@ export class DrawingApp extends LitElement {
       return;
     }
     // Commit a floating selection so the host exports what the reader sees.
-    this.canvas?.finishWork({ keepCrop: true });
+    this.canvas?.finishWork({ keepCrop: true, keepOpen: true });
     this.dispatchEvent(new CustomEvent('save-request', { bubbles: true, composed: true }));
   }
 
@@ -6860,7 +7097,7 @@ export class DrawingApp extends LitElement {
     this._layoutWidth = width;
     // Child mode keeps the compact layout at any width: a phone turned on its
     // side would otherwise show a child the whole app (projects, delete).
-    const useMobileLayout = this._state.childMode || shouldUseMobileLayout(width, this._isMobile);
+    const useMobileLayout = this._state.childMode || shouldUseMobileLayout(width, this._isMobile, isPhone());
     if (useMobileLayout === this._isMobile) return;
 
     this._isMobile = useMobileLayout;
@@ -6934,8 +7171,10 @@ export class DrawingApp extends LitElement {
     window.addEventListener('storage', this._onGestureSettings);
     window.addEventListener('storage', this._onColourSettings);
     window.addEventListener('storage', this._onPalettesStored);
+    window.addEventListener('storage', this._onGradientsStored);
     window.addEventListener('storage', this._onKeepingNoted);
     void this._palettes.reread();
+    this._gradients.reread();
     // (Where nothing can be stored they are what they were as it was moved in the page.)
     if (!this.embedded) {
       const colours = loadColourSettings(), gestures = loadGestures();
@@ -7049,6 +7288,8 @@ export class DrawingApp extends LitElement {
   }
 
   private async _bootstrapProjects() {
+    // (What this ends in is an opening.)
+    this._shutWhileOpening();
     this._projectList = await this._backend!.projects.list();
     // A reloaded tab reopens its own project (another tab may be editing
     // the one saved last); a new tab opens the one saved last.
@@ -7110,6 +7351,7 @@ export class DrawingApp extends LitElement {
     window.removeEventListener('storage', this._onGestureSettings);
     window.removeEventListener('storage', this._onColourSettings);
     window.removeEventListener('storage', this._onPalettesStored);
+    window.removeEventListener('storage', this._onGradientsStored);
     window.removeEventListener('storage', this._onKeepingNoted);
     clearTimeout(this._keepingTimer);
     for (const type of ['pointerdown', 'click']) this.removeEventListener(type, this._onPressWhilePicking, true);
@@ -7130,17 +7372,7 @@ export class DrawingApp extends LitElement {
       if (this._projectLoads === 0) this._openingMark?.end();
     }, 0);
     if (this._dirty || this._savePromise || this._recorder?.hasWork) {
-      // Capture the backend ref and ownership flag now — if the element
-      // reconnects before the save settles, _initStorage() will assign a
-      // new backend and the finally callback must dispose the OLD one.
-      const backendToDispose = this._ownsBackend ? this._backend : undefined;
-      const savePromise = this._dirty
-        ? this._flushWhileDetached()
-        : this._savePromise ?? Promise.resolve();
-      savePromise.finally(() => this._storeRecording()).finally(() => {
-        this._leaveProject();
-        this._closeBackend(backendToDispose);
-      });
+      this._storeAndLeave();
     } else {
       if (this._saveTimer) {
         clearTimeout(this._saveTimer);
@@ -7154,6 +7386,21 @@ export class DrawingApp extends LitElement {
         setTimeout(() => this._closeBackend(backend), 0);
       }
     }
+  }
+
+  /** Stores what there is, then lets go of the project and closes storage, if the editor is still out of the document. */
+  private _storeAndLeave() {
+    // Capture the backend ref and ownership flag now — if the element
+    // reconnects before the save settles, _initStorage() will assign a
+    // new backend and the finally callback must dispose the OLD one.
+    const backendToDispose = this._ownsBackend ? this._backend : undefined;
+    const savePromise = this._dirty
+      ? this._flushWhileDetached()
+      : this._savePromise ?? Promise.resolve();
+    savePromise.finally(() => this._storeRecording()).finally(() => {
+      this._leaveProject();
+      this._closeBackend(backendToDispose);
+    });
   }
 
   /**
@@ -7391,7 +7638,7 @@ export class DrawingApp extends LitElement {
       ${!this._isMobile ? html`<tool-settings ?inert=${this._stranded || this._updateRequired || (this._switching && !this._opening)}></tool-settings>` : ''}
       <div class="main-area">
         ${this._readOnly || this._switching ? html`
-          <div class="read-only" role="alert">
+          <div class="read-only ${!this._updateRequired && (this._opening || this._switching) ? 'opening' : ''}" role="alert">
             ${this._updateRequired ? html`
               ${this._storageClosed ? html`
                 <p>Ketchup was updated in another window. Reload this one to keep editing.</p>
@@ -7480,12 +7727,15 @@ export class DrawingApp extends LitElement {
           <drawing-canvas
             .covered=${adjusted && !isSheet ? AdjustmentEditor.COVERS : 0}
             .coveredTo=${this._coveredTo}
+            .coveredBelow=${adjusted && isSheet ? this._sheetCovers : 0}
             .newTrace=${this._newTrace}
+            .setsGradient=${this._gradientHeld}
             .longWork=${this._longWork}
             ?inert=${this._readOnly || this._switching || this._replacing}
             @pointerdown=${this._onCanvasPress}
             @pointerup=${this._onCanvasPress}
             @history-change=${this._onHistoryChange}
+            @open-step=${() => this._markDirty()}
             @picture-whole=${() => this._recorder?.pictureIsWhole()}
             @selection-change=${this._onSelectionChange}
             @crop-set=${(e: CustomEvent<boolean>) => { this._cropping = e.detail; }}
@@ -7500,7 +7750,7 @@ export class DrawingApp extends LitElement {
             @viewport-change=${this._onViewportChange}
           ></drawing-canvas>
           ${adjusted ? html`
-            <adjustment-editor .layerId=${adjusted} ?sheet=${isSheet} ?inert=${this._replacing}></adjustment-editor>` : ''}
+            <adjustment-editor .layerId=${adjusted} ?sheet=${isSheet} ?inert=${this._replacing} @resized=${this._onEditorResized}></adjustment-editor>` : ''}
           <busy-sign .says=${this._doing}></busy-sign>
         </div>
         ${!this._isMobile ? html`

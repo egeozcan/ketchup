@@ -80,14 +80,25 @@ export function* markChanged(marks: Uint8Array, blocks: Blocks, entry: HistoryEn
   for (const { layerId, images, mask } of steps) {
     for (const { x, y, before, after } of images) {
       const was = wordsOf(before), is = wordsOf(after), { width: w, height: h } = before;
-      for (const { block, part } of blocks.of(grown(layers, layerId, { x, y, w, h }))) {
-        if (marks[block]) continue;
-        const within = intersectRect(part, { x, y, w, h });
-        if (!within || differ(was, is, w, { ...within, x: within.x - x, y: within.y - y })) marks[block] = 1;
-        yield;
-      }
+      yield* markWhere(marks, blocks, layers, layerId, { x, y, w, h }, part => differ(was, is, w, { ...part, x: part.x - x, y: part.y - y }));
     }
     if (mask) yield* markMask(marks, blocks, layerId, mask, layers);
+  }
+}
+
+/**
+ * Marks the blocks that `rect` of a layer shows in where some of it `differs`,
+ * which is asked block by block. Where a filter that looks around sees the
+ * layer, what differs in one shows in others as well.
+ */
+function* markWhere(
+  marks: Uint8Array, blocks: Blocks, layers: readonly Layer[], layerId: string, rect: PixelRect, differs: (part: PixelRect) => boolean,
+): Generator<void, void> {
+  for (const { block, part } of blocks.of(rect)) {
+    const reached = grown(layers, layerId, part), shown = reached === part ? [block] : [...blocks.of(reached)].map(({ block }) => block);
+    if (shown.every(block => marks[block])) continue;
+    if (differs(part)) for (const block of shown) marks[block] = 1;
+    yield;
   }
 }
 
@@ -147,11 +158,7 @@ function* otherTiles({ before, after }: MaskChange): Generator<OtherTile, void> 
 
 function* markMask(marks: Uint8Array, blocks: Blocks, layerId: string, mask: MaskChange, layers: readonly Layer[]): Generator<void, void> {
   for (const { rect, before, after } of otherTiles(mask)) {
-    for (const { block, part } of blocks.of(grown(layers, layerId, rect))) {
-      if (marks[block]) continue;
-      const within = intersectRect(part, rect);
-      if (!within || lessOrMoreShows(before, after, { ...within, x: within.x - rect.x, y: within.y - rect.y })) marks[block] = 1;
-    }
+    for (const _ of markWhere(marks, blocks, layers, layerId, rect, part => lessOrMoreShows(before, after, { ...part, x: part.x - rect.x, y: part.y - rect.y })));
     yield;
   }
 }

@@ -2,6 +2,9 @@ import { html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import { EditorDialog, type Refusal } from './editor-dialog.js';
+import { resizedAdjustment } from '../engine/adjustments.js';
+import { listed, quoted } from '../files/file-problem.js';
+import type { Layer } from '../types.js';
 import {
   LARGE_DOCUMENT_NOTE, MAX_DOCUMENT_SIDE, documentSizeError, isLargeDocument, parseSide, sideError,
 } from '../utils/document-transform.js';
@@ -54,11 +57,13 @@ export class ResizeImageDialog extends EditorDialog {
   @state() private _height = '';
   @state() private _locked = true;
   @state() private _smooth = true;
+  private _layers: readonly Layer[] = [];
   private _onApply: (scale: ImageScale) => Refusal = () => null;
 
-  /** Asks; `apply` does it, or says why it can't, which keeps the dialog open. */
-  show(info: DocumentInfo, apply: (scale: ImageScale) => Refusal) {
+  /** Asks; `apply` does it, or says why it can't, which keeps the dialog open. `layers` are those whose filters grow and shrink along. */
+  show(info: DocumentInfo, apply: (scale: ImageScale) => Refusal, layers: readonly Layer[] = []) {
     this._info = info;
+    this._layers = layers;
     this._onApply = apply;
     this._width = String(info.width);
     this._height = String(info.height);
@@ -99,6 +104,16 @@ export class ResizeImageDialog extends EditorDialog {
     const both = width || height ? null
       : documentSizeError(Number(this._width), Number(this._height), this._info.layers, this._info);
     return { width, height, both };
+  }
+
+  /** The filters that can't go along to another size, by what stops them. */
+  private _leftBehind(width: number, height: number): string[] {
+    const by = Math.sqrt((width * height) / (this._info.width * this._info.height)), names = new Map<string, string[]>();
+    for (const layer of by === 1 ? [] : this._layers) {
+      const short = layer.kind === 'adjustment' ? resizedAdjustment(layer.adjustment, by).short : null;
+      if (short) names.set(short, [...names.get(short) ?? [], quoted(layer.name)]);
+    }
+    return [...names].map(([short, of]) => `${listed(of)} can't ${by > 1 ? 'grow' : 'shrink'} along: ${of.length > 1 ? 'their' : 'its'} ${short}.`);
   }
 
   protected override _apply() {
@@ -174,6 +189,7 @@ export class ResizeImageDialog extends EditorDialog {
             (${percent(percentX) === percent(percentY) ? percent(percentX) : `${percent(percentX)} wide, ${percent(percentY)} high`})`}
         ${!error && (w > width || h > height) ? html`<br />Enlarging gives more pixels, but doesn't add detail.` : ''}
         ${!error && isLargeDocument(w, h) ? html`<br />${LARGE_DOCUMENT_NOTE}` : ''}
+        ${error ? '' : this._leftBehind(w, h).map(line => html`<br />${line}`)}
       </p>
     `, 'Resize', 'Resizing\u2026');
   }

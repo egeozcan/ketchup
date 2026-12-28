@@ -1,3 +1,4 @@
+import { render } from 'lit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DrawingCanvas } from '../src/components/drawing-canvas.ts';
 import {
@@ -894,6 +895,53 @@ describe('DrawingCanvas', () => {
     } as unknown as WheelEvent);
 
     expect((canvas as any)._zoom).toBe(zoomBefore);
+  });
+
+  it('zooms a little for a notch of the wheel, in and out by as much, and by the pinch on a trackpad', () => {
+    const { canvas } = setupCanvas({ width: 800, height: 600 }), zoom = () => (canvas as any)._zoom as number;
+    const turn = (deltaY: number, deltaMode = 0) => {
+      const before = zoom();
+      (canvas as any)._onWheel({ ctrlKey: true, metaKey: false, deltaX: 0, deltaY, deltaMode, clientX: 400, clientY: 300, preventDefault: vi.fn() } as unknown as WheelEvent);
+      return zoom() / before;
+    };
+    for (const [notch, mode] of [[100, 0], [120, 0], [3, 1], [1000, 0]]) {
+      const before = zoom(), out = turn(notch, mode);
+      expect(out).toBeGreaterThan(0.75);
+      expect(out).toBeLessThan(0.9);
+      expect(turn(-notch, mode)).toBeCloseTo(1 / out, 10);
+      expect(zoom()).toBeCloseTo(before, 10);
+    }
+    // Small steps are as large as the fingers make them.
+    expect(turn(-2)).toBeCloseTo(1.02, 3);
+    expect(turn(5)).toBeCloseTo(0.95, 2);
+  });
+
+  it('shows the brush\'s ring for a pointer that is there, not for a mouse that a phone makes up in the corner', () => {
+    const { canvas } = setupCanvas({ width: 800, height: 600, stateOverrides: { activeTool: 'pencil', brush: { size: 40 } } }), c = canvas as any;
+    const div = document.createElement('div'), rings = vi.spyOn(canvas.previewCanvas.getContext('2d')!, 'arc');
+    render(c.render(), div, { host: c });
+    document.body.append(div);
+    c._heldPointers.connect();
+    const send = (type: string, clientX: number, clientY: number, pointerType: string) => {
+      rings.mockClear();
+      const e = Object.assign(new MouseEvent(type, { bubbles: true, clientX, clientY }), { pointerId: 1, pointerType, getCoalescedEvents: () => [] });
+      div.querySelector('#main')!.dispatchEvent(e);
+      return rings.mock.calls.map(([x, y]) => [x, y])[0];
+    };
+    try {
+      expect(send('pointerenter', 0, 0, 'mouse')).toBeUndefined();
+      c._renderPreview();
+      expect(rings).not.toHaveBeenCalled();
+      // One that comes in moves next, and one that rests where a panel closes has moved before.
+      expect(send('pointermove', 30, 40, 'mouse')).toEqual([30, 40]);
+      expect(send('pointerleave', 30, 40, 'mouse')).toBeUndefined();
+      expect(send('pointerenter', 50, 60, 'mouse')).toEqual([50, 60]);
+      send('pointerleave', 50, 60, 'mouse');
+      expect(send('pointerenter', 70, 80, 'pen')).toEqual([70, 80]);
+    } finally {
+      c._heldPointers.disconnect();
+      div.remove();
+    }
   });
 
   it('clamps history indices passed to setHistory', () => {

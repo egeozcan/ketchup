@@ -3,8 +3,8 @@ import { dialogOf } from './files-app.ts';
 import { installPictures } from './pictures.ts';
 import { backendOf, installWholeApp, settle, start } from './whole-app.ts';
 
-// The second press of a double click, or tap, on a dialog's button, in the
-// whole app: by then something else is in its place.
+// The second press of a double click, or tap, on a button of a dialog or over
+// the canvas, in the whole app: by then something else is in its place.
 
 installWholeApp();
 
@@ -114,5 +114,32 @@ describe('the second press of a double click on a dialog\u2019s button', () => {
     expect(s.started).toHaveBeenCalledTimes(3);
     await s.press(tool, 3500);
     expect(s.app._state.activeTool).toBe('eraser');
+  });
+});
+
+describe('the second press of a double click on a button over the canvas', () => {
+  it.each(['mouse', 'touch'])('neither begins anew what the first ended, nor takes off what it says (%s)', async by => {
+    const s = await app(), canvas = s.app.canvas;
+    s.context().setTool('gradient');
+    await settle();
+    const lay = async (at: number) => {
+      for (const [type, x] of [['pointerdown', 20], ['pointermove', 40], ['pointermove', 70], ['pointerup', 70]] as const) s.send(s.main, type, x, 30, at, by);
+      await settle();
+      expect(canvas.hasOpenWork).toBe(true);
+    };
+    const button = (label: string) => [...canvas.shadowRoot.querySelectorAll('button')].find((b: HTMLElement) => b.textContent!.trim() === label) as HTMLButtonElement | undefined;
+    const steps = () => canvas.getHistory().length, before = steps();
+    await lay(1000);
+    await s.press(button('Done')!, 2000, { by });
+    await s.press(s.main, 2150, { by });
+    expect([canvas.hasOpenWork, steps()]).toEqual([false, before + 1]);
+
+    await lay(3000);
+    await s.press(button('Cancel')!, 4000, { by });
+    await s.press(s.main, 4150, { by });
+    expect([canvas.hasOpenWork, steps(), button('Bring back')]).toEqual([false, before + 1, expect.anything()]);
+    // One of its own does.
+    await s.press(s.main, 4500, { by });
+    expect(button('Bring back')).toBeUndefined();
   });
 });

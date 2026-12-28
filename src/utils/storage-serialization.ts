@@ -4,7 +4,7 @@ import type {
 } from '../types.js';
 import type { BlendMode, GroupBlendMode } from '../engine/types.js';
 import type { Adjustment } from '../engine/adjustments.js';
-import { repairStack } from '../engine/layer-tree.js';
+import { filtersOf, repairStack } from '../engine/layer-tree.js';
 import { MASK_TILE, Mask, tilesAlong, type MaskTile } from '../engine/mask.js';
 import type {
   BlobRef,
@@ -256,14 +256,28 @@ function* imageBatches<T extends { width: number; height: number }>(images: T[])
   }
 }
 
-export async function serializeImages(images: ImageData[], blobs: BlobStore): Promise<SerializedImageData[]> {
-  const result: SerializedImageData[] = [];
-  for (const batch of imageBatches(images)) {
+/** What images are stored as already, and what is noted of those that now are. Nothing may have written to one since. */
+export interface StoredImages {
+  get(image: ImageData): SerializedImageData | undefined;
+  set(image: ImageData, stored: SerializedImageData): unknown;
+}
+
+export async function serializeImages(images: ImageData[], blobs: BlobStore, known?: StoredImages): Promise<SerializedImageData[]> {
+  const stored = new Map<ImageData, SerializedImageData>();
+  for (const batch of imageBatches(images.filter(image => {
+    const there = known?.get(image);
+    if (there) stored.set(image, there);
+    return !there;
+  }))) {
     const encoded = await Promise.all(batch.map(data => imageDataToBlob(data)));
     const refs = blobs.putMany ? await blobs.putMany(encoded) : await Promise.all(encoded.map(b => blobs.put(b)));
-    batch.forEach(({ width, height }, i) => result.push({ width, height, blobRef: refs[i] }));
+    batch.forEach((image, i) => {
+      const { width, height } = image, made = { width, height, blobRef: refs[i] };
+      stored.set(image, made);
+      known?.set(image, made);
+    });
   }
-  return result;
+  return images.map(image => stored.get(image)!);
 }
 
 async function readImageBatch(batch: SerializedImageData[], blobs: BlobStore) {
@@ -469,14 +483,20 @@ export function withWholePage<T extends { canvasWidth: number; canvasHeight: num
  * The layers of a project's state, as a sound stack. `missing` says that
  * records of some hold neither pixels nor what they are instead (a backend
  * dropped it): those are left out, and what was in them is at the top level.
+ * The filters that were for one alone go with it, or they would be for the next
+ * layer below: `lostFilters` has their names.
  * `maskLost` says that a part of a mask is gone, and shows what it does beyond
  * the document. Whatever else can't be read fails, and then, or if it is
  * called off, nothing is left of the canvases made.
  */
 export async function deserializeLayers(
   records: SerializedLayer[], width: number, height: number, blobs: BlobStore, { strict = false, signal, onProgress }: LayersOptions = {},
-): Promise<{ layers: Layer[]; missing: boolean; maskLost: boolean }> {
-  let missing = false, maskLost = false, done = 0;
+): Promise<{ layers: Layer[]; missing: boolean; lostFilters: string[]; maskLost: boolean }> {
+  let maskLost = false, done = 0;
+  const gone = records.filter(lacksImage), missing = gone.length > 0;
+  if (missing && strict) malformed('layer without an image');
+  // (A record says where it stands as a layer does.)
+  const filters = new Set(gone.flatMap(({ id }) => filtersOf(records as unknown as Layer[], id)) as unknown[] as SerializedLayer[]);
   const decoding = new Decoding(signal);
   const hasImage = (record: SerializedLayer): record is SerializedPixelLayer => !isWithoutPixels(record) && !lacksImage(record);
   // An image that several layers name, such as a blank page, is decoded once.
@@ -490,11 +510,7 @@ export async function deserializeLayers(
     return (await canvases).shift()!;
   };
   const layers = await decoding.all(records.map(async (record): Promise<Layer | null> => {
-    if (lacksImage(record)) {
-      if (strict) malformed('layer without an image');
-      missing = true;
-      return null;
-    }
+    if (lacksImage(record) || filters.has(record)) return null;
     const [layer, mask] = await Promise.all([
       hasImage(record) ? deserializeLayer(record, width, height, blobs, decoding, canvasOf(record)) : layerWithoutPixels(record),
       record.mask && deserializeLayerMask(record.mask, width, height, blobs, decoding, strict),
@@ -503,7 +519,7 @@ export async function deserializeLayers(
     onProgress?.(++done, records.length);
     return mask ? { ...layer, mask: mask.mask } : layer;
   }));
-  return { layers: [...repairStack(layers.filter(layer => layer !== null))], missing, maskLost };
+  return { layers: [...repairStack(layers.filter(layer => layer !== null))], missing, lostFilters: [...filters].map(({ name }) => name), maskLost };
 }
 
 /** An image on as many new canvases as there are layers that name it. */
@@ -626,20 +642,22 @@ async function eachOf<T, U>(list: readonly T[], convert: (part: T) => Promise<U>
   return converted;
 }
 
+/** `images` has those of `patch` steps. */
 export async function serializeHistoryEntry(
   entry: HistoryEntry,
   blobs: BlobStore,
+  images?: StoredImages,
 ): Promise<SerializedHistoryEntry> {
   if (entry.type === 'selection') return { type: 'selection', selection: await serializeSelection(entry.selection, blobs) };
   const { selection, ...drawing } = entry;
   const [stored, change] = await Promise.all([
-    serializeDrawingStep(drawing, blobs),
+    serializeDrawingStep(drawing, blobs, images),
     selection && serializeSelection(selection, blobs),
   ]);
   return change ? { ...stored, selection: change } : stored;
 }
 
-async function serializeDrawingStep(entry: DrawingStep, blobs: BlobStore): Promise<SerializedDrawingStep> {
+async function serializeDrawingStep(entry: DrawingStep, blobs: BlobStore, images?: StoredImages): Promise<SerializedDrawingStep> {
   switch (entry.type) {
     case 'draw': {
       const [before, after] = await Promise.all([
@@ -650,7 +668,7 @@ async function serializeDrawingStep(entry: DrawingStep, blobs: BlobStore): Promi
     }
     case 'patch':
       return {
-        type: 'patch', layerId: entry.layerId, ...await mapPatches(entry, blobs, serializeImages),
+        type: 'patch', layerId: entry.layerId, ...await mapPatches(entry, blobs, (list: ImageData[]) => serializeImages(list, blobs, images)),
         ...(entry.onMask ? { onMask: true } : {}), ...(entry.mask ? { mask: await serializeMaskChange(entry.mask, blobs) } : {}),
       };
     case 'mask':

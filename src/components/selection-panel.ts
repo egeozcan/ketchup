@@ -440,6 +440,8 @@ export const selectionStyles = css`
 
   :host([mobile]) .select-btn {
     flex-direction: column;
+    /* The icons stay in line where one of the names takes two lines. */
+    justify-content: flex-start;
     gap: 0.25rem;
     width: auto;
     height: auto;

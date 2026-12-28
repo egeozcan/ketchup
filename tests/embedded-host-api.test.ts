@@ -218,8 +218,8 @@ describe('embedded host API', () => {
     const committed = (stub.finishWork as any).mock.invocationCallOrder[0];
     const rendered = (stub.renderFlattened as any).mock.invocationCallOrder[0];
     expect(committed).toBeLessThan(rendered);
-    // A crop being set up isn't work in progress; the user keeps it.
-    expect(stub.finishWork).toHaveBeenCalledWith({ keepCrop: true });
+    // A crop being set up isn't work in progress; the user keeps it, and what a tool has left open.
+    expect(stub.finishWork).toHaveBeenCalledWith({ keepCrop: true, keepOpen: true });
   });
 
   it('saves on Ctrl+S from inside a text field when embedded', () => {

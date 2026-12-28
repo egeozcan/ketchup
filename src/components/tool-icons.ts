@@ -1,5 +1,6 @@
 import { svg } from 'lit';
-import type { ToolType } from '../types.js';
+import { SHAPE_TOOLS, type ToolType } from '../types.js';
+import type { LiquifyWay } from '../engine/liquify.js';
 import type { SelectionShape } from '../tools/selection-options.js';
 
 /**
@@ -36,6 +37,21 @@ export const toolIcons: Record<ToolType, ReturnType<typeof svg>> = {
       <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/>
       <path d="M22 21H7"/>
       <path d="m5 11 9 9"/>
+    </svg>`,
+
+  // Smudge — a finger, and what it leaves behind as it goes along
+  smudge: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M11 14.7V4.5a2 2 0 0 1 4 0V11l3.9.9a2.8 2.8 0 0 1 2.1 2.7V16a6 6 0 0 1-6 6h-.5a6 6 0 0 1-4.5-2L7 16.5a1.8 1.8 0 0 1 2.7-2.4z"/>
+      <path d="M2 3.5h5M3.5 8h3.5"/>
+    </svg>`,
+
+  // Liquify — lines that something has pushed out of the way
+  liquify: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M2 5h3c4 0 3.5 6.5 7 6.5S15 5 19 5h3"/>
+      <path d="M2 12h2c4.5 0 4.5 4.5 8 4.5s3.5-4.5 8-4.5h2"/>
+      <path d="M2 19h3c3.5 0 4.5 2 7 2s3.5-2 7-2h3"/>
     </svg>`,
 
   // Line — diagonal line
@@ -99,6 +115,14 @@ export const toolIcons: Record<ToolType, ReturnType<typeof svg>> = {
       <path d="m5 2 5 5"/>
       <path d="M2 13h15"/>
       <path d="M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4Z"/>
+    </svg>`,
+
+  // Gradient — a line between two places, and what lies along it going from full to nothing
+  gradient: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="4" width="18" height="16" rx="2"/>
+      <path d="M4 5h5v14H4z" fill="currentColor" stroke="none"/>
+      <path d="M12 7v10M15 7v10M18 7v10" stroke-dasharray="1 3.5"/>
     </svg>`,
 
   // Stamp — rubber stamp
@@ -175,6 +199,47 @@ export const selectionShapeIcons: Record<SelectionShape, ReturnType<typeof svg>>
     <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <path d="M3 21 13.5 10.5"/>
       <path d="M16 2v3M16 11v3M10 8h3M19 8h3M20.2 3.8l-2 2M11.8 3.8l2 2M20.2 12.2l-2-2"/>
+    </svg>`,
+};
+
+/** What Liquify does. A turn is an arrow round a point; the rest are arrows on what they move. */
+export const liquifyWayIcons: Record<LiquifyWay, ReturnType<typeof svg>> = {
+  push: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M2 12h11M9.5 8.5 13 12l-3.5 3.5"/>
+      <path d="M14.5 3c0 4.5 5 5 5 9s-5 4.5-5 9"/>
+    </svg>`,
+
+  'twirl-right': svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20 5v5h-5"/>
+      <path d="M19.4 10A8 8 0 1 0 20 13"/>
+      <path d="M12 9.5a2.5 2.5 0 1 1-2.5 2.5"/>
+    </svg>`,
+
+  'twirl-left': svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 5v5h5"/>
+      <path d="M4.6 10A8 8 0 1 1 4 13"/>
+      <path d="M12 9.5a2.5 2.5 0 1 0 2.5 2.5"/>
+    </svg>`,
+
+  pinch: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m3 3 6.5 6.5M9.5 5v4.5H5M21 3l-6.5 6.5M14.5 5v4.5H19M3 21l6.5-6.5M9.5 19v-4.5H5M21 21l-6.5-6.5M14.5 19v-4.5H19"/>
+    </svg>`,
+
+  bloat: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9.5 9.5 3 3M3 7.5V3h4.5M14.5 9.5 21 3M21 7.5V3h-4.5M9.5 14.5 3 21M3 16.5V21h4.5M14.5 14.5 21 21M21 16.5V21h-4.5"/>
+    </svg>`,
+
+  // Restore — what is bent, straight again
+  restore: svg`
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 5c3 0 3 3.5 6 3.5S12 2 15 2s3 3 6 3"/>
+      <path d="M12 10.5V17M9 14l3 3 3-3"/>
+      <path d="M3 21h18"/>
     </svg>`,
 };
 
@@ -288,12 +353,15 @@ export const actionIcons = {
     </svg>`,
 };
 
+/** A second tool of a family has its first one's with Shift, written `Shift+Z`. */
 export const toolShortcuts: Record<ToolType, string> = {
   select: 'V',
   move: 'M',
   hand: 'H',
   pencil: 'B',
   eraser: 'E',
+  smudge: 'Z',
+  liquify: 'Shift+Z',
   line: 'L',
   rectangle: 'U',
   circle: 'C',
@@ -305,6 +373,7 @@ export const toolShortcuts: Record<ToolType, string> = {
   heart: 'J',
   arrow: 'Q',
   fill: 'G',
+  gradient: 'Shift+G',
   stamp: 'S',
   text: 'X',
   crop: 'R',
@@ -312,11 +381,11 @@ export const toolShortcuts: Record<ToolType, string> = {
 };
 
 const shortcutToTool = new Map<string, ToolType>(
-  (Object.entries(toolShortcuts) as [ToolType, string][]).map(([tool, key]) => [key.toLowerCase(), tool]),
+  (Object.entries(toolShortcuts) as [ToolType, string][]).map(([tool, key]) => [key, tool]),
 );
 
-export function toolForShortcut(key: string): ToolType | undefined {
-  return shortcutToTool.get(key.toLowerCase());
+export function toolForShortcut(key: string, shift = false): ToolType | undefined {
+  return shortcutToTool.get((shift ? 'Shift+' : '') + key.toUpperCase());
 }
 
 export const toolLabels: Record<ToolType, string> = {
@@ -324,6 +393,8 @@ export const toolLabels: Record<ToolType, string> = {
   move: 'Move',
   pencil: 'Pencil',
   eraser: 'Eraser',
+  smudge: 'Smudge',
+  liquify: 'Liquify',
   line: 'Line',
   rectangle: 'Rectangle',
   circle: 'Circle',
@@ -335,9 +406,10 @@ export const toolLabels: Record<ToolType, string> = {
   heart: 'Heart',
   arrow: 'Arrow',
   fill: 'Fill',
+  gradient: 'Gradient',
   stamp: 'Stamp',
   text: 'Text',
-  hand: 'Hand (Pan)',
+  hand: 'Hand',
   crop: 'Crop',
   eyedropper: 'Eyedropper',
 };
@@ -345,3 +417,24 @@ export const toolLabels: Record<ToolType, string> = {
 /** Tools available in child mode — single source of truth. */
 export const CHILD_TOOLS: readonly ToolType[] = ['pencil', 'eraser', 'rectangle', 'circle', 'triangle', 'fill'] as const;
 export const CHILD_TOOL_SET: ReadonlySet<string> = new Set(CHILD_TOOLS);
+/** Tools it hasn't by any way: where Select, say, comes with a float, these aren't chosen by a key or a file either. */
+export const NEVER_IN_CHILD_MODE: ReadonlySet<ToolType> = new Set(['smudge', 'liquify', 'gradient']);
+
+/**
+ * The tools in the order of the rail and of the phone's bar, group by group,
+ * and in those by families: tools that are variations of one another share a
+ * button of the rail, which has the one used last, and are chosen between in
+ * the bar. In the phone's sheet each has a button of its own.
+ */
+export const TOOL_GROUPS: ToolType[][][] = [
+  [['select'], ['move'], ['crop'], ['hand']],
+  [['pencil'], ['eraser'], ['smudge', 'liquify']],
+  [[...SHAPE_TOOLS]],
+  [['fill', 'gradient'], ['stamp'], ['text'], ['eyedropper']],
+];
+
+/** All that a tool shares its button with, itself too. */
+export const familyOf = (tool: ToolType): readonly ToolType[] => TOOL_GROUPS.flat().find(family => family.includes(tool))!;
+
+/** What such a button says: "Smudge (Z), Liquify (Shift+Z)". */
+export const familyTitle = (family: readonly ToolType[]): string => family.map(tool => `${toolLabels[tool]} (${toolShortcuts[tool]})`).join(', ');

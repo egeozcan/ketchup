@@ -308,7 +308,7 @@ describe('commands on a mask', () => {
     expect([seen(s, 10, 10), seen(s, 30, 10)[3]]).toEqual([whole, 0]);
     s.ctx().layerCommand('toggle-mask');
     expect([maskOf(s).enabled, seen(s, 30, 10), maskOf(s).mask === mask.mask]).toEqual([false, whole, true]);
-    expect(s.chip()).toMatchObject({ says: 'Mask of "a" is off', buttons: ['Turn on', 'Edit layer'] });
+    expect(s.chip()).toMatchObject({ says: 'Mask of “a” is off', buttons: ['Turn on', 'Edit layer'] });
     s.canvas.undo();
     expect([maskOf(s).enabled, seen(s, 30, 10)[3]]).toEqual([true, 0]);
     s.canvas.redo();
@@ -467,13 +467,13 @@ describe('a group\'s two rings', () => {
     const box = stroke(s, [30, 30], [60, 30]);
     expect(level(s, box.x + 1, box.y + 1)).toBe(51);
     s.ctx().editMask('g', true);
-    expect(chip()).toEqual(['Mask of "g"', 'Whole group']);
+    expect(chip()).toEqual(['Mask of “g”', 'Whole group']);
     stroke(s, [30, 60], [60, 60]);
     expect(s.types()).toEqual(['patch', 'patch']);
     s.chip().press('Whole group');
     expect(chip()).toEqual(['g: paint goes on its mask']);
     s.app._onKeyDown(new KeyboardEvent('keydown', { key: 'M', code: 'KeyM', shiftKey: true }));
-    expect(chip()).toEqual(['Mask of "g"', 'Whole group']);
+    expect(chip()).toEqual(['Mask of “g”', 'Whole group']);
     s.select(0, 0, 10, 10);
     expect(chip()).toEqual(['Mask · Selection', 'Whole group', 'Deselect']);
   });
@@ -512,7 +512,7 @@ describe('a group\'s two rings', () => {
 
 it('an adjustment has its mask painted on, and nothing else', async () => {
   const s = await stackEditor('a adj', { active: 'adj', tool: 'pencil', change: { adj: { mask: shows() } } });
-  expect(s.chip()).toMatchObject({ says: 'Mask of "adj"', buttons: [] });
+  expect(s.chip()).toMatchObject({ says: 'Mask of “adj”', buttons: [] });
   const box = stroke(s, [10, 20], [40, 20]);
   expect(level(s, box.x + 1, box.y + 1)).toBe(51);
   s.ctx().layerCommand('switch-mask');
@@ -541,13 +541,13 @@ describe('a mask shown alone', () => {
   it('is what the chip says, with the way back', async () => {
     const s = await masked();
     s.ctx().layerCommand('show-mask');
-    expect(s.chip()).toMatchObject({ says: 'Only the mask of "a"', buttons: ['Show drawing'] });
+    expect(s.chip()).toMatchObject({ says: 'Only the mask of “a”', buttons: ['Show drawing'] });
     s.select(10, 10, 20, 20);
     expect(s.chip()).toMatchObject({ says: 'Mask alone \u00b7 Selection', buttons: ['Show drawing', 'Deselect'] });
     expect(s.c._chipIsLong).toBe(true);
     s.canvas.deselect();
     s.chip().press('Show drawing');
-    expect(s.chip()).toMatchObject({ says: 'Mask of "a"', buttons: ['Edit layer'] });
+    expect(s.chip()).toMatchObject({ says: 'Mask of “a”', buttons: ['Edit layer'] });
   });
 
   it('isn\'t without the memory for it', async () => {
@@ -595,9 +595,9 @@ describe('paint that nobody sees', () => {
     const left = { ...hides(), mask: Mask.rect(W, H, { x: 0, y: 0, w: 60, h: 90 }) };
     expect(await at('a', 'a', { a: { mask: left } })).toBe('The mask hides what you painted here');
     expect(await at('a', 'a', { a: { mask: { ...left, enabled: false } } })).toBeNull();
-    expect(await at('a g[b]', 'b', { g: { mask: left } })).toBe('The mask of "g" hides what you painted here');
-    expect(await at('a+b', 'b', {})).toBe('"b" is clipped to "a", which has nothing here');
-    expect(await at('a g[b]+c', 'c', {})).toBe('"c" is clipped to "g", which has nothing here');
+    expect(await at('a g[b]', 'b', { g: { mask: left } })).toBe('The mask of “g” hides what you painted here');
+    expect(await at('a+b', 'b', {})).toBe('“b” is clipped to “a”, which has nothing here');
+    expect(await at('a g[b]+c', 'c', {})).toBe('“c” is clipped to “g”, which has nothing here');
     expect(await at('a b', 'b', {})).toBeNull();
   });
 
@@ -615,7 +615,7 @@ describe('paint that nobody sees', () => {
       s.canvas.commitTransform();
       return [...said, s.message()];
     };
-    const hidden = 'The mask of "g" hides what you placed here';
+    const hidden = 'The mask of “g” hides what you placed here';
     // It comes in the middle, at 45, 35, and reaches 15 pixels into what shows.
     expect(await drop('a g[b]', 'b', { g: { mask: left } }, 80)).toEqual([null, hidden]);
     expect(await drop('a g[b]', 'b', { g: { mask: { ...left, mask: Mask.rect(W, H, { x: 0, y: 0, w: 40, h: 90 }) } } }, -10)).toEqual([hidden, null]);
@@ -639,7 +639,7 @@ describe('paint that nobody sees', () => {
       s.canvas.commitTransform();
       return [said, s.message()];
     };
-    const clipped = '"b" is clipped to "c", which has nothing here', off = 'This layer is hidden';
+    const clipped = '“b” is clipped to “c”, which has nothing here', off = 'This layer is hidden';
     expect(await paste('a c+b')).toEqual([clipped, clipped]);
     expect(await paste('a b', { b: { visible: false } })).toEqual([off, off]);
     expect(await paste('a b')).toEqual([null, null]);
@@ -660,9 +660,9 @@ describe('paint that nobody sees', () => {
       s.drag(10, 10, 10, 10);
       return s.message();
     };
-    expect(await why('a+b', 'b', 'a')).toBe('This layer is clipped to "a", which is hidden');
-    expect(await why('a+g[b]', 'b', 'a')).toBe('"g" is clipped to "a", which is hidden');
-    expect(await why('a g[b]', 'b', 'g')).toBe('This layer is in "g", which is hidden');
+    expect(await why('a+b', 'b', 'a')).toBe('This layer is clipped to “a”, which is hidden');
+    expect(await why('a+g[b]', 'b', 'a')).toBe('“g” is clipped to “a”, which is hidden');
+    expect(await why('a g[b]', 'b', 'g')).toBe('This layer is in “g”, which is hidden');
   });
 });
 

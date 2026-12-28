@@ -7,6 +7,9 @@ import type { SymmetryChange } from './utils/document-symmetry.js';
 import type { GuideSettings } from './engine/guides.js';
 import type { SymmetrySettings } from './engine/symmetry.js';
 import type { SelectMode, SelectOptions } from './tools/selection-options.js';
+import type { LiquifySettings } from './tools/liquify-settings.js';
+import type { SmudgeSettings } from './tools/smudge-settings.js';
+import type { GradientSettings } from './utils/gradients.js';
 
 export const SHAPE_TOOLS = [
   'rectangle',
@@ -29,7 +32,10 @@ export const TOOLS = [
   'move',
   'pencil',
   'eraser',
+  'smudge',
+  'liquify',
   'fill',
+  'gradient',
   'stamp',
   'text',
   'hand',
@@ -62,7 +68,7 @@ interface LayerBase {
   opacity: number;
   /** The group it is in; absent at the top level. */
   parent?: string;
-  /** Shows only where the layer below it, or the one that is clipped to in turn, has pixels (`baseOf`). */
+  /** Shows only where the layer below it, or the one that is clipped to in turn, has pixels; a filter is for the one directly below it alone (`baseOf`). */
   clipped?: boolean;
   mask?: LayerMask;
 }
@@ -141,6 +147,11 @@ export interface DrawingState {
   stampImage: HTMLImageElement | null;
   activeStampId: string | null;
   stampSize: number;
+  smudge: SmudgeSettings;
+  liquify: LiquifySettings;
+  gradient: GradientSettings;
+  /** Which of its stops is being set, by its number; for the session, not stored. */
+  gradientStop: number;
   /** How far a pixel may be from the tapped one, 0 to 255 in each channel, for the fill tool to take it. */
   fillTolerance: number;
   /** What the select tool selects with, and how. */

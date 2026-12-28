@@ -1,11 +1,13 @@
 // src/engine/stack-draft.ts
 //
 // A stack of layers taken apart to be rearranged: siblings bottom first, the
-// clipped ones among them, each with what is in it. It holds to the rules of
-// clipping, so nothing built on it leaves a layer clipped to something else
-// than before, but where a command is meant to.
+// clipped ones among them, each with what is in it and with the filters that
+// are for it alone. It holds to the rules of clipping, so nothing built on it
+// leaves a layer clipped to something else than before, nor a filter with
+// another layer, but where a command is meant to.
 
 import type { Layer } from '../types.js';
+import { isFilter } from './adjustments.js';
 
 /** How deep groups can be nested, as in Photoshop. */
 export const MAX_GROUP_DEPTH = 10;
@@ -18,6 +20,10 @@ export interface Draft {
   group: Draft | null;
   /** What is in it, if it is a group. */
   inside: Draft[];
+  /** The clipped filters directly above it, lowest first. They are for it alone and go wherever it goes, so they aren't among its siblings. */
+  filters: Draft[];
+  /** What it is for, if it is one of those. */
+  of: Draft | null;
 }
 
 /** `layer` in this place: itself where that is its place. */
@@ -36,13 +42,15 @@ export class StackDraft {
 
   constructor(layers: readonly Layer[]) {
     layers.forEach((layer, i) => {
-      const draft: Draft = { layer, clipped: layer.clipped === true, group: null, inside: [] };
-      this._byId.set(layer.id, draft);
+      const draft = this.make(layer);
+      draft.clipped = layer.clipped === true;
       this._order.set(draft, i);
     });
     for (const draft of this._byId.values()) {
       draft.group = (draft.layer.parent !== undefined && this._byId.get(draft.layer.parent)) || null;
-      this.siblings(draft.group).push(draft);
+      const of = draft.clipped && isFilter(draft.layer) ? this.layerBelow(draft.group) : null;
+      if (of) this._give(draft, of, of.filters.length);
+      else this.siblings(draft.group).push(draft);
     }
   }
 
@@ -50,7 +58,7 @@ export class StackDraft {
     return this._byId.get(id);
   }
 
-  /** What is in a group, or at the top level, bottom first. */
+  /** What is in a group, or at the top level, bottom first, but for the filters of one of them. */
   siblings(group: Draft | null): Draft[] {
     return group ? group.inside : this.top;
   }
@@ -65,7 +73,12 @@ export class StackDraft {
   }
 
   baseOf(draft: Draft): Draft | null {
-    return draft.clipped ? this.baseBelow(draft) : null;
+    return draft.of ?? (draft.clipped ? this.baseBelow(draft) : null);
+  }
+
+  /** The nearest layer or group, clipped or not, below the place `at` in a group: what a filter that goes there would be for. */
+  layerBelow(group: Draft | null, at = this.siblings(group).length): Draft | null {
+    return this.siblings(group).slice(0, at).filter(({ layer }) => layer.kind !== 'adjustment').at(-1) ?? null;
   }
 
   /** The clipped ones directly above it, bottom first. */
@@ -80,12 +93,7 @@ export class StackDraft {
     return draft.clipped ? [] : this._run(draft);
   }
 
-  /** A clipped one with those above it that are clipped to the same. */
-  fromInRun(draft: Draft): Draft[] {
-    return [draft, ...this._run(draft)];
-  }
-
-  /** Those named that aren't in another of them, bottom first. */
+  /** Those named that aren't in another of them, nor its filters, bottom first. */
   topmost(ids: readonly string[]): Draft[] {
     return this._outermost(ids.map(id => this._byId.get(id)).filter(draft => draft !== undefined));
   }
@@ -102,7 +110,7 @@ export class StackDraft {
   private _outermost(drafts: readonly Draft[]): Draft[] {
     const all = new Set(drafts);
     const isInside = (draft: Draft) => {
-      for (let up = draft.group; up; up = up.group) if (all.has(up)) return true;
+      for (let up = draft.of ?? draft.group; up; up = up.of ?? up.group) if (all.has(up)) return true;
       return false;
     };
     return [...all].filter(draft => !isInside(draft)).sort((a, b) => this._order.get(a)! - this._order.get(b)!);
@@ -121,50 +129,102 @@ export class StackDraft {
    * Puts layers into `group` (null: the top level), directly above `above`
    * there or lowest. What comes between a base and what is clipped to it is
    * clipped to it, too. Otherwise each is clipped only if it is to the same
-   * one as before, or for a new one, to what `bases` gives for it.
+   * one as before, or for a new one, to what `bases` gives for it. A layer
+   * comes above the filters of the one below, never in between. A filter that
+   * is or would be clipped is for the nearest layer below: directly on it
+   * where that is `above`, else above the filter that is, or all it has. (With
+   * none below it is on its own.)
    */
   put(drafts: readonly Draft[], group: Draft | null, above: Draft | null, bases: ReadonlyMap<Draft, Draft | null>) {
-    const siblings = this.siblings(group), at = above ? siblings.indexOf(above) + 1 : 0;
-    const within = siblings[at]?.clipped === true;
-    siblings.splice(at, 0, ...drafts);
+    const siblings = this.siblings(group);
+    let under = above;
     for (const draft of drafts) {
-      draft.group = group;
-      const base = bases.get(draft);
-      draft.clipped = within || (!!base && this.baseBelow(draft) === base);
+      const beside = under?.of ?? under, at = beside ? siblings.indexOf(beside) + 1 : 0;
+      const within = siblings[at]?.clipped === true, base = bases.get(draft) ?? null;
+      const of = isFilter(draft.layer) && (within || base) ? this.layerBelow(group, at) : null;
+      if (of) {
+        this._give(draft, of, under === of ? 0 : under?.of === of ? of.filters.indexOf(under) + 1 : of.filters.length);
+      } else {
+        siblings.splice(at, 0, draft);
+        for (const each of [draft, ...draft.filters]) each.group = group;
+        draft.clipped = within || (!!base && this.baseBelow(draft) === base);
+      }
+      under = draft;
     }
+  }
+
+  /** Has a filter that isn't anywhere be for one layer alone, above so many others of that. */
+  private _give(filter: Draft, of: Draft, at: number) {
+    of.filters.splice(at, 0, filter);
+    Object.assign(filter, { of, group: of.group, clipped: true });
   }
 
   /** Moves layers there, in their order. One of them as `above` stands for the next one below it that stays. */
   move(drafts: readonly Draft[], group: Draft | null, above: Draft | null) {
     const bases = new Map(drafts.map(draft => [draft, this.baseOf(draft)]));
-    const siblings = this.siblings(group);
     let stays = above;
-    while (stays && bases.has(stays)) stays = siblings[siblings.indexOf(stays) - 1] ?? null;
+    while (stays && (bases.has(stays) || (stays.of && bases.has(stays.of)))) stays = this._under(stays);
     this._take(drafts);
     this.put(drafts, group, stays, bases);
   }
 
+  /** What is directly below it. */
+  private _under(draft: Draft): Draft | null {
+    const { of } = draft, beside = of ? of.filters : this.siblings(draft.group), next = beside[beside.indexOf(draft) - 1];
+    return of ? next ?? of : next?.filters.at(-1) ?? next ?? null;
+  }
+
   private _take(drafts: readonly Draft[]) {
     for (const draft of drafts) {
-      const siblings = this.siblings(draft.group);
-      siblings.splice(siblings.indexOf(draft), 1);
+      const beside = draft.of ? draft.of.filters : this.siblings(draft.group);
+      beside.splice(beside.indexOf(draft), 1);
+      draft.of = null;
     }
+  }
+
+  /** What `clip` would clip it to, if it isn't clipped. */
+  clipsTo(draft: Draft): Draft | null {
+    return isFilter(draft.layer) ? this.layerBelow(draft.group, this.siblings(draft.group).indexOf(draft)) : this.baseBelow(draft);
+  }
+
+  /** Clips one to what is below it, with what was clipped to it. A filter is for the nearest layer below then, above those it has. */
+  clip(draft: Draft) {
+    const to = draft.clipped ? null : this.clipsTo(draft);
+    if (!to) return;
+    if (isFilter(draft.layer)) {
+      this._take([draft]);
+      this._give(draft, to, to.filters.length);
+    } else {
+      draft.clipped = true;
+    }
+  }
+
+  /** Releases clipped ones, and those above them in their run. A filter goes above its layer and all that is clipped with that, or it would be for something else. */
+  release(drafts: readonly Draft[]) {
+    // (The topmost first, so that each of several comes out below the one before.)
+    for (const filter of drafts.filter(({ of }) => of).reverse()) {
+      const { of, group } = filter, base = this.baseOf(of!) ?? of!, last = this.clippedTo(base).at(-1) ?? base;
+      this._take([filter]);
+      this.siblings(group).splice(this.siblings(group).indexOf(last) + 1, 0, filter);
+      filter.clipped = false;
+    }
+    for (const draft of drafts) if (draft.clipped) for (const each of [draft, ...this._run(draft)]) each.clipped = false;
   }
 
   /** A new layer, not yet anywhere. */
   make(layer: Layer): Draft {
-    const draft: Draft = { layer, clipped: false, group: null, inside: [] };
+    const draft: Draft = { layer, clipped: false, group: null, inside: [], filters: [], of: null };
     this._byId.set(layer.id, draft);
     return draft;
   }
 
-  /** Takes layers away with all that is in them. What was clipped to one is clipped no more, or it would be to whatever comes next below. */
+  /** Takes layers away with all that is in them and their filters. What was clipped to one is clipped no more, or it would be to whatever comes next below. */
   remove(drafts: readonly Draft[]) {
     for (const draft of drafts) for (const over of this.clippedTo(draft)) over.clipped = false;
     this._take(drafts);
   }
 
-  /** Takes a group away and puts what was in it in its place, clipped to what it was clipped to. */
+  /** Takes a group away, with its filters, and puts what was in it in its place, clipped to what it was clipped to. */
   dissolve(group: Draft) {
     const siblings = this.siblings(group.group), below = siblings[siblings.indexOf(group) - 1] ?? null;
     const { inside } = group, base = this.baseOf(group);
@@ -179,7 +239,7 @@ export class StackDraft {
     const add = (siblings: readonly Draft[], parent?: string) => {
       for (const draft of siblings) {
         add(draft.inside, draft.layer.id);
-        layers.push(placed(draft.layer, parent, draft.clipped));
+        for (const each of [draft, ...draft.filters]) layers.push(placed(each.layer, parent, each.clipped));
       }
     };
     add(this.top);

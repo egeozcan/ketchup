@@ -11,23 +11,35 @@ import {
 import { NO_COLOUR_SETTINGS } from '../utils/colour-settings.js';
 import { focusEditor, leaveByEnter, selectWhenPressed } from '../utils/focus-editor.js';
 import { isForFocused } from '../utils/focus-origin.js';
+import { changedStop, gradientPaint, hexOfStop } from '../utils/gradients.js';
+import { inOneStep } from '../utils/held-key.js';
 import type { ColourUse } from './colour-pick.js';
 import './colour-swatches.js';
 import './palette-view.js';
 import { toolIcons } from './tool-icons.js';
 
-/** The wheel, in CSS pixels: the ring's outer edge, how wide it is, and the side of the square in it. */
-const WHEEL = 264;
+/** The wheel, in CSS pixels: the ring's outer edge and the side of the square in it, as a rule and where there is less room; and how wide the ring is. */
+const WHEEL = { size: 264, square: 144 };
+const SMALL_WHEEL = { size: 232, square: 120 };
 const RING = 26;
-const SQUARE = 144;
 /** How far a finger may be beside the ring: outside, and on the square's side. */
 const REACH_OUT = 14;
 const REACH_IN = 4;
 
+/** Whether something is painted, or picked, with this tool: a colour, or on a mask its grey. */
+export function takesPaint({ activeTool, smudge }: DrawingState): boolean {
+  return !['select', 'move', 'crop', 'hand', 'eraser', 'stamp', 'liquify'].includes(activeTool)
+    // Smudging has none of its own, but for the paint a finger begins with.
+    && (activeTool !== 'smudge' || smudge.finger);
+}
+
 /** Whether the bar, or the phone's sheet, has a colour to choose with this tool. */
 export function hasColour(state: DrawingState): boolean {
-  return !['select', 'eraser', 'stamp', 'hand'].includes(state.activeTool) && editedMask(state) === null;
+  return takesPaint(state) && editedMask(state) === null;
 }
+
+/** Another colour for a use that the app keeps none for; `done` once nothing is held any more that brought it. */
+export type ColourChangeEvent = CustomEvent<{ colour: string; done: boolean }>;
 
 interface Chosen {
   /** What the numbers were worked out from, or give. */
@@ -56,12 +68,13 @@ const within = (n: number, most: number): number => Math.max(0, Math.min(most, n
 const chevron = svg`<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>`;
 
 /**
- * Chooses the stroke's or the fill's colour: by a ring for the hue round a
+ * Chooses the stroke's or the fill's colour, or that of a gradient's stop: by a ring for the hue round a
  * square for saturation and brightness, by numbers, from the drawing, or one
  * of those there were. The colour itself is the app's, six hex digits; here
  * are only the real numbers that it is given by, so that black keeps the hue
- * it was dragged from, say. Leaves its panel, or the phone's sheet, by
- * `pick-from-drawing`.
+ * it was dragged from, say. (For a gradient map's stop it is whoever shows
+ * this who gives the colour, `given`, and gets another by `colour-change`.)
+ * Leaves its panel, or the phone's sheet, by `pick-from-drawing`.
  */
 @customElement('color-picker')
 export class ColorPicker extends LitElement {
@@ -78,7 +91,7 @@ export class ColorPicker extends LitElement {
       font-size: 0.8125rem;
     }
 
-    :host([sheet]) {
+    :host(:is([sheet], [small])) {
       width: 100%;
     }
 
@@ -146,6 +159,11 @@ export class ColorPicker extends LitElement {
       user-select: none;
       -webkit-user-select: none;
       forced-color-adjust: none;
+    }
+
+    :host([small]) .wheel {
+      width: 232px;
+      height: 232px;
     }
 
     canvas {
@@ -527,12 +545,12 @@ export class ColorPicker extends LitElement {
       }
     }
 
-    /* There the heading of the page stands above the wheel. */
     :host([sheet][wide]) {
       width: 100%;
     }
 
-    :host([sheet][wide]) .wheel {
+    /* On a page of its own the heading of that stands above the wheel. */
+    :host([wide]:is([sheet], [of='stop'])) .wheel {
       margin-top: 40px;
     }
 
@@ -547,6 +565,10 @@ export class ColorPicker extends LitElement {
   @property({ type: Boolean }) both = false;
   /** The swatches go beside the wheel, as there isn't the room for them below it. The numbers are the last thing then, so that they are in nobody's way. */
   @property({ type: Boolean }) wide = false;
+  /** The wheel is a bit smaller, and the whole as wide as what it is in. */
+  @property({ type: Boolean, reflect: true }) small = false;
+  /** The colour there is, for a use that the app keeps none for. */
+  @property({ attribute: false }) given = '';
 
   @query('.wheel') private _wheel!: HTMLElement | null;
   @query('.ring') private _ring!: HTMLCanvasElement | null;
@@ -554,9 +576,9 @@ export class ColorPicker extends LitElement {
   @query('.hue-input') private _hueInput!: HTMLInputElement | null;
 
   private _ctx = new ContextConsumer(this, { context: drawingContext, subscribe: true });
-  private _chosen: Record<ColourUse, Chosen | null> = { stroke: null, fill: null };
+  private _chosen: Record<ColourUse, Chosen | null> = { stroke: null, fill: null, stop: null, map: null };
   /** What the app had said they are as this was last drawn. */
-  private _told: Record<ColourUse, string | null> = { stroke: null, fill: null };
+  private _told: Record<ColourUse, string | null> = { stroke: null, fill: null, stop: null, map: null };
   /** The colours there were as this was opened. */
   private _before: Record<ColourUse, string> | null = null;
   /** The press on the ring or the square that is under way. */
@@ -572,6 +594,11 @@ export class ColorPicker extends LitElement {
   /** What ring and square were painted for. */
   private _ringSize = 0;
   private _squareKey = '';
+  /** Something is held, and a colour that came of it was given back as one that goes on changing. */
+  private _isHeld = false;
+  private _unfinished = false;
+
+  private get _wheelSize(): typeof WHEEL { return this.small ? SMALL_WHEEL : WHEEL; }
 
   private get ctx(): DrawingContextValue { return this._ctx.value!; }
 
@@ -601,15 +628,17 @@ export class ColorPicker extends LitElement {
   override disconnectedCallback() {
     super.disconnectedCallback();
     window.removeEventListener('resize', this._paint);
+    // (Whoever has the colour otherwise knows best what becomes of what is held as this goes.)
+    if (this.of !== 'map') this._hold(false);
   }
 
   override willUpdate(changed: PropertyValues<this>) {
     if (!this._ctx.value) return;
     this.toggleAttribute('sheet', this.ctx.isMobile);
-    const { strokeColor, fillColor } = this.ctx.state;
-    const now = { stroke: parseHex(strokeColor) ?? '#000000', fill: parseHex(fillColor) ?? '#000000' };
+    const { strokeColor, fillColor } = this.ctx.state, stroke = parseHex(strokeColor) ?? '#000000', fill = parseHex(fillColor) ?? '#000000';
+    const now = { stroke, fill, stop: this.of === 'stop' ? this._stopColour : stroke, map: parseHex(this.given) ?? '#000000' };
     this._before ??= now;
-    for (const of of ['stroke', 'fill'] as const) {
+    for (const of of ['stroke', 'fill', 'stop', 'map'] as const) {
       const hex = now[of], known = this._chosen[of];
       // The app says what was chosen here only after this may have been drawn anew: the colour before that is no choice of anybody's.
       if (hex === this._told[of]) continue;
@@ -644,7 +673,30 @@ export class ColorPicker extends LitElement {
     if (greyName(hex) === null) this._turnedGrey = false;
     if (hex === before) this.requestUpdate();
     else if (this.of === 'fill') this.ctx.setFillColor(hex);
-    else this.ctx.setStrokeColor(hex);
+    else if (this.of === 'stroke') this.ctx.setStrokeColor(hex);
+    else if (this.of === 'map') this._giveBack(hex, !this._isHeld);
+    else {
+      const { gradient: { stops }, gradientStop } = this.ctx.state;
+      this.ctx.setGradient({ stops: changedStop(stops, gradientStop, { colour: hex }) });
+    }
+  }
+
+  private _giveBack(colour: string, done: boolean) {
+    this._unfinished = !done;
+    this.dispatchEvent(new CustomEvent('colour-change', { detail: { colour, done } }) satisfies ColourChangeEvent);
+  }
+
+  /** What the chosen stop of the gradient has, be it one of the drawing's colours or a mask's grey. */
+  private get _stopColour(): string {
+    const { state } = this.ctx, { gradient: { stops }, gradientStop } = state;
+    return hexOfStop(stops[gradientStop] ?? stops[0], gradientPaint(state));
+  }
+
+  /** While something is held here, a gradient that is open only shows what comes of it. */
+  private _hold(isHeld: boolean) {
+    this._isHeld = isHeld;
+    if (this.of !== 'map') this._ctx.value?.holdGradient?.(isHeld);
+    else if (!isHeld && this._unfinished) this._giveBack(this._now.hex, true);
   }
 
   /** (A grey stays what it is by it.) */
@@ -657,12 +709,13 @@ export class ColorPicker extends LitElement {
 
   private _onWheelDown = (e: PointerEvent) => {
     if (e.button !== 0 || this._drag) return;
-    const ring = this._ring!.getBoundingClientRect(), scale = WHEEL / ring.width;
+    const ring = this._ring!.getBoundingClientRect(), { size } = this._wheelSize, scale = size / ring.width;
     const off = Math.hypot(e.clientX - ring.left - ring.width / 2, e.clientY - ring.top - ring.height / 2) * scale;
-    if (off > WHEEL / 2 + REACH_OUT) return;
-    const on = off >= WHEEL / 2 - RING - REACH_IN ? 'ring' : 'square';
+    if (off > size / 2 + REACH_OUT) return;
+    const on = off >= size / 2 - RING - REACH_IN ? 'ring' : 'square';
     this._drag = { id: e.pointerId, on };
     this._turning = on === 'ring';
+    this._hold(true);
     // Wherever it goes from here it is the ring's or the square's.
     try { this._wheel!.setPointerCapture(e.pointerId); } catch { /* already gone */ }
     // Its arrow keys go on from there.
@@ -678,6 +731,7 @@ export class ColorPicker extends LitElement {
     if (this._drag?.id !== e.pointerId) return;
     this._drag = null;
     this._turning = false;
+    this._hold(false);
   };
 
   /** Takes what the pixel under the pointer stands for, which is the colour it shows. */
@@ -703,10 +757,17 @@ export class ColorPicker extends LitElement {
     e.preventDefault();
     e.stopPropagation();
     this._turning = true;
+    this._hold(true);
     this._turn((to + 360) % 360);
   };
 
-  private _onHueKeyUp = () => { this._turning = false; };
+  private _onHueKeyUp = () => {
+    this._turning = false;
+    this._letGo();
+  };
+
+  /** (A key that ends with a press on the wheel under way ends nothing.) */
+  private _letGo = () => { if (!this._drag) this._hold(false); };
 
   /** ← and → are for the saturation, ↑ and ↓ for the brightness, whichever has the focus. */
   private _onSquareKey = (e: KeyboardEvent) => {
@@ -718,6 +779,7 @@ export class ColorPicker extends LitElement {
     e.stopPropagation();
     this._side = side;
     this._sideInput(side)?.focus({ preventScroll: true });
+    this._hold(true);
     this._choose({ ...this._now.hsv, [side]: within(to, 100) / 100 });
   };
 
@@ -730,11 +792,11 @@ export class ColorPicker extends LitElement {
     const wheel = this._wheel, ring = this._ring, square = this._square;
     if (!wheel || !ring || !square) return;
     const density = window.devicePixelRatio || 1, side = (size: number) => Math.round(size * density);
-    const size = side(WHEEL), n = side(SQUARE);
+    const { size: whole, square: inner } = this._wheelSize, size = side(whole), n = side(inner);
     // Where the wheel's own corner is off the grid, by less than half a pixel.
     const { left, top } = wheel.getBoundingClientRect(), off = (at: number) => (Math.round(at * density) - at * density) / density;
     const lay = (canvas: HTMLCanvasElement, pixels: number) => {
-      const inset = Math.round((REACH_OUT + (WHEEL - pixels / density) / 2) * density) / density;
+      const inset = Math.round((REACH_OUT + (whole - pixels / density) / 2) * density) / density;
       Object.assign(canvas.style, {
         left: `${inset + off(left)}px`, top: `${inset + off(top)}px`, width: `${pixels / density}px`, height: `${pixels / density}px`,
       });
@@ -761,13 +823,13 @@ export class ColorPicker extends LitElement {
   private _renderWheel() {
     const { hex, hsv: { h, s, v } } = this._now, note = this._note, degrees = Math.round(h) % 360;
     // On the pixels' middles, whose first and last are the ends.
-    const turn = h * Math.PI / 180, middle = REACH_OUT + WHEEL / 2, r = (WHEEL - RING) / 2;
+    const turn = h * Math.PI / 180, { size, square } = this._wheelSize, middle = REACH_OUT + size / 2, r = (size - RING) / 2;
     const at = `left:${middle + r * Math.sin(turn)}px;top:${middle - r * Math.cos(turn)}px`;
-    const corner = REACH_OUT + (WHEEL - SQUARE) / 2, on = `left:${corner + 0.5 + s * (SQUARE - 1)}px;top:${corner + 0.5 + (1 - v) * (SQUARE - 1)}px`;
+    const corner = REACH_OUT + (size - square) / 2, on = `left:${corner + 0.5 + s * (square - 1)}px;top:${corner + 0.5 + (1 - v) * (square - 1)}px`;
     const side = (key: 's' | 'v', label: string) => html`
       <input type="range" class="${key}-input" min="0" max="100" step="1" aria-label=${label} aria-valuetext="${percent(this._now.hsv[key])}%"
         style=${on} tabindex=${this._side === key ? '0' : '-1'} .value=${live(String(percent(this._now.hsv[key])))}
-        @focus=${() => { this._side = key; }} @keydown=${this._onSquareKey}
+        @focus=${() => { this._side = key; }} @keydown=${this._onSquareKey} @keyup=${this._letGo} @blur=${this._letGo}
         @input=${(e: Event) => this._choose({ ...this._now.hsv, [key]: Number((e.target as HTMLInputElement).value) / 100 })} />`;
     return html`
       <div class="wheel" @pointerdown=${this._onWheelDown} @pointermove=${this._onWheelMove} @pointerup=${this._onWheelUp}
@@ -831,11 +893,17 @@ export class ColorPicker extends LitElement {
 
   private _renderNumberFields() {
     const { hex, hsv } = this._now, rgb = rgbOf(hex);
-    const row = (label: string, shown: number, most: number, unit: string, change: (n: number) => void, typed = most) => html`
-      <span class="label" aria-hidden="true">${label}</span>
-      <input type="range" min="0" max=${most} step="1" aria-label=${label} aria-valuetext=${`${shown}${unit === 'percent' ? '%' : '\u00b0'}`}
-        .value=${live(String(shown))} @input=${(e: Event) => change(Number((e.target as HTMLInputElement).value))} />
-      ${this._field(label, shown, typed, change, unit)}`;
+    const row = (label: string, shown: number, most: number, unit: string, change: (n: number) => void, typed = most) => {
+      const slide = inOneStep(({ valueAsNumber }, done) => {
+        this._hold(!done);
+        change(valueAsNumber);
+      });
+      return html`
+        <span class="label" aria-hidden="true">${label}</span>
+        <input type="range" min="0" max=${most} step="1" aria-label=${label} aria-valuetext=${`${shown}${unit === 'percent' ? '%' : '\u00b0'}`}
+          .value=${live(String(shown))} @input=${slide} @change=${slide} @keydown=${slide} @keyup=${slide} @blur=${slide} />
+        ${this._field(label, shown, typed, change, unit)}`;
+    };
     const byte = (label: string, i: number) => html`
       <label><span aria-hidden="true">${label}</span>${this._field(label, rgb[i], 255, n => this._chooseHex(hexOf(...rgb.map((old, k) => (k === i ? n : old)) as unknown as Rgb)))}</label>`;
     return html`
@@ -888,7 +956,7 @@ export class ColorPicker extends LitElement {
   private _onPick = () => {
     const { of, ctx } = this;
     this.dispatchEvent(new CustomEvent('pick-from-drawing'));
-    ctx.pickFromDrawing(of);
+    if (of !== 'map') ctx.pickFromDrawing(of);
   };
 
   private _onTake = (e: CustomEvent<string>) => this._chooseHex(e.detail);

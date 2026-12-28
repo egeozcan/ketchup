@@ -31,7 +31,7 @@ async function setup(floatState: { x: number; key: string }) {
       getLayerRevision: vi.fn(() => '1:0'),
       getFloatKey: vi.fn(() => ({ layerId: 'l1', key: floatState.key })),
       previewFloatCommit,
-      previewFloatMask: () => null,
+      previewFloatMasks: () => new Map(),
     }),
   });
   const save = async () => {

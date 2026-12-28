@@ -361,7 +361,7 @@ export class NavigatorPanel extends LitElement {
     canvasH: number,
   ) {
     const { zoom, panX, panY, viewportWidth, viewportHeight } = this._viewport;
-    ctx.fillStyle = 'rgba(255, 68, 68, 0.1)';
+    // Nothing but the frame: a tint would show the drawing in other colours, all of it where all is in view.
     ctx.strokeStyle = '#ff4444';
     ctx.lineWidth = 1.5;
     if (!isUpright(this._viewport)) {
@@ -373,7 +373,6 @@ export class NavigatorPanel extends LitElement {
       ctx.beginPath();
       for (const { x, y } of corners) ctx.lineTo(x, y);
       ctx.closePath();
-      ctx.fill();
       ctx.stroke();
       // The side that is at the top.
       ctx.beginPath();
@@ -396,7 +395,6 @@ export class NavigatorPanel extends LitElement {
 
     if (clippedW <= 0 || clippedH <= 0) return;
 
-    ctx.fillRect(clippedX, clippedY, clippedW, clippedH);
     ctx.strokeRect(clippedX, clippedY, clippedW, clippedH);
   }
 

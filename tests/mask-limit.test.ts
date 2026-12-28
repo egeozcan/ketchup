@@ -228,6 +228,13 @@ describe('limitPixels', () => {
     expect(after.data.every((v, i) => v === was[i])).toBe(true);
   });
 
+  it('leaves no colour where less than half a byte is left, as a canvas has none there', () => {
+    const before = new ImageData(2, 1), after = new ImageData(new Uint8ClampedArray([230, 200, 119, 3, 230, 200, 119, 5]), 2, 1);
+    // (A tenth of 3 and of 5 out of 255.)
+    for (const _ of limitPixels(before, after, 0, 0, Mask.tiles(MASK_TILE, MASK_TILE, [new Uint8Array(MASK_TILE_BYTES).fill(26)])));
+    expect([...after.data]).toEqual([0, 0, 0, 0, 230, 200, 119, 1]);
+  });
+
   it('works on an image that is a view into a larger buffer', () => {
     const at = (value: number) => new ImageData(new Uint8ClampedArray(new ArrayBuffer(16), 8, 4).fill(value), 1, 1);
     const before = at(10), after = at(250);

@@ -7,6 +7,7 @@ import * as historySize from '../src/utils/history-size.ts';
 import { openingIsMarked } from '../src/utils/opening-mark.ts';
 import { filesOf } from './files-app.ts';
 import { makeGroup } from './helpers.ts';
+import { fakeLocks } from './tabs.ts';
 import { backendOf, installWholeApp, PAGE, room, settle, SIDE, start } from './whole-app.ts';
 
 // Opening one project after another in the whole app, in a browser that lets
@@ -748,6 +749,115 @@ describe('the mark of an opening', () => {
       await vi.waitFor(() => expect(marks()).toEqual([]));
     });
   });
+});
+
+describe('what opens unasked', () => {
+  /** Reads of a project's record wait until they are let go on. */
+  const held = (backend: MockBackend) => {
+    const get = backend.state.get.bind(backend.state);
+    let go!: () => void;
+    const until = new Promise<void>(resolve => { go = resolve; });
+    vi.spyOn(backend.state, 'get').mockImplementation(async id => { await until; return get(id); });
+    return go;
+  };
+  /** Nobody can draw what the drawing would take the place of. */
+  const expectShut = async (s: Awaited<ReturnType<typeof start>>) => {
+    await s.app.updateComplete;
+    expect(s.screen()!.textContent).toContain('Opening the project');
+    expect(s.app.shadowRoot.querySelector('drawing-canvas').hasAttribute('inert')).toBe(true);
+    expect(s.app.shadowRoot.querySelector('app-toolbar').hasAttribute('inert')).toBe(true);
+    // Another can be chosen.
+    expect(s.app.shadowRoot.querySelector('tool-settings').hasAttribute('inert')).toBe(false);
+  };
+
+  it('can\u2019t be drawn on until it is there, at a start', async () => {
+    const backend = await backendOf(), { s: before, projects: [a, b] } = await stored(backend, [2, 1]);
+    before.app.remove();
+    await settle();
+    sessionStorage.setItem('ketchup-tab-project', a.meta.id);
+    const go = held(backend), s = await start(backend, { ready: false });
+    await vi.waitFor(() => expect(s.app._currentProject?.id).toBe(a.meta.id));
+    await expectShut(s);
+    go();
+    await s.app.whenReady();
+    await s.app.updateComplete;
+    expect([s.screen(), s.looks()]).toEqual([null, a.looks]);
+    await s.open(b.meta);
+    expect([s.screen(), s.looks()]).toEqual([null, b.looks]);
+  });
+
+  it('can\u2019t either in place of one that was deleted elsewhere', async () => {
+    const backend = await backendOf(), { s, projects: [a, b] } = await stored(backend, [2, 1]);
+    await backend.projects.delete(b.meta.id);
+    const go = held(backend), gone = s.app._onProjectGone(b.meta.id);
+    await vi.waitFor(() => expect(s.app._currentProject.id).toBe(a.meta.id));
+    await expectShut(s);
+    go();
+    await gone;
+    await s.app.updateComplete;
+    expect([s.screen(), s.looks()]).toEqual([null, a.looks]);
+  });
+});
+
+describe('an editor that is taken out of the page as another project is chosen', () => {
+  it('keeps neither of the two from other tabs, and stores what was drawn', async () => {
+    const locks = fakeLocks(), backend = await backendOf(), { s, projects: [a, b] } = await stored(backend, [1, 1]);
+    const held = () => [...locks.held.keys()].filter(name => name.startsWith('ketchup-project:'));
+    expect(held()).toEqual([`ketchup-project:${b.meta.id}`]);
+    s.draw(50);
+    const looks = s.looks();
+    s.context().switchProject(a.meta.id);
+    s.app.remove();
+    await vi.waitFor(() => expect([s.app._currentProject.id, s.app._projectLoads]).toEqual([a.meta.id, 0]));
+    await vi.waitFor(() => expect(held()).toEqual([]));
+    const other = await start(backend);
+    await other.open(b.meta);
+    expect(other.looks()).toBe(looks);
+  });
+
+  it('stores what was drawn on that while the one before was still being read', async () => {
+    const locks = fakeLocks(), backend = await backendOf(), { s, projects: [a, b] } = await stored(backend, [1, 1]);
+    const get = backend.state.get.bind(backend.state);
+    let go!: () => void;
+    vi.spyOn(backend.state, 'get').mockImplementation(async id => {
+      if (id === a.meta.id) await new Promise<void>(resolve => { go = resolve; });
+      return get(id);
+    });
+    s.context().switchProject(a.meta.id);
+    await vi.waitFor(() => expect(go).toBeTruthy());
+    s.context().switchProject(b.meta.id);
+    await s.opened();
+    s.draw(50);
+    const looks = s.looks();
+    s.app.remove();
+    await settle();
+    go();
+    await vi.waitFor(() => expect([...locks.held.keys()]).toEqual([]), { timeout: 5000 });
+    vi.mocked(backend.state.get).mockRestore();
+    const other = await start(backend);
+    await other.open(b.meta);
+    expect(other.looks()).toBe(looks);
+  });
+});
+
+it.each([['by itself', false], ['at once, where that is asked for', true]])('what is drawn while a save of the project before still goes on is stored %s', async (_when, atOnce) => {
+  const backend = await backendOf(), { s, projects: [a] } = await stored(backend, [1, 1]);
+  s.draw(50);
+  void s.app._save();
+  await vi.waitFor(() => expect(s.app._storedContentVersion).toBe(s.app._contentVersion));
+  // (One that is chosen waits for that. One that takes the place of a lost one doesn\u2019t.)
+  await s.app._enterProject(a.meta, () => s.app._loadProject(a.meta.id), true);
+  expect(s.app._savePromise).toBeTruthy();
+  s.draw(60);
+  const looks = s.looks();
+  if (atOnce) await s.save();
+  else {
+    await s.app._save();
+    await vi.waitFor(() => expect(s.app._hasUnsavedWork()).toBe(false), { timeout: 5000 });
+  }
+  const other = await start(backend);
+  await other.open(a.meta);
+  expect(other.looks()).toBe(looks);
 });
 
 describe('a drawing is on the screen', () => {

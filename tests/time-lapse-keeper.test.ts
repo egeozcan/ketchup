@@ -16,7 +16,7 @@ async function storage(recordings: Record<string, Pretended>, host: Partial<Keep
   const backend = new LimitedBackend(), ids: Record<string, string> = {};
   let updatedAt = 1;
   for (const [name, pretended] of Object.entries(recordings)) ids[name] = await recordedDrawing(backend, name, { ...pretended, updatedAt: updatedAt++ });
-  const keeper = new RecordingKeeper({ store: backend.timeLapses, projects: () => backend.projects.list(), openProject: null, recorder: null, isBusy: () => false, ...host });
+  const keeper = new RecordingKeeper({ store: backend.timeLapses, projects: () => backend.projects.list(), openProject: null, recorder: null, isBusy: () => false, lost: () => {}, ...host });
   const keep = () => (keeper as any)._keep() as Promise<void>;
   return { backend, ids, keeper, keep, left: () => whatIsLeft(backend), total: () => keeper.total() };
 }
@@ -58,7 +58,7 @@ describe('all recordings together', () => {
       order.push(`${left.Old} ${left.New}`);
       return isWritten;
     });
-    const keeper = new RecordingKeeper({ store, projects, openProject: s.ids.Open, recorder: null, isBusy: () => false });
+    const keeper = new RecordingKeeper({ store, projects, openProject: s.ids.Open, recorder: null, isBusy: () => false, lost: () => {} });
     await (keeper as any)._keep();
     expect(order).toEqual(['hff ff', 'hhf ff', 'hhf hf', 'phf hf', 'ppf hf', 'ppf pf', 'pf pf']);
     // The open drawing's isn't touched, even if that alone is too much.
@@ -88,10 +88,11 @@ describe('all recordings together', () => {
 
   it('go whole from the first on that can’t be made smaller, where the browser gives less room than they have', async () => {
     allows(0.4e9);
-    const s = await storage({ Old: of(3, 10), Mid: of(2, 10), Open: of(4, 20), New: of(2, 10) }, {}), tried = overfull(s.backend);
+    const lost = vi.fn<KeeperHost['lost']>(), s = await storage({ Old: of(3, 10), Mid: of(2, 10), Open: of(4, 20), New: of(2, 10) }, { lost }), tried = overfull(s.backend);
     await s.keep();
     // 150 MB, of which 95 may stay.
     expect(await s.left()).toEqual({ New: 'ff' });
+    expect(lost.mock.calls.map(([taken]) => taken.say(null))).toEqual(['Storage is full, so the time-lapses of 3 older drawings were deleted.']);
     expect(new Set(tried)).toEqual(new Set([s.ids.Old, s.ids.Mid, s.ids.Open]));
     expect(await s.total()).toBe(20 * MB);
   });
@@ -114,7 +115,7 @@ describe('all recordings together', () => {
     const heads: Partial<RecordHead>[] = [{ bytes: 1 * MB }], recorder = { isOpen: true, projectId: 'open', heads } as any;
     let isBusy = true;
     const s = await storage({}, { recorder }), headers = vi.spyOn(s.backend.timeLapses, 'headers');
-    const keeper = new RecordingKeeper({ store: s.backend.timeLapses, projects: async () => [], openProject: 'open', recorder, isBusy: () => isBusy });
+    const keeper = new RecordingKeeper({ store: s.backend.timeLapses, projects: async () => [], openProject: 'open', recorder, isBusy: () => isBusy, lost: () => {} });
     const looks = async (ms: number) => {
       headers.mockClear();
       keeper.look();
@@ -171,6 +172,32 @@ describe('all recordings together', () => {
     await s.keep();
     expect(shorten).toHaveBeenCalledTimes(1);
   });
+
+  it('have the open one lose its oldest part whole where storage is too full for a smaller one, more of them only if it has to be, and say so', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // What the browser takes only once so many records are gone.
+    for (const [least, asked, own] of [
+      [0, [[1, 'half']], null], [1, [[1, 'half'], [1, 'gone']], 'shortened'], [3, [[1, 'half'], [1, 'gone'], [1, 2, 'gone'], [1, 2, 3, 'gone']], 'shortened'],
+      [9, [[1, 'half'], [1, 'gone'], [1, 2, 'gone'], [1, 2, 3, 'gone'], 'all'], 'deleted'],
+    ] as const) {
+      const heads = Array.from({ length: 4 }, (_, i) => ({ n: i + 1, bytes: 26 * MB, detail: 'full' })) as RecordHead[], calls: unknown[] = [], lost = vi.fn<KeeperHost['lost']>();
+      const recorder = {
+        isOpen: true, projectId: 'open', heads,
+        shorten: async (choices: { n: number; way: string }[]) => {
+          calls.push([...choices.map(({ n }) => n), choices[0].way]);
+          if (choices.filter(({ way }) => way === 'gone').length < least) throw new StorageQuotaError('full');
+          heads.length = 0;
+          heads.push({ n: 9, bytes: MB, detail: 'full' } as RecordHead);
+        },
+        deleteAll: async () => { calls.push('all'); },
+        store: async () => {},
+      };
+      const s = await storage({}, { recorder: recorder as any, lost });
+      await s.keep();
+      expect([calls, lost.mock.calls.map(([taken]) => taken.own)]).toEqual([asked, [own]]);
+      expect(lost.mock.calls[0][0].say(null)).toBe(own && `Storage is full, so this drawing's time-lapse was ${own}.`);
+    }
+  });
 });
 
 describe('room that recordings give', () => {
@@ -199,7 +226,7 @@ describe('room that recordings give', () => {
     const copied = await storage({ Copied: of(3, 20), New: of(2, 20) });
     expect(await give(copied, 16, copied.ids.Copied)).toMatchObject([true, { Copied: 'fff', New: 'pf' }, expect.stringContaining('of an older drawing')]);
     const s = await storage({ Open: of(3, 20), New: of(2, 20) });
-    const keeper = new RecordingKeeper({ store: s.backend.timeLapses, projects: () => s.backend.projects.list(), openProject: s.ids.Open, recorder: null, isBusy: () => false }), t = { ...s, keeper };
+    const keeper = new RecordingKeeper({ store: s.backend.timeLapses, projects: () => s.backend.projects.list(), openProject: s.ids.Open, recorder: null, isBusy: () => false, lost: () => {} }), t = { ...s, keeper };
     expect(await give(t, 500, s.ids.Open)).toEqual([true, { Open: 'fff', New: 'pf' }, 'Storage is full. To make room for your drawing, the time-lapse of an older drawing was shortened.']);
     expect(await give(t, 500, s.ids.Open)).toEqual([true, { Open: 'fff', New: '' }, 'Storage is full. To make room for your drawing, the time-lapse of an older drawing was deleted.']);
     expect(await give(t, 500)).toEqual([false, { Open: 'fff', New: '' }, null]);

@@ -3,7 +3,7 @@ import type { DrawingState, ToolType } from '../types.js';
 import type { ProjectMeta, BrushTipMeta, Palette } from '../storage/types.js';
 import type { GuideSettings } from '../engine/guides.js';
 import type { SymmetrySettings } from '../engine/symmetry.js';
-import type { ColourUse } from '../components/colour-pick.js';
+import type { ColourUse, PickEnded } from '../components/colour-pick.js';
 import type { ConfirmOptions } from '../components/confirm-dialog.js';
 import type { ImageCommand } from '../components/image-commands.js';
 import type { LayerCommand } from '../components/layer-commands.js';
@@ -14,8 +14,11 @@ import type { Adjustment } from '../engine/adjustments.js';
 import type { Histogram } from '../engine/histogram.js';
 import type { Place } from '../engine/layer-tree.js';
 import type { SelectMode, SelectOptions } from '../tools/selection-options.js';
+import type { LiquifySettings } from '../tools/liquify-settings.js';
+import type { SmudgeSettings } from '../tools/smudge-settings.js';
 import type { ColourSettings } from '../utils/colour-settings.js';
 import type { GestureSettings } from '../utils/gesture-settings.js';
+import type { GradientPreset, GradientSettings, GradientStop } from '../utils/gradients.js';
 import type { PixelRect } from '../utils/image-diff.js';
 import type { View } from '../utils/view.js';
 import type { BrushDescriptor, GroupBlendMode, TipDescriptor, InkDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, BrushPreset } from '../engine/types.js';
@@ -62,12 +65,30 @@ export interface DrawingContextValue {
   importPalettes: (file: File) => Promise<string>;
   /** Hands the browser a file of one to download; resolves to why that couldn't be, or null. */
   exportPalette: (palette: Palette, format: 'gpl' | 'ase') => Promise<string | null>;
-  /** Has the next press on the canvas give the stroke or the fill its colour. Whoever asks closes the panel over the canvas first. */
-  pickFromDrawing: (of: ColourUse) => void;
+  /**
+   * Has the next press on the canvas give the stroke, the fill or the
+   * gradient's stop its colour, or `ended` one for something else. Whoever asks
+   * closes the panel over the canvas first.
+   */
+  pickFromDrawing: (of: ColourUse, ended?: PickEnded) => void;
   setUseFill: (useFill: boolean) => void;
   setBrushSize: (size: number) => void;
   setStampSize: (size: number) => void;
   setFillTolerance: (tolerance: number) => void;
+  /** Changes some of the Smudge tool's settings. */
+  setSmudge: (change: Partial<SmudgeSettings>) => void;
+  /** The same of the Liquify tool's, which leaves open what has been bent so far. */
+  setLiquify: (change: Partial<LiquifySettings>) => void;
+  /** The same of the Gradient tool's, of which one that is open is made anew by it; `stop` is the one that is being set from then on. */
+  setGradient: (change: Partial<GradientSettings>, stop?: number) => void;
+  /** Whether a control is held that sets the gradient, or a colour of it: until it is let go of, the one that is open is only shown so. */
+  holdGradient: (isHeld: boolean) => void;
+  /** The person's own gradients, whatever the drawing. */
+  gradients: readonly GradientPreset[];
+  /** Keeps a gradient as one of them, or as the one it `was` before that was removed; gives why that couldn't be, for people, or null. */
+  saveGradient: (stops: readonly GradientStop[], was?: GradientPreset) => string | null;
+  /** The same of removing one. */
+  removeGradient: (id: string) => string | null;
   /** Changes some of the select tool's settings. */
   setSelectOptions: (options: Partial<SelectOptions>) => void;
   setSelectMode: (mode: SelectMode) => void;
@@ -230,6 +251,8 @@ export interface DrawingContextValue {
   canReselect: boolean;
   /** True when the TransformManager is active */
   transformActive: boolean;
+  /** Whether a crop is being set up. Left out where nothing says. */
+  cropping?: boolean;
   /** Get current transform values for numeric panel, or null if not in transform mode */
   getTransformValues: () => TransformValues | null;
   /** Set a transform value from the numeric panel */

@@ -134,7 +134,7 @@ export class StorageDialog extends EditorDialog {
       ${use ? html`<section><p>${use}</p></section>` : ''}
       <section>
         <p>Last backup: ${lastBackup}</p>
-        <p class="note">A backup is the sure way: one file with all your projects, brushes and palettes, to keep wherever you like.</p>
+        <p class="note">A backup is the sure way: one file with all your projects, brushes, palettes and gradients, to keep wherever you like.</p>
         <button type="button" class="chip" @click=${() => this._backUp()}>Back up all projects\u2026</button>
       </section>
     `, html`<button type="button" class="primary" @click=${() => this._close()}>Close</button>`);

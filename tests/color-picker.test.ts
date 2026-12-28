@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ContextProvider } from '@lit/context';
-import { ColorPicker } from '../src/components/color-picker.ts';
+import { ColorPicker, type ColourChangeEvent } from '../src/components/color-picker.ts';
 import type { ColourUse } from '../src/components/colour-pick.ts';
 import type { ColourSwatches } from '../src/components/colour-swatches.ts';
 import { drawingContext, type DrawingContextValue } from '../src/contexts/drawing-context.ts';
@@ -403,6 +403,37 @@ describe('beside the wheel', () => {
     vi.mocked(p.context().pickFromDrawing).mockImplementation(of => { said.push(of); });
     p.named<HTMLButtonElement>('Pick from the drawing').click();
     expect(said).toEqual(['closed', 'fill']);
+  });
+
+  it('gives a colour that the app keeps none of to whoever shows it, and says when nothing is held any more', async () => {
+    const p = await open({ of: 'map' }), said: string[] = [];
+    p.picker.given = '#336699';
+    p.picker.small = true;
+    p.picker.addEventListener('colour-change', e => {
+      const { colour, done } = (e as ColourChangeEvent).detail;
+      said.push(`${colour}${done ? ' done' : ''}`);
+      p.picker.given = colour;
+    });
+    await p.drawn();
+    expect(p.named('Hex').value).toBe('#336699');
+    const { width } = p.find<HTMLCanvasElement>('.ring'), { width: side } = p.find<HTMLCanvasElement>('.square'), inset = (width - side) / 2;
+    expect([width, side]).toEqual([232, 120]);
+    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+      const [x, size] = this.matches('.ring') ? [0, width] : this.matches('.square') ? [inset, side] : [-14, width + 28];
+      return new DOMRect(LEFT + x, TOP + x, size, size);
+    });
+    // In the corner for black, and up to the one for white.
+    await p.press([inset, inset + side - 0.1], [inset, inset]);
+    expect(said).toEqual(['#000000', '#ffffff']);
+    await p.release();
+    expect(said).toEqual(['#000000', '#ffffff', '#ffffff done']);
+    p.named('Hex').value = '#123456';
+    p.named('Hex').dispatchEvent(new Event('input'));
+    p.named('Hex').dispatchEvent(new Event('change'));
+    await p.drawn();
+    expect([said.at(-1), p.set]).toEqual(['#123456 done', []]);
+    p.named<HTMLButtonElement>('Pick from the drawing').click();
+    expect(p.context().pickFromDrawing).not.toHaveBeenCalled();
   });
 
   it('has the recent colours, if there are any, and the eighteen there have always been', async () => {

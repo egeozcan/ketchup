@@ -5,6 +5,9 @@ import type { Mask } from '../src/engine/mask.ts';
 import { NO_GUIDES } from '../src/engine/guides.ts';
 import { NO_SYMMETRY } from '../src/engine/symmetry.ts';
 import type { BrushDescriptor, BrushDynamics, BrushJitter, BrushScatter, BrushColorDynamics, BrushFade, BrushTexture, InkDescriptor, TipDescriptor } from '../src/engine/types.ts';
+import { DEFAULT_LIQUIFY } from '../src/tools/liquify-settings.ts';
+import { DEFAULT_GRADIENT } from '../src/utils/gradients.ts';
+import { DEFAULT_SMUDGE } from '../src/tools/smudge-settings.ts';
 import { DEFAULT_SELECT_OPTIONS, type SelectOptions } from '../src/tools/selection-options.ts';
 import type { AdjustmentLayer, DrawingState, GroupLayer, PixelLayer } from '../src/types.ts';
 import { uprightView } from '../src/utils/view.ts';
@@ -113,6 +116,10 @@ export function makeState(
     stampImage: overrides.stampImage ?? null,
     activeStampId: overrides.activeStampId ?? null,
     stampSize: overrides.stampSize ?? 120,
+    smudge: { ...DEFAULT_SMUDGE, ...overrides.smudge },
+    liquify: { ...DEFAULT_LIQUIFY, ...overrides.liquify },
+    gradient: { ...DEFAULT_GRADIENT, ...overrides.gradient },
+    gradientStop: overrides.gradientStop ?? 0,
     fillTolerance: overrides.fillTolerance ?? 32,
     selectOptions: { ...DEFAULT_SELECT_OPTIONS, ...overrides.selectOptions },
     selectMode: overrides.selectMode ?? 'new',
@@ -221,7 +228,7 @@ export function makeAppCanvasStub(overrides: Record<string, unknown> = {}) {
     setTransformValue: vi.fn(),
     getFloatKey: vi.fn(() => null),
     previewFloatCommit: vi.fn(() => null),
-    previewFloatMask: vi.fn(() => null),
+    previewFloatMasks: vi.fn(() => new Map()),
     getHistoryAsCommitted: vi.fn(() => ({ history: [], index: -1, selection: null })),
     getViewport: vi.fn(() => uprightView(1, 0, 0)),
     getViewportSize: vi.fn(() => ({ width: 800, height: 600 })),

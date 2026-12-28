@@ -32,7 +32,7 @@ const settingsIn = async (blocks: Blocks, more?: Partial<PsdSpec>) => (await rea
 /** What an adjustment makes of a level of grey. */
 function levelsBy(adjustment: Adjustment): number[] {
   const greys = Uint8ClampedArray.from({ length: 1024 }, (_, i) => (i % 4 === 3 ? 255 : i >> 2));
-  compileAdjustment(adjustment)?.(greys);
+  compileAdjustment(adjustment)?.(greys, { x: 0, y: 0, w: 256, scale: 1 });
   return Array.from({ length: 256 }, (_, v) => greys[v * 4]);
 }
 
@@ -110,7 +110,7 @@ describe('numbers', () => {
     });
     expect((await settingsIn({ 'hue ': hue([0, 0, 0], { colorize: 1, tint: [200, 60, -10] }) }))).toMatchObject({ colorize: true, tint: { hue: -160, saturation: 60, lightness: -10 } });
     const white = Uint8ClampedArray.from([200, 40, 40, 255]);
-    compileAdjustment((await read({ hue2: hue([0, 0, 100]) })).adjustment!)!(white);
+    compileAdjustment((await read({ hue2: hue([0, 0, 100]) })).adjustment!)!(white, { x: 0, y: 0, w: 1, scale: 1 });
     expect([...white]).toEqual([255, 255, 255, 255]);
   });
 
@@ -188,10 +188,69 @@ describe('numbers', () => {
   });
 });
 
+/** A stop's place of 4096, its colour (by default of RGB) and the middle of the way to it, in per cent. */
+type StopIn = [at: number, numbers: number[], middle?: number, space?: number];
+const gradient = (stops: StopIn[], { version = 1, reverse = 0, mixes = '', smooth = 0, noise = 0 } = {}) => {
+  const o = new Out().u16(version).u8(reverse).u8(1);
+  if (mixes) o.raw(mixes);
+  o.u32(3).u16(65).u16(66).u16(0).u16(stops.length);
+  for (const [at, numbers, middle = 50, space = 0] of stops) {
+    o.u32(at).u32(middle).u16(space);
+    for (let i = 0; i < 4; i++) o.u16(numbers[i] ?? 0);
+    o.u16(0);
+  }
+  o.u16(2).u32(0).u32(50).u16(255).u32(4096).u32(50).u16(255).u16(2).u16(smooth).u16(32).u16(noise);
+  return o.u32(0).u16(0).u16(0).u32(2048).u16(3).raw('\0'.repeat(18)).parts;
+};
+const RED = [65535, 0, 0], WHITE = [65535, 65535, 65535], full = (...rgb: number[]) => rgb.map(v => v * 257);
+
+describe('Posterise, Threshold and Gradient map', () => {
+  it('have their numbers, within what there can be', async () => {
+    const short = (v: number) => new Out().u16(v).u16(0).parts;
+    expect(await read({ post: short(7) })).toMatchObject({ adjustment: { type: 'posterize', settings: { levels: 7 } }, looks: [], also: [] });
+    expect(await read({ thrs: short(90) })).toMatchObject({ adjustment: { type: 'threshold', settings: { level: 90 } }, looks: [], also: [] });
+    expect([await settingsIn({ post: short(1) }), await settingsIn({ post: short(999) }), await settingsIn({ thrs: short(0) }), await settingsIn({ thrs: short(256) })])
+      .toEqual([{ levels: 2 }, { levels: 255 }, { level: 1 }, { level: 255 }]);
+  });
+
+  it('a gradient has its stops in their order, and one for each middle that is elsewhere', async () => {
+    const { adjustment, looks, also } = await read({ grdm: gradient([[4096, WHITE, 25], [0, RED, 80], [2048, full(10, 20, 30)]], { reverse: 1 }) });
+    expect(adjustment).toEqual({ type: 'gradient-map', settings: { reverse: true, stops: [
+      { at: 0, colour: '#ff0000', alpha: 1 }, { at: 0.5, colour: '#0a141e', alpha: 1 }, { at: 0.625, colour: '#858a8f', alpha: 1 }, { at: 1, colour: '#ffffff', alpha: 1 },
+    ] } });
+    expect([looks, also]).toEqual([[], []]);
+    expect((await settingsIn({ grdm: gradient([[900, RED]]) })).stops).toHaveLength(2);
+  });
+
+  it('a gradient may have other kinds of colours, and mix them in other ways, which is only near', async () => {
+    const colours = await settingsIn({ grdm: gradient([[0, [65535 / 3, 65535, 65535], 50, 1], [1000, [65535, 65535, 65535, 65535], 50, 2], [2000, [10000, 0, 0], 50, 7], [3000, [2500], 50, 8], [4000, [1, 2, 3], 50, 99]]) });
+    expect(colours.stops.map(({ colour }: { colour: string }) => colour)).toEqual(['#00ff00', '#ffffff', '#ffffff', '#bfbfbf', '#000000']);
+    const stops: StopIn[] = [[0, RED], [4096, WHITE]];
+    for (const [mixes, looks] of [['Gcls', []], ['Perc', ['Gradient map in “Warm” is only near']], ['Lnr ', ['Gradient map in “Warm” is only near']]] as const) {
+      expect(await read({ grdm: gradient(stops, { version: 3, mixes }) })).toMatchObject({ adjustment: { settings: { stops: [{ colour: '#ff0000' }, { colour: '#ffffff' }] } }, looks });
+    }
+  });
+
+  it('a gradient of noise is kept as it came', async () => {
+    const block = gradient([[0, RED], [4096, WHITE]], { noise: 1 }), { adjustment, looks } = await read({ grdm: block });
+    expect(adjustment).toMatchObject({ type: 'psd:grdm' });
+    expect(adjustmentLabel(adjustment!)).toBe('Gradient map, from Photoshop');
+    expect(looks).toEqual(['“Warm” changes nothing: Ketchup has no “Gradient map of noise”']);
+    expect((await read({ grdm: block }, { mode: MODE.cmyk })).looks).toContain('“Warm” is missing: Ketchup has no “Gradient map of noise”');
+  });
+
+  it('smoothness is told of only where the picture differs', async () => {
+    const page: Rect = [0, 0, 4, 4], blocks = { grdm: gradient([[0, RED], [4096, WHITE]], { smooth: 4096 }) };
+    const open = (level: number) => opened({ width: 4, height: 4, layers: [plain('Paper', page, [100, 100, 100]), { name: 'Warm', blocks }], picture: [255, level, level].map(v => Array(16).fill(v)) });
+    expect((await open(100)).looks).toEqual([]);
+    expect((await open(120)).looks).toEqual([
+      'The colours of the gradient map “Warm” can be a shade off between those that are set, as Photoshop smooths the way from one to the next']);
+  });
+});
+
 describe('those that Ketchup lacks', () => {
   it.each([
-    ['vibA', 'Vibrance'], ['blwh', 'Black and white'], ['phfl', 'Photo filter'], ['mixr', 'Channel mixer'], ['clrL', 'Colour lookup'], ['post', 'Posterise'], ['thrs', 'Threshold'],
-    ['grdm', 'Gradient map'], ['selc', 'Selective colour'],
+    ['vibA', 'Vibrance'], ['blwh', 'Black and white'], ['phfl', 'Photo filter'], ['mixr', 'Channel mixer'], ['clrL', 'Colour lookup'], ['selc', 'Selective colour'],
   ])('%s is there without effect, with its block', async (key, name) => {
     const { adjustment, looks, file } = await read({ [key]: [1, 2, 250, 0] });
     expect(adjustment).toEqual({ type: `psd:${key}`, settings: { block: btoa('\x01\x02\xfa\0') } });
@@ -201,20 +260,20 @@ describe('those that Ketchup lacks', () => {
   });
 
   it("aren't there at all where the block is too large or the file for print", async () => {
-    const said = ['“Warm” is missing: Ketchup has no “Threshold”'];
-    expect(await read({ thrs: new Uint8Array(65 * 1024) })).toMatchObject({ adjustment: null, looks: said });
-    const print = await read({ thrs: [0, 128] }, { mode: MODE.cmyk });
+    const said = ['“Warm” is missing: Ketchup has no “Vibrance”'];
+    expect(await read({ vibA: new Uint8Array(65 * 1024) })).toMatchObject({ adjustment: null, looks: said });
+    const print = await read({ vibA: [0, 128] }, { mode: MODE.cmyk });
     expect(print.adjustment).toBeNull();
     expect(print.looks).toContain(said[0]);
   });
 });
 
 describe("one that can't be kept", () => {
-  const thrs = new Uint8Array(65 * 1024), page: Rect = [0, 0, 4, 4];
+  const vibA = new Uint8Array(65 * 1024), page: Rect = [0, 0, 4, 4];
 
   it.each([
-    ['too large', {}, { thrs }],
-    ['for print', { mode: MODE.cmyk }, { thrs: [0, 128] }],
+    ['too large', {}, { vibA }],
+    ['for print', { mode: MODE.cmyk }, { vibA: [0, 128] }],
     ['damaged', {}, { levl: [0] }],
   ] as [string, Partial<PsdSpec>, Blocks][])('is left out where it is clipped, and costs no other layer (%s)', async (_, more, blocks) => {
     const colour = more.mode === MODE.cmyk ? [255, 100, 100, 200] : [100, 120, 140];
@@ -230,18 +289,22 @@ describe("one that can't be kept", () => {
 
   it("is left out where it is clipped to one that can't be kept either", async () => {
     const file = await opened({ width: 4, height: 4, layers: [
-      plain('Paper', page, [100, 120, 140]), { name: 'Low', blocks: { thrs } }, { name: 'Warm', clipped: true, blocks: { thrs } }, { ...plain('Over', page, [1, 2, 3]), clipped: true }] });
+      plain('Paper', page, [100, 120, 140]), { name: 'Low', blocks: { vibA } }, { name: 'Warm', clipped: true, blocks: { vibA } }, { ...plain('Over', page, [1, 2, 3]), clipped: true }] });
     expect(file.layers.map(({ name }) => name)).toEqual(['Paper', 'Over']);
   });
 });
 
 describe('damage', () => {
-  it.each(['levl', 'curv', 'hue2', 'blnc', 'expA', 'brit', 'CgEd'])('of %s is named, and it is left out', async key => {
-    expect(await read({ [key]: [0] })).toMatchObject({ adjustment: null, looks: ['The layer “Warm” is damaged, and part of it is missing'] });
+  it.each(['levl', 'curv', 'hue2', 'blnc', 'expA', 'brit', 'CgEd', 'post', 'thrs', 'grdm'])('of %s is named, and it is left out', async key => {
+    // (A lone byte gets another behind it, which would be enough for two of them.)
+    expect(await read({ [key]: ['post', 'thrs'].includes(key) ? [] : [0] })).toMatchObject({ adjustment: null, looks: ['The layer “Warm” is damaged, and part of it is missing'] });
   });
 
   it('of points without number stays within limits', async () => {
     expect((await read({ curv: new Out().u8(0).u16(4).u32(0xffffffff).u16(0xffff).parts })).adjustment).toBeNull();
+    for (const [letters, stops] of [[0xffffffff, 2], [1, 0xffff], [1, 0]]) {
+      expect((await read({ grdm: new Out().u16(1).u16(0).u32(letters).u16(0).u16(stops).raw('\0'.repeat(99)).parts })).adjustment).toBeNull();
+    }
   });
 });
 
@@ -267,6 +330,32 @@ describe('in files of other colours', () => {
       expect(Math.abs(file.shown(0, 0)[0] - wanted), Object.keys(blocks)[0]).toBeLessThanOrEqual(2);
       expect(Math.abs(changed - wanted)).toBeGreaterThan(4);
     }
+  });
+
+  it('grey with a profile keeps steps, by way of that: a threshold as one, and others as a gradient map', async () => {
+    const resources = { 1039: dotGain() }, ways: [Blocks, string, string[]][] = [
+      [{ thrs: [0, 100] }, 'threshold', []], [{ post: [0, 5] }, 'gradient-map', ['“Warm” becomes a Gradient map']],
+      [{ grdm: gradient([[0, full(200, 200, 200)], [1600, full(20, 40, 10)], [1600, full(90, 90, 90)], [4096, WHITE]]) }, 'gradient-map', []],
+    ];
+    const shownBy = async (blocks: Blocks, level: number, more: Partial<PsdSpec>) => (
+      (await opened({ width: 4, height: 4, mode: MODE.grey, layers: [plain('Paper', [0, 0, 4, 4], [level]), { name: 'Warm', blocks }], ...more })).shown(0, 0)[0]);
+    for (const [blocks, type, says] of ways) {
+      const { adjustment, looks, also } = await read(blocks, { mode: MODE.grey, resources });
+      expect([adjustment!.type, looks, also]).toEqual([type, [], says]);
+      for (const level of [0, 30, 95, 99, 100, 101, 110, 170, 255]) {
+        const changed = await shownBy(blocks, level, {}), [wanted] = (await opened({ width: 4, height: 4, mode: MODE.grey, resources, layers: [plain('Paper', [0, 0, 4, 4], [changed])] })).shown(0, 0);
+        expect(Math.abs(await shownBy(blocks, level, { resources }) - wanted), `${type} of ${level}`).toBeLessThanOrEqual(2);
+      }
+    }
+  });
+
+  it('a gradient map has its colours as greys in one of greys, and converted from a profile', async () => {
+    const stops = async (more: Partial<PsdSpec>) => (await settingsIn({ grdm: gradient([[0, RED], [4096, full(0, 200, 100)]]) }, more)).stops.map(({ colour }: { colour: string }) => colour);
+    expect(await stops({ mode: MODE.grey })).toEqual(['#4d4d4d', '#818181']);
+    const adobe = { resources: { 1039: adobeRgb() } }, file = await opened({ width: 4, height: 4, ...adobe, layers: [plain('Paper', [0, 0, 4, 4], [0, 200, 100])] });
+    expect((await stops(adobe))[1]).toBe(`#${file.shown(0, 0).map(v => v.toString(16).padStart(2, '0')).join('')}`);
+    expect((await read({ grdm: gradient([[0, RED], [4096, WHITE]], { smooth: 4096, version: 3, mixes: 'Perc' }) }, adobe)).looks).toEqual(['Gradient map in “Warm” was made for Adobe RGB (1998) and is only near']);
+    expect((await read({ post: [0, 4] }, { mode: MODE.cmyk })).looks).toContain('Posterise in “Warm” was made for print colours and is only near');
   });
 
   it('those with a profile, for print and of 32 bits are only near, and named with why', async () => {

@@ -5,7 +5,7 @@ import { repeat } from 'lit/directives/repeat.js';
 import { ContextConsumer } from '@lit/context';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
 import { isPixelLayer, type Layer } from '../types.js';
-import { ADJUSTMENTS } from '../engine/adjustments.js';
+import { ADJUSTMENTS, isFilter } from '../engine/adjustments.js';
 import { maskPicture } from '../engine/layer-mask.js';
 import { itemOf, stepPlace, type Place } from '../engine/layer-tree.js';
 import type { Mask } from '../engine/mask.js';
@@ -20,14 +20,13 @@ import {
   LAYER_COMMANDS, layerCommandForKey, layerCommandLabel, layerCommandRefusal, layerCommandTitle, layerMenu, maskCommandFor, type LayerCommand,
 } from './layer-commands.js';
 import { LayerDrag, listScrolls, ROW_BUTTONS, type Drop } from './layer-drag.js';
-import { insetOf, layerRowStyles, MASK_ALONE_ENDS, renderLayerRow, type LayerListLook, type LayerRowHost } from './layer-row.js';
+import { adjustmentIcon, FILTER_INSET, insetOf, layerRowStyles, MASK_ALONE_ENDS, renderLayerRow, type LayerListLook, type LayerRowHost } from './layer-row.js';
 
 const icon = (body: ReturnType<typeof svg>) => svg`
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 
 const more = icon(svg`<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>`);
 const done = icon(svg`<path d="M5 12.5l5 5 9-11"/>`);
-const adjustment = icon(svg`<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>`);
 
 /** The commands that have a button below the list: with a word under it on the phone, where there are no tooltips. */
 const BUTTONS: Partial<Record<LayerCommand, { word: string; icon: ReturnType<typeof icon> }>> = {
@@ -43,18 +42,21 @@ const BUTTONS: Partial<Record<LayerCommand, { word: string; icon: ReturnType<typ
 const BAR: readonly LayerCommand[] = ['add', 'group', 'add-mask', 'delete'];
 const CHOOSING_BAR: readonly LayerCommand[] = ['group', 'merge', 'duplicate', 'delete'];
 
+const ADD_ADJUSTMENT = 'Add an adjustment or filter';
+
 /** What is said when layers have been moved: where they are now. */
 function whereMoved(before: readonly Layer[], after: readonly Layer[], ids: readonly string[]): string {
   // The topmost is in none of the others.
   const id = ids.at(-1)!, was = itemOf(before, id), now = itemOf(after, id);
   if (!was || !now) return '';
   const from = was.parent?.layer, to = now.parent?.layer;
-  const beside = after.filter(layer => layer.parent === to?.id && (layer === now.layer || !ids.includes(layer.id)));
+  // (What lies on a layer lies on its filters, too.)
+  const beside = after.filter(layer => layer.parent === to?.id && (layer === now.layer || !(ids.includes(layer.id) || (isFilter(layer) && layer.clipped && !isFilter(now.layer)))));
   const below = beside[beside.indexOf(now.layer) - 1];
   const where = from?.id !== to?.id ? (to ? `in ${to.name}` : `out of ${from!.name}`)
     : below ? `above ${below.name}` : to ? `at the bottom of ${to.name}` : 'at the bottom';
-  const base = now.base?.layer;
-  const clipping = base && base.id !== was.base?.layer.id ? `, clipped to ${base.name}` : was.base && !base ? ', no longer clipped' : '';
+  const base = now.base?.layer, onBase = isFilter(now.layer) ? 'working on' : 'clipped to';
+  const clipping = base && base.id !== was.base?.layer.id ? `, ${onBase} ${base.name}` : was.base && !base ? ', no longer clipped' : '';
   return `${ids.length > 1 ? `${ids.length} layers` : now.layer.name}, now ${where}${clipping}`;
 }
 
@@ -301,9 +303,15 @@ export class LayersPanel extends LitElement {
       padding: 4px 0;
       min-width: 160px;
       box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+      column-gap: 0;
+    }
+
+    .menu .menu-heading {
+      break-after: avoid;
     }
 
     .menu button {
+      break-inside: avoid;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -374,6 +382,12 @@ export class LayersPanel extends LitElement {
       border-top: 1px solid #444;
       background: #4a3a20;
       color: #ffe2b0;
+    }
+
+    .menu-heading {
+      padding: 6px 12px 2px;
+      color: #999;
+      font-size: 0.6875rem;
     }
 
     .menu hr {
@@ -856,6 +870,12 @@ export class LayersPanel extends LitElement {
   private _fitMenu() {
     const menu = this.shadowRoot?.querySelector<HTMLElement>('.menu');
     if (!menu) return;
+    // In a low window it goes on beside itself: nobody would see that it scrolls,
+    // least of all where a heading's items begin below.
+    for (const columns of [1, 2, 3]) {
+      menu.style.columnCount = columns > 1 ? `${columns}` : '';
+      if (menu.scrollHeight <= menu.clientHeight && menu.scrollWidth <= menu.clientWidth) break;
+    }
     fitMenu(menu, (width, height) => {
       if (this._contextMenuOpen) return { x: this._contextMenuX, y: this._contextMenuY };
       const bar = this.shadowRoot!.querySelector('.action-bar')!.getBoundingClientRect();
@@ -957,14 +977,15 @@ export class LayersPanel extends LitElement {
    * rows up to it are marked. (On a Mac, Ctrl opens the menu.)
    */
   private _onRowClick(id: string, e: MouseEvent) {
-    const target = e.composedPath()[0] as Element, control = target.closest?.('button, input, select');
+    // By the path of the press: what it began on may be gone by now, as the picture on a button that has done its work already.
+    const path = e.composedPath().filter((node): node is Element => node instanceof Element), control = path.find(node => node.matches('button, input, select'));
     if (control && !control.matches(ROW_BUTTONS)) return;
     // (By key it has no number of clicks.)
     if (e.detail > 0) this._leaveName();
     const held = IS_MAC ? e.metaKey : e.ctrlKey, onMask = !!control?.matches('[data-mask]');
     const how = modeForKeys({ shift: e.shiftKey, alt: e.altKey }) ?? 'new';
     if (held && onMask) this.ctx.selectMask(id, how);
-    else if (held && target.closest?.('[data-pixels]')) this.ctx.selectLayerPixels(id, how);
+    else if (held && path.some(node => node.matches('[data-pixels]'))) this.ctx.selectLayerPixels(id, how);
     else if (e.shiftKey) this._markTo(id, held || this._choosing ? this._marks ?? [] : []);
     else if (held || this._choosing) this._toggleMark(id);
     else {
@@ -1126,7 +1147,7 @@ export class LayersPanel extends LitElement {
       </div>
 
       ${this._menuOpen ? html`
-        <div class="menu ${this._contextMenuOpen ? 'context-menu' : 'dropdown-menu'}" role="menu" aria-label=${this._adjustmentsOpen ? 'Add adjustment layer' : 'Layer commands'}
+        <div class="menu ${this._contextMenuOpen ? 'context-menu' : 'dropdown-menu'}" role="menu" aria-label=${this._adjustmentsOpen ? ADD_ADJUSTMENT : 'Layer commands'}
           @click=${(e: Event) => e.stopPropagation()}
           @contextmenu=${(e: Event) => e.preventDefault()}
           @keydown=${this._onMenuKeyDown}
@@ -1178,7 +1199,7 @@ export class LayersPanel extends LitElement {
     };
     return html`
       ${BAR.slice(0, -1).map(button)}
-      ${menuButton('adjustments', 'adjustments-btn', 'Add adjustment layer', 'Adjust', adjustment)}
+      ${menuButton('adjustments', 'adjustments-btn', ADD_ADJUSTMENT, 'Adjust', adjustmentIcon)}
       ${BAR.slice(-1).map(button)}
       ${menuButton('dropdown', 'more-btn', 'More actions', 'More', more)}`;
   }
@@ -1191,10 +1212,15 @@ export class LayersPanel extends LitElement {
   }
 
   private _renderAdjustments() {
-    return [...ADJUSTMENTS].map(([type, { label }]) => html`
-      <button role="menuitem" tabindex="-1" data-adjustment=${type}
-        @click=${(e: MouseEvent) => this._fromMenu(e, () => this.ctx.addAdjustment(type, e.detail === 0))}
-      >${label}</button>`);
+    const part = (heading: string, filters: boolean) => html`
+      <div role="group" aria-label=${heading}>
+        <div class="menu-heading" aria-hidden="true">${heading}</div>
+        ${[...ADJUSTMENTS].filter(([, kind]) => kind.isFilter === filters).map(([type, { label }]) => html`
+          <button role="menuitem" tabindex="-1" data-adjustment=${type}
+            @click=${(e: MouseEvent) => this._fromMenu(e, () => this.ctx.addAdjustment(type, e.detail === 0))}
+          >${label}</button>`)}
+      </div>`;
+    return [part('Adjustments', false), part('Filters', true)];
   }
 
   /** The commands for the marked layers or the active one, as a menu has them. */
@@ -1222,11 +1248,11 @@ export class LayersPanel extends LitElement {
   }
 
   /** The line begins where the picture of what goes there will. */
-  private _lineStyle({ y, depth, clipped }: Drop): string {
+  private _lineStyle({ y, depth, clipped, onClipped }: Drop): string {
     const { top: start, height } = this.shadowRoot!.querySelector('.rows')!.getBoundingClientRect();
     // At the very ends all of it still shows.
     const top = Math.min(Math.max(y - start, 1), height - 1);
-    return `top: ${top}px; left: ${36 + insetOf(depth) + (clipped ? 12 : 0)}px`;
+    return `top: ${top}px; left: ${36 + insetOf(depth) + (clipped ? 12 : 0) + (onClipped ? FILTER_INSET : 0)}px`;
   }
 
   // ── Around each update ─────────────────────

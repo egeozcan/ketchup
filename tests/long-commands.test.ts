@@ -56,6 +56,16 @@ function turn(s: StackEditor) {
   s.canvas.enterTransformMode();
   s.canvas.setTransformValue('rotation', 90);
 }
+/** Drags with the Move tool, up to its release. */
+function move(s: StackEditor) {
+  s.tool('move');
+  s.send('Down', 30, 30);
+  s.send('Move', 45, 40);
+}
+function selected(s: StackEditor) {
+  s.ctx().setActiveLayer('a');
+  s.select(15, 10, 40, 30);
+}
 const layerCommand = (command: LayerCommand, on: string) => (s: StackEditor) => {
   s.ctx().layerCommand(command, [on]);
 };
@@ -80,6 +90,15 @@ const LONG: Record<string, { before?: (s: StackEditor) => void; does: (s: StackE
   'deleting': { does: layerCommand('delete', 'g') },
   'applying a mask': { does: layerCommand('apply-mask', 'a') },
   'clearing all': { does: s => s.ctx().clearCanvas(true) },
+  'beginning to transform a group': { does: s => s.key('t', { ctrlKey: true }) },
+  'beginning to transform a layer': { before: s => s.ctx().setActiveLayer('a'), does: s => s.ctx().selectionCommand('transform') },
+  'letting go of a layer that is moved': { before: s => { s.ctx().setActiveLayer('a'); move(s); }, does: s => s.send('Up', 50, 45) },
+  'letting go of a group that is moved': { before: move, does: s => s.send('Up', 50, 45) },
+  'filling what is selected': { before: selected, does: s => s.key('Backspace', { altKey: true }) },
+  'deleting what is selected': { before: selected, does: s => s.key('Delete') },
+  'selecting all with a turned group': { before: turn, does: s => s.key('a', { ctrlKey: true }) },
+  'pasting with a turned group': { before: s => { selected(s); s.ctx().selectionCommand('copy'); s.canvas.setSelection(null); turn(s); }, does: s => s.canvas.pasteSelection() },
+  'a new adjustment with a turned group': { before: turn, does: s => s.ctx().addAdjustment('levels') },
 };
 
 /** What can come in the gap. */
@@ -162,6 +181,9 @@ describe('the sign', () => {
       'a turned group put down': 'Transforming\u2026', 'another tool with a turned group': 'Transforming\u2026', 'another layer with a turned group': 'Transforming\u2026',
       'Undo of a merge': 'Undoing\u2026', 'Redo of a merge': 'Redoing\u2026', 'turning the image': 'Turning the image\u2026',
       'flipping the image with a turned group': 'Flipping the image\u2026', 'cropping': 'Cropping\u2026', 'merging a group': 'Merging\u2026',
+      'beginning to transform a group': 'Transforming\u2026', 'letting go of a layer that is moved': 'Moving\u2026', 'letting go of a group that is moved': 'Moving\u2026',
+      'filling what is selected': 'Filling\u2026', 'deleting what is selected': 'Deleting\u2026', 'selecting all with a turned group': 'Transforming\u2026',
+      'pasting with a turned group': 'Transforming\u2026',
       'flattening': 'Merging\u2026', 'duplicating': 'Duplicating\u2026', 'deleting': 'Deleting\u2026', 'applying a mask': 'Applying the mask\u2026', 'clearing all': 'Clearing\u2026',
     };
     for (const [name, label] of Object.entries(expected)) {
@@ -208,6 +230,36 @@ describe('the sign', () => {
     s.canvas.setTransformValue('x', s.canvas.getTransformValues()!.x + 7);
     expect(s.canvas.unfinishedPixels).toBeCloseTo(2 / 10 * page);
     s.canvas.finishWork();
+    // To begin with, a group is looked through for its box, once; a layer is lifted.
+    for (const share of [2 / 3, 0]) {
+      expect(size(() => s.ctx().selectionCommand('transform'))).toBeCloseTo(share * page);
+      s.canvas.cancelTransform();
+    }
+    s.ctx().setActiveLayer('b');
+    s.fill(5, 5, 10, 10, [1, 2, 3, 255]);
+    s.ctx().setActiveLayer('g');
+    expect(size(() => s.ctx().selectionCommand('transform'))).toBeCloseTo(page / 3);
+    s.canvas.cancelTransform();
+    s.ctx().setActiveLayer('a');
+    expect(size(() => s.ctx().selectionCommand('transform'))).toBe(page);
+    s.canvas.cancelTransform();
+    s.ctx().selectionCommand('deselect');
+    s.select(10, 10, 20, 30);
+    for (const command of ['transform', 'fill', 'delete'] as const) {
+      expect([command, size(() => s.ctx().selectionCommand(command))]).toEqual([command, 600]);
+      s.canvas.cancelTransform();
+    }
+    // Copying has to begin within the press itself, or a browser doesn't let it.
+    for (const command of ['copy', 'cut', 'duplicate'] as const) expect([command, size(() => s.ctx().selectionCommand(command))]).toEqual([command, 0]);
+    s.canvas.finishWork();
+    s.ctx().selectionCommand('deselect');
+    // A click with the Move tool moves nothing.
+    s.tool('move');
+    expect(size(() => s.click(30, 30))).toBe(0);
+    expect(size(() => s.drag(30, 30, 5, 5))).toBe(page);
+    s.ctx().setActiveLayer('g');
+    expect(size(() => s.drag(30, 30, 5, 5))).toBeCloseTo(2 / 10 * page);
+    s.tool('pencil');
     // A stroke is a small step.
     s.ctx().setActiveLayer('a');
     stroke(s, [10, 20], [30, 25]);

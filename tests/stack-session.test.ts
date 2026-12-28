@@ -1,21 +1,16 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { LayerCommand } from '../src/components/layer-commands.ts';
-import { ADJUSTMENTS } from '../src/engine/adjustments.ts';
-import { isShown, itemOf, stackTree } from '../src/engine/layer-tree.ts';
+import { isFilter } from '../src/engine/adjustments.ts';
+import { baseOf, itemOf } from '../src/engine/layer-tree.ts';
 import { newLayerMask } from '../src/engine/layer-mask.ts';
-import { Mask } from '../src/engine/mask.ts';
 import { ellipsePoints, rasterise } from '../src/engine/mask-ops.ts';
 import { Rng } from '../src/engine/rng.ts';
-import { renderStack } from '../src/engine/stack-renderer.ts';
-import { liveSource } from '../src/engine/stack-source.ts';
-import type { BlendMode } from '../src/engine/types.ts';
-import { isPixelLayer, type Layer, type ToolType } from '../src/types.ts';
+import type { Layer } from '../src/types.ts';
 import { isUnseenStep } from '../src/utils/unseen-step.ts';
-import { installStreams, makeCanvas } from './helpers.ts';
+import { installStreams } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
-import { stroke } from './selection-editor.ts';
-import { apart, drawing, H, picture, stackEditor, stackNames, W } from './stack-editor.ts';
-import { isPartWay, offBy, recorderOf, settled, stored, switchRecording, taped } from './time-lapse-editor.ts';
+import { madeAnew, now, recorded, sessionHands, thereAndBack } from './session-hands.ts';
+import { apart, H, picture, stackEditor, stackNames, W } from './stack-editor.ts';
+import { isPartWay, recorderOf, stored, switchRecording, taped } from './time-lapse-editor.ts';
 
 // A long session with everything there is to a stack: groups, clipping, masks
 // and adjustments, painted on, moved, turned, merged, cropped. After each step
@@ -37,164 +32,32 @@ afterEach(() => {
   localStorage.clear();
 });
 
-const MODES: BlendMode[] = ['normal', 'multiply', 'screen', 'overlay', 'difference', 'luminosity'];
-const COMMANDS: LayerCommand[] = [
-  'add', 'duplicate', 'delete', 'group', 'ungroup', 'clip', 'merge', 'merge-visible', 'flatten',
-  'add-mask', 'add-hiding-mask', 'switch-mask', 'toggle-mask', 'show-mask', 'invert-mask', 'link-mask', 'apply-mask', 'delete-mask',
-];
-
-/** The picture of the stack, made anew. */
-function madeAnew(s: Session) {
-  const { layers, documentWidth: w, documentHeight: h } = s.app._state, canvas = makeCanvas(w, h), ctx = canvas.getContext('2d')!;
-  renderStack(ctx, stackTree(layers), { x: 0, y: 0, w, h }, liveSource(w, h, null, layers));
-  return ctx.getImageData(0, 0, w, h).data.slice();
-}
-
-type Session = Pick<Awaited<ReturnType<typeof stackEditor>>, 'app' | 'canvas'>;
-
-/** All that is to come back. Which layer is active, and what is selected, undo goes its own ways about; both sides of a step agree on them. */
-const now = (s: Session) => ({ ...drawing(s), activeLayerId: null });
-
-/** Goes through all of history and back, at whatever step it is, and gives what there was at each. */
-function thereAndBack(s: Session) {
-  const { canvas } = s, at = canvas.getHistoryIndex(), composite = canvas.composite;
-  // What is shown at each step is looked at in `mask-session`; here it would only take time.
-  canvas.composite = () => undefined;
-  const steps = () => canvas.getHistoryIndex(), was = new Map([[at, now(s)]]);
-  try {
-    while (steps() >= 0) {
-      canvas.undo();
-      was.set(steps(), now(s));
-    }
-    while (steps() < canvas.getHistory().length - 1) {
-      canvas.redo();
-      if (was.has(steps())) expect(now(s)).toEqual(was.get(steps()));
-      else was.set(steps(), now(s));
-    }
-    while (steps() > at) canvas.undo();
-    expect(now(s)).toEqual(was.get(at));
-  } finally {
-    canvas.composite = composite;
-  }
-  return was;
-}
-
-/** The recording ends with the drawing, whether every step was recorded as it came or some of them together. */
-async function recorded(s: Session) {
-  await settled(s);
-  // (A pixel that is drawn on another way than it was before may be off by a level more than what counts as a change.)
-  expect(offBy(s)).toBeLessThanOrEqual(4);
-}
-
 it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
   switchRecording(true);
-  const s = await stackEditor('paper a+b g[c+d h[e]] adj f', { active: 'c', tool: 'pencil', change: {
+  const s = await stackEditor('paper a+noise1+b g[c+d+noise2 h[e]]+noise3 adj f', { active: 'c', tool: 'pencil', change: {
     paper: { name: 'Paper' }, b: { blendMode: 'multiply' }, h: { blendMode: 'normal', opacity: 0.6 },
     c: { mask: { ...newLayerMask(W, H, null, true), mask: rasterise(W, H, ellipsePoints({ x: 10, y: 5, w: 70, h: 60 }), true) } } as Partial<Layer>,
   } });
   // It gets its text field as it enters a page, but isn't in one: nothing is rendered.
   s.c.scheduleUpdate = () => undefined;
   s.canvas.connectedCallback();
-  const rng = new Rng(seed), int = (n: number) => Math.floor(rng.next() * n), pick = <T,>(from: readonly T[]) => from[int(from.length)];
+  const hands = sessionHands(s, new Rng(seed)), { does, pick, layers, chosen, asked } = hands;
   /** Two times of three, whatever `int` gives: now and then several steps, or a step and undoing it, are recorded together. */
   const its = new Rng(seed + 100), isTime = () => its.next() < 2 / 3;
   /** Every other step is one that takes long: it waits for a sign, which here is never painted, and is done as the next thing comes. */
-  const longs = new Rng(seed + 200), problems: unknown[] = [];
+  const longs = new Rng(seed + 200);
   let waited = 0;
-  const layers = () => s.app._state.layers as Layer[], any = () => pick(layers()).id, size = () => [s.app._state.documentWidth, s.app._state.documentHeight];
-  const some = () => [...new Set(Array.from({ length: 1 + int(3) }, any))];
-  const place = (): [number, number] => [int(size()[0]), int(size()[1])];
-  const drag = (tool: ToolType, by = 30) => {
-    s.tool(tool);
-    s.drag(...place(), int(2 * by) - by, int(2 * by) - by);
-  };
-  const does: Record<string, () => void> = {
-    choose: () => s.ctx().setActiveLayer(any()),
-    chooseMask: () => { const masked = layers().filter(({ mask }) => mask); if (masked.length) s.ctx().editMask(pick(masked).id, true); },
-    colour: () => { s.ctx().setMaskColor(pick(['#000000', '#ffffff', '#808080'])); s.ctx().setStrokeColor(pick(['#c02040', '#20a0c0', '#101010'])); },
-    stroke: () => {
-      const edited = s.c._edited();
-      if (!edited || !isShown(layers(), edited.layer.id)) return;
-      s.tool(edited.layer.kind === undefined && !edited.mask && edited.layer.alphaLocked ? 'pencil' : pick(['pencil', 'pencil', 'eraser']));
-      // (What `stroke` paints lies between the dabs of two copies too, where there would be nothing.)
-      s.ctx().setSymmetry({ mode: 'off' });
-      stroke(s, place(), place());
-    },
-    shape: () => drag(pick(['rectangle', 'rectangle', 'circle', 'line'])),
-    fill: () => { s.tool('fill'); s.click(...place()); s.canvas.finishPendingFill(); },
-    select: () => s.canvas.setSelection(int(4) ? Mask.rect(...size() as [number, number], { x: int(60), y: int(60), w: 5 + int(30), h: 5 + int(30) }) : null),
-    selection: () => s.ctx().selectionCommand(pick(['all', 'layer-pixels', 'invert', 'deselect', 'fill', 'delete', 'copy', 'paste', 'duplicate'])),
-    command: () => s.ctx().layerCommand(pick(COMMANDS), some()),
-    // (What makes something of a stack rather than less.)
-    make: () => s.ctx().layerCommand(pick(['add', 'duplicate', 'group', 'clip', 'add-mask', 'add-hiding-mask']), some()),
-    order: () => {
-      const parent = pick([null, ...layers().filter(({ kind }) => kind === 'group').map(({ id }) => id)]);
-      const beside = layers().filter(layer => (layer.parent ?? null) === parent).map(({ id }) => id);
-      s.ctx().moveLayers(some(), { parent, above: pick([null, ...beside]) });
-    },
-    opacity: () => {
-      // As a slider that is dragged, with something done by key now and then while it is held, and let go of.
-      const { id, opacity } = pick(layers()), after = pick([0.3, 0.5, 0.8, 1]);
-      s.ctx().setLayerOpacity(id, (opacity + after) / 2, false);
-      if (!int(3)) does[pick(['command', 'make', 'undo'])]();
-      s.ctx().setLayerOpacity(id, after, true);
-    },
-    mode: () => { const { id, kind } = pick(layers()); s.ctx().setLayerBlendMode(id, pick(kind === 'group' ? [...MODES, 'pass-through'] : MODES)); },
-    eye: () => { const { id, visible } = pick(layers()); s.ctx().setLayerVisibility(id, !visible); },
-    lock: () => { const { id, alphaLocked } = pick(layers().filter(isPixelLayer)); s.ctx().setLayerAlphaLocked(id, !alphaLocked); },
-    name: () => s.ctx().renameLayer(any(), `Name ${int(100)}`),
-    adjustment: () => s.ctx().addAdjustment(pick([...ADJUSTMENTS.keys()])),
-    adjust: () => {
-      const adjustments = layers().filter(layer => layer.kind === 'adjustment');
-      if (!adjustments.length) return;
-      const { id } = pick(adjustments), set = () => ({ brightness: int(200) - 100, hue: int(360) - 180, rgb: [[0, int(100)], [255, 255 - int(100)]] });
-      s.ctx().setAdjustment(id, set(), false);
-      s.ctx().setAdjustment(id, set(), true);
-    },
-    text: () => {
-      s.tool('text');
-      s.click(...place());
-      if (s.canvas.isTextEditing()) s.c._textAreaEl.value = 'Some text';
-      s.canvas.finishWork();
-      // Text outside the selection waits, to be laid as soon as that changes, by Undo too.
-      s.canvas.discardText();
-    },
-    symmetry: () => s.ctx().setSymmetry({ mode: pick(['off', 'vertical', 'horizontal']) }),
-    move: () => drag('move'),
-    nudge: () => s.canvas.nudgeSelection(int(9) - 4, int(9) - 4),
-    transform: () => {
-      s.tool('select');
-      s.canvas.enterTransformMode();
-      if (!s.canvas.isTransformActive()) return;
-      s.canvas.setTransformValue(pick(['x', 'y']), int(60));
-      if (int(2)) s.canvas.setTransformValue('rotation', 90 * int(4));
-      if (int(2)) s.canvas.setTransformValue(pick(['flipH', 'flipV']), true);
-      if (!int(5)) s.canvas.cancelTransform();
-    },
-    image: () => s.ctx().imageCommand(pick(['rotate-left', 'rotate-right', 'flip-horizontal', 'flip-vertical'])),
-    size: () => {
-      const [w, h] = size(), change = 10 - int(20);
-      problems.push(s.app._transformDocument({ type: 'canvas', width: w + change, height: h - change, x: int(9), y: -int(9), fill: pick(['white', 'transparent']) }));
-    },
-    crop: () => {
-      const [w, h] = size();
-      if (w < 80 || h < 80) return;
-      s.tool('crop');
-      s.c._cropRect = { x: int(9), y: int(9), w: w - 10, h: h - 10 };
-      s.canvas.commitCrop();
-    },
-    clear: () => s.ctx().clearCanvas(int(4) === 0),
-    undo: () => { for (let i = int(4); i >= 0; i--) s.canvas.undo(); },
-    redo: () => { for (let i = int(3); i >= 0; i--) s.canvas.redo(); },
-  };
-  const often = [...Object.keys(does), 'make', 'make', 'order', 'order', 'stroke', 'stroke', 'stroke', 'choose', 'chooseMask', 'move', 'transform', 'adjust', 'opacity'];
+  const often = [...Object.keys(does), 'make', 'make', 'order', 'order', 'stroke', 'stroke', 'stroke', 'smudge', 'smudge', 'liquify', 'liquify', 'gradient', 'gradient', 'choose', 'chooseMask', 'move', 'transform', 'adjust', 'opacity', 'filter', 'filter', 'scope'];
   const done: string[] = [], unseen: string[] = [];
-  let sameAgain = 0;
+  /** What each filter is for that is for one layer alone. */
+  const forOne = () => new Map(layers().filter(isFilter).flatMap(({ id }) => (baseOf(layers(), id) ? [[id, baseOf(layers(), id)!.id]] : [])));
+  let sameAgain = 0, held = 0;
   s.app._state = { ...s.app._state, useFill: true };
 
-  for (let i = 1; i <= 60; i++) {
-    const what = pick(often);
+  for (let i = 1; i <= 72; i++) {
+    const what = pick(often), filters = forOne();
     done.push(what);
+    hands.next();
     try {
       // (A change of size brings the document into view, later than here.)
       Object.assign(s.c, { _zoom: 1, _panX: 0, _panY: 0 });
@@ -203,11 +66,17 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
       if (s.app._longWork.waiting) waited++;
       s.canvas.finishWork();
       s.app._longWork.from = Infinity;
-      for (const problem of problems.splice(0)) expect(await problem).toBeNull();
+      for (const problem of asked.splice(0)) expect(await problem).toBeNull();
       s.c._syncMask();
       s.c._composite(false);
       for (const { id } of layers()) expect(itemOf(layers(), id), id).not.toBeNull();
       expect(apart(picture(s), madeAnew(s))).toBe(0);
+      // Whatever is done to others, a filter stays with its layer or goes with that.
+      if (!hands.goesBack) for (const [id, of] of filters) {
+        if (chosen.has(id)) continue;
+        expect([id, forOne().get(id)]).toEqual([id, itemOf(layers(), of) && itemOf(layers(), id) && of]);
+        held++;
+      }
       if (isTime()) await recorded(s);
       const tape = recorderOf(s)._waits || isPartWay(s) ? null : await taped(s), was = thereAndBack(s);
       // Redo gives the recording back what Undo took off it.
@@ -261,6 +130,7 @@ it.each([1, 2, 3])('a session of any kind (%i)', async seed => {
   expect(s.canvas.getHistory().length).toBeGreaterThan(20);
   expect(new Set(unseen).size).toBeGreaterThan(2);
   expect(sameAgain).toBeGreaterThan(20);
+  expect(held).toBeGreaterThan(5);
   expect(waited).toBeGreaterThanOrEqual(5);
   s.canvas.disconnectedCallback();
 }, 60_000);

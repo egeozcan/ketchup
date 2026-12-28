@@ -318,8 +318,9 @@ export function* limitPixels(before: ImageData, after: ImageData, x: number, y: 
           }
           const k = i * 4;
           const old = b[k + 3] * (255 - m), fresh = a[k + 3] * m, sum = old + fresh;
-          if (sum === 0) {
-            to[i] = from[i];
+          // (What is too faint for a byte has no colour either, as on a canvas.)
+          if (sum < 128) {
+            to[i] = 0;
             continue;
           }
           a[k] = (b[k] * old + a[k] * fresh) / sum;

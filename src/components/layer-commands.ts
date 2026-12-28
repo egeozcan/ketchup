@@ -1,12 +1,14 @@
-import { baseOf, isShown } from '../engine/layer-tree.js';
+import { isFilter, workOf } from '../engine/adjustments.js';
+import { baseOf, filtersOf, goneWith, isShown, itemOf, withinGroup } from '../engine/layer-tree.js';
+import { listed, quoted } from '../files/file-problem.js';
 import { isPixelLayer, type Layer } from '../types.js';
-import { canDelete, canGroup, cantMergeVisible, canUngroup, clippingOf, goneWith, mergedBy, mergeOf, type Merge } from '../utils/layer-ops.js';
+import { canDelete, canGroup, cantApply, cantMergeVisible, canUngroup, clippingOf, filtersMerged, mergedBy, mergeOf, type Merge } from '../utils/layer-ops.js';
 import { copied } from '../utils/before-long-work.js';
 import { MOD_KEY } from '../utils/platform.js';
 
 /** What can be done to the layers list, or with the layers that are marked in it (`ctx.layerCommand`). */
 export type LayerCommand =
-  | 'add' | 'duplicate' | 'delete' | 'group' | 'ungroup' | 'clip' | 'merge' | 'merge-visible' | 'flatten' | 'select-pixels'
+  | 'add' | 'duplicate' | 'delete' | 'group' | 'ungroup' | 'clip' | 'apply-filter' | 'merge' | 'merge-visible' | 'flatten' | 'select-pixels'
   | MaskCommand;
 
 /** What can be done with a single layer's mask. */
@@ -27,8 +29,17 @@ const ONE_LAYER = 'Choose a single layer for this';
 const needsMask = (...on: For) => (on[1].length > 1 ? ONE_LAYER : theOne(...on)?.mask ? null : 'This layer has no mask');
 const needsNone = (...on: For) => (on[1].length > 1 ? ONE_LAYER : theOne(...on)?.mask ? 'This layer has a mask already' : null);
 
+const isFilterAlone = (...on: For) => {
+  const layer = theOne(...on);
+  return !!layer && isFilter(layer);
+};
+
 const MERGING = 'Merging\u2026';
 const countPixels = (layers: Iterable<Layer>) => [...layers].filter(isPixelLayer).length;
+/** How many layers' pixels it takes to have these filters worked in. */
+const filtering = (layers: readonly Layer[]) => layers.reduce((sum, layer) => (
+  sum + (layer.kind === 'adjustment' && isFilter(layer) ? 0.4 * workOf(layer.adjustment) : 0)), 0);
+const shownIn = (layers: readonly Layer[]) => layers.filter(({ id }) => isShown(layers, id));
 
 /**
  * How the commands are shown, in the layers list's menus and wherever else one
@@ -65,21 +76,25 @@ export const LAYER_COMMANDS: Record<LayerCommand, {
   'clip': {
     label: (layers, ids) => (clippingOf(layers, ids) === 'release' ? 'Release from layer below' : 'Clip to layer below'),
     keys: `${MOD_KEY}Alt+G`,
-    refusal: (layers, ids) => (clippingOf(layers, ids) ? null : 'There is no layer below to clip to'),
+    refusal: (...on) => (clippingOf(...on) ? null : isFilterAlone(...on) ? 'There is no layer below it here' : 'There is no layer below to clip to'),
+  },
+  'apply-filter': {
+    label: 'Apply to layer', refusal: (...on) => (on[1].length > 1 ? ONE_LAYER : cantApply(on[0], on[1][0])),
+    long: { says: MERGING, layers: (...on) => 1 + filtering([theOne(...on)!]) },
   },
   'merge': {
     label: (layers, ids) => MERGE_LABELS[mergeOf(layers, ids)?.kind ?? 'down'],
     keys: `${MOD_KEY}E`,
     refusal: (layers, ids) => mergeOf(layers, ids)?.refusal ?? null,
-    long: { says: MERGING, layers: (...on) => countPixels(mergedBy(...on)) },
+    long: { says: MERGING, layers: (...on) => countPixels(mergedBy(...on)) + filtering(filtersMerged(...on)) },
   },
   'merge-visible': {
     label: 'Merge visible', refusal: layers => cantMergeVisible(layers),
-    long: { says: MERGING, layers: layers => countPixels(layers.filter(({ id }) => isShown(layers, id))) },
+    long: { says: MERGING, layers: layers => countPixels(shownIn(layers)) + filtering(shownIn(layers)) },
   },
   'flatten': {
     label: 'Flatten image', refusal: layers => (layers.length > 1 ? null : 'There is only one layer'),
-    long: { says: MERGING, layers: countPixels },
+    long: { says: MERGING, layers: layers => countPixels(layers) + filtering(shownIn(layers)) },
   },
   'select-pixels': {
     label: 'Select pixels',
@@ -123,7 +138,7 @@ export const layerMenu = (...on: For): readonly LayerCommand[][] => [
   // Only a group can be ungrouped, and that says so.
   ['duplicate', 'group', ...(canUngroup(...on) ? ['ungroup'] as const : []), 'clip'],
   theOne(...on)?.mask ? ['toggle-mask', 'show-mask', 'invert-mask', 'link-mask', 'select-mask', 'apply-mask', 'delete-mask'] : ['add-mask', 'add-hiding-mask'],
-  ['merge', 'merge-visible', 'flatten'],
+  [...(isFilterAlone(...on) ? ['apply-filter'] as const : []), 'merge', 'merge-visible', 'flatten'],
   ['select-pixels'],
 ];
 
@@ -139,19 +154,34 @@ export function layerCommandRefusal(command: LayerCommand, ...on: For): string |
   return LAYER_COMMANDS[command].refusal(...on);
 }
 
+/** What a filter works on: "on “Figure”". */
+export function worksOn(layers: readonly Layer[], id: string): string {
+  const base = itemOf(layers, id)?.base;
+  if (base) return `on ${quoted(base.layer.name)}${base.clipped.some(({ layer }) => !isFilter(layer)) ? ', not on what is clipped to it' : ''}`;
+  const group = withinGroup(layers, id);
+  return `on everything below${group ? ` in ${quoted(group.name)}` : ''}`;
+}
+
+/** The filters that were for these layers alone and have gone with them. */
+export const filtersLost = (layers: readonly Layer[], ids: readonly string[], after: readonly Layer[]): Layer[] => (
+  ids.flatMap(id => filtersOf(layers, id)).filter(({ id }) => !ids.includes(id) && !itemOf(after, id)));
+
 /** What a screen reader is told once one has made `after`, with `active` active there; null where something else tells of it. */
 export function layerCommandDone(command: LayerCommand, layers: readonly Layer[], ids: readonly string[], after: readonly Layer[], active: string): string | null {
   const nameIn = (list: readonly Layer[], id: string) => list.find(layer => layer.id === id)?.name ?? '';
-  const made = nameIn(after, active), which = ids.length > 1 ? `${ids.length} layers` : nameIn(layers, ids[0]);
+  const made = nameIn(after, active), [which, them] = ids.length > 1 ? [`${ids.length} layers`, 'them'] : [nameIn(layers, ids[0]), 'it'];
+  const filters = listed(filtersLost(layers, ids, after).map(({ name }) => name));
   switch (command) {
     case 'duplicate': return ids.length > 1 ? `${which} duplicated` : `${made} made`;
-    case 'delete': return `${which} deleted`;
+    case 'delete': return `${which} deleted${filters && `, and ${filters} with ${them}`}`;
     case 'group': return `${made} made`;
-    case 'ungroup': return `${which} ungrouped`;
+    case 'ungroup': return `${which} ungrouped${filters && `, and ${filters} on ${them} deleted`}`;
     case 'clip': {
+      if (isFilterAlone(layers, ids)) return `${which} works ${worksOn(after, ids[0])}`;
       const base = baseOf(after, ids[0]);
       return base ? `${which} clipped to ${base.name}` : `${which} released from the layer below`;
     }
+    case 'apply-filter': return `${which} applied to ${made}`;
     case 'merge':
     case 'merge-visible':
     case 'flatten': return `Merged into ${made}`;

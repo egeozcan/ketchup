@@ -1,19 +1,20 @@
-import type { Channel } from './adjustments.js';
+import { brightnessOf, type Channel } from './adjustments.js';
 
-/** How much of a picture has each value, 0 to 255: in one colour, or in all three together. */
-export type Histogram = Readonly<Record<Channel, Float64Array>>;
+/** How much of a picture has each value, 0 to 255: in one colour, in all three together, or as its brightness. */
+export type Histogram = Readonly<Record<Channel | 'brightness', Float64Array>>;
 
 /** Counts the values of straight RGBA. A pixel that is half see-through counts half. */
 export function histogramOf(rgba: Uint8ClampedArray): Histogram {
-  const [rgb, red, green, blue] = Array.from({ length: 4 }, () => new Float64Array(256));
+  const [rgb, red, green, blue, brightness] = Array.from({ length: 5 }, () => new Float64Array(256));
   for (let i = 0; i < rgba.length; i += 4) {
     const share = rgba[i + 3] / 255;
     red[rgba[i]] += share;
     green[rgba[i + 1]] += share;
     blue[rgba[i + 2]] += share;
+    brightness[brightnessOf(rgba[i], rgba[i + 1], rgba[i + 2])] += share;
   }
   for (let v = 0; v < 256; v++) rgb[v] = red[v] + green[v] + blue[v];
-  return { rgb, red, green, blue };
+  return { rgb, red, green, blue, brightness };
 }
 
 /**

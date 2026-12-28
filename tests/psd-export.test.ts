@@ -9,7 +9,7 @@ import { installStreams, readBlob } from './helpers.ts';
 import { installPixelCanvas } from './pixel-canvas.ts';
 import { openedFlat } from './psd-opened.ts';
 import { stroke } from './selection-editor.ts';
-import { drawing, H, stackEditor, W, type StackEditor } from './stack-editor.ts';
+import { apart, drawing, H, picture, stackEditor, W, type StackEditor } from './stack-editor.ts';
 
 // A PSD of what is on the screen in the real app and canvas, whatever is going
 // on there: the very file there would be once that is done.
@@ -65,6 +65,12 @@ const BENT: [string, (s: StackEditor) => void][] = [
 ];
 
 describe('the PSD of what is on the screen', () => {
+  it('shows as a whole what filters make of it, which its layers can\'t have', async () => {
+    const s = await stackEditor('a+blur g[b cells] c', { active: 'b', change: { c: { blendMode: 'multiply' } } }), without = await stackEditor('a g[b] c', { change: { c: { blendMode: 'multiply' } } });
+    await looksIt(s, new Blob([await psdOf(s) as BlobPart]));
+    expect(apart(picture(s), picture(without))).toBeGreaterThan(40);
+  });
+
   it.each(BENT)('has a float on its layer, %s', async (_, change) => {
     const s = await cornered('a b c', { active: 'b', tool: 'select', change: { b: { opacity: 0.6 }, c: { blendMode: 'multiply' } } });
     const lift = () => {

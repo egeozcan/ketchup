@@ -18,10 +18,14 @@ import type { BrushTipMeta } from '../storage/types.js';
 import { StampStrokeEngine, tiltStretch } from '../engine/stamp-stroke.js';
 import { getStampThumbnailUrl, removeStampThumbnail } from '../utils/stamp-thumbnail-cache.js';
 import { MAX_STAMP_SIZE, MIN_STAMP_SIZE } from '../tools/stamp-size.js';
+import { GRADIENT_KINDS, type GradientKind } from '../engine/gradient.js';
+import { LIQUIFY_WAYS, type LiquifyWay } from '../engine/liquify.js';
+import { MAX_LIQUIFY_SIZE, MIN_LIQUIFY_SIZE } from '../tools/liquify-settings.js';
+import { MAX_SMUDGE_SIZE, MIN_SMUDGE_SIZE } from '../tools/smudge-settings.js';
 import { SHAPE_TOOLS, isShapeTool } from '../tools/shapes.js';
 import { CROP_RATIOS } from '../tools/crop.js';
 import { FONT_FAMILIES, MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
-import { copyIcon, projectsIcon, toolIcons, toolLabels, toolShortcuts, trashIcon } from './tool-icons.js';
+import { copyIcon, familyOf, liquifyWayIcons, projectsIcon, toolIcons, toolLabels, toolShortcuts, trashIcon } from './tool-icons.js';
 import { askToDelete, projectCommands, shortcutOf, stateOf, type ProjectCommand, type ProjectCommandInfo } from './project-commands.js';
 import { usesSymmetry } from './symmetry-overlay.js';
 import { guideStyles, linesButton, renderGuideControls } from './guides-panel.js';
@@ -33,12 +37,16 @@ import { pictureSize } from '../files/sniff.js';
 import { MAX_NAME_LENGTH } from '../utils/project-contents.js';
 import { focusEditor, keyIsForEditorOf, leaveByEnter } from '../utils/focus-editor.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
+import { MIN_OPACITY, cssOf, gradientPaint, nameOfStops, stopsAlong, uses } from '../utils/gradients.js';
+import { inOneStep } from '../utils/held-key.js';
 import { moveInMenu } from '../utils/menu-keys.js';
 import { openPalette } from '../utils/palettes.js';
 import { roomBelow, visiblePart } from '../utils/room-below.js';
-import { hasColour } from './color-picker.js';
+import { hasSize, toolSize } from '../utils/tool-settings-record.js';
+import { hasColour, takesPaint } from './color-picker.js';
 import type { ColourUse } from './colour-pick.js';
 import './colour-swatches.js';
+import './gradient-panel.js';
 import './image-menu.js';
 import './view-controls.js';
 
@@ -52,8 +60,12 @@ const SHEET_SWATCHES = 18;
 const PICKER_HEIGHT = 598;
 const PICKER_HEIGHT_TOUCH = 743;
 const PICKER_BESIDE = 560;
+/** What a heading above it takes in a panel. */
+const HEADING_HEIGHT = 52;
 
 const renameIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
+
+const uploadIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>`;
 
 /** Icon for the desktop "Brush settings" panel trigger. */
 const slidersIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`;
@@ -65,7 +77,25 @@ const PRESET_CATEGORIES: { id: BrushPreset['category']; label: string }[] = [
   { id: 'effects', label: 'Effects' },
 ];
 
-type SettingsPanel = 'color' | 'brush' | 'symmetry' | 'selection';
+const LIQUIFY_WAY_LABELS: Record<LiquifyWay, { label: string; title: string }> = {
+  push: { label: 'Push', title: 'Drag to push things along' },
+  'twirl-right': { label: 'Twirl right', title: 'Hold to turn things to the right, with Alt to the left' },
+  'twirl-left': { label: 'Twirl left', title: 'Hold to turn things to the left, with Alt to the right' },
+  pinch: { label: 'Pinch', title: 'Hold to draw things together, with Alt to blow them up' },
+  bloat: { label: 'Bloat', title: 'Hold to blow things up, with Alt to draw them together' },
+  restore: { label: 'Restore', title: 'Rub over what is bent to straighten it again' },
+};
+
+const GRADIENT_KIND_LABELS: Record<GradientKind, { label: string; title: string }> = {
+  linear: { label: 'Linear', title: 'from one side to the other' },
+  radial: { label: 'Radial', title: 'from the middle outwards' },
+  reflected: { label: 'Reflected', title: 'the same to both sides' },
+  angle: { label: 'Angle', title: 'once round' },
+};
+
+const reverseIcon = svg`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 4l4 4-4 4M21 8H4M7 20l-4-4 4-4M3 16h17"/></svg>`;
+
+type SettingsPanel = 'color' | 'gradient' | 'brush' | 'smudge' | 'stamp' | 'symmetry' | 'selection';
 
 type BrushPage = 'stroke' | 'tip' | 'stylus' | 'shape' | 'scatter' | 'color' | 'texture' | 'ink';
 
@@ -81,8 +111,9 @@ const BRUSH_PAGES: { id: BrushPage; label: string }[] = [
   { id: 'ink', label: 'Ink' },
 ];
 
-/** Whether shapes are filled, or the brush varies towards the second colour, so that there are two to choose. */
-function hasTwoColours({ activeTool, useFill, brush }: DrawingState): boolean {
+/** Whether shapes are filled, the brush varies towards the second colour, or a stop of the gradient has it, so that there are two to choose. */
+function hasTwoColours({ activeTool, useFill, brush, gradient }: DrawingState): boolean {
+  if (activeTool === 'gradient') return uses(gradient.stops, 'fill');
   return enclosesArea(activeTool) ? useFill : activeTool === 'pencil' && brush.color.fgBg > 0;
 }
 
@@ -166,31 +197,28 @@ export class ToolSettings extends LitElement {
       accent-color: #5b8cf7;
     }
 
-    .stamp-btn {
+    /* The one in use, or where it will be. */
+    .stamp-chip {
       display: flex;
       align-items: center;
       justify-content: center;
-      width: 36px;
-      height: 36px;
-      background: #5b8cf7;
-      color: white;
-      border: none;
-      border-radius: 6px;
-      cursor: pointer;
-      padding: 6px;
-      flex-shrink: 0;
+      width: 1.5rem;
+      height: 1.5rem;
     }
 
-    .stamp-btn svg {
-      width: 15px;
-      height: 15px;
+    .stamp-chip img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      border-radius: 0.125rem;
+      background: repeating-conic-gradient(#b5b5b5 0 25%, #fff 0 50%) 0 0 / 8px 8px;
     }
 
-    .stamp-btn:hover {
-      background: #4a7be6;
+    .choose-image {
+      align-self: flex-start;
     }
 
-    .stamp-btn:disabled,
+    .choose-image:disabled,
     .stamp-thumb:disabled,
     .stamp-delete:disabled {
       opacity: 0.55;
@@ -203,17 +231,30 @@ export class ToolSettings extends LitElement {
       background: #555;
     }
 
-    .stamp-row {
+    .stamps {
       display: flex;
+      flex-wrap: wrap;
       gap: 0.25rem;
+    }
+
+    /* Five beside each other, or three with room for a finger on what removes them. */
+    .stamp-panel {
+      width: max-content;
+    }
+
+    .stamp-panel .stamps {
+      max-width: 15rem;
+    }
+
+    /* The sheet has other things below them. */
+    :host([mobile]) .stamps {
+      flex-wrap: nowrap;
+      width: 100%;
       overflow-x: auto;
-      overflow-y: hidden;
-      padding: 0.125rem 0;
-      align-items: center;
       scrollbar-width: none;
     }
 
-    .stamp-row::-webkit-scrollbar {
+    .stamps::-webkit-scrollbar {
       display: none;
     }
 
@@ -284,9 +325,8 @@ export class ToolSettings extends LitElement {
     }
 
     @media (hover: none), (pointer: coarse) {
-      .stamp-btn {
-        width: 2.75rem;
-        height: 2.75rem;
+      .stamp-panel .stamps {
+        max-width: 18rem;
       }
 
       .stamp-thumb-wrap {
@@ -308,23 +348,19 @@ export class ToolSettings extends LitElement {
       background: #e55;
     }
 
-    .stamp-line {
-      flex-basis: 100%;
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      margin-left: -0.5rem;
-    }
-
-    .stamp-help {
-      flex-basis: 100%;
+    .stamp-message {
+      max-width: 18rem;
+      margin: 0;
       color: #aaa;
       font-size: 0.75rem;
-      margin-left: -0.5rem;
     }
 
-    .stamp-help.error {
+    .stamp-message.error {
       color: #ff8a8a;
+    }
+
+    .stamp-message:empty {
+      display: none;
     }
 
     .project-section {
@@ -543,7 +579,7 @@ export class ToolSettings extends LitElement {
       100% { transform: rotate(360deg); }
     }
 
-    .font-select {
+    .list-select {
       background: #444;
       color: #ddd;
       border: 1px solid #555;
@@ -1109,6 +1145,84 @@ export class ToolSettings extends LitElement {
       width: 34rem;
     }
 
+    .smudge-panel {
+      width: 20rem;
+    }
+
+    /* Each kind as it is, from the first colour to nothing: lines would hardly tell them apart. */
+    .kind {
+      flex: none;
+      box-sizing: border-box;
+      width: 22px;
+      height: 22px;
+      border: 1px solid currentColor;
+      border-radius: 4px;
+      background: linear-gradient(90deg, currentColor, transparent);
+      forced-color-adjust: none;
+    }
+
+    [data-kind='radial'] .kind {
+      background: radial-gradient(circle, currentColor, transparent 72%);
+    }
+
+    [data-kind='reflected'] .kind {
+      background: linear-gradient(90deg, transparent, currentColor, transparent);
+    }
+
+    [data-kind='angle'] .kind {
+      background: conic-gradient(currentColor, transparent);
+    }
+
+    .gradient-chip {
+      width: 5rem;
+      height: 1.125rem;
+      border-radius: 0.1875rem;
+      box-shadow: 0 0 0 1px #777;
+      background: repeating-conic-gradient(#b5b5b5 0 25%, #fff 0 50%) 0 0 / 12px 12px;
+      overflow: hidden;
+      forced-color-adjust: none;
+    }
+
+    .gradient-chip > span {
+      display: block;
+      height: 100%;
+    }
+
+    .reverse.active {
+      background: #5b8cf7;
+      border-color: #5b8cf7;
+      color: #fff;
+    }
+
+    .family {
+      gap: 0;
+    }
+
+    .family .panel-trigger svg {
+      width: 1.125rem;
+      height: 1.125rem;
+    }
+
+    .family .panel-trigger:first-child {
+      border-radius: 0.375rem 0 0 0.375rem;
+    }
+
+    .family .panel-trigger:not(:first-child) {
+      margin-left: -1px;
+      border-radius: 0;
+    }
+
+    .family .panel-trigger:last-child {
+      border-radius: 0 0.375rem 0.375rem 0;
+    }
+
+    .family [aria-checked="true"] {
+      position: relative;
+      border-color: #5b8cf7;
+      background: #5b8cf7;
+      color: #fff;
+    }
+
     .panel-heading {
       color: #999;
       font-size: 0.6875rem;
@@ -1227,14 +1341,32 @@ export class ToolSettings extends LitElement {
       }
     }
 
-    /* What there is to select with, or the numbers of a transform, need more room than other tools' settings. */
-    @media (max-width: 1460px) {
-      :host(:not([mobile])) .tight .project-name-btn {
+    /* A gradient on a mask has more than others beside that paint. */
+    @media (max-width: 1560px) {
+      :host(:not([mobile])) .mask-paint ~ .panel-wrap .gradient-chip {
+        width: 3rem;
+      }
+
+      :host(:not([mobile])) .mask-paint ~ .panel-wrap :is(.gradient-trigger .chevron, .reverse span, .brush-trigger-label) {
+        display: none;
+      }
+    }
+
+    /* A long name would take the room that this paint needs. */
+    @media (max-width: 1600px) {
+      :host(:not([mobile])) .project-section:has(~ .mask-paint) .project-name-btn {
         max-width: 6.5rem;
       }
     }
 
-    @media (max-width: 1380px) {
+    /* What there is to select with, or the numbers of a transform, need more room than other tools' settings. */
+    @media (max-width: 1460px) {
+      :host(:not([mobile])) :is(.tight, .close) .project-name-btn {
+        max-width: 6.5rem;
+      }
+    }
+
+    @media (max-width: 1400px) {
       .tight .project-name {
         display: none;
       }
@@ -1250,14 +1382,37 @@ export class ToolSettings extends LitElement {
       }
     }
 
+    /* The paint of a mask needs more room than a colour, which this gives it. */
+    @media (max-width: 1360px) {
+      .mask-paint ~ .panel-wrap .symmetry-trigger-label {
+        display: none;
+      }
+    }
+
     @media (max-width: 1240px) {
       :host(:not([mobile])) .transform-input {
         width: 3rem;
       }
 
-      /* The paint of a mask needs more room than a colour, which this gives it. */
-      .mask-paint ~ .panel-wrap .symmetry-trigger-label {
+      .family .panel-trigger span {
         display: none;
+      }
+    }
+
+    /* So do Liquify's six ways, where the bar is at its narrowest. */
+    @media (max-width: 1100px) {
+      .liquify-ways ~ .panel-wrap .symmetry-trigger-label {
+        display: none;
+      }
+    }
+
+    @media (max-width: 1060px) {
+      .project-section:has(~ .mask-paint) .project-name {
+        display: none;
+      }
+
+      .project-section:has(~ .mask-paint) .project-name-btn > svg {
+        display: block;
       }
     }
 
@@ -1309,6 +1464,10 @@ export class ToolSettings extends LitElement {
       :host(:not([mobile])) .mask-ends button {
         padding: 0.25rem 0.375rem;
       }
+
+      :host(:not([mobile])) .gradient-kinds:has(~ .mask-paint) .select-btn {
+        width: 1.75rem;
+      }
     }
 
     /* ── Inside mobile popover ─────────────────── */
@@ -1316,11 +1475,19 @@ export class ToolSettings extends LitElement {
       flex-direction: column;
       align-items: flex-start;
       padding: 0;
+      row-gap: 0.5rem;
       min-height: 0;
       background: transparent;
       touch-action: manipulation;
-      /* The saving indicator goes beside the popover's tools: there is no room for it beside the settings. */
+      /* The saving indicator goes into the sheet's corner. */
       position: static;
+    }
+
+    :host([mobile]) .saving-indicator {
+      top: 0.1875rem;
+      right: 0.1875rem;
+      width: 0.875rem;
+      height: 0.875rem;
     }
 
     :host([mobile]) .section {
@@ -1358,8 +1525,12 @@ export class ToolSettings extends LitElement {
       width: 0;
     }
 
-    :host([mobile]) .stamp-size-input {
+    :host([mobile]) :is(.stamp-size-input, .choose-image, .font-toggle, .list-select, .font-size-input) {
       min-height: 2.75rem;
+    }
+
+    :host([mobile]) .font-toggle {
+      width: 2.75rem;
     }
 
     :host([mobile]) .colour-button {
@@ -1431,14 +1602,14 @@ export class ToolSettings extends LitElement {
   @state() private _colourOf: ColourUse = 'stroke';
   /** It was opened for the fill, so both can be chosen there whatever the tool does with them. */
   private _openedAtFill = false;
-  /** The phone's sheet shows the page with the picker. */
-  @state() private _colourPage = false;
+  /** The page that the phone's sheet shows in place of the tool's settings: the picker, or the gradient's stops. (Those have the picker as a page of their own, here and in the panel: `_colourOf`.) */
+  @state() private _page: 'colour' | 'gradient' | null = null;
   /** The tool as it was opened. */
   private _colourTool: ToolType | null = null;
   /** What gets the focus as Escape closes the panel: the editor after a key, or a button that isn't the panel's own. Null for that one. */
   private _panelBack: 'editor' | HTMLElement | null = null;
   /** How far down the sheet was before that page, and whose button opened it. */
-  private _sheetBefore: { scrollTop: number; opener: ColourUse } | null = null;
+  private _sheetBefore: { scrollTop: number; opener: ColourUse | 'gradient' } | null = null;
   /** What gets the focus once a panel that had it, and what opened it, are gone from the bar. */
   private _refocusAfterClose: 'editor' | 'bar' | null = null;
   private _previewCache = new Map<string, string>();
@@ -1491,7 +1662,7 @@ export class ToolSettings extends LitElement {
       const { isMobile, colours, palettes, loadPalettes } = this._ctx.value;
       if (isMobile && colours?.palette && palettes === null) loadPalettes();
     }
-    this.toggleAttribute('page', this._colourPage);
+    this.toggleAttribute('page', this._page !== null);
     const projectId = this._ctx.value?.currentProject?.id ?? null;
     if (projectId && projectId !== this._lastProjectId) {
       this._lastProjectId = projectId;
@@ -1561,20 +1732,19 @@ export class ToolSettings extends LitElement {
 
   /** The picker goes where the tool has no colour, and to the stroke's where another one has no fill. */
   private _followTool(state: DrawingState) {
-    if (this._colourTool === null || !(this._colourPage || this._openPanel === 'color')) return;
-    if (this._colourPage && (!this.ctx.isMobile || !hasColour(state))) this._leaveColourPage(false);
-    if (state.activeTool === this._colourTool) return;
+    if (this._page && !(this.ctx.isMobile && (this._page === 'colour' ? hasColour(state) : state.activeTool === 'gradient'))) this._leavePage(false);
+    if (this._colourTool === null || !(this._page === 'colour' || this._openPanel === 'color') || state.activeTool === this._colourTool) return;
     this._colourTool = state.activeTool;
     this._openedAtFill = false;
     if (!hasTwoColours(state)) this._colourOf = 'stroke';
   }
 
-  private _onBrushSize(e: Event) {
-    this.ctx.setBrushSize(Number((e.target as HTMLInputElement).value));
-  }
-
-  private _onStampSize(e: Event) {
-    this.ctx.setStampSize(Number((e.target as HTMLInputElement).value));
+  private _onSize(e: Event) {
+    const size = Number((e.target as HTMLInputElement).value), { activeTool } = this.ctx.state;
+    if (activeTool === 'stamp') this.ctx.setStampSize(size);
+    else if (activeTool === 'smudge') this.ctx.setSmudge({ size });
+    else if (activeTool === 'liquify') this.ctx.setLiquify({ size });
+    else this.ctx.setBrushSize(size);
   }
 
   private _onFillTolerance(e: Event) {
@@ -1585,7 +1755,7 @@ export class ToolSettings extends LitElement {
     this.ctx.setUseFill((e.target as HTMLInputElement).checked);
   }
 
-  private _uploadStamp() {
+  private _uploadStamp = () => {
     const projectId = this._ctx.value?.currentProject?.id;
     if (!projectId) return;
     const input = document.createElement('input');
@@ -1641,14 +1811,27 @@ export class ToolSettings extends LitElement {
           ? `${added} ${added === 1 ? 'stamp' : 'stamps'} added${skipped ? `; ${skipped} skipped (10 MB / 4096 px limit).` : '.'}`
           : 'No stamps were added. Use a valid image up to 10 MB and 4096 px per side.';
         this._stampMessageError = added === 0;
+        if (added && !skipped) {
+          this._stampMessage = '';
+          this._leaveStamps();
+        }
       } catch (error) {
         this._stampMessage = error instanceof Error ? error.message : 'Could not add the stamp.';
         this._stampMessageError = true;
       } finally {
         this._stampBusy = false;
+        // Without any to choose from there was no panel to say it in.
+        if (this._stampMessage && this._openPanel !== 'stamp' && this._panelAvailable('stamp')) this._togglePanel('stamp');
       }
     };
     input.click();
+  };
+
+  /** One was chosen: the panel, if it is that, has done its part, and the keyboard goes on on the drawing. */
+  private _leaveStamps() {
+    if (this._openPanel !== 'stamp') return;
+    this._closePanel();
+    focusEditor(this);
   }
 
   private async _selectStamp(entry: StampEntry, showStatus = true) {
@@ -1678,7 +1861,10 @@ export class ToolSettings extends LitElement {
       if (this._lastProjectId !== capturedProjectId ||
           this._ctx.value?.currentProject?.id !== capturedProjectId) return;
       this.ctx.setStampImage(img, entry.id);
-      if (showStatus) this._stampMessage = 'Stamp selected. Click the canvas to place it.';
+      if (showStatus) {
+        this._stampMessage = '';
+        this._leaveStamps();
+      }
     } catch (error) {
       this._stampMessage = error instanceof Error ? error.message : 'Could not load the stamp.';
       this._stampMessageError = true;
@@ -2047,7 +2233,7 @@ export class ToolSettings extends LitElement {
     } else {
       // A panel has an edge around the picker, and stays clear of what would cut it off.
       const panel = picker.parentElement!, { left, right, bottom } = visiblePart(panel);
-      below = bottom - panel.getBoundingClientRect().top;
+      below = bottom - panel.getBoundingClientRect().top - (this._colourOf === 'stop' ? HEADING_HEIGHT : 0);
       beside = right - left - 48;
     }
     picker.toggleAttribute('wide', beside >= PICKER_BESIDE && below < (window.matchMedia?.('(pointer: coarse)').matches ? PICKER_HEIGHT_TOUCH : PICKER_HEIGHT));
@@ -2064,6 +2250,7 @@ export class ToolSettings extends LitElement {
     if (panel === 'symmetry') return usesSymmetry(tool);
     if (panel === 'selection') return tool === 'select' && !ctx.transformActive;
     if (panel === 'brush') return tool === 'pencil' || tool === 'eraser';
+    if (panel === 'smudge' || panel === 'gradient' || panel === 'stamp') return tool === panel;
     return hasColour(ctx.state);
   }
 
@@ -2080,14 +2267,12 @@ export class ToolSettings extends LitElement {
   }
 
   /** Whether the phone's sheet shows the page with the picker. */
-  get showsColourPage(): boolean { return this._colourPage; }
+  get showsColourPage(): boolean { return this._page === 'colour'; }
 
   /** Opens the picker for a colour: the bar's panel, or a page of the phone's sheet. `back` has the focus as Escape closes the panel, and `toRing` brings that to the ring now. */
   openColour(of: ColourUse, { back = null, toRing = false }: { back?: ToolSettings['_panelBack']; toRing?: boolean } = {}) {
-    if (this.ctx.isMobile) {
-      if (!this._colourPage) this._sheetBefore = { scrollTop: this.parentElement?.scrollTop ?? 0, opener: of };
-      this._colourPage = true;
-    } else if (this._openPanel !== 'color') {
+    if (this.ctx.isMobile) this._showPage('colour', of);
+    else if (this._openPanel !== 'color') {
       this._closePanel();
       this._togglePanel('color');
     }
@@ -2095,18 +2280,51 @@ export class ToolSettings extends LitElement {
     this._openedAtFill = of === 'fill';
     this._colourTool = this.ctx.state.activeTool;
     this._panelBack = back;
-    void this.updateComplete.then(() => {
-      const page = this._colourPage ? this.shadowRoot!.querySelector<HTMLElement>('.page-heading button') : null;
-      if (page && this.parentElement) this.parentElement.scrollTop = 0;
+    void this._pageShown().then(page => {
       if (toRing) this.shadowRoot!.querySelector('color-picker')?.focusRing();
       // What was pressed has gone.
       else page?.focus({ preventScroll: true });
     });
   }
 
-  /** Back to the tool's settings, as they were left. */
-  private _leaveColourPage(toOpener = true) {
-    this._colourPage = false;
+  private _showPage(page: 'colour' | 'gradient', opener: ColourUse | 'gradient') {
+    if (!this._page) this._sheetBefore = { scrollTop: this.parentElement?.scrollTop ?? 0, opener };
+    this._page = page;
+  }
+
+  /** Once a page is there, from its top on: gives its *Back*, if there is one. */
+  private async _pageShown(): Promise<HTMLElement | null> {
+    await this.updateComplete;
+    const back = this.shadowRoot!.querySelector<HTMLElement>('.page-heading button');
+    if (back && this._page && this.parentElement) this.parentElement.scrollTop = 0;
+    return back;
+  }
+
+  /** The gradient's stops and those to choose from: the bar's panel, or a page of the phone's sheet. */
+  private _onGradientButton = () => {
+    if (!this.ctx.isMobile) this._togglePanel('gradient');
+    else {
+      this._showPage('gradient', 'gradient');
+      void this._pageShown().then(back => back?.focus({ preventScroll: true }));
+    }
+  };
+
+  /** The picker for the chosen stop, in the place of the stops. */
+  private _onStopColour = () => {
+    this._colourOf = 'stop';
+    void this._pageShown().then(back => back?.focus({ preventScroll: true }));
+  };
+
+  /** Back to the gradient's stops, or else to the tool's settings, as they were left. */
+  private _leavePage(toOpener = true) {
+    if (this._colourOf === 'stop') {
+      this._colourOf = 'stroke';
+      if (toOpener) {
+        void this.updateComplete.then(() => this.shadowRoot!.querySelector('gradient-panel')?.focusColour());
+        return;
+      }
+    }
+    this._page = null;
     const before = this._sheetBefore;
     this._sheetBefore = null;
     if (toOpener && before) void this.updateComplete.then(() => {
@@ -2143,6 +2361,8 @@ export class ToolSettings extends LitElement {
   private _closePanel() {
     if (this._openPanel === null) return;
     if (this._openPanel === 'selection') this._ctx.value?.endShading?.();
+    // It has been read.
+    if (this._openPanel === 'stamp' && !this._stampBusy) this._stampMessage = '';
     this._openPanel = this._panelBack = null;
     this._colourOf = 'stroke';
     this._openedAtFill = false;
@@ -2210,7 +2430,7 @@ export class ToolSettings extends LitElement {
 
   private _renderPicker() {
     return html`
-      <color-picker of=${this._colourOf} ?both=${this._openedAtFill || hasTwoColours(this.ctx.state)}
+      <color-picker of=${this._colourOf} ?both=${this._colourOf !== 'stop' && (this._openedAtFill || hasTwoColours(this.ctx.state))}
         @of-change=${(e: CustomEvent<ColourUse>) => { this._colourOf = e.detail; }} @pick-from-drawing=${this._onPickFromDrawing}></color-picker>`;
   }
 
@@ -2258,24 +2478,86 @@ export class ToolSettings extends LitElement {
     else this.openColour('stroke');
   };
 
-  /** The page of the phone's sheet that has the picker, in place of the tool's settings. */
-  private _renderColourPage() {
+  /** The page of the phone's sheet, in place of the tool's settings. */
+  private _renderPage() {
+    if (this._page === 'gradient') return this._renderStops();
+    return html`${this._renderHeading('Colour')}${this._renderPicker()}`;
+  }
+
+  private _renderHeading(title: string) {
     return html`
       <div class="page-heading">
-        <button @click=${() => this._leaveColourPage()}>
+        <button @click=${() => this._leavePage()}>
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
           Back
         </button>
-        <span>Colour</span>
+        <span>${title}</span>
+      </div>`;
+  }
+
+  /** The stops, or the picker for one of them. */
+  private _renderStops() {
+    if (this._colourOf === 'stop') return html`${this._renderHeading('Colour of the stop')}${this._renderPicker()}`;
+    return html`
+      ${this.ctx.isMobile ? this._renderHeading('Gradient') : nothing}
+      <gradient-panel @open-colour=${this._onStopColour}></gradient-panel>`;
+  }
+
+  private _renderGradientKinds() {
+    const { kind } = this.ctx.state.gradient;
+    return html`
+      <div class="select-group gradient-kinds" role="group" aria-label="Kind of gradient">
+        ${GRADIENT_KINDS.map(one => {
+          const { label, title } = GRADIENT_KIND_LABELS[one];
+          return html`
+            <button class="select-btn ${one === kind ? 'active' : ''}" data-kind=${one} title=${`${label}: ${title}`}
+              aria-label=${label} aria-pressed=${one === kind ? 'true' : 'false'} @click=${() => this.ctx.setGradient({ kind: one })}
+            ><i class="kind" aria-hidden="true"></i><span>${label}</span></button>`;
+        })}
       </div>
-      ${this._renderPicker()}
-    `;
+      <div class="separator"></div>`;
+  }
+
+  /** The gradient as a strip, which opens its stops, and what is said of all of it. */
+  private _renderGradient() {
+    const { state, isMobile } = this.ctx, { gradient } = state, { reverse } = gradient, stops = stopsAlong(gradient);
+    const isOpen = this._openPanel === 'gradient', opacity = Math.round(gradient.opacity * 100);
+    const slide = inOneStep(({ valueAsNumber }, done) => {
+      this.ctx.holdGradient(!done);
+      this.ctx.setGradient({ opacity: valueAsNumber / 100 });
+    });
+    return html`
+      <div class="section panel-wrap" data-panel="gradient" @focusout=${this._onPanelFocusOut}>
+        ${isMobile ? html`<label>Stops</label>` : nothing}
+        <button class="panel-trigger gradient-trigger ${isOpen ? 'open' : ''}" data-opens="gradient" title="Stops and gradients to choose from"
+          aria-label=${`Gradient, ${nameOfStops(stops)}`} aria-haspopup="dialog" aria-controls=${isMobile ? nothing : 'gradient-panel'}
+          aria-expanded=${isMobile ? nothing : String(isOpen)} @click=${this._onGradientButton}>
+          <span class="gradient-chip"><span style="background:${cssOf(stops, gradientPaint(state))}"></span></span>
+          <span class="chevron">&#9660;</span>
+        </button>
+        ${isOpen ? html`
+          <div id="gradient-panel" class="settings-panel color-panel" role="dialog" tabindex="-1" aria-label="Gradient"
+            @keydown=${(e: KeyboardEvent) => this.shadowRoot!.querySelector('color-picker')?.takeUndo(e)}>${this._renderStops()}</div>` : nothing}
+        <button class="panel-trigger reverse ${reverse ? 'active' : ''}" title="Reverse: the other way round" aria-label="Reverse" aria-pressed=${String(reverse)}
+          @click=${() => this.ctx.setGradient({ reverse: !reverse })}>${reverseIcon}<span>Reverse</span></button>
+      </div>
+      <div class="separator"></div>
+      <div class="section">
+        <label>Opacity</label>
+        <input type="range" min=${MIN_OPACITY * 100} max="100" aria-label="Opacity of the gradient" .value=${String(opacity)}
+          @input=${slide} @change=${slide} @keydown=${slide} @keyup=${slide} @blur=${slide} />
+        <span class="size-value">${opacity}%</span>
+      </div>`;
   }
 
   /** What a mask is painted with, in place of the colours: a grey, as how much it lets show. */
   private _renderMaskPaint() {
     const shows = parseInt(this.ctx.state.maskColor.slice(1, 3), 16);
     const set = (level: number) => this.ctx.setMaskColor(`#${level.toString(16).padStart(2, '0').repeat(3)}`);
+    const slide = inOneStep(({ valueAsNumber }, done) => {
+      this.ctx.holdGradient?.(!done);
+      set(Math.round(valueAsNumber * 2.55));
+    });
     const button = (label: string, level: number, title: string) => html`
       <button class=${shows === level ? 'active' : ''} aria-pressed=${String(shows === level)} title=${title} @click=${() => set(level)}>${label}</button>`;
     return html`
@@ -2287,7 +2569,7 @@ export class ToolSettings extends LitElement {
         <input type="range" min="0" max="100" aria-label="How much of the layer shows where you paint"
           title=${`Shows ${Math.round(shows / 2.55)}% of the layer where you paint`}
           .value=${String(Math.round(shows / 2.55))}
-          @input=${(e: Event) => set(Math.round(Number((e.target as HTMLInputElement).value) * 2.55))} />
+          @input=${slide} @change=${slide} @keydown=${slide} @keyup=${slide} @blur=${slide} />
         <span class="size-value">${Math.round(shows / 2.55)}%</span>
       </div>`;
   }
@@ -2731,7 +3013,7 @@ export class ToolSettings extends LitElement {
    * row; the mobile sheet shows them inline, with the tabs in a strip.
    */
   private _renderBrushDetails() {
-    const { brush, activeTool, stabilizer, childMode } = this.ctx.state;
+    const { brush, activeTool, childMode } = this.ctx.state;
     const tipCapabilities = getTipCapabilities(brush.tip.shape);
     const tipDefaults = getDefaultTipDescriptor(brush.tip.shape);
     const speedControl = (label: string, key: keyof BrushDynamics, hint: string) => {
@@ -2814,7 +3096,7 @@ export class ToolSettings extends LitElement {
       ${activeTool !== 'eraser' ? html`
       <div class="section">
         <label title="How the stroke combines with the layer. Behind paints only under what is already there; Clear erases. On a layer with its transparency locked, Behind and Clear do nothing.">Mode</label>
-        <select class="font-select" aria-label="Brush mode" .value=${brush.blendMode}
+        <select class="list-select" aria-label="Brush mode" .value=${brush.blendMode}
           @change=${(e: Event) => this.ctx.setBrush({ blendMode: (e.target as HTMLSelectElement).value as BrushBlendMode })}>
           ${(Object.keys(BRUSH_BLEND_MODE_LABELS) as BrushBlendMode[]).map(m => html`<option value=${m} ?selected=${brush.blendMode === m}>${BRUSH_BLEND_MODE_LABELS[m]}</option>`)}
         </select>
@@ -2841,12 +3123,7 @@ export class ToolSettings extends LitElement {
         <span class="size-value">${Math.round(brush.airbrushRate)}/s</span>
       </div>
       ` : nothing}
-      <div class="section">
-        <label title="Steadies the line: it trails the pointer, more so the higher this is.">Stabilizer</label>
-        <input type="range" min="0" max="100" aria-label="Stabilizer" .value=${String(Math.round(stabilizer))}
-          @input=${(e: Event) => this.ctx.setStabilizer(Number((e.target as HTMLInputElement).value))} />
-        <span class="size-value">${Math.round(stabilizer)}%</span>
-      </div>
+      ${this._renderStabilizer()}
       ${childMode ? nothing : html`
       <div class="section">
         <label class="checkbox-label" title="Hold still at the end of a stroke, and a line, circle, rectangle or the like becomes a clean one. For this browser, whatever the brush.">
@@ -2903,7 +3180,7 @@ export class ToolSettings extends LitElement {
       </div>
       <div class="section">
         <label>Orient</label>
-        <select class="font-select" aria-label="Tip orientation" .value=${brush.tip.orientation}
+        <select class="list-select" aria-label="Tip orientation" .value=${brush.tip.orientation}
           @change=${(e: Event) => this.ctx.setBrushTip({ orientation: (e.target as HTMLSelectElement).value as OrientationMode })}>
           <option value="fixed">Fixed</option>
           <option value="direction">Direction</option>
@@ -2956,7 +3233,7 @@ export class ToolSettings extends LitElement {
       ${(brush.pressureSize || brush.pressureOpacity) ? html`
       <div class="section">
         <label title="Maps pressure-sensitive pen or stylus input; mouse input uses full pressure.">Stylus Curve</label>
-        <select class="font-select" aria-label="Stylus curve" .value=${brush.pressureCurve}
+        <select class="list-select" aria-label="Stylus curve" .value=${brush.pressureCurve}
           @change=${(e: Event) => this.ctx.setBrush({ pressureCurve: (e.target as HTMLSelectElement).value as PressureCurveName })}>
           <option value="linear">Linear</option>
           <option value="light">Light</option>
@@ -3013,7 +3290,7 @@ export class ToolSettings extends LitElement {
       texture: () => html`
       <div class="section">
         <label title="The paper grain that holes the paint. It stays fixed on the canvas, so a second pass over a spot shows the same grain.">Pattern</label>
-        <select class="font-select" aria-label="Texture pattern" .value=${brush.texture.pattern}
+        <select class="list-select" aria-label="Texture pattern" .value=${brush.texture.pattern}
           @change=${(e: Event) => this.ctx.setBrushTexture({ pattern: (e.target as HTMLSelectElement).value })}>
           <option value="none" ?selected=${brush.texture.pattern === 'none'}>None</option>
           ${texturePatternList().map(p => html`<option value=${p.id} ?selected=${brush.texture.pattern === p.id}>${p.label}</option>`)}
@@ -3023,7 +3300,7 @@ export class ToolSettings extends LitElement {
       ${textureSlider('Depth', 'depth', 'How strongly the grain holes the paint.', 0, 100)}
       <div class="section">
         <label title="Multiply thins the paint by the grain. Subtract takes the grain off the paint, so thin strokes break up first. Height only lets paint into the pits once the stroke is heavy.">Mode</label>
-        <select class="font-select" aria-label="Texture mode" .value=${brush.texture.mode}
+        <select class="list-select" aria-label="Texture mode" .value=${brush.texture.mode}
           @change=${(e: Event) => this.ctx.setBrushTexture({ mode: (e.target as HTMLSelectElement).value as TextureMode })}>
           ${(Object.keys(TEXTURE_MODE_LABELS) as TextureMode[]).map(m => html`<option value=${m} ?selected=${brush.texture.mode === m}>${TEXTURE_MODE_LABELS[m]}</option>`)}
         </select>
@@ -3086,6 +3363,163 @@ export class ToolSettings extends LitElement {
     `;
   }
 
+  /** One for all tools that follow the pointer. */
+  private _renderStabilizer() {
+    const percent = Math.round(this.ctx.state.stabilizer);
+    return html`
+      <div class="section">
+        <label title="Steadies the line: it trails the pointer, more so the higher this is.">Stabilizer</label>
+        <input type="range" min="0" max="100" aria-label="Stabilizer" .value=${String(percent)}
+          @input=${(e: Event) => this.ctx.setStabilizer(Number((e.target as HTMLInputElement).value))} />
+        <span class="size-value">${percent}%</span>
+      </div>`;
+  }
+
+  /** What a press does. */
+  private _renderLiquifyWays() {
+    const { way } = this.ctx.state.liquify;
+    return html`
+      <div class="select-group liquify-ways" role="group" aria-label="What a press does">
+        ${LIQUIFY_WAYS.map(one => {
+          const { label, title } = LIQUIFY_WAY_LABELS[one];
+          return html`
+            <button class="select-btn ${one === way ? 'active' : ''}" data-way=${one} title=${`${label}: ${title.charAt(0).toLowerCase()}${title.slice(1)}`}
+              aria-label=${label} aria-pressed=${one === way ? 'true' : 'false'} @click=${() => this.ctx.setLiquify({ way: one })}
+            >${liquifyWayIcons[one]}<span>${label}</span></button>`;
+        })}
+      </div>
+      <div class="separator"></div>`;
+  }
+
+  /** How strongly, and the like, a tool works on what is there. */
+  private _renderPercent(name: string, label: string, percent: number, min: number, title: string, set: (percent: number) => void) {
+    return html`
+      <div class="section">
+        <label title=${title}>${label}</label>
+        <input type="range" min=${min} max="100" aria-label=${name} .value=${String(percent)}
+          @input=${(e: Event) => set(Number((e.target as HTMLInputElement).value))} />
+        <span class="size-value">${percent}%</span>
+      </div>`;
+  }
+
+  /** What of the Smudge tool isn't in the bar. */
+  private _renderSmudgeDetails() {
+    const { smudge } = this.ctx.state, onMask = editedMask(this.ctx.state) !== null;
+    const option = (label: string, key: 'brushTip' | 'finger' | 'allLayers', title: string, note = '') => html`
+      <div class="section">
+        <label class="checkbox-label" title=${title}>
+          <input type="checkbox" .checked=${smudge[key]} @change=${(e: Event) => this.ctx.setSmudge({ [key]: (e.target as HTMLInputElement).checked })} />
+          ${label}${note}
+        </label>
+      </div>`;
+    return html`
+      ${this._renderPercent('Smudge softness', 'Softness', smudge.softness, 0, 'How gently it fades out towards its edge', softness => this.ctx.setSmudge({ softness }))}
+      ${option('Tip of the brush', 'brushTip', 'Smudge with the shape of the chosen brush\u2019s tip in place of a round one')}
+      ${option('Finger painting', 'finger', onMask ? 'Begin with the mask\u2019s paint on your finger' : 'Begin with the stroke colour on your finger')}
+      ${option('All layers', 'allLayers', 'Pick up all that shows, and put it on this layer: to smudge on an empty layer above the drawing', onMask ? ' (not on a mask)' : '')}
+      ${this._renderStabilizer()}`;
+  }
+
+  /** What there isn't room for in the bar: in a panel behind a button, or on a phone straight in the sheet. */
+  private _renderDetails(panel: 'brush' | 'smudge', title: string, details: () => unknown) {
+    if (this.ctx.isMobile) return details();
+    const isOpen = this._openPanel === panel;
+    return html`
+      <div class="section panel-wrap" data-panel=${panel} @focusout=${this._onPanelFocusOut}>
+        <button
+          class="panel-trigger ${isOpen ? 'open' : ''}"
+          title=${title}
+          aria-label=${title}
+          aria-haspopup="dialog"
+          aria-controls=${`${panel}-panel`}
+          aria-expanded=${isOpen ? 'true' : 'false'}
+          @click=${() => this._togglePanel(panel)}
+        >
+          ${slidersIcon}
+          <span class="brush-trigger-label">${title}</span>
+          <span class="chevron">&#9660;</span>
+        </button>
+        ${isOpen ? html`
+          <div id=${`${panel}-panel`} class="settings-panel brush-panel ${panel}-panel" role="dialog" tabindex="-1" aria-label=${title}>${details()}</div>
+        ` : nothing}
+      </div>`;
+  }
+
+  /** The bar's button for the stamp in use, with a panel to choose another; straight to a file where there is none yet. */
+  private _renderStampButton() {
+    const { activeStampId, stampImage } = this.ctx.state, picture = activeStampId && this._thumbUrls.get(activeStampId);
+    const isOpen = this._openPanel === 'stamp', choose = !isOpen && !this._recentStamps.length && !this._stampMessage;
+    return html`
+      <div class="section panel-wrap" data-panel="stamp" @focusout=${this._onPanelFocusOut}>
+        <button class="panel-trigger stamp-trigger ${isOpen ? 'open' : ''}" title=${choose ? 'Choose an image to stamp with' : 'Choose a stamp'}
+          aria-label=${choose ? 'Choose image' : stampImage ? 'Stamp in use, choose another' : 'Choose a stamp'}
+          aria-haspopup=${choose ? nothing : 'dialog'} aria-controls=${choose ? nothing : 'stamp-panel'} aria-expanded=${choose ? nothing : String(isOpen)}
+          ?disabled=${this._stampBusy && !isOpen} @click=${choose ? this._uploadStamp : () => this._togglePanel('stamp')}>
+          <span class="stamp-chip">${picture && stampImage ? html`<img src=${picture} alt="" />` : uploadIcon}</span>
+          ${choose ? 'Choose image\u2026' : html`${stampImage ? nothing : 'Choose a stamp'}<span class="chevron">&#9660;</span>`}
+        </button>
+        ${isOpen ? html`
+          <div id="stamp-panel" class="settings-panel stamp-panel" role="dialog" tabindex="-1" aria-label="Stamps">${this._renderStamps()}</div>` : nothing}
+      </div>
+      <div class="separator"></div>`;
+  }
+
+  /** The recent ones, a button for others, and what became of the last. */
+  private _renderStamps() {
+    const { activeStampId } = this.ctx.state;
+    return html`
+      ${this._recentStamps.length ? html`
+        <div class="stamps" role="group" aria-label="Recent stamps">
+          ${this._recentStamps.map((s, index) => html`
+            <div class="stamp-thumb-wrap">
+              <button class="stamp-thumb ${activeStampId === s.id ? 'active' : ''}"
+                aria-label=${`Select recent stamp ${index + 1}`} aria-pressed=${activeStampId === s.id ? 'true' : 'false'} title=${`Select recent stamp ${index + 1}`}
+                ?disabled=${this._stampBusy} @click=${() => this._selectStamp(s)}
+              ><img src=${this._thumbUrls.get(s.id) ?? ''} alt="" loading="lazy" decoding="async" /></button>
+              <button class="stamp-delete" aria-label=${`Delete recent stamp ${index + 1}`} title=${`Delete recent stamp ${index + 1}`}
+                ?disabled=${this._stampBusy} @click=${(e: Event) => this._deleteStamp(s, e)}>&times;</button>
+            </div>`)}
+        </div>` : nothing}
+      <button class="panel-trigger choose-image" title="Choose one or more images to stamp with" ?disabled=${this._stampBusy} @click=${this._uploadStamp}
+      >${uploadIcon}<span>Choose image\u2026</span></button>
+      <p class="stamp-message ${this._stampMessageError ? 'error' : ''}" role="status" aria-live="polite">${this._stampMessage}</p>`;
+  }
+
+  /** What to do on the drawing, for the tools that have little to set: the last on the bar, where there is room, and in the phone's sheet. */
+  private _renderHint() {
+    const { isMobile, state, selection } = this.ctx, { activeTool } = state, click = isMobile ? 'Tap' : 'Click';
+    let hint = '';
+    if (activeTool === 'move') hint = `Drag to move ${selection ? 'what is selected' : state.editMask ? 'the mask' : 'the layer'}`;
+    else if (activeTool === 'crop') hint = 'Drag a frame around what is to stay';
+    else if (activeTool === 'text') hint = `${click} where the text is to begin`;
+    else if (activeTool === 'eyedropper') hint = `${click} a colour in the drawing to take it`;
+    else if (activeTool === 'stamp' && state.stampImage) hint = `${click} the drawing to place the stamp`;
+    return hint ? html`<div class="select-hint" role="status"><span>${hint}</span></div>` : nothing;
+  }
+
+  /** Between the tools that share a button of the rail. (On a phone each has its own in the sheet, and shapes have their picker.) */
+  private _renderFamily(tool: ToolType) {
+    const family = familyOf(tool);
+    if (this.ctx.isMobile || family.length < 2 || isShapeTool(tool)) return nothing;
+    return html`
+      <div class="section family" role="radiogroup" aria-label="Tool" @keydown=${(e: KeyboardEvent) => this._onFamilyKey(e, family)}>
+        ${family.map(one => html`
+          <button class="panel-trigger" role="radio" aria-checked=${one === tool ? 'true' : 'false'} tabindex=${one === tool ? 0 : -1}
+            title=${`${toolLabels[one]} (${toolShortcuts[one]})`} aria-label=${toolLabels[one]} @click=${() => this.ctx.setTool(one)}
+          >${toolIcons[one]}<span>${toolLabels[one]}</span></button>`)}
+      </div>
+      <div class="separator"></div>`;
+  }
+
+  private _onFamilyKey(e: KeyboardEvent, family: readonly ToolType[]) {
+    const step = ({ ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 } as Record<string, number>)[e.key];
+    if (step === undefined) return;
+    e.preventDefault();
+    const next = (family.indexOf(this.ctx.state.activeTool) + step + family.length) % family.length;
+    this.ctx.setTool(family[next]);
+    (e.currentTarget as HTMLElement).querySelectorAll('button')[next].focus();
+  }
+
   private _renderProjectCommand(command: ProjectCommandInfo) {
     const state = stateOf(command, this.ctx);
     return html`
@@ -3096,12 +3530,18 @@ export class ToolSettings extends LitElement {
     `;
   }
 
+  /** How much of the project's name goes, in narrower windows, for a tool whose settings need the room. */
+  private get _roomForName(): 'tight' | 'close' | '' {
+    const { state } = this.ctx, { activeTool } = state, onMask = editedMask(state) !== null;
+    return activeTool === 'select' || (onMask && isShapeTool(activeTool)) ? 'tight' : activeTool === 'liquify' || (onMask && activeTool === 'gradient') ? 'close' : '';
+  }
+
   /** The first of the bar with every tool: the project's menu, but not embedded, and the image's. */
   private _renderDocumentMenus() {
     const name = this.ctx.currentProject?.name ?? 'Untitled';
     return html`
       ${this.ctx.embedded ? nothing : html`
-        <div class="section project-section ${this.ctx.state.activeTool === 'select' ? 'tight' : ''}">
+        <div class="section project-section ${this._roomForName}">
           <div class="project-dropdown-wrap">
             <button class="project-name-btn" aria-label=${`Project ${name}`} aria-expanded=${this._projectDropdownOpen} title=${name}
               @click=${this._toggleProjectDropdown} @keydown=${this._onProjectButtonKeydown}>
@@ -3164,7 +3604,7 @@ export class ToolSettings extends LitElement {
     if (!this._ctx.value) return html``;
 
     const state = this.ctx.state;
-    const { useFill, activeTool, stampImage, stampSize, brush } = state;
+    const { useFill, activeTool, stampSize, brush, smudge, liquify } = state;
     const userPresets = this.ctx.userPresets ?? [];
     const knownPreset = BRUSH_PRESETS.find(p => p.id === state.activePreset)
       ?? userPresets.find(p => p.id === state.activePreset);
@@ -3173,7 +3613,7 @@ export class ToolSettings extends LitElement {
     const presetModified = state.isPresetModified || (!knownPreset && state.activePreset !== 'round');
     if (this._brushDropdownOpen) this.ctx.loadUserTips?.(['', ...this._openGroups]);
 
-    if (this._colourPage) return this._renderColourPage();
+    if (this._page) return this._renderPage();
 
     // Select tool: a float's values, or what to select with
     if (activeTool === 'select') {
@@ -3193,12 +3633,16 @@ export class ToolSettings extends LitElement {
     if (activeTool === 'hand') {
       return html`${isMobile ? nothing : this._renderDocumentMenus()}<view-controls place=${isMobile ? 'sheet' : 'bar'}></view-controls>`;
     }
-    const brushSize = brush.size;
+    const size = toolSize(state), [min, max, sizeLabel] = activeTool === 'stamp' ? [MIN_STAMP_SIZE, MAX_STAMP_SIZE, 'Stamp size']
+      : activeTool === 'smudge' ? [MIN_SMUDGE_SIZE, MAX_SMUDGE_SIZE, 'Smudge size']
+      : activeTool === 'liquify' ? [MIN_LIQUIFY_SIZE, MAX_LIQUIFY_SIZE, 'Liquify size'] : [MIN_BRUSH_SIZE, MAX_BRUSH_SIZE, 'Brush size'];
 
     return html`
       ${!isMobile ? html`
         ${this._renderDocumentMenus()}
       ` : ''}
+
+      ${this._renderFamily(activeTool)}
 
       ${isShapeTool(activeTool) ? html`
         <div class="section">
@@ -3219,13 +3663,14 @@ export class ToolSettings extends LitElement {
         <div class="separator"></div>
       ` : nothing}
 
-      ${activeTool !== 'eraser' && activeTool !== 'stamp' ? html`
+      ${activeTool === 'liquify' ? this._renderLiquifyWays() : activeTool === 'gradient' ? this._renderGradientKinds()
+        : activeTool !== 'stamp' ? nothing : isMobile ? this._renderStamps() : this._renderStampButton()}
+
+      ${takesPaint(state) ? html`
       ${onMask ? this._renderMaskPaint() : this._renderColour()}
 
       <div class="separator"></div>
       ` : nothing}
-
-      ${isMobile && usesSymmetry(activeTool) ? this._renderSymmetry() : nothing}
 
       ${activeTool === 'fill' ? html`
       <div class="section">
@@ -3241,16 +3686,16 @@ export class ToolSettings extends LitElement {
         />
         <span class="size-value">${state.fillTolerance}</span>
       </div>
-      ` : html`
+      ` : activeTool === 'gradient' ? this._renderGradient() : hasSize(activeTool) ? html`
       <div class="section">
         <label>${activeTool === 'stamp' ? 'Stamp size' : 'Size'}</label>
         <input
           type="range"
-          min=${activeTool === 'stamp' ? MIN_STAMP_SIZE : MIN_BRUSH_SIZE}
-          max=${activeTool === 'stamp' ? MAX_STAMP_SIZE : MAX_BRUSH_SIZE}
-          aria-label=${activeTool === 'stamp' ? 'Stamp size' : 'Brush size'}
-          .value=${String(activeTool === 'stamp' ? stampSize : brushSize)}
-          @input=${activeTool === 'stamp' ? this._onStampSize : this._onBrushSize}
+          min=${min}
+          max=${max}
+          aria-label=${sizeLabel}
+          .value=${String(size)}
+          @input=${this._onSize}
         />
         ${activeTool === 'stamp'
           ? html`
@@ -3263,13 +3708,13 @@ export class ToolSettings extends LitElement {
                 aria-label="Stamp size in pixels"
                 title="Stamp size in pixels"
                 .value=${String(stampSize)}
-                @change=${this._onStampSize}
+                @change=${this._onSize}
                 @keydown=${leaveByEnter}
               />
             `
-          : html`<span class="size-value">${brushSize}</span>`}
+          : html`<span class="size-value">${size}</span>`}
       </div>
-      `}
+      ` : nothing}
 
       ${(activeTool === 'pencil' || activeTool === 'eraser') ? html`
         <div class="separator"></div>
@@ -3300,29 +3745,17 @@ export class ToolSettings extends LitElement {
             @input=${(e: Event) => this.ctx.setBrush({ opacity: Number((e.target as HTMLInputElement).value) / 100 })} />
           <span class="size-value">${Math.round(brush.opacity * 100)}%</span>
         </div>
-        ${isMobile ? this._renderBrushDetails() : html`
-          <div class="section panel-wrap" data-panel="brush" @focusout=${this._onPanelFocusOut}>
-            <button
-              class="panel-trigger ${this._openPanel === 'brush' ? 'open' : ''}"
-              title="Brush settings"
-              aria-label="Brush settings"
-              aria-haspopup="dialog"
-              aria-controls="brush-panel"
-              aria-expanded=${this._openPanel === 'brush' ? 'true' : 'false'}
-              @click=${() => this._togglePanel('brush')}
-            >
-              ${slidersIcon}
-              <span class="brush-trigger-label">Brush settings</span>
-              <span class="chevron">&#9660;</span>
-            </button>
-            ${this._openPanel === 'brush' ? html`
-              <div id="brush-panel" class="settings-panel brush-panel" role="dialog" tabindex="-1" aria-label="Brush settings">
-                ${this._renderBrushDetails()}
-              </div>
-            ` : nothing}
-          </div>
-        `}
+        ${this._renderDetails('brush', 'Brush settings', () => this._renderBrushDetails())}
       ` : nothing}
+
+      ${activeTool === 'smudge' ? html`
+        ${this._renderPercent('Smudge strength', 'Strength', smudge.strength, 1, 'How far paint is pulled along: at 100% it never runs out', strength => this.ctx.setSmudge({ strength }))}
+        <div class="separator"></div>
+        ${this._renderDetails('smudge', 'Smudge settings', () => this._renderSmudgeDetails())}
+      ` : nothing}
+
+      ${activeTool === 'liquify' ? this._renderPercent(
+        'Liquify strength', 'Strength', liquify.strength, 1, 'How quickly things give way', strength => this.ctx.setLiquify({ strength })) : nothing}
 
       ${activeTool === 'eyedropper' ? html`
         <div class="section">
@@ -3347,17 +3780,17 @@ export class ToolSettings extends LitElement {
           `
         : ''}
 
-      ${!isMobile && usesSymmetry(activeTool) ? this._renderSymmetry() : nothing}
+      ${usesSymmetry(activeTool) ? this._renderSymmetry() : nothing}
 
       ${activeTool === 'crop'
         ? html`
-            <div class="separator"></div>
             <div class="section">
               <label>Ratio</label>
               <select
                 .value=${this.ctx.state.cropAspectRatio}
                 @change=${(e: Event) => this.ctx.setCropAspectRatio((e.target as HTMLSelectElement).value)}
-                style="background:#444;color:#ddd;border:1px solid #555;border-radius:0.25rem;padding:0.25rem 0.375rem;font-size:0.8125rem;cursor:pointer;"
+                class="list-select"
+                aria-label="Ratio"
               >
                 ${CROP_RATIOS.map(ratio => html`<option value=${ratio} ?selected=${this.ctx.state.cropAspectRatio === ratio}>${ratio === 'free' ? 'Free' : ratio}</option>`)}
               </select>
@@ -3367,11 +3800,10 @@ export class ToolSettings extends LitElement {
 
       ${activeTool === 'text'
         ? html`
-            <div class="separator"></div>
             <div class="section">
               <label>Font</label>
               <select
-                class="font-select"
+                class="list-select"
                 aria-label="Font"
                 .value=${this.ctx.state.fontFamily}
                 @change=${(e: Event) => this.ctx.setFontFamily((e.target as HTMLSelectElement).value)}
@@ -3384,90 +3816,30 @@ export class ToolSettings extends LitElement {
               <input
                 class="font-size-input"
                 type="number"
+                aria-label="Font size"
                 min=${MIN_FONT_SIZE}
                 max=${MAX_FONT_SIZE}
                 .value=${String(this.ctx.state.fontSize)}
                 @change=${(e: Event) => this.ctx.setFontSize(Number((e.target as HTMLInputElement).value))}
                 @keydown=${leaveByEnter}
               />
-            </div>
-            <div class="section">
               <button
                 class="font-toggle ${this.ctx.state.fontBold ? 'active' : ''}"
                 title="Bold"
+                aria-pressed=${this.ctx.state.fontBold ? 'true' : 'false'}
                 @click=${() => this.ctx.setFontBold(!this.ctx.state.fontBold)}
               ><strong>B</strong></button>
               <button
                 class="font-toggle ${this.ctx.state.fontItalic ? 'active' : ''}"
                 title="Italic"
+                aria-pressed=${this.ctx.state.fontItalic ? 'true' : 'false'}
                 @click=${() => this.ctx.setFontItalic(!this.ctx.state.fontItalic)}
               ><em>I</em></button>
             </div>
           `
         : ''}
 
-      ${activeTool === 'stamp'
-        ? html`
-            <div class="stamp-line">
-              <button
-                class="stamp-btn"
-                @click=${this._uploadStamp}
-                title="Upload one or more stamp images"
-                aria-label="Upload one or more stamp images"
-                ?disabled=${this._stampBusy}
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                  <polyline points="17 8 12 3 7 8"/>
-                  <line x1="12" y1="3" x2="12" y2="15"/>
-                </svg>
-              </button>
-              ${this._recentStamps.length > 0
-            ? html`
-                    <div class="stamp-row">
-                      ${this._recentStamps.map(
-              (s, index) => html`
-                          <div class="stamp-thumb-wrap">
-                            <button
-                              class="stamp-thumb ${state.activeStampId === s.id ? 'active' : ''}"
-                              aria-label=${`Select recent stamp ${index + 1}`}
-                              aria-pressed=${state.activeStampId === s.id ? 'true' : 'false'}
-                              title=${`Select recent stamp ${index + 1}`}
-                              @click=${() => this._selectStamp(s)}
-                              ?disabled=${this._stampBusy}
-                            >
-                              <img
-                                src=${this._thumbUrls.get(s.id) ?? ''}
-                                alt=""
-                                loading="lazy"
-                                decoding="async"
-                              />
-                            </button>
-                            <button
-                              class="stamp-delete"
-                              aria-label=${`Delete recent stamp ${index + 1}`}
-                              title=${`Delete recent stamp ${index + 1}`}
-                              @click=${(e: Event) => this._deleteStamp(s, e)}
-                              ?disabled=${this._stampBusy}
-                            >&times;</button>
-                          </div>
-                        `,
-            )}
-                    </div>
-                  `
-            : ''}
-            </div>
-            <div
-              class="stamp-help ${this._stampMessageError ? 'error' : ''}"
-              role="status"
-              aria-live="polite"
-            >
-              ${this._stampMessage || (stampImage
-                ? 'Click the canvas to place the selected stamp. Enter accepts; Escape cancels.'
-                : 'Choose a recent stamp or upload an image, then click the canvas.')}
-            </div>
-          `
-        : ''}
+      ${this._renderHint()}
 
       ${this.ctx.saving
         ? html`

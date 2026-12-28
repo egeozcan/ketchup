@@ -4,9 +4,10 @@
 
 import { css, html, nothing, svg, type TemplateResult } from 'lit';
 import type { DrawingContextValue } from '../contexts/drawing-context.js';
-import { ADJUSTMENTS, adjustmentLabel, whyWithoutEffect } from '../engine/adjustments.js';
+import { ADJUSTMENTS, adjustmentLabel, isFilter, whyWithoutEffect } from '../engine/adjustments.js';
 import { depthOf, isAtEnd, isShown, itemOf } from '../engine/layer-tree.js';
 import { BLEND_MODE_LABELS, type GroupBlendMode } from '../engine/types.js';
+import { quoted } from '../files/file-problem.js';
 import { isPixelLayer, type Layer } from '../types.js';
 import { inOneStep } from '../utils/held-key.js';
 import { MOD_KEY } from '../utils/platform.js';
@@ -20,7 +21,8 @@ const eyeClosed = icon(svg`<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11
 const lockOpen = icon(svg`<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>`);
 const lockClosed = icon(svg`<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>`);
 const folder = icon(svg`<path d="M3 6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/>`);
-const adjustment = icon(svg`<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>`);
+export const adjustmentIcon = icon(svg`<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>`);
+const filterIcon = icon(svg`<path d="M10 5l1.9 5.1L17 12l-5.1 1.9L10 19l-1.9-5.1L3 12l5.1-1.9z" fill="currentColor"/><path d="M18.5 3.5v5M16 6h5M18.5 16v4M16.5 18h4"/>`);
 /** The mask's own buttons, and one that is turned off crossed out. */
 const maskIcons = {
   toggle: icon(svg`<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3.5"/>`),
@@ -34,11 +36,13 @@ const maskIcons = {
 const pen = icon(svg`<path d="M17 3l4 4L8 20H4v-4z"/>`);
 const marked = icon(svg`<circle cx="12" cy="12" r="10" fill="#5b8cf7" stroke="#5b8cf7"/><path d="M7.5 12.5l3 3 6-6.5" stroke="#fff" stroke-width="2.5"/>`);
 const unmarked = icon(svg`<circle cx="12" cy="12" r="10"/>`);
-/** Down to the layer below, to which it is clipped. */
+/** Down to the layer below, to which it is clipped, or which it works on. */
 const clip = icon(svg`<path d="M5 5h10v13M10 13.5l5 5 5-5"/>`);
 
 /** How far a row is set in for the groups it is in: less for each once that goes on. */
 export const insetOf = (depth: number): number => 12 * Math.min(depth, 2) + 4 * Math.max(0, depth - 2);
+/** And so much more for a filter that is for a clipped layer alone. */
+export const FILTER_INSET = 10;
 
 export const layerRowStyles = css`
   .layer-row {
@@ -568,12 +572,12 @@ function renderPicture(layer: Layer, host: LayerRowHost, withBadge: boolean) {
   if (layer.kind === 'adjustment') {
     const label = adjustmentLabel(layer.adjustment), open = ctx.adjusting === layer.id;
     // Settings of a kind that isn't known can't be shown.
-    if (!ADJUSTMENTS.has(layer.adjustment.type)) return html`<span class="layer-icon" title=${label}>${adjustment}</span>`;
+    if (!ADJUSTMENTS.has(layer.adjustment.type)) return html`<span class="layer-icon" title=${label}>${adjustmentIcon}</span>`;
     return html`
       <button class="row-btn adjust-btn" aria-label=${`Settings of ${layer.name}`} aria-expanded=${open ? 'true' : 'false'}
         title=${`${label}: ${open ? 'hide' : 'show'} the settings`}
         @click=${(e: MouseEvent) => ctx.editAdjustment(open ? null : layer.id, e.detail === 0)}
-      >${adjustment}</button>`;
+      >${isFilter(layer) ? filterIcon : adjustmentIcon}</button>`;
   }
   return html`
     ${pictureButton(layer, host, html`<canvas class="layer-thumb" data-pixels width="48" height="36" title=${PICTURE_TITLE}></canvas>`)}
@@ -584,7 +588,8 @@ export function renderLayerRow(layer: Layer, layers: readonly Layer[], host: Lay
   const { ctx } = host, { id, name } = layer, { compact, marks, moving } = look;
   const setOpacity = inOneStep(({ value }, done) => ctx.setLayerOpacity(id, Number(value) / 100, done));
   const { activeLayerId } = ctx.state, isActive = id === activeLayerId, isMarked = marks?.has(id) ?? false;
-  const item = itemOf(layers, id), base = item?.base?.layer, group = item?.parent?.layer, inset = insetOf(depthOf(layers, id));
+  const item = itemOf(layers, id), base = item?.base?.layer, group = item?.parent?.layer;
+  const inset = insetOf(depthOf(layers, id)) + (item?.base?.base ? FILTER_INSET : 0), onBase = isFilter(layer) ? 'works on' : 'clipped to';
   let holdsActive = false;
   if (layer.kind === 'group' && layer.closed) {
     for (let up = itemOf(layers, activeLayerId)?.parent; up; up = up.parent) if (up.layer === layer) holdsActive = true;
@@ -617,14 +622,14 @@ export function renderLayerRow(layer: Layer, layers: readonly Layer[], host: Lay
             aria-label=${`${layer.visible ? 'Hide' : 'Show'} ${name}`}
             @click=${() => ctx.setLayerVisibility(id, !layer.visible)}
           >${layer.visible ? eyeOpen : eyeClosed}</button>`}
-        ${base ? html`<span class="clip-mark" title=${`Clipped to ${base.name}`}>${clip}</span>` : nothing}
+        ${base ? html`<span class="clip-mark" title=${isFilter(layer) ? `Works on ${quoted(base.name)}` : `Clipped to ${base.name}`}>${clip}</span>` : nothing}
         <span class="layer-pic">${renderPicture(layer, host, compact && !isActive)}${renderMask(layer, host)}</span>
         ${look.renaming === id ? host.renderRename(layer) : html`
           <button class="layer-name" title=${name} aria-current=${isActive ? 'true' : nothing} aria-pressed=${marks ? String(isMarked) : nothing}
             aria-keyshortcuts="F2"
             @keydown=${(e: KeyboardEvent) => host.onNameKeyDown(id, e)}
             @dblclick=${() => host.startRename(id)}
-          >${name}<span class="sr-only">${group ? `, in ${group.name}` : ''}${base ? `, clipped to ${base.name}` : ''}${
+          >${name}<span class="sr-only">${group ? `, in ${group.name}` : ''}${base ? `, ${onBase} ${base.name}` : ''}${
             ringOf(layer, host) === 'mask' ? ', mask being edited' : ''}${
             compact && !isActive && isPixelLayer(layer) && layer.alphaLocked ? ', transparent pixels locked' : ''}</span></button>`}
         ${ctx.isMobile ? html`

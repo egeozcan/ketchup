@@ -61,3 +61,15 @@ it('follows the window, and is no button in one that has room', async () => {
   await s.panel.updateComplete;
   expect(s.open()).toBe(true);
 });
+
+it('shows what is in view by a frame alone, or all of a drawing that is in view would have a tint', async () => {
+  const s = await navigator(false), ctx = document.createElement('canvas').getContext('2d')!, panel = s.panel as any;
+  const drawn = (angle: number) => {
+    vi.spyOn(panel, '_viewport', 'get').mockReturnValue({ zoom: 1, panX: 10, panY: 10, angle, mirrored: false, viewportWidth: 400, viewportHeight: 300 });
+    const calls = (['fill', 'fillRect', 'stroke', 'strokeRect'] as const).map(name => vi.spyOn(ctx, name).mockClear());
+    panel._drawViewportRect(ctx, 0.25, 200, 150);
+    return calls.map(call => call.mock.calls.length > 0);
+  };
+  expect(drawn(0)).toEqual([false, false, false, true]);
+  expect(drawn(30)).toEqual([false, false, true, false]);
+});

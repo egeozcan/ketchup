@@ -40,6 +40,7 @@ export function openEditor(backend: StorageBackend, layers: Layer[], view?: { wi
   canvas.longWork = app._longWork;
   (canvas as any).requestUpdate = vi.fn();
   canvas.addEventListener('history-change', e => app._onHistoryChange(e));
+  canvas.addEventListener('open-step', () => app._markDirty());
   canvas.addEventListener('selection-change', () => app._onSelectionChange());
   canvas.addEventListener('layer-undo', e => app._onLayerUndo(e));
   canvas.addEventListener('crop-commit', e => app._onCropCommit(e));

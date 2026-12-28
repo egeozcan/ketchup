@@ -3,8 +3,8 @@
 export interface ThrottledScheduler {
   /** Request a run. Repeated calls within the same frame/cooldown coalesce into one. */
   schedule(): void;
-  /** Drop any pending run. */
-  cancel(): void;
+  /** Drop any pending run; returns whether there was one. */
+  cancel(): boolean;
 }
 
 /**
@@ -39,10 +39,12 @@ export function createThrottledScheduler(fn: () => void, minIntervalMs = 0): Thr
       }
     },
     cancel() {
+      const wasDue = rafId !== null || timerId !== null;
       if (rafId !== null) cancelAnimationFrame(rafId);
       if (timerId !== null) clearTimeout(timerId);
       rafId = null;
       timerId = null;
+      return wasDue;
     },
   };
 }

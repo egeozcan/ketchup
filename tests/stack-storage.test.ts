@@ -239,6 +239,22 @@ describe('what storage lost', () => {
     expect((await s.reload()).app._notice).toBe('');
   });
 
+  it('of a layer takes the filters along that were for it alone, and says which', async () => {
+    const s = await stackEditor('a+noise+b+noise2+noise3 g[c+noise4] d', { active: 'a', change: { noise2: { name: 'Soft' }, noise3: { name: 'Grain' }, noise4: { name: 'Speckles' } } });
+    await s.save();
+    /** Without the image of this one as well. */
+    const without = async (id: string) => {
+      const state = structuredClone(await s.state());
+      state.layers = state.layers.map(layer => (layer.id === id ? { ...layer, imageBlobRef: undefined } as SerializedLayer : layer));
+      await s.backend.state.save(state);
+      const next = await s.reload();
+      return [stackText(next), next.app._notice];
+    };
+    const some = 'Some groups or adjustments of this drawing couldn’t be read and are missing.';
+    expect(await without('c')).toEqual(['a+noise+b+noise2+noise3 g[] d (a)', `${some} “Speckles”, which was for them, is gone too.`]);
+    expect(await without('b')).toEqual(['a+noise g[] d (a)', `${some} “Soft”, “Grain” and “Speckles”, which were for them, are gone too.`]);
+  });
+
   it('of all layers with pixels leaves an empty one to paint on', async () => {
     const s = await everything();
     await s.change(state => { state.layers = state.layers.filter(l => l.kind); });

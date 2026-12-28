@@ -13,7 +13,7 @@ async (page) => {
     const errors = [];
     tab.on('pageerror', error => errors.push(error.message));
     if (!['storage', 'encoding', 'verify', 'verify2', 'journal', 'burst', 'noise', 'crop',
-      'floats', 'flush', 'switch', 'stored', 'release-save', 'stack-stored', 'files'].includes(group)) {
+      'floats', 'flush', 'switch', 'stored', 'release-save', 'stack-stored', 'files', 'liquify-stored'].includes(group)) {
       await tab.route(url, async route => {
         const response = await route.fetch();
         const html = (await response.text()).replace('<drawing-app ', '<drawing-app embedded ');
@@ -21,6 +21,8 @@ async (page) => {
       });
     }
     await tab.addInitScript(() => {
+      // (Builds of before Smudge know only a fill that is.)
+      window.paintPending = c => c.paintPending ?? c.fillPending;
       const stats = window.benchCounts = { pixels: 0, reads: 0, readMs: 0, transactions: 0, blobPuts: 0, blobBytes: 0, blobGets: 0 };
       const proto = CanvasRenderingContext2D.prototype;
       const read = proto.getImageData;
@@ -130,6 +132,8 @@ async (page) => {
         }
         default: throw new Error('Unknown action ' + name);
       }
+      // (What takes long waits for a sign to be painted first. Here it is done at once, as in builds of before that.)
+      a._longWork?.runWaiting();
       const sync = performance.now() - start;
       if (pending) value = await pending;
       const wall = performance.now() - start;
@@ -155,7 +159,7 @@ async (page) => {
       window.benchEvents = {};
       let fillStart;
       c.addEventListener('composited', () => {
-        if (fillStart !== undefined && !c.fillPending) {
+        if (fillStart !== undefined && !window.paintPending(c)) {
           window.benchEvents.fillWall = performance.now() - fillStart;
           fillStart = undefined;
         }
@@ -186,7 +190,7 @@ async (page) => {
     const press = async () => {
       const [x, y] = await center();
       await tab.mouse.click(x, y);
-      await tab.waitForFunction(() => !document.querySelector('drawing-app').canvas.fillPending);
+      await tab.waitForFunction(() => !window.paintPending(document.querySelector('drawing-app').canvas));
       return tab.evaluate(() => {
         const c = document.querySelector('drawing-app').canvas;
         const entry = c.getHistory()[c.getHistoryIndex()];
@@ -334,7 +338,7 @@ async (page) => {
       await tab.evaluate(() => {
         const c = document.querySelector('drawing-app').canvas, advance = c._advanceFill;
         c._advanceFill = function (flush) {
-          if (!c.fillPending) return advance.call(this, flush);
+          if (!window.paintPending(c)) return advance.call(this, flush);
           const start = performance.now();
           advance.call(this, flush);
           window.slices.push(performance.now() - start);
@@ -360,10 +364,10 @@ async (page) => {
             const args = { clientX, clientY, pointerId: 1, pointerType: 'mouse', bubbles: true, composed: true };
             c.mainCanvas.dispatchEvent(new PointerEvent('pointerdown', { ...args, buttons: 1 }));
             c.mainCanvas.dispatchEvent(new PointerEvent('pointerup', args));
-            if (!c.fillPending) throw new Error('Expected asynchronous fill');
+            if (!window.paintPending(c)) throw new Error('Expected asynchronous fill');
             if (mode === 'drain') c.finishPendingFill();
           }, [x, y, mode]);
-          await tab.waitForFunction(() => !document.querySelector('drawing-app').canvas.fillPending);
+          await tab.waitForFunction(() => !window.paintPending(document.querySelector('drawing-app').canvas));
           const result = await tab.evaluate(([mode, i]) => {
             const c = document.querySelector('drawing-app').canvas;
             const e = c.getHistory()[c.getHistoryIndex()];
@@ -710,7 +714,7 @@ async (page) => {
         const app = document.querySelector('drawing-app'), c = app.canvas;
         const layers = app._state.layers;
         layers[0].canvas.getContext('2d').clearRect(50, 30, 900, 900);
-        c.ctx.setLayerBlendMode(layers[2].id, 'multiply');
+        // (Layers in Normal alone, or they would be drawn from the picture of their stack.)
         c.ctx.setLayerOpacity(layers[1].id, 0.61);
         await app.updateComplete;
         const hash = async () => {
@@ -841,7 +845,8 @@ async (page) => {
           await fixture(size, size);
           const result = await tab.evaluate(async size => {
             const c = document.querySelector('drawing-app').canvas;
-            c.selectAllCanvas();
+            c.selectAll();
+            c.enterTransformMode();
             const tm = c._transformManager;
             const modifiers = { ctrl: true, alt: false, shift: false };
             tm.onPointerDown({ x: 0, y: 0 }, modifiers);
@@ -856,7 +861,7 @@ async (page) => {
             tm.onPointerUp(point);
             c.composite();
             const resting = performance.now();
-            if (tm._refinement) {
+            if (tm._warp._refinement) {
               await new Promise(resolve => c.previewCanvas.addEventListener('warp-ready', resolve, { once: true }));
             }
             return { draft: draft - start, cached: cached - draft, resting: resting - cached,
@@ -936,26 +941,27 @@ async (page) => {
         layer.fillRect(0, 0, 768, 180);
         layer.fillStyle = 'rgba(187, 30, 92, .47)';
         layer.fillRect(110, 55, 620, 640);
-        c.selectAllCanvas();
+        c.selectAll();
+        c.enterTransformMode();
         const tm = c._transformManager;
         const mods = { ctrl: true, alt: false, shift: false };
         tm.onPointerDown({ x: 0, y: 0 }, mods);
         tm.onPointerMove({ x: 57, y: 38 }, mods);
         tm.onPointerUp({ x: 57, y: 38 });
         c.composite();
-        const old = tm._refinement;
+        const old = tm._warp._refinement;
         if (!old) throw new Error('No pending CPU preview');
         tm.x += 15;
-        if (old.canvas.width !== 0) throw new Error('Old preview survived corner change');
         c.composite();
+        if (old.canvas.width !== 0) throw new Error('Old preview survived corner change');
         await new Promise(r => c.previewCanvas.addEventListener('warp-ready', r, { once: true }));
-        const refined = tm._warpCache;
+        const refined = tm._warp._full;
         if (!refined || refined.scale !== 1) throw new Error('Missing full preview');
         const expected = document.createElement('canvas');
         expected.width = expected.height = 768;
         const ctx = expected.getContext('2d');
         ctx.drawImage(refined.canvas, refined.x, refined.y);
-        tm._warpCache = null;
+        tm._warp._full = null;
         const committed = document.createElement('canvas');
         committed.width = committed.height = 768;
         tm.commit(committed);
@@ -1173,7 +1179,7 @@ async (page) => {
           const args = { pointerId: 1, button: 0, clientX: r.x + v.panX + 700 * v.zoom,
             clientY: r.y + v.panY + 700 * v.zoom, bubbles: true, composed: true };
           c.mainCanvas.dispatchEvent(new PointerEvent('pointerdown', args));
-          const pending = c.fillPending;
+          const pending = window.paintPending(c);
           c.mainCanvas.dispatchEvent(new PointerEvent('pointerup', args));
           if (operation !== 'save') {
             if (operation === 'shortcut') {
@@ -1181,7 +1187,7 @@ async (page) => {
             } else {
               c.enterTransformMode();
             }
-            if (!c.isTransformActive() || c.fillPending) throw new Error('Transform lifted unfinished fill');
+            if (!c.isTransformActive() || window.paintPending(c)) throw new Error('Transform lifted unfinished fill');
             c.cancelTransform();
           }
           await a._save(true);
@@ -1228,6 +1234,8 @@ async (page) => {
         const clock = run => {
           const start = performance.now();
           run();
+          // (As in `action`, what waits is done at once.)
+          c.longWork?.runWaiting();
           return performance.now() - start;
         };
         const advance = jobs._advance;
@@ -1389,7 +1397,7 @@ async (page) => {
         await a.updateComplete;
         const start = performance.now();
         await new Promise(resolve => {
-          const poll = () => (c.fillPending ? setTimeout(poll) : resolve());
+          const poll = () => (window.paintPending(c) ? setTimeout(poll) : resolve());
           const r = c.mainCanvas.getBoundingClientRect(), v = c.getViewport();
           const args = { pointerId: 1, pointerType: 'mouse', bubbles: true, composed: true, clientX: r.x + v.panX + 2048 * v.zoom, clientY: r.y + v.panY + 1500 * v.zoom };
           c.mainCanvas.dispatchEvent(new PointerEvent('pointerdown', { ...args, buttons: 1 }));
@@ -1403,9 +1411,10 @@ async (page) => {
         await a.updateComplete;
         return { wall };
       }, selected);
-    } else if (group === 'stack' || group === 'stack-stored') {
+    } else if (group === 'stack' || group === 'stack-stored' || group === 'filters') {
       // Ten layers of 4096 x 4096, by themselves and with masks, clipping,
       // groups and a curve. Builds of before those give the plain ones only.
+      // For "filters" the plain ones, with one adjustment or filter at a time.
       const drawing = async mixed => {
         await fixture(4096, 4096, 10);
         const [has, needs] = await tab.evaluate(async mixed => {
@@ -1455,6 +1464,8 @@ async (page) => {
         const clock = run => {
           const start = performance.now();
           run();
+          // (As in `action`, what waits is done at once.)
+          c.longWork?.runWaiting();
           return performance.now() - start;
         };
         const frame = () => new Promise(requestAnimationFrame);
@@ -1464,6 +1475,7 @@ async (page) => {
           // Drawing is only recorded until a pixel is asked for, and not of the display itself, which would then leave the GPU.
           shown: run => clock(() => {
             run?.();
+            c.longWork?.runWaiting();
             c._composite(false);
             probe.drawImage(main, 0, 0, 1, 1, 0, 0, 1, 1);
             probe.getImageData(0, 0, 1, 1);
@@ -1502,7 +1514,77 @@ async (page) => {
           await nextFrame();
         }
       };
-      for (const mixed of [false, true]) {
+      // Over all ten, or for one of them alone; and what older builds have, to compare with.
+      // Those that look around with what they are set to, as near ones and far ones are made in different ways.
+      if (group === 'filters') for (const [type, isForOne, set] of [
+        ['curves'], ['posterize'], ['threshold'], ['gradient-map'], ['noise'], ['noise', true], ['sharpen'], ['pixelate'],
+        ['blur', false, { radius: 2 }], ['blur', false, { radius: 30 }], ['blur', false, { radius: 100 }], ['blur', true, { radius: 2 }], ['blur', true, { radius: 30 }],
+      ]) {
+        const name = type + (set ? '-' + Object.values(set).join('-') : '') + (isForOne ? '-for-one' : '');
+        await install();
+        await drawing(false);
+        const isThere = await tab.evaluate(async ([type, isForOne, set]) => {
+          const a = document.querySelector('drawing-app'), c = a.canvas, { layers } = a._state;
+          c.ctx.setActiveLayer(layers[isForOne ? 2 : 9].id);
+          try {
+            c.ctx.addAdjustment(type);
+          } catch {
+            return false; // by a build that hasn't got it
+          }
+          await a.updateComplete;
+          const added = a._state.layers.find(({ kind }) => kind === 'adjustment');
+          if (!added) return false;
+          if (added.clipped && !isForOne) c.ctx.layerCommand('clip', [added.id]);
+          await a.updateComplete;
+          if (!!a._state.layers.find(({ id }) => id === added.id).clipped !== !!isForOne) throw new Error('For another layer than meant');
+          // (New curves change nothing.)
+          if (set || type === 'curves') c.ctx.setAdjustment(added.id, { ...added.adjustment.settings, ...(set ?? { rgb: [[0, 0], [96, 140], [255, 255]] }) }, true);
+          c.ctx.setActiveLayer(layers[2].id);
+          await a.updateComplete;
+          await window.stackBench.settled();
+          const [all, without] = [undefined, new Set([added.id])].map(leaveOut => (
+            c.renderFlattened(null, leaveOut, 256).getContext('2d').getImageData(0, 0, 256, 256).data));
+          if (all.every((v, i) => v === without[i])) throw new Error('It changes nothing');
+          return true;
+        }, [type, isForOne, set]);
+        if (!isThere) continue;
+        await repeat(name + '/stroke', async () => {
+          const c = document.querySelector('drawing-app').canvas, { shown, send, median, settled } = window.stackBench;
+          c.ctx.setTool('pencil');
+          c.ctx.setBrushSize(120);
+          await c.updateComplete;
+          shown();
+          await settled();
+          const stroke = [], down = shown(() => send('pointerdown', 1000, 1000));
+          for (let i = 1; i < 24; i++) stroke.push(shown(() => send('pointermove', 1000 + i * 80, 1000 + i * 60)));
+          const up = shown(() => send('pointerup', 2840, 2380));
+          if (c.getHistory().at(-1)?.type !== 'patch') throw new Error('Nothing was painted');
+          return { down, stroke: median(stroke), up, undo: shown(() => c.undo()) };
+        });
+        await repeat(name + '/slider', async radius => {
+          const a = document.querySelector('drawing-app'), c = a.canvas, { shown, hold, median, settled } = window.stackBench, { id, adjustment } = a._state.layers.find(({ kind }) => kind === 'adjustment');
+          hold(true);
+          const steps = [];
+          for (let i = 0; i < 16; i++) {
+            c.ctx.setAdjustment(id, {
+              ...adjustment.settings, rgb: [[0, 0], [96, 100 + i * 4], [255, 255]], levels: 3 + i, level: 60 + i, amount: 10 + i, reverse: i % 2 > 0,
+              radius: radius * (1 - i / 32), size: 8 + i,
+            }, false);
+            await a.updateComplete;
+            steps.push(shown());
+          }
+          hold(false);
+          return { first: steps[0], step: median(steps), scale: c._stackView._showsReduced ? c._stackView._reduced.scale : 1, ...await settled() };
+        }, set?.radius ?? 5);
+        // In one go: how long slices take is mostly a matter of how many frames they are spread over, whatever the kind.
+        await repeat(name + '/whole', async () => {
+          const c = document.querySelector('drawing-app').canvas, { clock, shown } = window.stackBench;
+          c._stackView.free();
+          const wall = clock(() => c.renderFlattened(null).getContext('2d').getImageData(0, 0, 1, 1));
+          shown(); // which has the picture made again
+          return { wall };
+        });
+      } else for (const mixed of [false, true]) {
         const kind = mixed ? 'mixed' : 'plain';
         await install();
         if (!await drawing(mixed)) continue;
@@ -1741,6 +1823,147 @@ async (page) => {
             return bench.timed(() => bench.open(new File([bench.kept[kept]], name)));
           }, [name, kept]));
           await action('save');
+        }
+      }
+    } else if (group === 'smudge' || group === 'liquify') {
+      // Over ten layers of 4096², beside the eraser at half the size that Smudge has; with a kaleidoscope's copies too. Builds of before each tool give the others only.
+      await fixture(4096, 4096, 10);
+      await tab.evaluate(() => { const c = document.querySelector('drawing-app').canvas; c.ctx.setActiveLayer(c.ctx.state.layers[4].id); });
+      const cases = group === 'liquify' ? [
+        ['push-300', 'push', 300], ['push-500', 'push', 500], ['push-1000', 'push', 1000],
+        ['twirl-500', 'twirl-right', 500], ['twirl-1000', 'twirl-right', 1000], ['bloat-1000', 'bloat', 1000],
+        ['push-500-of-8', 'push', 500, { mode: 'kaleidoscope', slices: 4, mirrorSlices: true, guides: false }],
+      ] : [
+        ['eraser-150', 'eraser', 150], ['smudge-150', 'smudge', 150], ['smudge-300', 'smudge', 300],
+        ['smudge-300-of-8', 'smudge', 300, { mode: 'kaleidoscope', slices: 4, mirrorSlices: true, guides: false }],
+        ['smudge-300-of-32', 'smudge', 300, { mode: 'kaleidoscope', slices: 16, mirrorSlices: true, guides: false }],
+      ];
+      for (const [name, does, size, symmetry] of cases) for (let i = 0; i < 3; i++) {
+        const result = await tab.evaluate(async ([does, size, symmetry]) => {
+          const a = document.querySelector('drawing-app'), c = a.canvas, canvas = c.mainCanvas, box = canvas.getBoundingClientRect();
+          const tool = does === 'smudge' || does === 'eraser' ? does : 'liquify';
+          if (tool === 'smudge' && !c.ctx.setSmudge || tool === 'liquify' && !c.ctx.setLiquify) return null;
+          c.ctx.setSymmetry(symmetry ?? { mode: 'off' });
+          c.ctx.setTool(tool);
+          if (tool === 'smudge') c.ctx.setSmudge({ size, strength: 80, softness: 50 });
+          else if (tool === 'liquify') c.ctx.setLiquify({ way: does, size, strength: 80 });
+          else c.ctx.setBrushSize(size);
+          const frame = () => new Promise(r => requestAnimationFrame(r));
+          for (let i = 0; i < 5; i++) await frame();
+          canvas.setPointerCapture = canvas.releasePointerCapture = () => {};
+          const send = (type, i) => {
+            const start = performance.now();
+            canvas.dispatchEvent(new PointerEvent(type, {
+              bubbles: true, composed: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1,
+              clientX: box.x + box.width / 2 - 120 + i * 6, clientY: box.y + box.height / 2 + 60 * Math.sin(i / 9), pressure: 0.5,
+            }));
+            return performance.now() - start;
+          };
+          const dabs = [0], lay = c._layDabs;
+          if (lay) c._layDabs = function (...args) {
+            const start = performance.now(), left = lay.apply(this, args);
+            dabs.push(performance.now() - start);
+            return left;
+          };
+          const press = send('pointerdown', 0), gaps = [];
+          let last = await frame();
+          for (let i = 1; i <= 40; i++) {
+            send('pointermove', i);
+            const now = await frame();
+            gaps.push(now - last);
+            last = now;
+          }
+          const start = performance.now(), up = send('pointerup', 40);
+          while (c.laysOn) await frame();
+          const all = performance.now() - start;
+          delete c._layDabs;
+          if ((c.openStep ?? c.getHistory().at(-1))?.type !== 'patch') throw new Error('Nothing was painted');
+          c.undo();
+          gaps.sort((x, y) => x - y);
+          return { press, frame: gaps[20], longestFrame: gaps.at(-1), dabs: Math.max(...dabs), up, all };
+        }, [does, size, symmetry]);
+        if (result && i) sample(name, result);
+      }
+    } else if (group === 'liquify-stored') {
+      // Half of a page of 4096² bent and saved, then a press at one end of it, then Done.
+      await fixture(4096, 4096);
+      const bend = rows => tab.evaluate(async rows => {
+        const a = document.querySelector('drawing-app'), c = a.canvas;
+        if (!c.hasOpenWork) {
+          const ctx = a._state.layers[0].canvas.getContext('2d');
+          for (let i = 0; i < 4000; i++) {
+            ctx.fillStyle = 'hsl(' + i * 37 % 360 + ' 70% 55%)';
+            ctx.fillRect(i * 997 % 4096, i * 1663 % 4096, 40 + i % 90, 30 + i % 70);
+          }
+          c.setHistory([], -1);
+          c.ctx.setTool('liquify');
+          c.ctx.setLiquify({ way: 'push', size: 600, strength: 80 });
+        }
+        const canvas = c.mainCanvas, box = canvas.getBoundingClientRect(), { zoom, panX, panY } = c.getViewport();
+        canvas.setPointerCapture = canvas.releasePointerCapture = () => {};
+        const start = performance.now();
+        for (const [y, from, to] of rows) {
+          for (let x = from; x <= to; x += 60) {
+            canvas.dispatchEvent(new PointerEvent(x === from ? 'pointerdown' : 'pointermove', {
+              bubbles: true, composed: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: x === from ? 0 : -1, buttons: 1,
+              clientX: box.x + panX + x * zoom, clientY: box.y + panY + y * zoom, pressure: 0.5,
+            }));
+            await new Promise(requestAnimationFrame);
+          }
+          canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, composed: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 0 }));
+          while (c.laysOn) await new Promise(requestAnimationFrame);
+        }
+        const { parts = [] } = c.openStep;
+        return { wall: performance.now() - start, tiles: 1 + parts.length };
+      }, rows);
+      sample('bent/half', await bend([[300, 200, 3900], [800, 200, 3900], [1300, 200, 3900], [1800, 200, 3900]]));
+      sample('save/half', await action('save'));
+      sample('bent/one', await bend([[300, 300, 480]]));
+      sample('save/one', await action('save'));
+      await tab.evaluate(() => document.querySelector('drawing-app').canvas.acceptOpenWork());
+      sample('save/done', await action('save'));
+    } else if (group === 'gradient') {
+      // Drawn over a page of 4096², alone and as the fifth of ten layers: while it is held, let go of, taken back and laid anew, and kept.
+      for (const layers of [1, 10]) {
+        await fixture(4096, 4096, layers);
+        await tab.evaluate(() => { const c = document.querySelector('drawing-app').canvas; c.ctx.setActiveLayer(c.ctx.state.layers[Math.min(4, c.ctx.state.layers.length - 1)].id); });
+        for (const kind of ['linear', 'radial', 'reflected', 'angle']) for (let i = 0; i < 3; i++) {
+          const result = await tab.evaluate(async kind => {
+            const a = document.querySelector('drawing-app'), c = a.canvas, canvas = c.mainCanvas, box = canvas.getBoundingClientRect(), before = c.getHistoryIndex();
+            c.ctx.setTool('gradient');
+            c.ctx.setGradient({ kind });
+            const frame = () => new Promise(r => requestAnimationFrame(r));
+            for (let i = 0; i < 5; i++) await frame();
+            canvas.setPointerCapture = canvas.releasePointerCapture = () => {};
+            const send = (type, i) => canvas.dispatchEvent(new PointerEvent(type, {
+              bubbles: true, composed: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1,
+              clientX: box.x + box.width / 2 - 160 + i * 6, clientY: box.y + box.height / 2 - 80 + i * 3,
+            }));
+            /** Until what goes on behind the sign is done and seen. */
+            const timed = async run => {
+              const start = performance.now();
+              run();
+              do await frame(); while (a._longWork.waiting);
+              return performance.now() - start;
+            };
+            send('pointerdown', 0);
+            const gaps = [];
+            let last = await frame();
+            for (let i = 1; i <= 40; i++) {
+              send('pointermove', i);
+              const now = await frame();
+              gaps.push(now - last);
+              last = now;
+            }
+            const up = await timed(() => send('pointerup', 40));
+            if (c.openStep?.type !== 'patch') throw new Error('Nothing was laid');
+            const undo = await timed(() => c.undo()), redo = await timed(() => c.redo()), done = await timed(() => c.acceptOpenWork());
+            if (c.getHistoryIndex() !== before + 1) throw new Error('Nothing was kept');
+            await timed(() => c.undo());
+            gaps.sort((x, y) => x - y);
+            return { frame: gaps[20], longestFrame: gaps.at(-1), up, undo, redo, done };
+          }, kind);
+          if (i) sample(kind + '/' + layers, result);
         }
       }
     } else if (group === 'pool') {

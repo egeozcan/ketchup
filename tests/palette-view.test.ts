@@ -471,12 +471,6 @@ describe('by keyboard', () => {
       await s.tool('text');
       s.canvas._openText({ text: 'hello', position: { x: 5, y: 5 }, caret: [5, 5] });
     }],
-    ['pixels float', async (s: Awaited<ReturnType<typeof openColours>>) => {
-      await selected(s);
-      s.canvas._liftSelection();
-      s.context().setTool('move');
-      await s.drawn();
-    }],
   ])('the keys of a colour that Tab reached are its own while %s, and after a press on it the drawing\'s', async (_, prepare) => {
     const p = await panel({ reached: 1, prepare });
     const state = () => [p.looks(), !!p.canvas.selection, p.canvas._textEditing && p.canvas._textAreaEl.value, JSON.stringify(p.canvas.getTransformValues())], before = state();
@@ -488,6 +482,15 @@ describe('by keyboard', () => {
     await p.click(p.buttons()[0]);
     await p.key('Delete');
     expect(await p.stored()).toEqual({ Sunset: [GREEN, RED, BLUE] });
+  });
+
+  it('goes with the tool that keeps pixels afloat, as that has no colour, and Delete is for them', async () => {
+    const p = await panel({ reached: 1, prepare: selected });
+    p.canvas._liftSelection();
+    await p.tool('move');
+    expect([p.picker(), p.bar().shadowRoot.querySelector('.color-trigger'), p.canvas.getTransformValues() !== null]).toEqual([null, null, true]);
+    await p.key('Delete');
+    expect([p.canvas.getTransformValues(), await p.stored()]).toEqual([null, { Sunset: [RED, GREEN, BLUE] }]);
   });
 });
 

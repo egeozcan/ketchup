@@ -9,16 +9,30 @@ import type { BrushDescriptor } from '../engine/types.js';
 import type { ToolSettings } from '../storage/types.js';
 import { CROP_RATIOS } from '../tools/crop.js';
 import { DEFAULT_FILL_TOLERANCE, normalizeFillTolerance } from '../tools/fill.js';
+import { DEFAULT_LIQUIFY, normalizeLiquify } from '../tools/liquify-settings.js';
 import { DEFAULT_SELECT_OPTIONS, normalizeSelectOptions } from '../tools/selection-options.js';
+import { isShapeTool } from '../tools/shapes.js';
+import { DEFAULT_SMUDGE, normalizeSmudge } from '../tools/smudge-settings.js';
 import { DEFAULT_STAMP_SIZE, normalizeStampSize } from '../tools/stamp-size.js';
 import { FONT_FAMILIES, MAX_FONT_SIZE, MIN_FONT_SIZE } from '../tools/text.js';
-import { TOOLS, type DrawingState } from '../types.js';
+import { TOOLS, type DrawingState, type ToolType } from '../types.js';
+import { DEFAULT_GRADIENT, normalizeGradient } from './gradients.js';
 
 /** The part of the drawing's state that is about its tools and is stored. */
 export type ToolState = Pick<DrawingState,
-  | 'activeTool' | 'strokeColor' | 'fillColor' | 'useFill' | 'brush' | 'activePreset' | 'isPresetModified' | 'stampSize'
+  | 'activeTool' | 'strokeColor' | 'fillColor' | 'useFill' | 'brush' | 'activePreset' | 'isPresetModified' | 'stampSize' | 'smudge' | 'liquify' | 'gradient'
   | 'fillTolerance' | 'selectOptions' | 'cropAspectRatio' | 'fontFamily' | 'fontSize' | 'fontBold' | 'fontItalic'
   | 'eyedropperSampleAll' | 'stabilizer' | 'symmetry' | 'guides' | 'childMode'>;
+
+/** Whether there is a size to set with a tool: how wide it draws, or what it reaches. (That of text is the font's.) */
+export function hasSize(tool: ToolType): boolean {
+  return tool === 'pencil' || tool === 'eraser' || tool === 'smudge' || tool === 'liquify' || tool === 'stamp' || isShapeTool(tool);
+}
+
+/** Whose size the keys, the ring at the pointer and the bar mean: that of the tool in use. */
+export function toolSize({ activeTool, brush, smudge, liquify, stampSize }: Pick<DrawingState, 'activeTool' | 'brush' | 'smudge' | 'liquify' | 'stampSize'>): number {
+  return activeTool === 'smudge' ? smudge.size : activeTool === 'liquify' ? liquify.size : activeTool === 'stamp' ? stampSize : brush.size;
+}
 
 /** The tools of a new document. */
 export function freshTools(): ToolState {
@@ -31,6 +45,9 @@ export function freshTools(): ToolState {
     activePreset: 'round',
     isPresetModified: false,
     stampSize: DEFAULT_STAMP_SIZE,
+    smudge: { ...DEFAULT_SMUDGE },
+    liquify: { ...DEFAULT_LIQUIFY },
+    gradient: DEFAULT_GRADIENT,
     fillTolerance: DEFAULT_FILL_TOLERANCE,
     selectOptions: { ...DEFAULT_SELECT_OPTIONS },
     cropAspectRatio: 'free',
@@ -56,6 +73,9 @@ export function toolSettingsRecord(tools: ToolState): ToolSettings & { brushSize
     useFill: tools.useFill,
     brushSize: size,
     stampSize: tools.stampSize,
+    smudge: { ...tools.smudge },
+    liquify: { ...tools.liquify },
+    gradient: structuredClone(tools.gradient),
     fillTolerance: tools.fillTolerance,
     selectOptions: { ...tools.selectOptions },
     ...brush,
@@ -102,6 +122,9 @@ export function toolsFromRecord(given: unknown, width: number, height: number): 
     activePreset: typeof s.activePreset === 'string' && s.activePreset.length <= MAX_PRESET_ID_LENGTH ? s.activePreset : fresh.activePreset,
     isPresetModified: isOn(s.isPresetModified, fresh.isPresetModified),
     stampSize: normalizeStampSize(s.stampSize),
+    smudge: normalizeSmudge(s.smudge),
+    liquify: normalizeLiquify(s.liquify),
+    gradient: normalizeGradient(s.gradient),
     fillTolerance: normalizeFillTolerance(s.fillTolerance),
     selectOptions: normalizeSelectOptions(s.selectOptions),
     cropAspectRatio: one(s.cropAspectRatio, CROP_RATIOS, fresh.cropAspectRatio),

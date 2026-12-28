@@ -1,6 +1,6 @@
 import { BrushTipCache } from './brush-tip-cache.js';
 import { StrokeBufferPool } from './stroke-buffer-pool.js';
-import { PathSmoother } from './path-smoother.js';
+import { PathSmoother, type Spacing } from './path-smoother.js';
 import { Stabilizer, type StabilizedPoint } from './stabilizer.js';
 import { get2dContext, drawImageSafe, tintAlphaMask, createOffscreenCanvas, type AnyCanvas } from './canvas-pool.js';
 import { PRESSURE_CURVES, quantizeDiameter, type BrushDescriptor, type BrushBlendMode, type TipDescriptor, type StampPoint, type InkState } from './types.js';
@@ -55,6 +55,22 @@ const STABILIZER_LAG_EPSILON_PX = 0.01;
 /** Most steps a settling tick feeds the spline in. */
 const AIRBRUSH_MAX_SETTLE_STEPS = 64;
 
+/** What a stroke's dabs change in place of being laid on a stroke's own canvas: pixels that are other ones after each of them. */
+export interface DabSurface {
+  /** How far after the dab that so many came before the next one is laid, in document px. */
+  spacingAfter(dab: number): number;
+  /** How far a dab reaches from its middle. */
+  readonly reach: number;
+  /** Told of the stroke's symmetry (see symmetryTransforms) before its first dab. */
+  begin(transforms: readonly SymmetryTransform[]): void;
+  /** Where the middles of a dab here and of its copies come to lie, in the order of the transforms. */
+  middles(x: number, y: number): { x: number; y: number }[];
+  /** Lays a dab and its copies, which counts as one step, bit by bit; it may lay some of it on the way from the one before. `isFirst`: the pointer has only just come down there. */
+  lay(middles: readonly { x: number; y: number }[], pressure: number, isFirst: boolean): Generator<void>;
+  /** Told after a slice how many like it would have laid all that waited as it began. */
+  paced(slices: number): void;
+}
+
 export interface StrokeOptions {
   /** How far, in time, the stroke trails the pointer (0 = off); needs increasing stroke() timestamps. */
   stabilizerMs?: number;
@@ -72,6 +88,12 @@ export interface StrokeOptions {
   limit?: MaskLimit | null;
   /** Told of every dab of the stroke itself, not of its copies, while the drawing is recorded; the stroke is the same without. */
   trace?: StrokeTrace | null;
+  /**
+   * Takes the stroke's dabs. They aren't laid as the pointer brings them, but
+   * wait for `layWaiting`, since each may take milliseconds. Of the brush only
+   * what makes the path counts: dabs have no jitter, scatter, texture or colour.
+   */
+  surface?: DabSurface | null;
 }
 
 /** A dab as it is laid, but for where. */
@@ -86,6 +108,15 @@ interface Dab {
   squash: number;
   alpha: number;
   pressure: number;
+}
+
+/** A dab that a stroke with a surface has still to lay. */
+interface WaitingDab {
+  x: number;
+  y: number;
+  pressure: number;
+  isFirst: boolean;
+  time: number;
 }
 
 /** Copies of a dab closer than this (document px) are the same dab, if they also look the same (sameFootprint). */
@@ -305,6 +336,15 @@ export class StampStrokeEngine {
   private _alphaLocked = false;
   private _limit: MaskLimit | null = null;
   private _trace: StrokeTrace | null = null;
+  private _surface: DabSurface | null = null;
+  /** What it is still to lay, from `_nextWaiting` on, and what it is at. */
+  private _waiting: WaitingDab[] = [];
+  private _nextWaiting = 0;
+  private _step: { dab: WaitingDab; middles: { x: number; y: number }[]; laying: Generator<void> } | null = null;
+  /** Where the step before that was, and its copies. */
+  private _stepBefore: { x: number; y: number }[] = [];
+  /** All dabs that it will ever have are among them. */
+  private _hasEnded = false;
   /** When what is being laid was drawn: the time `stroke` or `tick` was last given. */
   private _now = 0;
   /** What the last commit laid the stroke from, the limit applied (see landed). */
@@ -423,6 +463,7 @@ export class StampStrokeEngine {
     this._docWidth = docWidth;
     this._docHeight = docHeight;
     this._copies = options.symmetry && options.symmetry.length > 1 ? options.symmetry : [];
+    this._surface = options.surface ?? null;
     this._stabilizerMs = options.stabilizerMs ?? 0;
     this._seed = options.seed ?? freshSeed();
     this._snapshotCaptured = false;
@@ -439,7 +480,14 @@ export class StampStrokeEngine {
     this._trace = trace;
     if (trace) trace.solid = solidityOf(descriptor);
     const stale = this._rawDirtyRect();
-    this._bufferPool.acquire(this._docWidth, this._docHeight, stale);
+    this._waiting = [];
+    this._nextWaiting = 0;
+    this._step = null;
+    this._hasEnded = false;
+    if (this._surface) {
+      this._bufferPool.clear(stale);
+      this._surface.begin(this._copies);
+    } else this._bufferPool.acquire(this._docWidth, this._docHeight, stale);
     if (this._grainCanvas && stale) get2dContext(this._grainCanvas).clearRect(stale.x, stale.y, stale.w, stale.h);
     this._grain = resolveGrain(descriptor.texture);
     this._resetGrainDelta();
@@ -513,7 +561,7 @@ export class StampStrokeEngine {
     for (const p of path) {
       this._now = p.timestamp;
       const velocity = this._trackVelocity(p.x, p.y, p.timestamp), channels = { velocity, tiltX: clampTilt(p.tiltX), tiltY: clampTilt(p.tiltY), twist: cleanTwist(p.twist) };
-      for (const stamp of this._smoother.addLinear(p.x, p.y, curveFn(p.pressure), this._dabSpacing, p.timestamp, channels)) {
+      for (const stamp of this._smoother.addLinear(p.x, p.y, curveFn(p.pressure), this._spacing, p.timestamp, channels)) {
         this._stampPoints([stamp]);
         yield;
       }
@@ -610,7 +658,7 @@ export class StampStrokeEngine {
         this._stabilizer.setPrevious(here.x + (to.x - here.x) * f, here.y + (to.y - here.y) * f, fromT + (timestamp - fromT) * f);
       }
     } else {
-      stamps = this._smoother.settle(this._dabSpacing);
+      stamps = this._smoother.settle(this._spacing);
       this._tailPending = false;
     }
     this._stampPoints(stamps);
@@ -716,12 +764,19 @@ export class StampStrokeEngine {
     // Speed and heading are measured along the stabilized path, the one the dabs follow.
     if (this._velocityLast) this._lastFeedStep = Math.hypot(p.x - this._velocityLast.x, p.y - this._velocityLast.y);
     const v = this._trackVelocity(p.x, p.y, p.timestamp);
-    return this._smoother.addPoint(p.x, p.y, p.pressure, this._dabSpacing, p.timestamp,
+    return this._smoother.addPoint(p.x, p.y, p.pressure, this._spacing, p.timestamp,
       { velocity: v, tiltX: p.tiltX, tiltY: p.tiltY, twist: p.twist });
   }
 
   private _stampPoints(stamps: StampPoint[]) {
     if (!this._descriptor || !this._inkState) return;
+    if (this._surface) {
+      for (const stamp of stamps) {
+        this._waiting.push({ x: stamp.x, y: stamp.y, pressure: stamp.pressure, isFirst: this._prevStamp === null, time: this._now });
+        this._prevStamp = stamp;
+      }
+      return;
+    }
     const d = this._descriptor;
     const ink = d.ink;
     const state = this._inkState;
@@ -873,17 +928,56 @@ export class StampStrokeEngine {
   }
 
   /**
-   * Lay one dab centred at (px, py), and note where it went. `matrix` is the
-   * whole of its turn, stretch and mirroring for a symmetry copy; without one
-   * it is the stroke's own dab, placed by transformDab.
+   * Lays what waits of a stroke with a surface, for `ms` or, without that, all
+   * of it, and gives whether anything is left. It can stop within a step, and
+   * only one that is done counts as a dab.
    */
-  private _layDab(
-    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, dab: Dab,
-    px: number, py: number, color: string, matrix: Linear | null = null, copy = 0,
-  ) {
-    const { tip, w: drawW, h: drawH, reach, alpha: stampAlpha } = dab;
-    const tipW = tip.width;
-    const tipH = tip.height;
+  layWaiting(ms = Infinity): boolean {
+    const began = performance.now(), left = () => this._waiting.length - this._nextWaiting + (this._step ? 1 : 0), waited = left();
+    const isLeft = this._layUntil(began + ms);
+    if (ms !== Infinity) this._surface?.paced(isLeft ? waited / (waited - left()) : (performance.now() - began) / ms);
+    return isLeft;
+  }
+
+  private _layUntil(until: number): boolean {
+    while (this._surface && (this._step || this._nextWaiting < this._waiting.length)) {
+      if (!this._step) {
+        const dab = this._waiting[this._nextWaiting++], middles = this._surface.middles(dab.x, dab.y);
+        this._step = { dab, middles, laying: this._surface.lay(middles, dab.pressure, dab.isFirst) };
+        if (this._nextWaiting === this._waiting.length) {
+          this._waiting = [];
+          this._nextWaiting = 0;
+        }
+      }
+      while (!this._step.laying.next().done) if (performance.now() >= until) return true;
+      const { dab, middles } = this._step, { reach } = this._surface, before = dab.isFirst ? middles : this._stepBefore;
+      this._step = null;
+      this._stepBefore = middles;
+      for (const [copy, { x, y }] of middles.entries()) {
+        const r = reach + Math.max(Math.abs(x - before[copy].x), Math.abs(y - before[copy].y));
+        if (x + r > 0 && y + r > 0 && x - r < this._docWidth && y - r < this._docHeight) this._noteDab(x, y, r, copy);
+      }
+      this._trace?.add(dab.x, dab.y, reach, dab.time);
+      if (performance.now() >= until) return this._nextWaiting < this._waiting.length;
+    }
+    return false;
+  }
+
+  /** Has a stroke with a surface end with what is laid of it, but for the step it is at. */
+  dropWaiting() {
+    this._waiting = [];
+    this._nextWaiting = 0;
+    this.layWaiting();
+  }
+
+  /** Has the path of a stroke with a surface end where the pointer last was, so that nothing comes to what waits any more. */
+  endPath() {
+    if (!this._hasEnded) this._finishSegment();
+    this._hasEnded = true;
+  }
+
+  /** Notes that a dab was laid that reaches `reach` from here. */
+  private _noteDab(px: number, py: number, reach: number, copy: number) {
     const columns = Math.ceil(this._docWidth / TILE);
     for (let ty = Math.max(0, Math.floor((py - reach) / TILE));
       ty <= Math.floor(Math.min(this._docHeight - 1, py + reach) / TILE); ty++) {
@@ -896,11 +990,27 @@ export class StampStrokeEngine {
     if (py - reach < this._dirtyMinY) this._dirtyMinY = py - reach;
     if (px + reach > this._dirtyMaxX) this._dirtyMaxX = px + reach;
     if (py + reach > this._dirtyMaxY) this._dirtyMaxY = py + reach;
-    this._painted += drawW * drawH + PIXELS_PER_DAB;
     if (px - reach < this._deltaMinX) this._deltaMinX = px - reach;
     if (py - reach < this._deltaMinY) this._deltaMinY = py - reach;
     if (px + reach > this._deltaMaxX) this._deltaMaxX = px + reach;
     if (py + reach > this._deltaMaxY) this._deltaMaxY = py + reach;
+    if (this._copies.length > 0) this._copyDelta.add(copy, px, py, reach);
+  }
+
+  /**
+   * Lay one dab centred at (px, py), and note where it went. `matrix` is the
+   * whole of its turn, stretch and mirroring for a symmetry copy; without one
+   * it is the stroke's own dab, placed by transformDab.
+   */
+  private _layDab(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, dab: Dab,
+    px: number, py: number, color: string, matrix: Linear | null = null, copy = 0,
+  ) {
+    const { tip, w: drawW, h: drawH, reach, alpha: stampAlpha } = dab;
+    const tipW = tip.width;
+    const tipH = tip.height;
+    this._noteDab(px, py, reach, copy);
+    this._painted += drawW * drawH + PIXELS_PER_DAB;
     if (this._grain && !this._grain.perTip) {
       if (px - reach < this._grainDeltaMinX) this._grainDeltaMinX = px - reach;
       if (py - reach < this._grainDeltaMinY) this._grainDeltaMinY = py - reach;
@@ -908,10 +1018,7 @@ export class StampStrokeEngine {
       if (py + reach > this._grainDeltaMaxY) this._grainDeltaMaxY = py + reach;
     }
 
-    if (this._copies.length > 0) {
-      this._copyDelta.add(copy, px, py, reach);
-      if (this._grain && !this._grain.perTip) this._copyGrainDelta.add(copy, px, py, reach);
-    }
+    if (this._copies.length > 0 && this._grain && !this._grain.perTip) this._copyGrainDelta.add(copy, px, py, reach);
 
     // Texture on each tip: the dab is drawn on a scratch canvas, masked by
     // the grain where it lies in the document, then laid on the buffer.
@@ -1180,13 +1287,21 @@ export class StampStrokeEngine {
   }
 
   /**
-   * Composite the stroke onto `target`. Returns false when no stroke was in
+   * Composite the stroke onto `target` (which one with a surface leaves alone:
+   * all of it is on that then). Returns false when no stroke was in
    * progress; otherwise getDirtyBounds() covers every pixel it could change,
    * of which its limit leaves only those within the mask's bounds.
    */
   commit(target: CanvasRenderingContext2D): boolean {
     if (!this._descriptor) return false;
 
+    if (this._surface) {
+      // Its pixels are whoever's who gave it.
+      this.endPath();
+      this.layWaiting();
+      this._forget();
+      return true;
+    }
     this._finishSegment();
 
     const box = this.getDirtyBounds();
@@ -1205,12 +1320,20 @@ export class StampStrokeEngine {
       this._limit,
     );
     this._laid = bounds && (grained ?? this._bufferPool.current);
+    this._forget();
+    return true;
+  }
+
+  /** Lets go of what is only a stroke's own. */
+  private _forget() {
     this._descriptor = null;
     this._inkState = null;
     this._trace = null;
+    this._surface = null;
+    this._waiting = [];
+    this._step = null;
     this._unpinTip();
     this._clearTintCache();
-    return true;
   }
 
   /**
@@ -1282,12 +1405,8 @@ export class StampStrokeEngine {
   }
 
   cancel() {
-    this._descriptor = null;
     this._laying = null;
-    this._inkState = null;
-    this._trace = null;
-    this._unpinTip();
-    this._clearTintCache();
+    this._forget();
     this._smoother.reset();
     this._stabilizer.reset();
   }
@@ -1301,7 +1420,7 @@ export class StampStrokeEngine {
     for (const p of this._stabilizer.catchUp()) {
       this._stampPoints(this._feed(p));
     }
-    const remaining = this._smoother.flush(this._dabSpacing);
+    const remaining = this._smoother.flush(this._spacing);
     if (remaining.length > 0) {
       this._stampPoints(remaining);
     }
@@ -1342,6 +1461,11 @@ export class StampStrokeEngine {
       }
     }
     return factor;
+  }
+
+  /** How far apart dabs come: a surface has a say of its own in it. */
+  private get _spacing(): Spacing {
+    return this._surface ?? this._dabSpacing;
   }
 
   /**
@@ -1489,7 +1613,7 @@ export class StampStrokeEngine {
     color: string | null;
     bounds: { x: number; y: number; w: number; h: number } | null;
   } | null {
-    if (!this._descriptor || !this._bufferPool.current) return null;
+    if (!this._descriptor || this._surface || !this._bufferPool.current) return null;
     return {
       canvas: this._grainedBuffer()!,
       eraser: this._eraser,

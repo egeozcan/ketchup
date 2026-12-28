@@ -335,3 +335,25 @@ describe('on the phone', () => {
     }
   });
 });
+
+describe('what a tool has to set', () => {
+  const COLOUR = '.color-trigger', SIZE = 'input[aria-label="Brush size"]';
+
+  it.each([
+    ['move', false, false, 'Drag to move the layer'], ['crop', false, false, 'Drag a frame around what is to stay'],
+    ['text', true, false, 'Click where the text is to begin'], ['eyedropper', true, false, 'Click a colour in the drawing to take it'],
+    ['pencil', true, true, null], ['line', true, true, null], ['eraser', false, true, null], ['fill', true, false, null],
+  ] as const)('is all that %s has in the bar, with a hint where that is little', async (activeTool, colour, size, hint) => {
+    const { root } = await renderDesktopSettings({ state: makeState({ activeTool }) });
+    expect([!!root.querySelector(COLOUR), !!root.querySelector(SIZE), root.querySelector('.select-hint')?.textContent ?? null]).toEqual([colour, size, hint]);
+    // No two lines between two things.
+    expect(root.querySelector('.separator + .separator')).toBeNull();
+  });
+
+  it('is for the finger on a phone, and says what the Move tool moves', async () => {
+    const hint = async (context: Partial<DrawingContextValue>) => (await renderDesktopSettings(context)).root.querySelector('.select-hint')!.textContent;
+    expect(await hint({ isMobile: true, state: makeState({ activeTool: 'text' }) })).toBe('Tap where the text is to begin');
+    expect(await hint({ state: makeState({ activeTool: 'move' }), selection: { bounds: { x: 0, y: 0, w: 1, h: 1 }, everything: false } })).toBe('Drag to move what is selected');
+    expect(await hint({ state: makeState({ activeTool: 'move', editMask: true }) })).toBe('Drag to move the mask');
+  });
+});

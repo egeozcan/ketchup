@@ -59,6 +59,9 @@ interface Case {
 /** Layers without a group, whose steps are those of a list. */
 const LIST = 'paper a b f';
 
+/** What stands in `KINDS`, with filters that carry each change on, one of them for one layer and one within a group. */
+const FILTERED = 'paper a+b g[c+d+blur h[e] cells] adj f blur2';
+
 /** A step of every kind there is. A new kind doesn't compile until it is here. */
 const KINDS: Record<Kind, Case> = {
   patch: { step: s => stroke(s, [70, 60], [100, 80]) },
@@ -159,6 +162,10 @@ async function goesWith({ layers = 'paper a+b g[c+d h[e]] adj f', before, step, 
 describe('a recording ends with the drawing', () => {
   it.each(Object.entries(KINDS) as [Kind, Case][])('after a step of the kind %s, its undo and its redo', async (kind, how) => {
     await goesWith(how, entry => expect(entry.type).toBe(kind));
+  });
+
+  it.each((Object.entries(KINDS) as [Kind, Case][]).filter(([, { layers }]) => !layers))('after a step of the kind %s under filters that look around', async (kind, how) => {
+    await goesWith({ ...how, layers: FILTERED }, entry => expect(entry.type).toBe(kind));
   });
 
   it.each(Object.entries(PATCHES))('after a patch %s', async (_what, { has, ...how }) => {

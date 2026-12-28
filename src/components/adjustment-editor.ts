@@ -5,17 +5,24 @@ import { keyed } from 'lit/directives/keyed.js';
 import { live } from 'lit/directives/live.js';
 import { drawingContext, type DrawingContextValue } from '../contexts/drawing-context.js';
 import {
-  ADJUSTMENTS, CHANNELS, sameAdjustment, TONES, type Adjustment, type BrightnessContrast, type Channel, type ColorBalance, type Curves, type HueSaturation,
-  type Levels, type LevelsRange, type Tone,
+  ADJUSTMENTS, CHANNELS, sameAdjustment, TONES, type Adjustment, type Blur, type BrightnessContrast, type Channel, type ColorBalance, type Curves, type GradientMap,
+  type HueSaturation, type Levels, type LevelsRange, type Noise, type Pixelate, type Posterize, type Sharpen, type Threshold, type Tone,
 } from '../engine/adjustments.js';
 import { histogramPath, type Histogram } from '../engine/histogram.js';
 import type { AdjustmentLayer } from '../types.js';
 import { markDismissingPress } from '../utils/dismissing-press.js';
 import { leaveByEnter, selectWhenPressed } from '../utils/focus-editor.js';
+import { changedStop, MAX_STOPS, MIN_STOPS, movedStop, stopsAlong, turnedRound, type StopsChange } from '../utils/gradients.js';
 import { inOneStep } from '../utils/held-key.js';
 import { adjustmentFieldStyles, CHANNEL_COLOURS } from './adjustment-styles.js';
+import type { ColourChangeEvent } from './color-picker.js';
 import type { CurveChange } from './curve-editor.js';
+import type { GradientStops, StopsChangeEvent } from './gradient-stops.js';
+import { layerCommandRefusal, worksOn } from './layer-commands.js';
+import { trashIcon } from './tool-icons.js';
+import './color-picker.js';
 import './curve-editor.js';
+import './gradient-stops.js';
 
 type Settings = Adjustment['settings'];
 
@@ -24,6 +31,7 @@ const compare = icon(svg`<rect x="3" y="5" width="18" height="14" rx="2" /><path
 const reset = icon(svg`<path d="M4 10a8 8 0 1 1 0 5M4 4v6h6" />`);
 const close = icon(svg`<path d="M6 6l12 12M18 6L6 18" />`);
 const back = icon(svg`<path d="M14 6l-6 6 6 6" />`);
+const plus = icon(svg`<path d="M12 5v14M5 12h14" />`);
 
 const CHANNEL_NAMES: Record<Channel, [short: string, name: string]> = {
   rgb: ['RGB', 'All colours'], red: ['R', 'Red'], green: ['G', 'Green'], blue: ['B', 'Blue'],
@@ -36,6 +44,20 @@ const BALANCES = [['Cyan', 'Red', '#2bb', '#d44'], ['Magenta', 'Green', '#c3c', 
 const HUES = `linear-gradient(to right, ${[180, 240, 300, 0, 60, 120, 180].map(hue => `hsl(${hue} 70% 50%)`).join(', ')})`;
 const LIGHTS = 'linear-gradient(to right, #111, #888, #eee)';
 const TINTS = 'linear-gradient(to right, #888, #d33)';
+
+/** What the slider of the levels of Posterise stops at: most of its way is for the few that look different. */
+const POSTERIZE_STEPS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 20, 24, 32, 48, 64, 96, 128, 192, 255];
+
+const inTenths = (value: number) => Math.round(value * 10) / 10;
+
+/** What a slider stops at from `least` on: so far apart up to each of these. Most of its way is for the small ones, whose steps look different. */
+const stepsTo = (least: number, ...spans: readonly (readonly [upTo: number, apart: number])[]): number[] => {
+  const steps = [least];
+  for (const [upTo, apart] of spans) while (steps.at(-1)! < upTo) steps.push(Math.min(upTo, inTenths(steps.at(-1)! + apart)));
+  return steps;
+};
+const BLUR_STEPS = stepsTo(0.3, [3, 0.1], [10, 0.5], [30, 1], [100, 2]), SHARPEN_STEPS = stepsTo(0.3, [5, 0.1]);
+const PIXELATE_STEPS = stepsTo(2, [16, 1], [32, 2], [64, 4], [128, 8], [256, 16]);
 
 /** How near a mark of the levels a press takes hold of it, in CSS pixels, by mouse or pen and by a finger. */
 const REACH = 14;
@@ -55,6 +77,10 @@ interface Slider {
   value: number;
   min?: number;
   max?: number;
+  /** The values it stops at, from its least to its most, if they aren't as far from each other as the whole numbers in between. */
+  steps?: readonly number[];
+  /** How far apart the numbers are that can be typed; 1 without it. */
+  apart?: number;
   /** What it runs from and to, as a gradient. */
   track?: string;
   set: (value: number) => Settings;
@@ -195,6 +221,10 @@ export class AdjustmentEditor extends LitElement {
       background: #7ba3fa;
     }
 
+    .grow {
+      flex: 1;
+    }
+
     .check {
       cursor: pointer;
     }
@@ -235,12 +265,12 @@ export class AdjustmentEditor extends LitElement {
       background: var(--shade);
     }
 
-    .row > .what {
+    .range > .what {
       width: 42px;
       flex: none;
     }
 
-    .row > .number {
+    .range > .number {
       flex: 1;
       min-width: 0;
     }
@@ -269,6 +299,60 @@ export class AdjustmentEditor extends LitElement {
       padding: 4px 0;
       color: #aaa;
     }
+
+    .refusal {
+      flex: none;
+      margin: 0;
+      color: #ffd37a;
+      font-size: 12px;
+      line-height: 15px;
+    }
+
+    /* What a filter is for, with what can be done about it. */
+    .row.scope {
+      height: auto;
+      min-height: var(--row);
+    }
+
+    .scope span {
+      display: -webkit-box;
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      color: #aaa;
+      font-size: 12px;
+      line-height: 14px;
+      overflow-wrap: anywhere;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 3;
+    }
+
+    .scope .button {
+      flex: none;
+      padding: 0 8px;
+    }
+
+    .chip {
+      width: 14px;
+      height: 14px;
+      margin-right: 6px;
+      border-radius: 3px;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3);
+      forced-color-adjust: none;
+    }
+
+    gradient-stops {
+      flex: none;
+    }
+
+    color-picker {
+      flex: none;
+    }
+
+    /* The whole drawing is there to pick from. */
+    :host([picking]) {
+      visibility: hidden;
+    }
   `];
 
   private _ctx = new ContextConsumer(this, { context: drawingContext, subscribe: true });
@@ -286,6 +370,13 @@ export class AdjustmentEditor extends LitElement {
   @state() private _tone: Tone = 'midtones';
   @state() private _histogram: Histogram | null = null;
   @state() private _comparing = false;
+  /** The number of the stop of a gradient map that is being set, and whether its colour is being chosen, in the place of the fields. */
+  @state() private _stop = 0;
+  @state() private _choosesColour = false;
+  /** Why what was pressed can't be used. */
+  @state() private _refusal: string | null = null;
+  /** The colour is being picked from the drawing. */
+  @property({ type: Boolean, reflect: true }) picking = false;
 
   private get _layer(): AdjustmentLayer | undefined {
     const layer = this._ctx.value?.state.layers.find(({ id }) => id === this.layerId);
@@ -311,7 +402,13 @@ export class AdjustmentEditor extends LitElement {
     this._root.addEventListener('composited', this._onComposited);
     document.addEventListener('pointerdown', this._onDocPointerDown, true);
     document.addEventListener('click', this._onDocClick, true);
+    if (typeof ResizeObserver === 'undefined') return;
+    // Heard by drawing-app: what stands at the lower edge of the canvas keeps clear of a sheet.
+    this._sizeObserver = new ResizeObserver(() => this.dispatchEvent(new Event('resized')));
+    this._sizeObserver.observe(this);
   }
+
+  private _sizeObserver: ResizeObserver | null = null;
 
   override disconnectedCallback() {
     super.disconnectedCallback();
@@ -322,6 +419,8 @@ export class AdjustmentEditor extends LitElement {
     this._root?.removeEventListener('composited', this._onComposited);
     document.removeEventListener('pointerdown', this._onDocPointerDown, true);
     document.removeEventListener('click', this._onDocClick, true);
+    this._sizeObserver?.disconnect();
+    this._sizeObserver = null;
   }
 
   private _onKeyDown = (e: KeyboardEvent) => {
@@ -329,7 +428,8 @@ export class AdjustmentEditor extends LitElement {
     // Not also what the app, or a host's dialog, would do with it.
     e.preventDefault();
     e.stopPropagation();
-    this.ctx.editAdjustment(null);
+    if (this._choosesColour) this._leaveColour();
+    else this.ctx.editAdjustment(null);
   };
 
   /** Where a press on the drawing began, which closes the sheet if it is a tap. */
@@ -338,7 +438,7 @@ export class AdjustmentEditor extends LitElement {
   private _onDocPointerDown = (e: PointerEvent) => {
     this._pressedAt = null;
     const on = e.composedPath()[0];
-    if (!this.sheet || !(on instanceof HTMLCanvasElement) || !e.isPrimary) return;
+    if (!this.sheet || this.picking || !(on instanceof HTMLCanvasElement) || !e.isPrimary) return;
     // It paints nothing, unless it turns into a drag; that goes on the mask, and two fingers move the view.
     markDismissingPress(e);
     this._pressedAt = { x: e.clientX, y: e.clientY };
@@ -362,7 +462,7 @@ export class AdjustmentEditor extends LitElement {
   /** Reads it off after a while. (What it is counted from may be the same as before: then that is no work.) */
   private _readHistogram(after: number) {
     const { type } = this._layer?.adjustment ?? {};
-    if (this._histogramTimer || (type !== 'levels' && type !== 'curves')) return;
+    if (this._histogramTimer || !['levels', 'curves', 'threshold'].includes(type ?? '')) return;
     this._histogramTimer = window.setTimeout(() => {
       this._histogramTimer = 0;
       this._histogram = this.ctx.histogramBelow(this.layerId);
@@ -375,6 +475,9 @@ export class AdjustmentEditor extends LitElement {
     this._channel = 'rgb';
     this._tone = 'midtones';
     this._histogram = null;
+    this._stop = 0;
+    this._choosesColour = false;
+    this._refusal = null;
     this._grabbed = null;
     this._compare(false);
   }
@@ -404,6 +507,7 @@ export class AdjustmentEditor extends LitElement {
   };
 
   private _set(settings: Settings, done: boolean) {
+    this._refusal = null;
     this.ctx.setAdjustment(this.layerId, settings, done);
     // What was typed may be more than there is room for, and change nothing.
     if (done) this.requestUpdate();
@@ -444,12 +548,16 @@ export class AdjustmentEditor extends LitElement {
   // ── Fields ─────────────────────────────────
 
   private _number(name: string, value: number, min: number, max: number, set: (value: number) => Settings, step = 1) {
+    return this._field(name, value, min, max, (typed, done) => this._set(set(typed), done), step);
+  }
+
+  private _field(name: string, value: number, min: number, max: number, give: (value: number, done: boolean) => void, step = 1) {
     const change = inOneStep(({ valueAsNumber: typed }, done) => {
-      if (Number.isFinite(typed)) this._set(set(between(typed, min, max)), done);
+      if (Number.isFinite(typed)) give(between(typed, min, max), done);
       else this.requestUpdate();
     });
     return html`
-      <input class="number" type="number" min=${min} max=${max} step=${step} aria-label=${name} .value=${live(step < 1 ? value.toFixed(2) : String(value))}
+      <input class="number" type="number" min=${min} max=${max} step=${step} aria-label=${name} .value=${live(step < 1 ? value.toFixed(step < 0.1 ? 2 : 1) : String(value))}
         @pointerdown=${selectWhenPressed} @keydown=${(e: KeyboardEvent) => { change(e); leaveByEnter(e); }}
         @change=${change} @keyup=${change} @blur=${change} />`;
   }
@@ -457,14 +565,17 @@ export class AdjustmentEditor extends LitElement {
   private _sliders(sliders: readonly Slider[]) {
     return html`
       <div class="sliders">
-        ${sliders.map(({ label, end, name = label, value, min = -100, max = 100, track, set }) => {
-          const change = inOneStep(({ valueAsNumber }, done) => this._set(set(valueAsNumber), done));
+        ${sliders.map(({ label, end, name = label, value, steps, min = steps?.[0] ?? -100, max = steps?.at(-1) ?? 100, apart, track, set }) => {
+          const change = inOneStep(({ valueAsNumber: at }, done) => this._set(set(steps ? steps[at] : at), done));
+          // (With steps of its own it stands at the last that isn't more.)
+          const [least, most, at] = steps ? [0, steps.length - 1, steps.filter(step => step <= value).length - 1] : [min, max, value];
           return html`
           <span>${label}</span>
-          <input type="range" class=${end ? '' : 'wide'} min=${min} max=${max} aria-label=${name} style=${track ? `--track: ${track}` : nothing}
-            .value=${live(String(value))} @input=${change} @change=${change} @keydown=${change} @keyup=${change} @blur=${change} />
+          <input type="range" class=${end ? '' : 'wide'} min=${least} max=${most} aria-label=${name} aria-valuetext=${steps ? String(value) : nothing}
+            style=${track ? `--track: ${track}` : nothing}
+            .value=${live(String(at))} @input=${change} @change=${change} @keydown=${change} @keyup=${change} @blur=${change} />
           ${end ? html`<span>${end}</span>` : nothing}
-          ${this._number(name, value, min, max, set)}`;
+          ${this._number(name, value, min, max, set, apart)}`;
         })}
       </div>`;
   }
@@ -473,8 +584,8 @@ export class AdjustmentEditor extends LitElement {
   private _tabs<Part extends string>(
     what: string, names: Readonly<Record<Part, readonly [string, string]>>, parts: readonly Part[], shown: Part, show: (part: Part) => void,
   ) {
-    const { settings, type } = this._layer!.adjustment, { normalize, neutral } = ADJUSTMENTS.get(type)!, now = normalize(settings);
-    const isChanged = (part: Part) => JSON.stringify(now[part]) !== JSON.stringify(neutral[part]);
+    const { settings, type } = this._layer!.adjustment, { normalize, start } = ADJUSTMENTS.get(type)!, now = normalize(settings);
+    const isChanged = (part: Part) => JSON.stringify(now[part]) !== JSON.stringify(start[part]);
     return html`
       <div class="row" role="group" aria-label=${what}>
         ${parts.map(part => html`
@@ -494,6 +605,8 @@ export class AdjustmentEditor extends LitElement {
         @change=${(e: Event) => this._set(set((e.target as HTMLInputElement).checked), true)} />${label}</label>`;
   }
 
+  private _keepOutline = (keepOutline: boolean, settings: Settings) => this._check('Keep the outline', keepOutline, checked => ({ ...settings, keepOutline: checked }));
+
   private _renderLevels(settings: Levels) {
     const { _channel: channel } = this, range = settings[channel], { black, gamma, white, outBlack, outWhite } = range;
     const set = (change: Partial<LevelsRange>): Settings => ({ ...settings, [channel]: { ...range, ...change } });
@@ -511,24 +624,17 @@ export class AdjustmentEditor extends LitElement {
       return { gamma: Math.round(between(Math.log(share) / Math.log(0.5), 0.1, 9.99) * 100) / 100 };
     }), done);
     const moveOutput = (which: number, to: number, done: boolean) => this._set(changed(() => ({ [which ? 'outWhite' : 'outBlack']: Math.round(to) })), done);
-    const mark = (at: number, shade: string) => html`<span class="mark" style=${`left: ${at / 2.55}%; --shade: ${shade}`}></span>`;
-    const colour = CHANNEL_COLOURS[channel];
+    const { _mark: mark } = this;
     return html`
       ${this._channels()}
-      <div class="graph levels" @pointerdown=${(e: PointerEvent) => this._grab(e, [black, middle, white], moveInput)}
-        @pointermove=${this._onStripMove} @pointerup=${this._onStripMove} @pointercancel=${this._onStripMove}>
-        <svg viewBox="0 0 256 100" preserveAspectRatio="none" aria-hidden="true">
-          ${this._histogram ? svg`<path class="histogram" d=${histogramPath(this._histogram[channel])} fill=${colour} style="opacity: 0.6" />` : nothing}
-        </svg>
-        ${mark(black, '#000')}${mark(white, '#fff')}${mark(middle, '#888')}
-      </div>
-      <div class="row">
+      ${this._renderGraph(channel, CHANNEL_COLOURS[channel], [[black, '#000'], [middle, '#888'], [white, '#fff']], moveInput)}
+      <div class="row range">
         <span class="what">Input</span>
         ${this._number('Input black', black, 0, white - 1, value => set({ black: Math.round(value) }))}
         ${this._number('Midtones', gamma, 0.1, 9.99, value => set({ gamma: value }), 0.01)}
         ${this._number('Input white', white, black + 1, 255, value => set({ white: Math.round(value) }))}
       </div>
-      <div class="row">
+      <div class="row range">
         <span class="what">Output</span>
         ${this._number('Output black', outBlack, 0, 255, value => set({ outBlack: Math.round(value) }))}
         <div class="output" @pointerdown=${(e: PointerEvent) => this._grab(e, [outBlack, outWhite], moveOutput)}
@@ -536,6 +642,115 @@ export class AdjustmentEditor extends LitElement {
         >${mark(outBlack, '#000')}${mark(outWhite, '#fff')}</div>
         ${this._number('Output white', outWhite, 0, 255, value => set({ outWhite: Math.round(value) }))}
       </div>`;
+  }
+
+  private _mark = (at: number, shade: string) => html`<span class="mark" style=${`left: ${at / 2.55}%; --shade: ${shade}`}></span>`;
+
+  /** The histogram with marks that are dragged, each at 0 to 255 and in its own shade. */
+  private _renderGraph(
+    of: keyof Histogram, colour: string, marks: readonly (readonly [at: number, shade: string])[], move: (which: number, to: number, done: boolean) => void,
+  ) {
+    return html`
+      <div class="graph levels" @pointerdown=${(e: PointerEvent) => this._grab(e, marks.map(([at]) => at), move)}
+        @pointermove=${this._onStripMove} @pointerup=${this._onStripMove} @pointercancel=${this._onStripMove}>
+        <svg viewBox="0 0 256 100" preserveAspectRatio="none" aria-hidden="true">
+          ${this._histogram ? svg`<path class="histogram" d=${histogramPath(this._histogram[of])} fill=${colour} style="opacity: 0.6" />` : nothing}
+        </svg>
+        ${marks.map(([at, shade]) => this._mark(at, shade))}
+      </div>`;
+  }
+
+  // ── A gradient map ─────────────────────────
+
+  private get _map(): GradientMap {
+    return ADJUSTMENTS.get('gradient-map')!.normalize(this._layer!.adjustment.settings) as GradientMap;
+  }
+
+  /** Its stops from the darkest to the brightest, as the strip shows them, with the number that the chosen one has there. */
+  private _along(map = this._map): StopsChange {
+    const stops = stopsAlong(map), stop = Math.min(this._stop, stops.length - 1);
+    return { stops, stop: map.reverse ? stops.length - 1 - stop : stop };
+  }
+
+  private _setStops({ stops, stop }: StopsChange, done: boolean) {
+    const map = this._map;
+    // (This first, so that both are drawn anew at once.)
+    this._set({ ...map, stops: map.reverse ? turnedRound(stops) : stops }, done);
+    this._stop = map.reverse ? stops.length - 1 - stop : stop;
+  }
+
+  private _setColour(colour: string, done: boolean) {
+    const { stops, stop } = this._along();
+    this._setStops({ stops: changedStop(stops, stop, { colour }), stop }, done);
+  }
+
+  private _leaveColour() {
+    this._choosesColour = false;
+    void this.updateComplete.then(() => this.shadowRoot!.querySelector<HTMLElement>('.colour')?.focus());
+  }
+
+  private _onPickFromDrawing = () => {
+    const { layerId } = this;
+    this.picking = true;
+    this.ctx.pickFromDrawing('map', colour => {
+      this.picking = false;
+      if (colour && this.layerId === layerId && this._layer) this._setColour(colour, true);
+    });
+  };
+
+  private _renderGradientMap(map: GradientMap) {
+    const { stops, stop } = this._along(map), { at, colour } = stops[stop], strip = () => this.shadowRoot!.querySelector<GradientStops>('gradient-stops')!;
+    const button = (label: string, shows: unknown, refusal: string | null, press: () => void) => html`
+      <button class="button icon" title=${refusal ?? label} aria-label=${label} aria-disabled=${String(refusal !== null)}
+        @click=${() => { if (refusal) this._refusal = refusal; else press(); }}>${shows}</button>`;
+    return html`
+      <gradient-stops .stops=${stops} .chosen=${stop} @stops-change=${({ detail: { done, ...change } }: StopsChangeEvent) => this._setStops(change, done)}></gradient-stops>
+      <div class="row">
+        ${this._field('Position of the stop, in percent', Math.round(at * 100), 0, 100, (to, done) => {
+          const now = this._along();
+          this._setStops(movedStop(now.stops, now.stop, Math.round(to) / 100), done);
+        })}
+        <span>%</span>
+        <button class="button colour" aria-haspopup="true" aria-label=${`Colour of the stop, ${colour}`} @click=${() => {
+          this._refusal = null;
+          this._choosesColour = true;
+          void this.updateComplete.then(() => this.shadowRoot!.querySelector<HTMLElement>('.back')?.focus({ preventScroll: true }));
+        }}><span class="chip" style="background: ${colour}"></span>Colour</button>
+        ${button('Add a stop', plus, stops.length >= MAX_STOPS ? `There can be ${MAX_STOPS} stops.` : null, () => strip().add())}
+        ${button('Remove this stop', trashIcon, stops.length <= MIN_STOPS ? 'It takes two stops.' : null, () => strip().remove())}
+      </div>
+      ${this._check('Reverse', map.reverse, checked => ({ ...this._map, reverse: checked }))}`;
+  }
+
+  /** The picker for the chosen stop's colour, in the place of all else. */
+  private _renderColour() {
+    const { stops, stop } = this._along();
+    return html`
+      <div class="row">
+        <button class="button back" @click=${() => this._leaveColour()}>${back}Back</button>
+        <span class="name">Colour of the stop</span>
+      </div>
+      <color-picker of="map" ?small=${!this.sheet} .given=${stops[stop].colour} @pick-from-drawing=${this._onPickFromDrawing}
+        @colour-change=${({ detail: { colour, done } }: ColourChangeEvent) => this._setColour(colour, done)}></color-picker>`;
+  }
+
+  // ── What a filter is for ───────────────────
+
+  /** For one layer or for all below, which is its clipping, and worked into the layer for good. */
+  private _renderScope({ id, clipped = false }: AdjustmentLayer) {
+    const { layers } = this.ctx.state, says = `Works ${worksOn(layers, id)}`;
+    const button = (label: string, command: 'clip' | 'apply-filter', isOn?: boolean) => {
+      const refusal = isOn ? null : layerCommandRefusal(command, layers, [id]);
+      return html`
+        <button class="button ${isOn ? 'on' : ''}" aria-pressed=${isOn === undefined ? nothing : String(isOn)} aria-disabled=${String(refusal !== null)} title=${refusal ?? nothing}
+          @click=${() => {
+            this._refusal = refusal;
+            if (!refusal && !isOn) this.ctx.layerCommand(command, [id]);
+          }}>${label}</button>`;
+    };
+    return html`
+      <div class="row" role="group" aria-label="Works on">${button('This layer', 'clip', clipped)}${button('All below', 'clip', !clipped)}</div>
+      <div class="row scope"><span title=${says}>${says}</span>${button('Apply to layer', 'apply-filter')}</div>`;
   }
 
   private _renderFields(type: string, settings: Settings): TemplateResult {
@@ -577,6 +792,44 @@ export class AdjustmentEditor extends LitElement {
           })))}
           ${this._check('Keep brightness', balance.keepBrightness, checked => ({ ...balance, keepBrightness: checked }))}`;
       }
+      case 'posterize': return this._sliders([
+        { label: 'Levels', value: (settings as Posterize).levels, steps: POSTERIZE_STEPS, set: value => ({ levels: Math.round(value) }) },
+      ]);
+      case 'threshold': {
+        const { level } = settings as Threshold, set = (value: number): Settings => ({ level: between(Math.round(value), 1, 255) });
+        return html`
+          ${this._renderGraph('brightness', CHANNEL_COLOURS.rgb, [[level, '#fff']], (_, to, done) => this._set(set(to), done))}
+          <div class="row">
+            <span class="grow">White from</span>
+            ${this._number('White from', level, 1, 255, set)}
+          </div>`;
+      }
+      case 'gradient-map': return this._renderGradientMap(settings as GradientMap);
+      case 'noise': {
+        const { amount, colour } = settings as Noise;
+        return html`
+          ${this._sliders([{ label: 'Amount', value: amount, min: 0, set: value => ({ ...settings, amount: Math.round(value) }) }])}
+          ${this._check('In colour', colour, checked => ({ ...settings, colour: checked }))}`;
+      }
+      case 'blur': {
+        const { radius, keepOutline } = settings as Blur;
+        return html`
+          ${this._sliders([{ label: 'Radius', value: radius, steps: BLUR_STEPS, apart: 0.1, set: value => ({ ...settings, radius: inTenths(value) }) }])}
+          ${this._keepOutline(keepOutline, settings)}`;
+      }
+      case 'sharpen': {
+        const { amount, radius } = settings as Sharpen;
+        return this._sliders([
+          { label: 'Amount', value: amount, min: 0, max: 300, set: value => ({ ...settings, amount: Math.round(value) }) },
+          { label: 'Radius', value: radius, steps: SHARPEN_STEPS, apart: 0.1, set: value => ({ ...settings, radius: inTenths(value) }) },
+        ]);
+      }
+      case 'pixelate': {
+        const { size, keepOutline } = settings as Pixelate;
+        return html`
+          ${this._sliders([{ label: 'Size', value: size, steps: PIXELATE_STEPS, set: value => ({ ...settings, size: Math.round(value) }) }])}
+          ${this._keepOutline(keepOutline, settings)}`;
+      }
       case 'invert': return html`<p class="note">Turns every colour into its opposite.</p>`;
       default: return html`<p class="note">There is nothing to set here.</p>`;
     }
@@ -585,7 +838,8 @@ export class AdjustmentEditor extends LitElement {
   override render() {
     const layer = this._layer, kind = layer && ADJUSTMENTS.get(layer.adjustment.type);
     if (!kind) return nothing;
-    const { type } = layer.adjustment, neutral = { type, settings: kind.neutral }, isNeutral = sameAdjustment(layer.adjustment, neutral);
+    if (this._choosesColour) return this._renderColour();
+    const { type } = layer.adjustment, isAsNew = sameAdjustment(layer.adjustment, { type, settings: kind.start });
     return html`
       <div class="row">
         ${this.sheet ? html`
@@ -605,14 +859,18 @@ export class AdjustmentEditor extends LitElement {
           @keydown=${this._onCompareKey} @keyup=${this._onCompareKey} @blur=${() => this._compare(false)}
           @contextmenu=${(e: Event) => e.preventDefault()}
         >${compare}</button>
-        ${kind.neutral === layer.adjustment.settings && !Object.keys(kind.neutral).length ? nothing : html`
-          <button class="button icon" title="Reset" aria-label="Reset" aria-disabled=${String(isNeutral)}
-            @click=${() => { if (!isNeutral) this._set(kind.neutral, true); }}>${reset}</button>`}
+        ${!Object.keys(kind.start).length ? nothing : html`
+          <button class="button icon" title="Reset" aria-label="Reset" aria-disabled=${String(isAsNew)}
+            @click=${() => { if (!isAsNew) this._set(kind.start, true); }}>${reset}</button>`}
         ${this.sheet ? nothing : html`
           <button class="button icon" title="Close (Escape)" aria-label="Close" @click=${() => this.ctx.editAdjustment(null)}>${close}</button>`}
       </div>
       <!-- Anew for another layer, or a slider that is held would go on in that. -->
-      ${keyed(layer.id, html`<div class="fields">${this._renderFields(type, kind.normalize(layer.adjustment.settings))}</div>`)}`;
+      ${keyed(layer.id, html`<div class="fields">
+        ${this._renderFields(type, kind.normalize(layer.adjustment.settings))}
+        ${kind.isFilter ? this._renderScope(layer) : nothing}
+        ${this._refusal ? html`<p class="refusal" role="alert">${this._refusal}</p>` : nothing}
+      </div>`)}`;
   }
 }
 

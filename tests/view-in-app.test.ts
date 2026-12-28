@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MockBackend } from '../src/storage/testing/mock-backend.ts';
 import type { ViewControls } from '../src/components/view-controls.ts';
 import { heardOfFollowing, heardOfSnapping } from '../src/utils/gesture-settings.ts';
@@ -147,6 +147,32 @@ describe('the controls', () => {
     expect(document.activeElement!.shadowRoot!.activeElement).toBe(s.canvas);
     button().click();
     expect([document.activeElement, s.app.shadowRoot.activeElement]).toEqual([s.app, null]);
+  });
+
+  it('has the badge, and the buttons of what is open, above the phone\u2019s sheet with an adjustment', async () => {
+    const s = await open();
+    s.app._isMobile = true;
+    s.context().addAdjustment('levels');
+    await s.drawn();
+    const canvas = s.canvas as HTMLElement & { coveredBelow: number }, sheet = s.deep('adjustment-editor');
+    expect([sheet.sheet, canvas.coveredBelow]).toEqual([true, 0]);
+    const of = (el: Element, height: number) => Object.defineProperty(el, 'offsetHeight', { value: height, configurable: true });
+    of(sheet, 200);
+    of(s.deep('app-toolbar'), 52);
+    sheet.dispatchEvent(new Event('resized'));
+    await s.drawn();
+    expect([canvas.coveredBelow, canvas.style.getPropertyValue('--covered-below')]).toEqual([148, '148px']);
+    // A handle where it stands sends the badge further up from there, not from the canvas's edge.
+    s.context().turnView(17);
+    const badge = s.canvas.shadowRoot.querySelector('view-badge');
+    of(badge, 44);
+    Object.defineProperty(badge, 'offsetWidth', { value: 77, configurable: true });
+    vi.spyOn(s.canvas, '_grips').mockReturnValue([{ x: 0, y: 400 - 148 - 40, w: 30, h: 20 }]);
+    s.canvas._placeOnView();
+    expect(badge.style.translate).toBe('0 -29px');
+    s.context().editAdjustment(null);
+    await s.drawn();
+    expect(canvas.coveredBelow).toBe(0);
   });
 });
 
