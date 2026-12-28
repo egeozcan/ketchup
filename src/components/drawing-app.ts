@@ -211,6 +211,16 @@ const LOOKS: ReadonlySet<keyof DrawingContextValue> = new Set([
   'undo', 'drawSmall', 'getTransformValues', 'histogramBelow', 'showWithout', 'loadPalettes', 'loadUserTips', 'endShading', 'viewCommand', 'turnView',
 ] as const);
 
+/** What sets how the next stroke is to be, or something beside the drawing: one that is still being laid has all it needs from its press. (`setTool` says for itself what it can do meanwhile.) */
+const FOR_WHAT_IS_NEXT: ReadonlySet<keyof DrawingContextValue> = new Set([
+  'setTool', 'setStrokeColor', 'setFillColor', 'setMaskColor', 'setColours', 'setSmudge', 'setLiquify', 'setGradient', 'holdGradient', 'setFillTolerance', 'setUseFill',
+  'setBrush', 'setBrushSize', 'setBrushTip', 'setBrushInk', 'setBrushDynamics', 'setBrushJitter', 'setBrushScatter', 'setBrushColorDynamics', 'setBrushFade', 'setBrushTexture',
+  'selectPreset', 'selectUserTip', 'setStampSize', 'setStabilizer', 'setSymmetry', 'toggleSymmetry', 'setGuides', 'toggleGuides', 'setGestures', 'toggleLayersPanel',
+  'putPalettes', 'deletePalette', 'exportPalette', 'saveGradient', 'removeGradient',
+] as const);
+
+/** Keys without a character of their own by which something is done to the drawing. */
+const ACTING_KEYS: ReadonlySet<string> = new Set(['Enter', 'Escape', 'Backspace', 'Delete', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
 
 function checkDocumentSize(width: number, height: number) {
   if (!(width > 0 && height > 0 && width <= MAX_DOCUMENT_DIMENSION && height <= MAX_DOCUMENT_DIMENSION)) {
@@ -3632,10 +3642,20 @@ export class DrawingApp extends LitElement {
     void this._onceUpdated(run);
   }
 
-  /** Whether a key only looks at the drawing, or does nothing by itself. */
-  private _isForLooking(e: KeyboardEvent): boolean {
-    return ['Shift', 'Control', 'Alt', 'Meta', ' '].includes(e.key) || viewCommandForKey(e) !== undefined
-      || ((e.ctrlKey || e.metaKey) && ['0', '=', '+', '-'].includes(e.key));
+  /**
+   * Whether a key leaves a stroke that is still being laid to itself: it only
+   * looks at the drawing, sets something for the next stroke, is for the
+   * control that has the keyboard, or does nothing by itself.
+   */
+  private _letsStrokeGoOn(e: KeyboardEvent): boolean {
+    const { key } = e, letter = key.toLowerCase(), origin = e.composedPath()[0];
+    if (viewCommandForKey(e) !== undefined) return true;
+    if (e.ctrlKey || e.metaKey) return ['Shift', 'Control', 'Alt', 'Meta', '0', '=', '+', '-'].includes(key);
+    if (key === ' ' || (key.length > 1 && !ACTING_KEYS.has(key)) || this._isTextEntryTarget(e) || (key === 'Enter' && isForFocused(e))) return true;
+    if (key.startsWith('Arrow')) return origin instanceof HTMLInputElement || origin instanceof HTMLSelectElement;
+    if (e.altKey || key.length > 1) return false;
+    const tool = toolForShortcut(letter, e.shiftKey);
+    return ['[', ']', '{', '}', SYMMETRY_SHORTCUT, 'o'].includes(letter) || (tool !== undefined && this.canvas.laysOnWith(tool));
   }
 
   private _onKeyDown = (e: KeyboardEvent) => {
@@ -3647,7 +3667,7 @@ export class DrawingApp extends LitElement {
         this.canvas.callOffLaying();
         return;
       }
-      if (!this._isForLooking(e)) this._longWork.runWaiting();
+      if (!this._letsStrokeGoOn(e)) this._longWork.runWaiting();
     } else this._longWork.runWaiting();
     // Ctrl/Cmd+S saves (standalone, it exports: the drawing saves itself)
     // from anywhere, text fields included, rather than falling through to the
@@ -3871,6 +3891,14 @@ export class DrawingApp extends LitElement {
   private _keptByEnter = -Infinity;
 
   private _setTool(tool: ToolType, shape?: SelectionShape) {
+    if (this.canvas?.laysOnWith?.(tool)) {
+      this.canvas.shadeSelection(false);
+      this._state = { ...this._state, activeTool: tool };
+      this._markDirty('setting');
+      // The canvas goes by it as that stroke ends, which may be in this very turn.
+      this._provider.setValue(this._buildContextValue());
+      return;
+    }
     const use = () => {
       this._useTool(tool);
       if (shape) this._setSelectOptions({ shape });
@@ -4805,7 +4833,7 @@ export class DrawingApp extends LitElement {
   }
 
   private _buildContextValue(): DrawingContextValue {
-    return this._longWork.comesFirst(this._contextValue(), LOOKS);
+    return this._longWork.comesFirst(this._contextValue(), LOOKS, FOR_WHAT_IS_NEXT);
   }
 
   private _contextValue(): DrawingContextValue {

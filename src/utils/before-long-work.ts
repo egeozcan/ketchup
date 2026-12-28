@@ -41,9 +41,9 @@ export interface Ongoing {
  * painted there is no state in between that anything has to know about:
  * whatever comes then does the waiting work first (`runWaiting`), and finds
  * all as if it had been done at once. Work that goes on for many frames
- * (`goOn`) is a state that whoever began it answers for: presses, looks and
- * an autosave may come in between (`runSoon`), but what has to find it done
- * has the rest done first in the same way.
+ * (`goOn`) is a state that whoever began it answers for: presses, looks,
+ * settings and an autosave may come in between (`runSoon`), but what has to
+ * find it done has the rest done first in the same way.
  */
 export class LongWork {
   /** Those pixels for this editor. */
@@ -142,11 +142,16 @@ export class LongWork {
     if (this.isGoingOn) this._end();
   }
 
-  /** `commands`, each of which first does what waits, but for those `except`ed, which only look at the drawing. */
-  comesFirst<T extends object>(commands: T, except: ReadonlySet<keyof T>): T {
+  /**
+   * `commands`, each of which first does what waits, but for those that only
+   * `look` at the drawing. Those that are for what comes `next` let what goes
+   * on do so.
+   */
+  comesFirst<T extends object>(commands: T, look: ReadonlySet<keyof T>, next: ReadonlySet<keyof T>): T {
     return Object.fromEntries(Object.entries(commands).map(([name, command]) => [
-      name, typeof command !== 'function' || except.has(name as keyof T) ? command : (...args: unknown[]) => {
-        this.runWaiting();
+      name, typeof command !== 'function' || look.has(name as keyof T) ? command : (...args: unknown[]) => {
+        if (next.has(name as keyof T)) this.runSoon();
+        else this.runWaiting();
         return command(...args);
       },
     ])) as T;

@@ -187,6 +187,9 @@ interface Smudging {
   surface: SmudgeSurface;
   /** What is selected, or null. */
   mask: Mask | null;
+  /** As its press had them: others may be set while it is still being laid. */
+  finger: boolean;
+  allLayers: boolean;
 }
 
 /** The tools that paint, take off, pull along or bend where the pointer goes. */
@@ -4050,6 +4053,9 @@ export class DrawingCanvas extends LitElement {
   /** Whether one that was let go of is still being laid, a slice a frame. */
   public get laysOn(): boolean { return this._laysOn; }
 
+  /** Whether that goes on as this tool is chosen, which is for the presses to come: one whose presses go the same way. */
+  public laysOnWith(tool: ToolType): boolean { return this.laysOn && isStrokeTool(tool); }
+
   /** The press of Liquify under way. */
   private get _bending(): LiquifyWork | null {
     const work = this._openWork;
@@ -4073,7 +4079,7 @@ export class DrawingCanvas extends LitElement {
         seen: allLayers && !target.mask ? new WorkTiles(width, height, (x, y, w, h) => this._readSeen({ x, y, w, h }, cells)) : null,
         mask, alphaLocked: target.alphaLocked,
       });
-      this._smudging = { surface, mask };
+      this._smudging = { surface, mask, finger, allLayers };
       return {
         brush: smudgeBrush(size, soft, takesTip ? brush.tip : getDefaultDescriptor().tip), color, eraser: false,
         options: { surface, stabilizerMs: stabilizerTimeConstant(stabilizer), symmetry: this._strokeSymmetry, viewScale: this._screenScale() },
@@ -4166,11 +4172,17 @@ export class DrawingCanvas extends LitElement {
           this._endStroke();
           this.composite();
         }
+        this._endOfToolBefore();
         if (isCut) this._dropPressesAfter();
         // One of them may be a stroke that goes on in turn.
         while (this._pressesAfter.length && !this.laysOn) this._playBack(this._pressesAfter.shift()!);
       },
     });
+  }
+
+  /** What Liquify has open ends where another tool was chosen while its last press was being laid. */
+  private _endOfToolBefore() {
+    if (!this.laysOn && this._openWork && !this.keepsOpen(this.ctx.state.activeTool)) this.recordOpenStep();
   }
 
   private _dropPressesAfter() {
@@ -4194,12 +4206,13 @@ export class DrawingCanvas extends LitElement {
     this.longWork!.callOff();
     this._dropPressesAfter();
     this._callOffStroke();
+    this._endOfToolBefore();
     return true;
   }
 
   /** Puts what the smudge has come to on its layer or mask, with what still waits of it, and records it. */
-  private _endSmudge({ surface, mask }: Smudging) {
-    const { laysOn } = this, target = this._target(), stroke = this._stroke!, finger = this.ctx.state.smudge.finger, followed = this._guided?.chosen === true;
+  private _endSmudge({ surface, mask, finger, allLayers }: Smudging) {
+    const { laysOn } = this, target = this._target(), stroke = this._stroke!, followed = this._guided?.chosen === true;
     const changes = target && this._orPutBack(() => {
       this._engine.commit(target.ctx);
       return surface.tiles.changes(mask);
@@ -4223,17 +4236,17 @@ export class DrawingCanvas extends LitElement {
     if (laysOn) this._notifyHistory(false);
     if (changes?.length !== 0) return;
     if (surface.landed === false) this._selectionTool.say(ONLY_SELECTED);
-    else if (surface.hasMoved) this._sayNothingToSmudge(target!, surface.tiles.laid());
+    else if (surface.hasMoved) this._sayNothingToSmudge(target!, surface.tiles.laid(), allLayers);
   }
 
   /** Says that there was nothing to smear in `parts`, and where that is because the paint is on other layers, offers to pick it up from those. */
-  private _sayNothingToSmudge(target: Target, parts: readonly PixelRect[]) {
+  private _sayNothingToSmudge(target: Target, parts: readonly PixelRect[], allLayers: boolean) {
     if (!parts.length) return;
     const cells = new FilterCells(target.ctx.canvas), isOneColour = ({ data }: ImageData) => {
       const pixels = new Uint32Array(data.buffer);
       return pixels.every(pixel => pixel === pixels[0]);
     };
-    const isElsewhere = !target.mask && !target.alphaLocked && !this.ctx.state.smudge.allLayers && this._ifRoom(() => (
+    const isElsewhere = !target.mask && !target.alphaLocked && !allLayers && this._ifRoom(() => (
       parts.every(({ x, y, w, h }) => new Uint32Array(target.ctx.getImageData(x, y, w, h).data.buffer).every(pixel => pixel === 0))
         && parts.some(part => !isOneColour(this._readSeen(part, cells)))
     ));
@@ -7144,7 +7157,7 @@ export class DrawingCanvas extends LitElement {
     const goTo = (to: DrawingContextValue) => {
       const { activeLayerId, activeTool, editMask } = this._ctx.value!.state, { state } = to;
       if (state.activeLayerId !== activeLayerId || state.editMask !== editMask
-        || (state.activeTool !== activeTool && !(keepsFloat(state.activeTool) && this._transformManager))) {
+        || (state.activeTool !== activeTool && !(keepsFloat(state.activeTool) && this._transformManager) && !this.laysOnWith(state.activeTool))) {
         this._selectionTool.finish();
         // A crop being set up meanwhile is nothing to it.
         this.finishWork({ keepCrop: true });

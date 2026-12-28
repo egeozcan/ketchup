@@ -180,6 +180,33 @@ describe('a press with the Liquify tool', () => {
     expect(s.app._state.liquify).toEqual(other.app._state.liquify);
   });
 
+  it('ends with those before it as one step where a brush was chosen while it was still being laid', async () => {
+    const s = await liquifyEditor(), before = drawing(s);
+    s.bend([[20, 40], [50, 44]]);
+    const one = drawing(s);
+    s.bend();
+    const two = drawing(s);
+    s.canvas.undo();
+    machine.cost = 4;
+    s.bend();
+    s.key('b');
+    expect([s.canvas.laysOn, s.app._state.activeTool, s.steps()]).toEqual([true, 'pencil', 0]);
+    s.goOn();
+    expect([drawing(s), s.steps(), s.open()]).toEqual([two, 1, [false, true, false]]);
+    // Called off, it leaves those before it as that step.
+    s.canvas.undo();
+    s.tool('liquify');
+    machine.cost = 0;
+    s.bend([[20, 40], [50, 44]]);
+    machine.cost = 4;
+    s.bend();
+    s.key('b');
+    s.key('Escape');
+    expect([s.canvas.laysOn, drawing(s), s.steps(), s.open()]).toEqual([false, one, 1, [false, true, false]]);
+    s.canvas.undo();
+    expect(drawing(s)).toEqual(before);
+  });
+
   it.each([['Undo', { key: 'z', ctrlKey: true }], ['Escape', { key: 'Escape' }]])('alone is taken back by %s in the middle of it, or while it is still being laid', async (_, { key, ...held }) => {
     const s = await liquifyEditor();
     s.bend([[20, 40], [50, 44]]);
@@ -372,6 +399,7 @@ describe('Liquify, once it is open', () => {
     expect([s.open(), s.done()]).toEqual([[false, false, true], 0]);
     s.canvas.redo();
     expect(drawing(s)).toEqual(states[0]);
+    // What was undone last comes back, and not the step that was undone before all that.
     s.canvas.redo();
     expect([drawing(s), s.steps(), s.done(), s.open()]).toEqual([states.at(-1), 2, 2, [false, true, false]]);
   });
@@ -399,7 +427,6 @@ describe('Liquify, once it is open', () => {
     expect([s.row(), s.steps(), drawing(s)]).toEqual([null, 1, bent]);
   });
 
-    // What was undone last comes back, and not the step that was undone before all that.
   it('is one step after Done, which ends the drawing\'s redo steps', async () => {
     const { s, states } = await begun();
     s.key('Enter');

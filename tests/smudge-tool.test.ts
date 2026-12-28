@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearTipMasks, registerTipMask } from '../src/engine/tip-images.ts';
 import { DEFAULT_SMUDGE, type SmudgeSettings } from '../src/tools/smudge-settings.ts';
 import type { Layer, ToolType } from '../src/types.ts';
 import { placed, toView } from '../src/utils/view.ts';
@@ -32,6 +33,7 @@ beforeEach(() => {
   vi.spyOn(performance, 'now').mockImplementation(() => clock += cost);
 });
 afterEach(() => {
+  clearTipMasks();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -162,8 +164,9 @@ describe('the Smudge tool', () => {
   });
 
   it.each([
-    ['another tool', (s: Editor) => s.app._buildContextValue().setTool('pencil')],
-    ['a command', (s: Editor) => s.app._buildContextValue().setGuides({ on: false })],
+    ['a tool with other presses', (s: Editor) => s.app._buildContextValue().setTool('fill')],
+    ['its key', (s: Editor) => { s.key('g'); }],
+    ['a command', (s: Editor) => s.app._buildContextValue().renameLayer('a', 'a')],
     ['what ends all work', (s: Editor) => s.canvas.finishWork()],
     ['Redo, which has nothing to do any more', (s: Editor) => s.canvas.redo()],
   ] as [string, (s: Editor) => void][])('is done at once for %s', async (_, ask) => {
@@ -238,6 +241,76 @@ describe('the Smudge tool', () => {
     });
     expect(drawing(s)).toEqual(two.all);
     expect(all).not.toEqual(two.all);
+  });
+
+  it('is let be by what is only for the next stroke, or for no stroke', async () => {
+    const { all } = await drawn(s => s.smudge());
+    cost = 4;
+    const s = await editor(), { app } = s, set = () => s.ctx(), slider = document.createElement('input');
+    slider.type = 'range';
+    s.smudge();
+    const asks: [string, () => void][] = [
+      ['its settings', () => set().setSmudge({ size: 60, strength: 10, softness: 0, finger: true, allLayers: true })],
+      ['the colour', () => set().setStrokeColor('#010203')],
+      ['the stabilizer', () => set().setStabilizer(40)],
+      ['symmetry', () => set().setSymmetry({ mode: 'vertical' })],
+      ['the guides', () => set().setGuides({ on: true })],
+      ['a brush', () => set().setBrush({ size: 9 })],
+      ['the layers panel', () => set().toggleLayersPanel()],
+      ...['[', ']', '{', '}', 'y', 'Y', 'o', 'Tab', 'CapsLock', 'F5'].map((key): [string, () => void] => [key, () => { s.key(key, { shiftKey: key === 'Y' }); }]),
+      ['a slider\'s key', () => { s.key('ArrowRight', {}, slider); }],
+      ['another brush tool', () => set().setTool('eraser')],
+      ['its key', () => { s.key('b'); }],
+    ];
+    for (const [what, ask] of asks) {
+      ask();
+      expect(s.canvas.laysOn, what).toBe(true);
+    }
+    expect([app._state.activeTool, app._state.smudge.size, app._state.strokeColor, app._state.symmetry.mode, app._state.guides.on]).toEqual(['pencil', 61, '#010203', 'off', false]);
+    // It is what it would have been without any of that.
+    const painted = vi.fn();
+    s.c.addEventListener('painted', painted);
+    s.goOn();
+    expect(drawing(s)).toEqual(all);
+    expect([s.steps(), painted.mock.calls.length]).toEqual([1, 0]);
+  });
+
+  it('is followed by what is painted with another tool that was chosen meanwhile', async () => {
+    // (With such a tip a dab has pixels here.)
+    registerTipMask('blot', { width: 4, height: 4, alpha: new Uint8Array(16).fill(255) });
+    const paint = (s: Editor) => {
+      s.ctx().setBrush({ size: 8, tip: { shape: 'image', imageId: 'blot', aspect: 1, angle: 0, orientation: 'fixed' } });
+      s.smudge();
+      s.smudge([[70, 20], [50, 30]]);
+      s.key('b');
+      s.smudge([[20, 60], [90, 20]]);
+      s.key('e');
+      s.smudge([[20, 20], [90, 70]]);
+    };
+    const { all } = await drawn(paint);
+    cost = 4;
+    const s = await editor();
+    paint(s);
+    expect([s.canvas.laysOn, s.steps(), s.app._state.activeTool]).toEqual([true, 0, 'eraser']);
+    s.goOn();
+    expect(drawing(s)).toEqual(all);
+    expect([s.steps(), s.app._state.activeTool]).toEqual([4, 'eraser']);
+  });
+
+  it('says that there was nothing to smear, and offers all layers, by the settings of its press', async () => {
+    for (const [allLayers, later] of [[false, true], [true, false]]) {
+      const s = await editor('a b', { smudge: { allLayers } });
+      s.layerOf('a').canvas.getContext('2d').clearRect(0, 0, W, H);
+      s.layerOf('b').canvas.getContext('2d').clearRect(0, 0, W, H);
+      if (!allLayers) s.layerOf('b').canvas.getContext('2d').fillRect(10, 10, 40, 30);
+      cost = 4;
+      s.smudge();
+      expect(s.canvas.laysOn).toBe(true);
+      s.ctx().setSmudge({ allLayers: later });
+      s.goOn();
+      expect([s.message(), s.c._selectionTool.offer?.label]).toEqual(['There is nothing here to smudge', allLayers ? undefined : 'All layers']);
+      cost = 0;
+    }
   });
 
   it('keeps what is laid of it as the page goes away, in the drawing and in what is stored', async () => {

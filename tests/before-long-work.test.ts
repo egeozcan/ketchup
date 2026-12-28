@@ -143,14 +143,23 @@ describe('LongWork', () => {
   it('has each of some commands do first what waits, but not those that only look', () => {
     const order: string[] = [];
     const commands = work.comesFirst({
-      name: 'some', turn: (by: number) => { order.push(`turn ${by}`); return by; }, look: () => { order.push('look'); return 'seen'; },
-    }, new Set(['look'] as const));
+      name: 'some', turn: (by: number) => { order.push(`turn ${by}`); return by; }, look: () => { order.push('look'); return 'seen'; }, set: () => { order.push('set'); },
+    }, new Set(['look'] as const), new Set(['set'] as const));
     const begin = () => void work.soon('Merging\u2026', () => order.push('work'), LONG);
     begin();
     expect([commands.name, commands.look()]).toEqual(['some', 'seen']);
     expect(commands.turn(90)).toBe(90);
     expect(commands.turn(1)).toBe(1);
     expect(order).toEqual(['look', 'work', 'turn 90', 'turn 1']);
+    begin();
+    commands.set();
+    expect(order.splice(0).slice(4)).toEqual(['work', 'set']);
+    // What goes on a slice a frame goes on after a setting, and is done first for the others.
+    work.goOn('Drawing\u2026', { go: ms => ms !== Infinity, end: () => order.push('laid') });
+    commands.set();
+    expect([order, work.isGoingOn]).toEqual([['set'], true]);
+    commands.turn(2);
+    expect(order).toEqual(['set', 'laid', 'turn 2']);
   });
 });
 
