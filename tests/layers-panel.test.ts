@@ -224,6 +224,51 @@ describe('LayersPanel menus and rows', () => {
   });
 });
 
+describe('LayersPanel buttons of a row', () => {
+  it('leave the active layer as it is, wherever on their picture they are pressed', async () => {
+    const host = document.createElement('div'), panel = new LayersPanel(), setActiveLayer = vi.fn();
+    let provider!: ContextProvider<typeof drawingContext>;
+    const change = (id: string, to: Partial<Layer>) => {
+      const { state } = context;
+      context.state = { ...state, layers: state.layers.map(layer => (layer.id === id ? { ...layer, ...to } as Layer : layer)) };
+      provider.setValue({ ...context });
+      // A browser has the panel render between the button's listener and the row's.
+      (panel as unknown as { performUpdate(): void }).performUpdate();
+    };
+    const context = {
+      state: makeState({ layers: [makeLayer(10, 10, { id: 'a' }), makeLayer(10, 10, { id: 'b' })], activeLayerId: 'b', layersPanelOpen: true }),
+      isMobile: false, setActiveLayer,
+      setLayerVisibility: (id: string, visible: boolean) => change(id, { visible }),
+      setLayerAlphaLocked: (id: string, alphaLocked: boolean) => change(id, { alphaLocked }),
+    } as unknown as DrawingContextValue;
+    provider = new ContextProvider(host, { context: drawingContext, initialValue: context });
+    host.append(panel);
+    document.body.append(host);
+    try {
+      await panel.updateComplete;
+      const press = (what: string) => {
+        const part = panel.shadowRoot!.querySelector(`[data-layer-id="a"] ${what}`)!.lastElementChild!;
+        part.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true, detail: 1 }));
+        return part.isConnected;
+      };
+      for (const seen of [false, true]) {
+        // What was pressed is gone by the time the row hears of it.
+        expect(press('.vis-btn svg')).toBe(false);
+        expect(context.state.layers[0].visible).toBe(seen);
+      }
+      for (const locked of [true, false]) {
+        press('.lock-btn svg');
+        expect(context.state.layers[0]).toMatchObject({ alphaLocked: locked });
+      }
+      expect(setActiveLayer).not.toHaveBeenCalled();
+      press('.layer-name');
+      expect(setActiveLayer).toHaveBeenCalledWith('a');
+    } finally {
+      host.remove();
+    }
+  });
+});
+
 describe('LayersPanel lock transparency', () => {
   it('toggles a layer lock from an accessibly labelled button that reports its state', async () => {
     const host = document.createElement('div');

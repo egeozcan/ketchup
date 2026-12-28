@@ -965,14 +965,15 @@ export class LayersPanel extends LitElement {
    * rows up to it are marked. (On a Mac, Ctrl opens the menu.)
    */
   private _onRowClick(id: string, e: MouseEvent) {
-    const target = e.composedPath()[0] as Element, control = target.closest?.('button, input, select');
+    // By the path of the press: what it began on may be gone by now, as the picture on a button that has done its work already.
+    const path = e.composedPath().filter((node): node is Element => node instanceof Element), control = path.find(node => node.matches('button, input, select'));
     if (control && !control.matches(ROW_BUTTONS)) return;
     // (By key it has no number of clicks.)
     if (e.detail > 0) this._leaveName();
     const held = IS_MAC ? e.metaKey : e.ctrlKey, onMask = !!control?.matches('[data-mask]');
     const how = modeForKeys({ shift: e.shiftKey, alt: e.altKey }) ?? 'new';
     if (held && onMask) this.ctx.selectMask(id, how);
-    else if (held && target.closest?.('[data-pixels]')) this.ctx.selectLayerPixels(id, how);
+    else if (held && path.some(node => node.matches('[data-pixels]'))) this.ctx.selectLayerPixels(id, how);
     else if (e.shiftKey) this._markTo(id, held || this._choosing ? this._marks ?? [] : []);
     else if (held || this._choosing) this._toggleMark(id);
     else {
