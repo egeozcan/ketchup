@@ -98,6 +98,7 @@ export class GradientWork implements OpenWork {
 
   // --- What has been done ---
 
+  get state(): number { return this._steps.id; }
   get canUndo(): boolean { return this._steps.last !== undefined; }
   get canRedo(): boolean { return this._steps.next !== undefined; }
 

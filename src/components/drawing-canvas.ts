@@ -30,7 +30,7 @@ import { TRANSFORMING, WORKING, nudgeForKey, type EdgeCommand, type SelectionCom
 import { SelectionController, type SelectionPixels } from './selection-controller.js';
 import { SelectionAnts } from './selection-ants.js';
 import { HoldToSnap, Regularity } from './hold-to-snap.js';
-import type { OpenChange, OpenWork } from './open-work.js';
+import { noteStep, type OpenChange, type OpenWork } from './open-work.js';
 import { GradientDrag, drawGradientHandles, gradientGrips, handlesKey, partAt, type GradientSize } from './gradient-handles.js';
 import { GradientPreview } from './gradient-preview.js';
 import { toolLabels } from './tool-icons.js';
@@ -4383,6 +4383,7 @@ export class DrawingCanvas extends LitElement {
       layer.mask = this._openMask!;
     }
     this._openStep = patches.length ? patchStep(target, patches) : null;
+    if (this._openStep) noteStep(this._openStep, work);
     this._settle(target, { redo });
     this._selectionTool.hush();
     // Heard by drawing-app on this element, which stores it; not part of the host API.

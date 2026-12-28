@@ -19,6 +19,7 @@ import {
   type PixelLayerSnapshot, type ToolType,
 } from '../types.js';
 import type { CommittedPixels, DrawingCanvas } from './drawing-canvas.js';
+import { isSameStep } from './open-work.js';
 import { IndexedDBBackend, MemoryBackend, ProjectService, StorageQuotaError, StorageClosedError, collectBlobRefsFromEntry, storageBackendContext, projectServiceContext } from '../storage/index.js';
 import type { StorageBackend, BlobStore, BlobRef, ProjectMeta as StorageProjectMeta, ProjectHistoryRecord, ProjectStateRecord, SerializedImageData, SerializedLayer, SerializedLayerMask, SerializedMask, TimeLapseStore } from '../storage/types.js';
 import type { Palette, PaletteStore } from '../storage/types.js';
@@ -6556,7 +6557,7 @@ export class DrawingApp extends LitElement {
     if (this.canvas.paintPending) return true;
     if (this.canvas.isTransformActive() || this.canvas.hasUnplacedText()) return true;
     const top = this._historyTop();
-    if (top !== this._savedDocument.top) return true;
+    if (!isSameStep(top, this._savedDocument.top)) return true;
     return top === null && this.canvas.getHistoryTrimmedCount() !== this._savedDocument.trimmed;
   }
 

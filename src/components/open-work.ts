@@ -3,7 +3,7 @@
 // the step it will be. The canvas keeps it (`_openWork`), and puts there what
 // it says (`_changeOpen`).
 
-import type { PatchStep, ToolType } from '../types.js';
+import type { HistoryEntry, PatchStep, ToolType } from '../types.js';
 import type { PixelRect } from '../utils/image-diff.js';
 
 /** A piece of the page: what is there, what is to be, and the part of the document in which these differ. */
@@ -35,6 +35,8 @@ export interface OpenWork {
   readonly tool: ToolType;
   /** What is said beside its buttons. */
   readonly hint: string;
+  /** Which state it is in, by a number that no other state of any work has: back in one, it is that again. */
+  readonly state: number;
   /** Whether it has anything of its own to take back, or to bring back again. */
   readonly canUndo: boolean;
   readonly canRedo: boolean;
@@ -50,10 +52,26 @@ export interface OpenWork {
   resume(): OpenChange;
 }
 
+/** For which state each step was made. */
+const stateOf = new WeakMap<HistoryEntry, number>();
+
+/** Notes that the step is what the work is now. */
+export const noteStep = (step: HistoryEntry, work: OpenWork) => { stateOf.set(step, work.state); };
+
+/** Whether the drawing is the same with either step as its last: open work that is back in a state has another step for it. */
+export function isSameStep(a: HistoryEntry | null, b: HistoryEntry | null): boolean {
+  if (a === b || !a || !b) return a === b;
+  const state = stateOf.get(a);
+  return state !== undefined && state === stateOf.get(b);
+}
+
 /** How many single steps can be taken back, */
 export const MAX_OPEN_STEPS = 40;
 /** or fewer, if their states come to more. */
 export const MAX_OPEN_BYTES = 64 * 1024 * 1024;
+
+/** How many states there have been so far. */
+let states = 0;
 
 /**
  * The states that open work has gone through, from the one it began with. The
@@ -61,23 +79,25 @@ export const MAX_OPEN_BYTES = 64 * 1024 * 1024;
  * all at once that was done before the others.
  */
 export class OpenSteps<T> {
-  private _states: T[];
+  private _states: { readonly value: T; readonly id: number }[];
   private _at = 0;
 
   /** `bytes` says what states take, together. */
   constructor(first: T, private _bytes: (states: readonly T[]) => number) {
-    this._states = [first];
+    this._states = [{ value: first, id: states++ }];
   }
 
-  get now(): T { return this._states[this._at]; }
+  get now(): T { return this._states[this._at].value; }
+  /** See `OpenWork.state`. */
+  get id(): number { return this._states[this._at].id; }
   /** Where Undo leads, and Redo; none where there is nothing to take back, or to bring back. */
-  get last(): T | undefined { return this._states[this._at - 1]; }
-  get next(): T | undefined { return this._states[this._at + 1]; }
+  get last(): T | undefined { return this._states[this._at - 1]?.value; }
+  get next(): T | undefined { return this._states[this._at + 1]?.value; }
 
   push(state: T) {
-    this._states.splice(this._at + 1, Infinity, state);
+    this._states.splice(this._at + 1, Infinity, { value: state, id: states++ });
     // (The first, those that a single step leads to, and the one there is now.)
-    while (this._states.length > MAX_OPEN_STEPS + 2 || (this._states.length > 3 && this._bytes(this._states) > MAX_OPEN_BYTES)) this._states.splice(1, 1);
+    while (this._states.length > MAX_OPEN_STEPS + 2 || (this._states.length > 3 && this._bytes(this._states.map(({ value }) => value)) > MAX_OPEN_BYTES)) this._states.splice(1, 1);
     this._at = this._states.length - 1;
   }
 

@@ -6,6 +6,7 @@ import { newLayerMask } from '../src/engine/layer-mask.ts';
 import { stateBlobRefs, type BlobRef } from '../src/storage/types.ts';
 import type { Layer } from '../src/types.ts';
 import { covers, storedEditor } from './editor.ts';
+import { gradientEditor } from './gradient-editor.ts';
 import { makeLayer } from './helpers.ts';
 import { installLiquify, liquifyEditor, machine, paint, withLiquify, type LiquifyEditor, type Point } from './liquify-editor.ts';
 import { inHand } from './selection-editor.ts';
@@ -276,11 +277,42 @@ describe('what only looks elsewhere', () => {
     s.cancel();
     expect(app.modified).toBe(true);
     s.chip().press('Bring back');
-    // (It is another step than the one that was saved, though with the same pixels.)
-    app.markSaved();
+    expect(app.modified).toBe(false);
     s.canvas.undo();
     expect(app.modified).toBe(true);
     expect(flags).toEqual([true, false, true, false, true, false, true, false, true, false, true, false, true, false, true]);
+  });
+
+  it.each([
+    ['Liquify', async () => { const s = await liquifyEditor(); return { s, lay: s.bend }; }],
+    ['Gradient', async () => { const s = await gradientEditor(); return { s, lay: (points: Point[]) => s.lay(points) }; }],
+  ])('is not modified where it is back in the state that a host has: %s', async (_, make) => {
+    const { s, lay } = await make(), { app, canvas } = s, sides = () => [app.modified, drawing(s)];
+    lay(ONE);
+    app.markSaved();
+    const saved = drawing(s);
+    lay(TWO);
+    expect(app.modified).toBe(true);
+    canvas.undo();
+    expect(sides()).toEqual([false, saved]);
+    canvas.undo();
+    expect(app.modified).toBe(true);
+    canvas.redo();
+    expect(sides()).toEqual([false, saved]);
+    canvas.redo();
+    expect(app.modified).toBe(true);
+    canvas.undo();
+    // As a step of the drawing, too.
+    canvas.acceptOpenWork();
+    expect([...sides(), s.types()]).toEqual([false, saved, ['patch']]);
+    canvas.undo();
+    expect(app.modified).toBe(true);
+    canvas.redo();
+    expect(app.modified).toBe(false);
+    // The same once more is another.
+    canvas.undo();
+    lay(ONE);
+    expect(app.modified).toBe(true);
   });
 });
 
