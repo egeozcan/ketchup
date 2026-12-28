@@ -88,7 +88,17 @@ export class GradientWork implements OpenWork {
   /** How it lies on the layer; null while there is none. */
   get now(): LaidGradient | null { return this._steps.now; }
 
-  get hint(): string { return this.now ? 'Drag again to replace it, Done to keep it' : ASKS_FOR_DRAG; }
+  get hint(): string { return !this.now ? ASKS_FOR_DRAG : this._laid.size ? 'Drag again to replace it, Done to keep it' : 'Drag again to replace it'; }
+
+  /** Whether there was nothing at all wherever it is laid. */
+  get wasEmpty(): boolean {
+    const { selection } = this._of;
+    return [...this._before].every(([{ x, y, w, h }, { data }]) => {
+      const selected = selection?.read(x, y, w, h);
+      for (let i = 0; i < w * h; i++) if (data[i * 4 + 3] && (!selected || selected[i])) return false;
+      return true;
+    });
+  }
 
   /** How it shows. */
   get shown(): LaidGradient | null { return this.held ?? this.now; }

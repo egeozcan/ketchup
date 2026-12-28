@@ -207,6 +207,29 @@ describe('a press with the Liquify tool', () => {
     expect(drawing(s)).toEqual(before);
   });
 
+  it('lands where it was made if the canvas has another place by the time it is its turn', async () => {
+    const pressed = async (moved: boolean) => {
+      const s = await liquifyEditor();
+      machine.cost = 4;
+      s.bend();
+      expect(s.canvas.laysOn).toBe(true);
+      s.bend([[20, 40], [50, 44]]);
+      if (moved) {
+        // The bar of another tool may take a row more or less.
+        Object.defineProperty(s.c.mainCanvas, 'getBoundingClientRect', { value: () => ({ left: 0, top: 24, width: W, height: H }) });
+        s.c._invalidateCanvasRect();
+      }
+      s.goOn();
+      expect(s.c._pressesAfter).toEqual([]);
+      machine.cost = 0;
+      return [drawing(s), s.c._clientToView(30, 30)];
+    };
+    const [was, at] = await pressed(false), [is, now] = await pressed(true);
+    expect(is).toEqual(was);
+    // What comes next is where the canvas is by now.
+    expect([at, now]).toEqual([{ x: 30, y: 30 }, { x: 30, y: 6 }]);
+  });
+
   it.each([['Undo', { key: 'z', ctrlKey: true }], ['Escape', { key: 'Escape' }]])('alone is taken back by %s in the middle of it, or while it is still being laid', async (_, { key, ...held }) => {
     const s = await liquifyEditor();
     s.bend([[20, 40], [50, 44]]);

@@ -302,6 +302,61 @@ describe('what was undone of it', () => {
     s.canvas.redo();
     expect([drawing(s), s.done()]).toEqual([bent, 50]);
   });
+
+  it('gives way where there isn\'t the room for it beside what is kept', async () => {
+    const s = await liquifyEditor(), before = drawing(s), MB = 1024 * 1024;
+    s.fill(60, 50, 20, 20, [10, 200, 90, 255]);
+    const filled = drawing(s);
+    s.bend(ONE);
+    const one = drawing(s);
+    s.bend(TWO);
+    s.canvas.undo();
+    // (It couldn't be stored like that.)
+    s.app._markDirty = () => undefined;
+    // As large as on a large page: the two steps come to 600 MB, of 512.
+    for (const { after } of [s.c._openStep, s.c._openWork.newest]) Object.defineProperty(after.data, 'byteLength', { value: 200 * MB });
+    s.keep();
+    expect([s.steps(), s.done(), drawing(s), s.open()]).toEqual([2, 2, one, [false, true, false]]);
+    for (const state of [filled, before]) {
+      s.canvas.undo();
+      expect(drawing(s)).toEqual(state);
+    }
+  });
+
+  it('costs no more than the oldest step', async () => {
+    const s = await liquifyEditor(), MB = 1024 * 1024, sized = (image: ImageData, mb: number) => Object.defineProperty(image.data, 'byteLength', { value: mb * MB });
+    // (It couldn't be stored like that.)
+    s.app._markDirty = () => undefined;
+    for (const x of [60, 70, 80]) s.fill(x, 50, 10, 10, [10, x, 90, 255]);
+    for (const step of s.canvas.getHistory()) sized((step as { after: ImageData }).after, 130);
+    s.bend(ONE);
+    s.bend(TWO);
+    s.canvas.undo();
+    // All that is done has room, 490 MB of 512, and two of it had to go for these 200.
+    for (const { after } of [s.c._openStep, s.c._openWork.newest]) sized(after, 100);
+    s.keep();
+    expect([s.steps(), s.done(), s.open()]).toEqual([4, 4, [false, true, false]]);
+  });
+
+  it('never names what the step before it names in storage', async () => {
+    const s = await liquifyEditor(), image = (grey: number) => new ImageData(new Uint8ClampedArray(4 * 4 * 4).fill(grey), 4, 4);
+    const step = (before: ImageData, after: ImageData) => ({ type: 'patch', layerId: 'a', x: 0, y: 0, before, after }) as const;
+    const was = image(10), is = image(200), names = async () => (
+      (await s.records()).map(({ entry }) => { const refs = new Set<BlobRef>(); collectBlobRefsFromEntry(entry, refs); return [...refs]; }));
+    s.canvas.pushLayerOperation(step(was, is));
+    await s.save();
+    const [first] = await names();
+    // What takes its place has its images, and so has what was undone after that.
+    s.c._history = [];
+    s.c._historyIndex = -1;
+    s.canvas.pushLayerOperation(step(was, is));
+    s.canvas.pushLayerOperation(step(is, was));
+    await s.save();
+    const [one, two] = await names();
+    expect([one, two.length, one.filter(ref => two.includes(ref))]).toEqual([first, 2, []]);
+    const [there, named] = await blobs(s);
+    expect(there).toEqual(named);
+  });
 });
 
 describe('what only looks elsewhere', () => {

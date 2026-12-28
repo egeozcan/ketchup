@@ -1338,7 +1338,9 @@ export class DrawingApp extends LitElement {
   /**
    * A tool that leaves its work open has another step after each press, of
    * which most images are those of the one before. What takes the place of a
-   * step names what that has stored: no two steps may ever name the same.
+   * step names what that has stored: no two steps may ever name the same, so
+   * of two that have an image (what is kept and what was undone) one does:
+   * each is given only once.
    */
   private _knownStepImages({ rewrite, remove }: ReturnType<DrawingApp['_planHistorySave']>) {
     const theirs = new Set(rewrite ? [] : remove.flatMap(([, saved]) => saved.blobRefs)), made = new Map<ImageData, SerializedImageData>();
@@ -1346,7 +1348,7 @@ export class DrawingApp extends LitElement {
       made,
       get: (image: ImageData) => {
         const stored = this._storedImages.get(image);
-        return stored && theirs.has(stored.blobRef) ? stored : undefined;
+        return stored && theirs.delete(stored.blobRef) ? stored : undefined;
       },
       set: (image: ImageData, stored: SerializedImageData) => made.set(image, stored),
     };

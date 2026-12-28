@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { GRADIENT_KINDS, layGradient } from '../src/engine/gradient.ts';
 import { newLayerMask } from '../src/engine/layer-mask.ts';
+import { Mask } from '../src/engine/mask.ts';
+import { combine } from '../src/engine/mask-ops.ts';
 import { gradientOf } from '../src/tools/gradient-tool.ts';
 import { DEFAULT_GRADIENT, GRADIENTS } from '../src/utils/gradients.ts';
 import { FocusOrigin, isForFocused } from '../src/utils/focus-origin.ts';
@@ -182,6 +184,24 @@ describe('where a gradient is laid', () => {
     const after = s.dataOf('a');
     expect(differ(after, before)).toBeGreaterThan(500);
     for (let i = 3; i < after.length; i += 4) expect(after[i]).toBe(before[i]);
+  });
+
+  it('says why nothing comes of it on an empty layer that is locked', async () => {
+    const s = await gradientEditor('a', { gradient: OPAQUE, change: { a: { alphaLocked: true } } }), says = 'The transparent pixels of \u201ca\u201d are locked, and there are no others here';
+    s.layerOf('a').canvas.getContext('2d').clearRect(0, 0, W, H);
+    s.lay();
+    expect([s.message(), s.row()!.says]).toEqual([says, 'Drag again to replace it']);
+    s.keep();
+    expect([s.steps(), s.status()]).toEqual([0, says]);
+    // Paint that isn't selected is none.
+    const around = await gradientEditor('a', { gradient: OPAQUE, change: { a: { alphaLocked: true } } });
+    around.canvas.setSelection(combine(Mask.rect(W, H, { x: 0, y: 0, w: 4, h: 4 }), Mask.rect(W, H, { x: 100, y: 80, w: 10, h: 5 }), 'add'));
+    around.lay();
+    expect(around.message()).toBe(says);
+    // One that comes out as what was there has nothing to do with the lock.
+    const other = await gradientEditor('a', { gradient: { ...OPAQUE, opacity: 0 }, change: { a: { alphaLocked: true } } });
+    other.lay();
+    expect(other.message()).toBeNull();
   });
 
   it('is said to be missing on a group or a hidden layer, and to be unseen where it is', async () => {
@@ -548,6 +568,22 @@ describe('a gradient that is open', () => {
     expect(s.row()!.says).toBe('Drag to lay a gradient');
     s.canvas.redo();
     expect(s.row()!.says).toBe('Drag again to replace it, Done to keep it');
+  });
+
+  it('is said to be kept, but where there is nothing of it', async () => {
+    const s = await gradientEditor();
+    s.lay();
+    s.keep();
+    expect([s.steps(), s.status(), s.message()]).toEqual([1, 'Gradient kept', null]);
+    // Said again, it is another text, or nothing would be heard.
+    s.lay();
+    s.keep();
+    expect([s.steps(), s.status()]).toEqual([2, 'Gradient kept\u00a0']);
+    s.c._selectionTool.status = '';
+    s.lay();
+    s.canvas.undo();
+    s.keep();
+    expect([s.steps(), s.done(), s.status()]).toEqual([3, 2, '']);
   });
 
   it('is asked for by a drag, as a click is told where nothing is open', async () => {

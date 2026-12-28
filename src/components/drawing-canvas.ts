@@ -332,10 +332,18 @@ function coalescedSamples(e: PointerEvent): PointerEvent[] {
   return samples.length > 0 ? samples : [e];
 }
 
+/** Where the canvas is on the screen, and its size in the view. */
+interface CanvasPlace {
+  rect: DOMRect;
+  w: number;
+  h: number;
+}
+
 /** A press that has to wait for a selection still being worked out, with all that came of it so far, to be played back then. */
 interface HeldPress {
   pointerId: number;
-  events: { type: 'down' | 'move' | 'up'; event: PointerEvent; view: View }[];
+  /** Each with where the canvas was on the screen, which another tool's bar may have moved since. */
+  events: { type: 'down' | 'move' | 'up'; event: PointerEvent; view: View; place: CanvasPlace }[];
   /** The tool, colours and settings it was made with. */
   context: DrawingContextValue;
   /** The document as a whole hasn't been changed since as long as this is its epoch. */
@@ -964,6 +972,8 @@ export class DrawingCanvas extends LitElement {
   private _heldPress: HeldPress | null = null;
   /** A press that waited is being played back now, */
   private _playingBack = false;
+  /** Where the canvas was as the event that is played back was made. */
+  private _placeThen: CanvasPlace | null = null;
   /** with this for the text box it opens. */
   private _playedText: Typed | null = null;
   /** The press that waits whose text box what is typed now is for: the text field takes it already. */
@@ -4431,7 +4441,12 @@ export class DrawingCanvas extends LitElement {
   /** Keeps it, as one step. */
   public acceptOpenWork() {
     this.longWork?.runWaiting();
+    const work = this._openWork, before = this._history[this._historyIndex];
     this.recordOpenStep();
+    if (!work || this._history[this._historyIndex] === before) return;
+    // The row that spoke of it is gone, and the page looks as it did. (Said twice in a row, it has to be another text.)
+    const said = `${toolLabels[work.tool]} kept`;
+    this.announce(this._selectionTool.status === said ? `${said}\u00a0` : said);
   }
 
   /** Calls it off, or no more than the press under way. For a while it can be brought back. */
@@ -4572,7 +4587,9 @@ export class DrawingCanvas extends LitElement {
     this._nudgesGradient = false;
     const isLaid = this._changeOpen(work, () => work.lay(held));
     if (isLaid) {
+      const { layer, alphaLocked } = this._target()!;
       if (this._openStep) this._sayIfUnseen(this._edited()!);
+      else if (alphaLocked && work.wasEmpty) this._selectionTool.say(`The transparent pixels of \u201c${layer.name}\u201d are locked, and there are no others here`);
       return true;
     }
     // It lies like that already, or there wasn't the memory for it.
@@ -4882,9 +4899,15 @@ export class DrawingCanvas extends LitElement {
     if (entry && laid) this._hasLaid(laid);
   }
 
-  /** What was undone of open work that has ended is a step for Redo: history is as if it had been recorded, and undone after that. */
+  /**
+   * What was undone of open work that has ended is a step for Redo: history is
+   * as if it had been recorded, and undone after that. For room it may cost the
+   * oldest step, as any other does, but no more than that, and never the one
+   * that has just been kept: rather there is no Redo.
+   */
   private _keepUndone(step: PatchStep) {
     const { history, trimmed } = this._historyWith(step);
+    if (trimmed > 1 || history.at(-2) !== this._history[this._historyIndex]) return;
     this._history = history;
     this._historyIndex = history.length - 2;
     this._historyTrimmed += trimmed;
@@ -5656,6 +5679,8 @@ export class DrawingCanvas extends LitElement {
     return this._canvasRect;
   }
 
+  private get _place(): CanvasPlace { return { rect: this._getCanvasRect(), w: this._vw, h: this._vh }; }
+
   private _invalidateCanvasRect = () => {
     if (this._canvasRect) this._canvasRectBefore = this._canvasRect;
     this._canvasRect = null;
@@ -5671,8 +5696,7 @@ export class DrawingCanvas extends LitElement {
    * transform) scales the editor, when the canvas is shown at another size
    * than its own CSS size.
    */
-  private _clientScale(rect: DOMRect): Point {
-    const w = this._vw, h = this._vh;
+  private _clientScale(rect: DOMRect, w = this._vw, h = this._vh): Point {
     return {
       x: rect.width > 0 && w > 0 ? w / rect.width : 1,
       y: rect.height > 0 && h > 0 ? h / rect.height : 1,
@@ -5681,8 +5705,8 @@ export class DrawingCanvas extends LitElement {
 
   /** Client position as a position in the display canvas's own pixels. */
   private _clientToView(clientX: number, clientY: number): Point {
-    const rect = this._getCanvasRect();
-    const k = this._clientScale(rect);
+    const { rect, w, h } = this._placeThen ?? this._place;
+    const k = this._clientScale(rect, w, h);
     return { x: (clientX - rect.left) * k.x, y: (clientY - rect.top) * k.y };
   }
 
@@ -7044,9 +7068,9 @@ export class DrawingCanvas extends LitElement {
     }, () => this._dropHeld(press));
   }
 
-  /** Adds an event to the press that waits, with the view it was made in. */
+  /** Adds an event to the press that waits, with the view it was made in and where that was. */
   private _recordHeld(type: 'down' | 'move' | 'up', event: PointerEvent) {
-    this._heldPress!.events.push({ type, event, view: this._view });
+    this._heldPress!.events.push({ type, event, view: this._view, place: this._place });
   }
 
   private _dropHeld(press: HeldPress | null) {
@@ -7117,8 +7141,9 @@ export class DrawingCanvas extends LitElement {
         clock = until;
       };
       try {
-        for (const { type, event, view } of press.events) {
+        for (const { type, event, view, place } of press.events) {
           this._view = view;
+          this._placeThen = place;
           passTime(event.timeStamp);
           this._regular.passTime(event.timeStamp);
           if (type === 'down') this._onPointerDown(event);
@@ -7128,6 +7153,7 @@ export class DrawingCanvas extends LitElement {
         if (!released) passTime(performance.now());
       } finally {
         this._playingBack = false;
+        this._placeThen = null;
         Object.assign(this, { _view, _pointers, _panning, _dragTurn, _pinching, _lastPointerScreenX, _lastPointerScreenY, _heldPress });
         // A float it made is where the view was then.
         this._transformManager?.updateViewport(_view);
@@ -7514,7 +7540,7 @@ export class DrawingCanvas extends LitElement {
       // off into a drag.
       const tool = this.ctx.state.activeTool;
       const slid = Math.hypot(e.clientX - tap.down.clientX, e.clientY - tap.down.clientY) > 10;
-      const r = this._getCanvasRect();
+      const { rect: r } = this._placeThen ?? this._place;
       const onCanvas = e.clientX >= r.left && e.clientX <= r.left + r.width && e.clientY >= r.top && e.clientY <= r.top + r.height;
       const act = tool === 'eyedropper' || tool === 'stamp' ? (onCanvas ? e : null) : slid ? null : tap.down;
       if (act) {
