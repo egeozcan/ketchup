@@ -312,7 +312,7 @@ describe('what was undone of it', () => {
     s.bend(TWO);
     s.canvas.undo();
     // (It couldn't be stored like that.)
-    s.app._markDirty = () => undefined;
+    s.app._save = async () => undefined;
     // As large as on a large page: the two steps come to 600 MB, of 512.
     for (const { after } of [s.c._openStep, s.c._openWork.newest]) Object.defineProperty(after.data, 'byteLength', { value: 200 * MB });
     s.keep();
@@ -326,7 +326,7 @@ describe('what was undone of it', () => {
   it('costs no more than the oldest step', async () => {
     const s = await liquifyEditor(), MB = 1024 * 1024, sized = (image: ImageData, mb: number) => Object.defineProperty(image.data, 'byteLength', { value: mb * MB });
     // (It couldn't be stored like that.)
-    s.app._markDirty = () => undefined;
+    s.app._save = async () => undefined;
     for (const x of [60, 70, 80]) s.fill(x, 50, 10, 10, [10, x, 90, 255]);
     for (const step of s.canvas.getHistory()) sized((step as { after: ImageData }).after, 130);
     s.bend(ONE);
