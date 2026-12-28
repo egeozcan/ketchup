@@ -197,6 +197,9 @@ const DABS_MS = 10, LET_GO_MS = 30;
 /** How often one that goes on after that is shown: to draw it may take as long as a frame's dabs. */
 const GROWS_MS = 100;
 
+/** The most pixels of one turn of the wheel that count for the zoom, which makes a notch a fifth larger or smaller; and those of a line, where a browser counts in these. */
+const WHEEL_NOTCH = 20, WHEEL_LINE = 16;
+
 /** The colours a stroke has painted, if it has. */
 const coloursOf = ({ brush, color, eraser, options }: StrokeStart): string[] =>
   (eraser || brush.blendMode === 'clear' ? [] : [color, ...(brush.color.fgBg > 0 && options.secondaryColor ? [options.secondaryColor] : [])]);
@@ -5796,16 +5799,11 @@ export class DrawingCanvas extends LitElement {
       // Zoom anchored to cursor position
       e.preventDefault();
       if (e.deltaY === 0) return; // Pure horizontal scroll — don't zoom
-      // Scale zoom factor by delta magnitude for smooth pinch-to-zoom.
-      // Clamp delta to avoid huge jumps from mouse wheel acceleration.
-      const delta = Math.max(-5, Math.min(5, -e.deltaY * 0.01));
-      const newZoom = Math.min(
-        MAX_ZOOM,
-        Math.max(
-          this._minZoom,
-          this._zoom * (1 + delta),
-        ),
-      );
+      // A pinch on a trackpad comes as many small steps, but a notch of a
+      // mouse's wheel as one of 100 pixels or more. As a power, one in and one
+      // out come to nothing.
+      const pixels = e.deltaMode ? e.deltaY * WHEEL_LINE : e.deltaY, by = Math.exp(-Math.max(-WHEEL_NOTCH, Math.min(WHEEL_NOTCH, pixels)) / 100);
+      const newZoom = Math.min(MAX_ZOOM, Math.max(this._minZoom, this._zoom * by));
       if (newZoom === this._zoom) return;
 
       this._view = zoomAbout(this._view, this._clientToView(e.clientX, e.clientY), newZoom);
