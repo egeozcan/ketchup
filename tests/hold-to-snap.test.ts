@@ -85,7 +85,7 @@ describe('a stroke that is held still', () => {
     s.send('Up', x, y);
     expect([s.steps(), s.types()]).toEqual([1, ['patch']]);
     expect(s.chip()).toMatchObject({ says: 'Snapped to an ellipse', buttons: ['As drawn'] });
-    expect(s.status()).toBe('Snapped to an ellipse');
+    expect(s.status()).toBe('Snapped to an ellipse. For a moment there is a button: As drawn');
     wait(5100);
     expect([s.message(), s.status(), s.c._chipShown]).toEqual([null, '', false]);
   });

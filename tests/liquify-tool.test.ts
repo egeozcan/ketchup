@@ -441,7 +441,8 @@ describe('Liquify, once it is open', () => {
     s.key('Escape');
     expect([drawing(s), s.open(), s.steps(), s.done()]).toEqual([states[0], [false, true, true], 2, 1]);
     expect(s.chip()).toMatchObject({ says: 'Liquify called off', buttons: ['Bring back'] });
-    expect(s.status()).toContain('Liquify called off');
+    // The button is said as well, or whoever can't see it would miss it.
+    expect(s.status()).toBe('Liquify called off. For a moment there is a button: Bring back');
     s.chip().press('Bring back');
     expect([drawing(s), s.open()]).toEqual([states.at(-1), [true, true, false]]);
     s.canvas.undo();

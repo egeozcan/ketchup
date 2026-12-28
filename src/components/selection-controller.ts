@@ -161,6 +161,8 @@ export class SelectionController {
   private _swatch: string | null = null;
   /** What a screen reader is told: the last message, or change of what is selected. */
   status = '';
+  /** What it was told of the message that shows. */
+  private _told = '';
   /** Work on a selection that can take long. What needs its result waits in line here. */
   readonly jobs = new SelectionJobs(() => {
     if (this.jobs.busy) this.status = WORKING;
@@ -184,7 +186,9 @@ export class SelectionController {
   /** Has the chip say `message` for a while, and with `offer` have that button, or with `swatch` a patch of that colour. */
   say(message: string, { offer = null, swatch = null, ms = MESSAGE_MS }: { offer?: Offer | null; swatch?: string | null; ms?: number } = {}) {
     this._forgetMessage();
-    this._message = this.status = message;
+    this._message = message;
+    // (The button is easily missed, and gone before long.)
+    this.status = this._told = offer ? `${message.replace(/\.$/, '')}. For a moment there is a button: ${offer.label}` : message;
     this._offer = offer;
     this._swatch = swatch;
     this._messageAbout = this._host.edited();
@@ -201,7 +205,7 @@ export class SelectionController {
   hush() {
     if (this._message === null) return;
     // Said again later, it is news again.
-    if (this.status === this._message) this.status = '';
+    if (this.status === this._told) this.status = '';
     this._forgetMessage();
     this._host.changed();
   }
