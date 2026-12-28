@@ -20,7 +20,7 @@ const SPACING = 1 / 32;
  * the most.
  */
 const PARTS = 4;
-/** The size at which a tip alone lays all of it in one part, as each takes time, and a large one, or many copies, would trail far behind the pointer. */
+/** The size at which a tip alone lays all of it in one part, as each takes time. With many copies it is a smaller one. */
 const IN_ONE_PART = 800;
 /**
  * How uneven the way from dab to dab is, by its mean, from this size on. What
@@ -226,6 +226,8 @@ export class SmudgeSurface implements DabSurface {
   private _at: readonly Middle[] = [];
   /** What `_laidAfter` has made. */
   private _tables = new Map<number, Float32Array>();
+  /** In how many parts it lays a step at the most, by now. */
+  private _parts = PARTS;
   /** From one dab to the next in the mean, in document px. */
   private readonly _spacing: number;
   private readonly _strength: number;
@@ -251,6 +253,17 @@ export class SmudgeSurface implements DabSurface {
 
   spacingAfter(dab: number): number {
     return this._options.size < UNEVEN_FROM ? this._spacing : this._spacing * (1 + UNEVEN * (((dab + 1) * GOLDEN) % 1 - 0.5));
+  }
+
+  /**
+   * To stay with the pointer comes before the smoothest smear: where the hand
+   * is too quick for the machine, a step has fewer parts until it isn't. (That
+   * it is a slice or two behind is hardly seen, as when the first tiles are
+   * read, and with one part more a step takes three times as long at the most.)
+   */
+  paced(slices: number) {
+    if (slices > 3) this._parts = Math.max(1, this._parts >> 1);
+    else if (slices < 1 / 3) this._parts = Math.min(PARTS, this._parts + 1);
   }
 
   begin(transforms: readonly SymmetryTransform[]) {
@@ -291,11 +304,12 @@ export class SmudgeSurface implements DabSurface {
     const from = this._at, ways = middles.map(({ x, y }, i) => ({ x: x - from[i].x, y: y - from[i].y }));
     this._at = middles;
     const longest = Math.max(1, ...ways.map(({ x, y }) => Math.max(Math.abs(x), Math.abs(y))));
-    const parts = Math.max(1, Math.min(longest, PARTS, Math.round(IN_ONE_PART / (this._options.size * copies.length))));
+    const parts = Math.max(1, Math.min(longest, this._parts, Math.round(IN_ONE_PART / (this._options.size * copies.length))));
     const takes = (1 - this._strength * Math.max(0, Math.min(1, pressure))) ** STRENGTH_CURVE;
     // All take from what is there before the step, but what they take comes to
     // them bit by bit, or in between they would lay it behind where it was.
-    const taking = this._groups(middles).flat();
+    // (In one part, a tip alone takes as it lays, which is quicker.)
+    const taking = this._groups(middles).filter(group => parts > 1 || !this._isAlone(group)).flat();
     for (const i of taking) {
       this._take(copies[i], middles[i], takes / parts, parts > 1);
       yield;
@@ -309,21 +323,25 @@ export class SmudgeSurface implements DabSurface {
       }
       // (Cut off, not rounded, so that a mirror image is where the stroke itself is.)
       const there = ways.map(({ x, y }, i) => ({ x: from[i].x + Math.trunc(x * part / parts), y: from[i].y + Math.trunc(y * part / parts) }));
-      yield* this._layAll(there, there.map(({ x, y }, i) => this._laidAfter(Math.hypot(x - last[i].x, y - last[i].y))));
+      yield* this._layAll(there, there.map(({ x, y }, i) => this._laidAfter(Math.hypot(x - last[i].x, y - last[i].y))), parts > 1 ? 0 : takes);
       last = there;
     }
   }
 
-  /** Lays what they carry, here. */
-  private *_layAll(middles: readonly Middle[], laid: readonly Float32Array[]): Generator<void> {
-    const plain = !this._mask && !this._seen && !this._alphaLocked;
+  /** Lays what they carry, here. Into that, one that is alone first mixes `takes` of what is there. */
+  private *_layAll(middles: readonly Middle[], laid: readonly Float32Array[], takes = 0): Generator<void> {
     for (const group of this._groups(middles)) {
       const tips = group.map(i => ({ copy: this._copies[i], middle: middles[i], laid: laid[i] }));
-      if (plain && tips.length === 1) {
-        this._layOne(tips[0]);
+      if (this._isAlone(group)) {
+        this._layOne(tips[0], takes);
         yield;
       } else yield* this._layTogether(tips);
     }
+  }
+
+  /** Whether that is one tip, without a mask, a lock or another picture. */
+  private _isAlone(group: readonly number[]): boolean {
+    return group.length === 1 && !this._mask && !this._seen && !this._alphaLocked;
   }
 
   /** How much of what it carries a tip lays by each of the `LEVELS`, so far from where it was laid last. */
@@ -391,8 +409,8 @@ export class SmudgeSurface implements DabSurface {
     }
   }
 
-  /** Lays what one tip alone carries, without a mask, a lock or another picture. */
-  private _layOne({ copy: { weights: { side, of, spans }, carried }, middle, laid }: Tip) {
+  /** Lays what one tip alone carries, once it has mixed `takes` of what is there into that. */
+  private _layOne({ copy: { weights: { side, of, spans }, carried }, middle, laid }: Tip, takes: number) {
     const { tiles } = this, left = middle.x - side / 2, top = middle.y - side / 2, right = Math.min(tiles.width, left + side), bottom = Math.min(tiles.height, top + side);
     for (let ty = Math.max(0, top) >> WORK_TILE_SHIFT; ty * WORK_TILE < bottom; ty++) {
       for (let tx = Math.max(0, left) >> WORK_TILE_SHIFT; tx * WORK_TILE < right; tx++) {
@@ -404,6 +422,12 @@ export class SmudgeSurface implements DabSurface {
             const w = laid[of[n]];
             if (w === 0) continue;
             const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2], a = pixels[i + 3];
+            if (takes > 0) {
+              carried[k] += (r - carried[k]) * takes;
+              carried[k + 1] += (g - carried[k + 1]) * takes;
+              carried[k + 2] += (b - carried[k + 2]) * takes;
+              carried[k + 3] += (a - carried[k + 3]) * takes;
+            }
             // (As `mix` has it.)
             pixels[i] = r + (carried[k] - r) * w + 0.5;
             pixels[i + 1] = g + (carried[k + 1] - g) * w + 0.5;

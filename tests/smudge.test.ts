@@ -352,7 +352,8 @@ describe('a stroke that smudges, in the engine', () => {
   const many: Point[] = [[40, 60], [80, 66], [130, 58], [200, 64], [210, 90], [120, 100], [50, 80]];
   const symmetry = { mode: 'four' } as const;
 
-  it('is to the byte the same laid at once, bit by bit, or as it comes', () => {
+  it('is to the byte the same laid at once, bit by bit, or as it comes, on a machine that keeps up', () => {
+    vi.spyOn(SmudgeSurface.prototype, 'paced').mockImplementation(() => {});
     const laid = [
       undefined,
       (engine: StampStrokeEngine) => {
@@ -378,6 +379,52 @@ describe('a stroke that smudges, in the engine', () => {
     engine.commit(null as never);
     expect(laid[1]).toEqual(laid[0]);
     expect(pictureOf(tiles)).toEqual(laid[0]);
+  });
+
+  it('lays its steps in fewer parts for as long as the hand is quicker than the machine', () => {
+    let clock = 0;
+    // Every look at the time comes a millisecond after the last, and there is one after each piece of a step.
+    vi.spyOn(performance, 'now').mockImplementation(() => clock++);
+    const tiles = tilesOf(1200, 300, busy), engine = new StampStrokeEngine(), size = 160;
+    const surface = new SmudgeSurface(tiles, { size, strength: 0.5, tip: roundTip(size, 0.5) }), pieces: number[] = [], lay = surface.lay.bind(surface);
+    vi.spyOn(surface, 'lay').mockImplementation(function* (...given) {
+      let n = 0;
+      for (const _ of lay(...given)) {
+        n++;
+        yield;
+      }
+      pieces.push(n);
+    });
+    engine.begin(smudgeBrush(size, 0.5, ROUND), '#000000', false, 1200, 300, { surface });
+    /** What a step takes in the mean as the pointer goes on by `dabs` a frame. */
+    let x = 100, frames = 0;
+    const go = (dabs: number, until: number) => {
+      pieces.length = 0;
+      let isLeft = false;
+      for (; x < until; frames++) {
+        engine.stroke(x += dabs * size / 32, 150, 1, undefined, frames * 16);
+        isLeft = engine.layWaiting(40);
+      }
+      return { isLeft, each: pieces.slice(-10).reduce((sum, n) => sum + n, 0) / 10 };
+    };
+    // One dab a frame has all of its parts. Of 13 with those or half of them most would be left each time.
+    expect(go(1, 250)).toEqual({ isLeft: false, each: 9 });
+    expect(go(13, 900)).toEqual({ isLeft: false, each: 1 });
+    // Once the hand is slow again it is as it was.
+    expect(go(1, 1100)).toEqual({ isLeft: false, each: 9 });
+  });
+
+  it('is the same in one part, whether the tip takes as it lays or before', () => {
+    const covered = Mask.tiles(520, 120, [255, 255, 0]), [alone, under] = [null, covered].map(mask => {
+      const tiles = tilesOf(520, 120, busy), surface = new SmudgeSurface(tiles, { size: 90, strength: 0.6, tip: roundTip(90, 0.5), mask }), engine = new StampStrokeEngine();
+      for (let i = 0; i < 3; i++) surface.paced(Infinity);
+      engine.begin(smudgeBrush(90, 0.5, ROUND), '#000000', false, 520, 120, { surface });
+      for (const [i, [x, y]] of many.entries()) engine.stroke(x, y, 1, undefined, i * 10);
+      engine.commit(null as never);
+      return pictureOf(tiles);
+    });
+    expect(alone).toEqual(under);
+    expect(alone).not.toEqual(pictureOf(tilesOf(520, 120, busy)));
   });
 
   it('says where it was laid, on the way from dab to dab too', () => {

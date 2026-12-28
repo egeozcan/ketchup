@@ -67,6 +67,8 @@ export interface DabSurface {
   middles(x: number, y: number): { x: number; y: number }[];
   /** Lays a dab and its copies, which counts as one step, bit by bit; it may lay some of it on the way from the one before. `isFirst`: the pointer has only just come down there. */
   lay(middles: readonly { x: number; y: number }[], pressure: number, isFirst: boolean): Generator<void>;
+  /** Told after a slice how many like it would have laid all that waited as it began. */
+  paced(slices: number): void;
 }
 
 export interface StrokeOptions {
@@ -931,7 +933,13 @@ export class StampStrokeEngine {
    * only one that is done counts as a dab.
    */
   layWaiting(ms = Infinity): boolean {
-    const until = performance.now() + ms;
+    const began = performance.now(), left = () => this._waiting.length - this._nextWaiting + (this._step ? 1 : 0), waited = left();
+    const isLeft = this._layUntil(began + ms);
+    if (ms !== Infinity) this._surface?.paced(isLeft ? waited / (waited - left()) : (performance.now() - began) / ms);
+    return isLeft;
+  }
+
+  private _layUntil(until: number): boolean {
     while (this._surface && (this._step || this._nextWaiting < this._waiting.length)) {
       if (!this._step) {
         const dab = this._waiting[this._nextWaiting++], middles = this._surface.middles(dab.x, dab.y);
