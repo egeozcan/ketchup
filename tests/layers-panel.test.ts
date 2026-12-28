@@ -461,6 +461,24 @@ describe('LayersPanel groups and clipping', () => {
     }
   });
 
+  it.each([[600, ''], [390, '2'], [310, '2'], [250, '3']])('has a menu go on beside itself where the window is too low for it: %i px', async (high, columns) => {
+    const s = await mount('a b', 'b');
+    // The menu has 572 px of items, none of which can be cut in two.
+    const items = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return 572 / (Number(this.style.columnCount) || 1); });
+    const room = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(high);
+    try {
+      for (const button of ['.adjustments-btn', '.more-btn']) {
+        s.root.querySelector<HTMLButtonElement>(button)!.click();
+        await s.panel.updateComplete;
+        expect(s.root.querySelector<HTMLElement>('.menu')!.style.columnCount).toBe(columns);
+      }
+    } finally {
+      items.mockRestore();
+      room.mockRestore();
+      s.done();
+    }
+  });
+
   it('moves by its buttons a row at a time, into an open group and out of it', async () => {
     const s = await mount('a g[b] c', 'a'), press = (id: string, title: string) => {
       const button = s.row(id).querySelector<HTMLButtonElement>(`[title="${title}"]`)!;

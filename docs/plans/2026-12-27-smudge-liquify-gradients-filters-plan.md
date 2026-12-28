@@ -214,7 +214,7 @@ interface GradientSettings { kind: 'linear' | 'radial' | 'reflected' | 'angle'; 
 
 ### 5.1 Which
 
-They are adjustment layers of new kinds: placed, masked, clipped, faded, blended, duplicated, compared and undone like those, because they *are* those. The menu's second heading has the four that are filters, which besides can be for a single layer (below); three more adjustments stand in the first, as Photoshop's do.
+They are adjustment layers of new kinds: placed, masked, clipped, faded, blended, duplicated, compared and undone like those, because they *are* those. The menu's second heading has the four that are filters, which besides can be for a single layer (below); three more adjustments stand in the first, as Photoshop's do. In a window too low for all of it, a phone's on its side above all, a menu of the panel goes on in a second column: nobody would see that it scrolls, or that there are filters.
 
 | Kind (stored name) | Settings, and what a new one has | Reaches |
 |---|---|---|

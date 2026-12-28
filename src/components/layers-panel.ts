@@ -303,9 +303,15 @@ export class LayersPanel extends LitElement {
       padding: 4px 0;
       min-width: 160px;
       box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+      column-gap: 0;
+    }
+
+    .menu .menu-heading {
+      break-after: avoid;
     }
 
     .menu button {
+      break-inside: avoid;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -864,6 +870,12 @@ export class LayersPanel extends LitElement {
   private _fitMenu() {
     const menu = this.shadowRoot?.querySelector<HTMLElement>('.menu');
     if (!menu) return;
+    // In a low window it goes on beside itself: nobody would see that it scrolls,
+    // least of all where a heading's items begin below.
+    for (const columns of [1, 2, 3]) {
+      menu.style.columnCount = columns > 1 ? `${columns}` : '';
+      if (menu.scrollHeight <= menu.clientHeight && menu.scrollWidth <= menu.clientWidth) break;
+    }
     fitMenu(menu, (width, height) => {
       if (this._contextMenuOpen) return { x: this._contextMenuX, y: this._contextMenuY };
       const bar = this.shadowRoot!.querySelector('.action-bar')!.getBoundingClientRect();
