@@ -237,7 +237,8 @@ describe('where a gradient is laid', () => {
     expect(differ(s.shown(), before)).toBe(0);
     s.chip().press('Bring back');
     s.keep();
-    expect(s.steps()).toBe(steps + 1);
+    expect(s.done()).toBe(steps + 1);
+    expect(s.maskOf('a')).toEqual(covers);
   });
 
   it('is the picture of an adjustment\'s mask too', async () => {
@@ -543,6 +544,10 @@ describe('a gradient that is open', () => {
     expect([drawing(s), s.app._state.gradient.kind, s.open()]).toEqual([laid, 'linear', [true, true, false]]);
     s.canvas.undo();
     expect(drawing(s)).toEqual(before);
+    // There is none to replace or keep then.
+    expect(s.row()!.says).toBe('Drag to lay a gradient');
+    s.canvas.redo();
+    expect(s.row()!.says).toBe('Drag again to replace it, Done to keep it');
   });
 
   it('is asked for by a drag, as a click is told where nothing is open', async () => {

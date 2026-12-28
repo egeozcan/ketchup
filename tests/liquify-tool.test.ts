@@ -373,7 +373,7 @@ describe('Liquify, once it is open', () => {
     s.canvas.redo();
     expect(drawing(s)).toEqual(states[0]);
     s.canvas.redo();
-    expect(s.done()).toBe(2);
+    expect([drawing(s), s.steps(), s.done(), s.open()]).toEqual([states.at(-1), 2, 2, [false, true, false]]);
   });
 
   it('has its buttons at the lower edge from the end of the first press on, for as long as there is anything to go on with', async () => {
@@ -387,10 +387,10 @@ describe('Liquify, once it is open', () => {
     const bent = drawing(s);
     expect(s.row()).toMatchObject({ label: 'Liquify', says: 'Liquify: Done keeps it as one step', buttons: ['Done', 'Cancel', 'Reset'] });
     s.canvas.undo();
-    expect(s.row()).not.toBeNull();
+    expect(s.row()!.says).toBe('Liquify: nothing is bent now');
     s.canvas.redo();
     s.row()!.press('Reset');
-    expect([s.canvas.openStep, s.row() !== null]).toEqual([null, true]);
+    expect([s.canvas.openStep, s.row()!.says]).toEqual([null, 'Liquify: nothing is bent now']);
     s.canvas.undo();
     s.row()!.press('Cancel');
     expect([s.row(), s.steps(), s.message()]).toEqual([null, 0, 'Liquify called off']);
@@ -399,6 +399,7 @@ describe('Liquify, once it is open', () => {
     expect([s.row(), s.steps(), drawing(s)]).toEqual([null, 1, bent]);
   });
 
+    // What was undone last comes back, and not the step that was undone before all that.
   it('is one step after Done, which ends the drawing\'s redo steps', async () => {
     const { s, states } = await begun();
     s.key('Enter');
@@ -452,7 +453,7 @@ describe('Liquify, once it is open', () => {
     s.chip().press('Bring back');
     expect([s.app._state.activeTool, drawing(s), s.open()]).toEqual(['liquify', states.at(-2), [true, true, true]]);
     s.keep();
-    expect(s.steps()).toBe(2);
+    expect([s.done(), drawing(s)]).toEqual([2, states.at(-2)]);
   });
 
   it('can be brought back for 15 s, or until something else is done', async () => {
@@ -476,11 +477,17 @@ describe('Liquify, once it is open', () => {
     }
   });
 
-  it('ends without a word where Escape finds nothing of it', async () => {
+  it.each(['Undo', 'Reset'])('can be brought back where Escape finds nothing of it after %s, too', async how => {
     const { s, states } = await begun(1);
-    s.canvas.undo();
+    if (how === 'Undo') s.canvas.undo();
+    else s.reset();
     s.key('Escape');
-    expect([s.open(), s.message(), drawing(s)]).toEqual([[false, true, true], null, states[0]]);
+    // (Redo has the drawing's own again.)
+    expect([s.open(), s.message(), s.steps(), drawing(s)]).toEqual([[false, true, true], 'Liquify called off', 2, states[0]]);
+    s.chip().press('Bring back');
+    if (how === 'Undo') s.canvas.redo();
+    else s.canvas.undo();
+    expect(drawing(s)).toEqual(states[1]);
   });
 
   it('stays open for the hand tool, its own settings, a look around and an export', async () => {

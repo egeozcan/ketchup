@@ -11,7 +11,7 @@ import { StampStrokeEngine, type PathPoint, type StrokeOptions } from '../engine
 import { SmudgeSurface, brushTip, roundTip, smudgeBrush } from '../engine/smudge.js';
 import { WorkTiles } from '../engine/work-tiles.js';
 import { LiquifyWork } from '../tools/liquify-tool.js';
-import { GradientWork, MIN_LENGTH, gradientOf, lengthOf, sameLaid, type LaidGradient } from '../tools/gradient-tool.js';
+import { ASKS_FOR_DRAG, GradientWork, MIN_LENGTH, gradientOf, lengthOf, sameLaid, type LaidGradient } from '../tools/gradient-tool.js';
 import { wayOfPress } from '../tools/liquify-settings.js';
 import { freshSeed } from '../engine/rng.js';
 import { describeShape, type CleanShape } from '../engine/clean-shape.js';
@@ -30,7 +30,7 @@ import { TRANSFORMING, WORKING, nudgeForKey, type EdgeCommand, type SelectionCom
 import { SelectionController, type SelectionPixels } from './selection-controller.js';
 import { SelectionAnts } from './selection-ants.js';
 import { HoldToSnap, Regularity } from './hold-to-snap.js';
-import { noteStep, type OpenChange, type OpenWork } from './open-work.js';
+import { noteStep, undoneStep, type OpenChange, type OpenWork } from './open-work.js';
 import { GradientDrag, drawGradientHandles, gradientGrips, handlesKey, partAt, type GradientSize } from './gradient-handles.js';
 import { GradientPreview } from './gradient-preview.js';
 import { toolLabels } from './tool-icons.js';
@@ -4382,8 +4382,9 @@ export class DrawingCanvas extends LitElement {
       this._maskSurface!.sync(this._openMask!.mask);
       layer.mask = this._openMask!;
     }
-    this._openStep = patches.length ? patchStep(target, patches) : null;
-    if (this._openStep) noteStep(this._openStep, work);
+    const step = this._openStep = patches.length ? patchStep(target, patches) : null;
+    if (step) noteStep(step, work);
+    if (!work.canRedo) work.newest = step;
     this._settle(target, { redo });
     this._selectionTool.hush();
     // Heard by drawing-app on this element, which stores it; not part of the host API.
@@ -4425,13 +4426,13 @@ export class DrawingCanvas extends LitElement {
     this.longWork?.runWaiting();
     const work = this._openWork, wasDragged = this._bending !== null || this._gradientDrag !== null;
     if (wasDragged) this._callOffStroke();
-    else if (work && this._openStep) {
+    else if (work) {
       if (!this._changeOpen(work, () => work.cancel())) return;
       this._endOpen();
       this._notifyHistory(false);
       const label = toolLabels[work.tool];
       this._selectionTool.say(`${label} called off`, { offer: { of: label, label: 'Bring back', run: () => this._bringBack(work) }, ms: BRING_BACK_MS });
-    } else if (work) this.recordOpenStep();
+    }
   }
 
   private _bringBack(work: OpenWork) {
@@ -4532,7 +4533,7 @@ export class DrawingCanvas extends LitElement {
     this._gradientDrag = null;
     if (!this._layHeld()) this._dropStroke();
     this._dropNothing();
-    if (isClick && !this._gradient) this._selectionTool.say('Drag to lay a gradient');
+    if (isClick && !this._gradient) this._selectionTool.say(ASKS_FOR_DRAG);
   }
 
   /** The drag is taken back. */
@@ -4847,22 +4848,33 @@ export class DrawingCanvas extends LitElement {
     // A press is let go of, whatever comes of it.
     if (this._bending || this._gradientDrag) this._endStroke();
     this._layHeld();
-    const entry = this._openStep, isOpen = this._openWork !== null, laid = this._openMask ? null : this._gradient?.now;
+    const entry = this._openStep, work = this._openWork, laid = this._openMask ? null : this._gradient?.now;
+    // (Open work has no other steps than of pixels.)
+    const undone = work && undoneStep(entry as PatchStep | null, work.newest);
     this._openStep = null;
-    if (isOpen) this._endOpen();
-    if (!entry) {
-      if (isOpen) this._notifyHistory(false);
-      return;
-    }
+    if (work) this._endOpen();
+    if (!entry && !work) return;
     // What was open is on its layer as a save may have stored it, step and all.
-    this._committingAsPreviewed = isOpen;
+    this._committingAsPreviewed = work !== null;
     try {
-      this.finishPendingFill();
-      this._pushHistoryEntry(entry, isOpen);
+      if (entry) {
+        this.finishPendingFill();
+        this._pushHistoryEntry(entry, work !== null);
+      }
+      if (undone) this._keepUndone(undone);
+      if (undone || !entry) this._notifyHistory(undone !== null);
     } finally {
       this._committingAsPreviewed = false;
     }
-    if (laid) this._hasLaid(laid);
+    if (entry && laid) this._hasLaid(laid);
+  }
+
+  /** What was undone of open work that has ended is a step for Redo: history is as if it had been recorded, and undone after that. */
+  private _keepUndone(step: PatchStep) {
+    const { history, trimmed } = this._historyWith(step);
+    this._history = history;
+    this._historyIndex = history.length - 2;
+    this._historyTrimmed += trimmed;
   }
 
   /** `isNoted`: the layers' revisions have counted it already. */

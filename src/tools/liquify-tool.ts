@@ -5,6 +5,7 @@
 import { Bend, BendField, bentPixels, fieldBytes, fieldChanges, PIXEL_TILE, type BendBrush, type BendPoint } from '../engine/liquify.js';
 import type { Mask } from '../engine/mask.js';
 import { limitPixels } from '../engine/mask-limit.js';
+import type { PatchStep } from '../types.js';
 import { OpenSteps, type OpenChange, type OpenPart, type OpenWork } from '../components/open-work.js';
 import { cropImageData, diffBounds, intersectRect, unionRect, type PixelRect } from '../utils/image-diff.js';
 
@@ -51,7 +52,7 @@ function keepOutline(bent: ImageData, before: ImageData) {
 
 export class LiquifyWork implements OpenWork {
   readonly tool = 'liquify';
-  readonly hint = 'Liquify: Done keeps it as one step';
+  newest: PatchStep | null = null;
   private readonly _cols: number;
   /** What there was before anything was bent, of each tile that was needed. */
   private _originals = new Map<number, { image: ImageData; words: Uint32Array }>();
@@ -66,6 +67,8 @@ export class LiquifyWork implements OpenWork {
     this._cols = Math.ceil(_of.width / PIXEL_TILE);
     this._steps = new OpenSteps(BendField.none(_of.width, _of.height), fieldBytes);
   }
+
+  get hint(): string { return this._steps.now.isFlat ? 'Liquify: nothing is bent now' : 'Liquify: Done keeps it as one step'; }
 
   // --- A press ---
 

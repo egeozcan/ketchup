@@ -78,7 +78,7 @@ It keeps to a selection, to a layer whose padlock is closed and to the guides, i
 **Liquify** (`Shift+Z`, on a phone beside Smudge) bends what is on a layer as if it were soft: put a smile on a face, or make a straight tree crooked.
 
 - *Push* moves things along as you drag. Hold still for the others: *Twirl right* and *left* turn what is under the brush, *Pinch* draws it together and *Bloat* blows it up, each the more the longer you hold; `Alt` as you press does the opposite. *Restore* straightens again what you rub over.
-- **It stays open until *Done*** (Enter), which makes one step of it all. Until then Undo and Redo go through your single presses, *Reset* takes everything back, and *Cancel* (Escape) leaves as if nothing had been. If that was a slip, *Bring back* has it all again for 15 seconds. You can zoom, pan, turn the page or look at something else meanwhile; another tool or command keeps what you have.
+- **It stays open until *Done*** (Enter), which makes one step of it all. Until then Undo and Redo go through your single presses (one Undo too many, and Redo has them again as one step), *Reset* takes everything back, and *Cancel* (Escape) leaves as if nothing had been. If that was a slip, *Bring back* has it all again for 15 seconds. You can zoom, pan, turn the page or look at something else meanwhile; another tool or command keeps what you have.
 - However often you push something about, it stays as sharp as it was, since it is always bent from what was there at the start.
 
 It keeps to a selection and to a layer whose padlock is closed, is mirrored by symmetry, and works on masks.

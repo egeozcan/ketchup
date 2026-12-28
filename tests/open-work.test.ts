@@ -201,6 +201,109 @@ describe('a drawing with open work', () => {
   });
 });
 
+describe('what was undone of it', () => {
+  type Hands = { s: LiquifyEditor; lay: (points: Point[]) => void };
+  const tools: [string, () => Promise<Hands>][] = [
+    ['Liquify', async () => { const s = await liquifyEditor(); return { s, lay: s.bend }; }],
+    ['Gradient', async () => { const s = await gradientEditor(); return { s, lay: points => s.lay(points) }; }],
+    ['Gradient on a mask', async () => {
+      const s = await gradientEditor('a b', { change: { a: { mask: newLayerMask(W, H, null, false) } } });
+      return { s, lay: points => {
+        s.set({ editMask: true });
+        s.lay(points);
+      } };
+    }],
+  ];
+  const WAYS: Point[][] = [ONE, TWO, [[60, 30], [90, 60]]];
+
+  /** The drawing after a step of its own, and after each of three changes to the work that is open then. */
+  async function begun(make: () => Promise<Hands>) {
+    const { s, lay } = await make(), states = [drawing(s)];
+    s.fill(24, 24, 30, 30, [10, 200, 90, 255]);
+    states.push(drawing(s));
+    for (const way of WAYS) {
+      lay(way);
+      states.push(drawing(s));
+    }
+    return { s, lay, states };
+  }
+
+  it.each(tools)('comes back with Redo however far Undo went past it: %s', async (_, make) => {
+    const { s, states } = await begun(make), { canvas } = s;
+    for (const state of states.slice(0, -1).reverse()) {
+      canvas.undo();
+      expect(drawing(s)).toEqual(state);
+    }
+    expect([s.done(), s.open()]).toEqual([0, [false, false, true]]);
+    for (const state of [states[1], states.at(-1)]) {
+      canvas.redo();
+      expect(drawing(s)).toEqual(state);
+    }
+    expect([s.done(), s.open()]).toEqual([2, [false, true, false]]);
+    canvas.undo();
+    expect(drawing(s)).toEqual(states[1]);
+  });
+
+  it.each(tools.flatMap(([name, make]) => [0, 1, 2].map(left => [name, left, make] as const)))(
+    'is a step that can be redone where the work ends in another way: %s with %i left', async (_, left, make) => {
+      const { s, states } = await begun(make), { canvas } = s, undone = states[1 + left];
+      for (let i = left; i < 3; i++) canvas.undo();
+      s.app._setTool('pencil');
+      expect([drawing(s), s.done(), s.open()]).toEqual([undone, left ? 2 : 1, [false, true, true]]);
+      // It is stored as well.
+      await s.save();
+      const [there, named] = await blobs(s), again = await s.reload();
+      expect(there).toEqual(named);
+      expect(drawing(again)).toEqual(undone);
+      for (const { canvas } of [s, again]) canvas.redo();
+      expect([drawing(s), drawing(again), s.open()[2]]).toEqual([states.at(-1), states.at(-1), false]);
+      canvas.undo();
+      expect(drawing(s)).toEqual(undone);
+      // Another step ends it, as it does any other that was undone.
+      s.set({ editMask: false });
+      s.fill(60, 50, 20, 20, [200, 20, 90, 255]);
+      expect([s.steps(), s.open()[2]]).toEqual([left ? 3 : 2, false]);
+    });
+
+  it.each(tools)('has images of its own in storage, also where a save had taken those of the state it leads on from: %s', async (_, make) => {
+    const { s, lay } = await make(), { canvas } = s, named = async () => (
+      (await s.records()).map(({ entry }) => { const refs = new Set<BlobRef>(); collectBlobRefsFromEntry(entry, refs); return [...refs]; }));
+    lay(ONE);
+    const one = drawing(s);
+    await s.save();
+    lay([...ONE, [60, 40]]);
+    canvas.undo();
+    s.app._setTool('pencil');
+    await s.save();
+    const refs = await named();
+    expect(refs).toHaveLength(2);
+    expect(new Set(refs.flat()).size).toBe(refs.flat().length);
+    // As another step takes its place, the first keeps what it has.
+    s.set({ editMask: false });
+    s.fill(60, 50, 20, 20, [200, 20, 90, 255]);
+    await s.save();
+    const again = await s.reload();
+    again.canvas.undo();
+    expect(drawing(again)).toEqual(one);
+    again.canvas.undo();
+    again.canvas.redo();
+    expect(drawing(again)).toEqual(one);
+  });
+
+  it('makes room for itself among the oldest steps, as others do', async () => {
+    const s = await liquifyEditor();
+    for (let i = 0; i < 50; i++) s.fill(i, 0, 1, 1, [i, 0, 0, 255]);
+    s.bend(ONE);
+    const bent = drawing(s);
+    s.canvas.undo();
+    s.canvas.undo();
+    expect([s.steps(), s.done()]).toEqual([50, 48]);
+    s.canvas.redo();
+    s.canvas.redo();
+    expect([drawing(s), s.done()]).toEqual([bent, 50]);
+  });
+});
+
 describe('what only looks elsewhere', () => {
   it.each([
     ['hiding the page', s => {
@@ -304,11 +407,14 @@ describe('what only looks elsewhere', () => {
     canvas.undo();
     // As a step of the drawing, too.
     canvas.acceptOpenWork();
-    expect([...sides(), s.types()]).toEqual([false, saved, ['patch']]);
+    expect([...sides(), s.types(), s.done()]).toEqual([false, saved, ['patch', 'patch'], 1]);
     canvas.undo();
     expect(app.modified).toBe(true);
     canvas.redo();
     expect(app.modified).toBe(false);
+    // What had been undone of it by then is another state, and one that a host may have had.
+    canvas.redo();
+    expect(app.modified).toBe(true);
     // The same once more is another.
     canvas.undo();
     lay(ONE);

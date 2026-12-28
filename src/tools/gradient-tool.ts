@@ -4,6 +4,7 @@
 
 import { Gradient, layGradient, type GradientLine } from '../engine/gradient.js';
 import type { Mask } from '../engine/mask.js';
+import type { PatchStep } from '../types.js';
 import { OpenSteps, type OpenChange, type OpenPart, type OpenWork } from '../components/open-work.js';
 import { colourStops, sameGradient, stopsAlong, uses, type GradientPaint, type GradientSettings } from '../utils/gradients.js';
 import { diffBounds, intersectRect, type PixelRect } from '../utils/image-diff.js';
@@ -14,6 +15,9 @@ export interface LaidGradient extends GradientSettings {
   /** The drawing's two colours as it was laid, for the stops that go by them. */
   readonly paint: GradientPaint;
 }
+
+/** What is said while there is none on the page. */
+export const ASKS_FOR_DRAG = 'Drag to lay a gradient';
 
 /** Shorter than that it is none, in document pixels. */
 export const MIN_LENGTH = 2;
@@ -56,7 +60,7 @@ type Tiles = ReadonlyMap<PixelRect, LaidTile>;
 
 export class GradientWork implements OpenWork {
   readonly tool = 'gradient';
-  readonly hint = 'Drag again to replace it, Done to keep it';
+  newest: PatchStep | null = null;
   /** What shows in place of what is laid for as long as something is held: the pointer, or a control that sets it. */
   held: LaidGradient | null = null;
   /** Where it can change anything, tile by tile. */
@@ -83,6 +87,8 @@ export class GradientWork implements OpenWork {
 
   /** How it lies on the layer; null while there is none. */
   get now(): LaidGradient | null { return this._steps.now; }
+
+  get hint(): string { return this.now ? 'Drag again to replace it, Done to keep it' : ASKS_FOR_DRAG; }
 
   /** How it shows. */
   get shown(): LaidGradient | null { return this.held ?? this.now; }

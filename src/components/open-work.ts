@@ -37,6 +37,8 @@ export interface OpenWork {
   readonly hint: string;
   /** Which state it is in, by a number that no other state of any work has: back in one, it is that again. */
   readonly state: number;
+  /** The step of the newest state there is, to which Redo leads; null where nothing is left of the work in that. The canvas notes it. */
+  newest: PatchStep | null;
   /** Whether it has anything of its own to take back, or to bring back again. */
   readonly canUndo: boolean;
   readonly canRedo: boolean;
@@ -63,6 +65,29 @@ export function isSameStep(a: HistoryEntry | null, b: HistoryEntry | null): bool
   if (a === b || !a || !b) return a === b;
   const state = stateOf.get(a);
   return state !== undefined && state === stateOf.get(b);
+}
+
+/** The pieces of a step by where they lie, which is the same in all steps of one work. */
+const piecesOf = ({ x, y, before, after, parts = [] }: PatchStep) => (
+  new Map([{ x, y, before, after }, ...parts].map(piece => [`${piece.x} ${piece.y}`, piece])));
+
+/**
+ * What was undone of open work as it ends: the step that leads on from what it
+ * is `now`, null for nothing, to its `newest` state. Null where there is none,
+ * or where that had nothing left of the work.
+ */
+export function undoneStep(now: PatchStep | null, newest: PatchStep | null): PatchStep | null {
+  if (!now || !newest) return newest;
+  const was = piecesOf(now), is = piecesOf(newest);
+  const [first, ...parts] = [...new Set([...was.keys(), ...is.keys()])].flatMap(at => {
+    // (Where one has no piece it is as it was before the work.)
+    const from = was.get(at), to = is.get(at), { x, y } = (from ?? to)!, before = from?.after ?? to!.before, after = to?.after ?? from!.before;
+    return before === after ? [] : [{ x, y, before, after }];
+  });
+  if (!first) return null;
+  const { layerId, onMask } = now, undone: PatchStep = { type: 'patch', layerId, ...first, ...(onMask ? { onMask } : {}), ...(parts.length ? { parts } : {}) };
+  stateOf.set(undone, stateOf.get(newest)!);
+  return undone;
 }
 
 /** How many single steps can be taken back, */
