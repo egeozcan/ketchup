@@ -7725,6 +7725,8 @@ export class DrawingCanvas extends LitElement {
   }
 
   private _onPointerEnter = (e: PointerEvent) => {
+    // (The first move of one that is there comes right after this.)
+    if (e.pointerType === 'mouse' && !this._heldPointers.hasMouse) return;
     this._pointerOnCanvas = true;
     const view = this._clientToView(e.clientX, e.clientY);
     this._lastPointerScreenX = view.x;
@@ -9706,7 +9708,7 @@ export class DrawingCanvas extends LitElement {
         id="main"
         @pointerenter=${this._onPointerEnter}
         @pointerdown=${(e: PointerEvent) => { this._onPointerDown(e); this._pointersChanged(); }}
-        @pointermove=${this._onPointerMove}
+        @pointermove=${(e: PointerEvent) => { this._pointerOnCanvas = true; this._onPointerMove(e); }}
         @pointerup=${(e: PointerEvent) => { this._onPointerUp(e); this._pointersChanged(); }}
         @pointerleave=${(e: PointerEvent) => { this._onPointerLeave(e); this._pointersChanged(); }}
         @pointercancel=${(e: PointerEvent) => { this._onPointerCancel(e); this._pointersChanged(); }}
